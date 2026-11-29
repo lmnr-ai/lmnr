@@ -103,12 +103,14 @@ async fn run_subscribe_supervisor<A>(mut attempt: A) -> Result<(), PubSubError>
 where
     A: SubscribeAttempt,
 {
-    let mut backoff =
-        retry::unbounded(SUBSCRIBE_RETRY_MIN_DELAY, SUBSCRIBE_RETRY_MAX_DELAY).build();
+    let backoff_builder = retry::unbounded(SUBSCRIBE_RETRY_MIN_DELAY, SUBSCRIBE_RETRY_MAX_DELAY);
+    let mut backoff = backoff_builder.build();
 
     loop {
         match attempt.run().await {
             Ok(()) => {
+                // The subscription was established, so start the next outage at the initial delay.
+                backoff = backoff_builder.build();
                 log::warn!("Redis Pub/Sub stream ended; reconnecting");
             }
             Err(error) if is_reconnectable(&error) => {
@@ -352,7 +354,8 @@ mod tests {
         tokio::task::yield_now().await;
         assert_eq!(calls.load(Ordering::SeqCst), 4);
 
-        tokio::time::advance(Duration::from_secs(2)).await;
+        // A reset returns to the initial jittered delay after the stream ends.
+        tokio::time::advance(SUBSCRIBE_RETRY_MIN_DELAY * 2 + Duration::from_millis(50)).await;
         tokio::task::yield_now().await;
         assert_eq!(calls.load(Ordering::SeqCst), 5);
         assert!(
