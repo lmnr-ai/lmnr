@@ -66,12 +66,13 @@ export const METRIC_ALERT_TEMPLATES: MetricAlertTemplate[] = [
     id: "traffic-stopped",
     category: "Missing data",
     title: "Traffic stopped",
-    description: "No spans have arrived for a while.",
+    description: "No spans have arrived for a while, at a time of day when they usually do.",
     name: "Traffic stopped",
     rule: {
       metric: "span_count",
       window: { minutes: 15 },
-      condition: { type: "value" },
+      // Silence at night or on a project that is rarely used is not news.
+      condition: { type: "unusual" },
       direction: "below",
       warning: 1,
     },

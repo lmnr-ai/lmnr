@@ -81,3 +81,47 @@ pub async fn get_span_metrics(
 
     Ok(query.fetch_all::<SpanMetricsMinute>().await?)
 }
+
+/// Reads the rollup for one project over `range`, summed over all models and
+/// into buckets of `bucket_minutes` aligned to the unix epoch. Each row's
+/// `minute` is the start of its bucket, and `model` is empty.
+pub async fn get_span_metrics_buckets(
+    clickhouse: &clickhouse::Client,
+    project_id: &Uuid,
+    bucket_minutes: u32,
+    range: MinuteRange,
+) -> Result<Vec<SpanMetricsMinute>> {
+    let bucket_seconds = bucket_minutes as i64 * 60;
+    // The bucket takes the name `minute`, so the filter names the column by its table.
+    let rows = clickhouse
+        .query(
+            "SELECT toUInt32(intDiv(toUnixTimestamp(span_metrics_1m.minute), ?) * ?) AS minute,
+                    '' AS model,
+                    sum(span_count) AS span_count,
+                    sum(span_errors) AS span_errors,
+                    sum(total_cost) AS total_cost,
+                    sum(input_tokens) AS input_tokens,
+                    sum(output_tokens) AS output_tokens,
+                    sum(total_tokens) AS total_tokens,
+                    sum(llm_calls) AS llm_calls,
+                    sum(llm_errors) AS llm_errors,
+                    sum(llm_calls_no_cost) AS llm_calls_no_cost,
+                    sum(llm_calls_no_tokens) AS llm_calls_no_tokens,
+                    sumMap(llm_latency_buckets) AS llm_latency_buckets
+             FROM span_metrics_1m
+             WHERE project_id = ?
+               AND span_metrics_1m.minute >= toDateTime(?, 'UTC')
+               AND span_metrics_1m.minute < toDateTime(?, 'UTC')
+             GROUP BY minute
+             ORDER BY minute",
+        )
+        .bind(bucket_seconds)
+        .bind(bucket_seconds)
+        .bind(project_id)
+        .bind(range.start)
+        .bind(range.end)
+        .fetch_all::<SpanMetricsMinute>()
+        .await?;
+
+    Ok(rows)
+}

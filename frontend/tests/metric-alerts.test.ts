@@ -181,6 +181,18 @@ describe("metric alert form", () => {
     assert.equal(escalating.minChange, 20);
   });
 
+  it("keeps the thresholds of an unusual rule and never splits it by model", () => {
+    const unusual = rule({ ...template("slow-llm-calls"), conditionType: "unusual", splitByModel: true });
+    assert.deepEqual(unusual.condition, { type: "unusual" });
+    assert.equal(unusual.warning, 10);
+    assert.equal(unusual.groupBy, null);
+    assert.equal(unusual.minChange, null);
+    assert.equal(
+      conditionSummary(unusual),
+      "p95 LLM latency over 15 minutes above 10 s and unusual for the time of day"
+    );
+  });
+
   it("accepts the count metrics, the 30 minute window and the 30 minutes earlier comparison", () => {
     for (const metric of ["span_count", "llm_calls", "llm_errors"] as const) {
       const parsed = rule({ metric, window: "30", conditionType: "change", compareTo: "30m", warning: "150" });
@@ -207,7 +219,10 @@ describe("metric alert summaries", () => {
       conditionSummary(rule(template("error-escalating"))),
       "An error over 1 hour above 300% of its busiest window of the week before"
     );
-    assert.equal(conditionSummary(rule(template("traffic-stopped"))), "Span count over 15 minutes below 1");
+    assert.equal(
+      conditionSummary(rule(template("traffic-stopped"))),
+      "Span count over 15 minutes below 1 and unusual for the time of day"
+    );
     assert.equal(conditionSummary(rule(template("slow-llm-calls"))), "p95 LLM latency over 15 minutes above 10 s");
     assert.equal(
       conditionSummary(rule({ ...template("cost-spike"), splitByModel: true })),

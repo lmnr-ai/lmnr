@@ -11,7 +11,7 @@ const WINDOW_MINUTES: [u32; 5] = [5, 15, 30, 60, 1440];
 const MAX_CHECKS_IN_A_ROW: u32 = 10;
 
 /// Every metric is read from the `span_metrics_1m` rollup.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Metric {
     /// Spans of every type: the project's traffic.
@@ -74,6 +74,13 @@ impl Metric {
     /// muted error group is left out.
     pub fn counts_failed_spans(self) -> bool {
         matches!(self, Metric::SpanErrors | Metric::SpanErrorRate)
+    }
+
+    /// The name the rule JSON uses.
+    pub fn name(self) -> String {
+        let name = serde_json::to_value(self).ok();
+        name.and_then(|n| n.as_str().map(str::to_string))
+            .unwrap_or_default()
     }
 
     /// Read over spans of every type. `min_calls` then counts spans, not LLM calls.
@@ -147,6 +154,10 @@ pub enum Condition {
     /// An older error group: compare its failed spans in the window to its
     /// busiest window of the week before, as a percentage.
     Escalating,
+    /// Compare the value itself, and alert only when it is also outside what
+    /// is usual at this time of day (`usual.rs`). The thresholds alone apply
+    /// until there is enough history.
+    Unusual,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -326,6 +337,9 @@ impl Rule {
             Some(GroupBy::Model) | None if per_error_group => {
                 Err("New and escalating errors need a rule split by error group".to_string())
             }
+            Some(GroupBy::Model) if self.condition == Condition::Unusual => {
+                Err("The usual range is learned for the whole project, not per model".to_string())
+            }
             _ => Ok(()),
         }
     }
@@ -436,6 +450,7 @@ mod tests {
                 json!({ "type": "new" }),
                 "need a rule split by error group",
             ),
+            ("condition", json!({ "type": "unusual" }), "not per model"),
         ];
         for (field, value, expected) in cases {
             let mut rule = contract();
@@ -468,6 +483,18 @@ mod tests {
         below["direction"] = json!("below");
         let error = Rule::parse(&below).unwrap_err();
         assert!(error.contains("alerts above"), "{error}");
+    }
+
+    #[test]
+    fn an_unusual_rule_keeps_its_thresholds_and_is_not_split() {
+        let mut rule = contract();
+        rule["groupBy"] = json!(null);
+        rule["condition"] = json!({ "type": "unusual" });
+        let rule = Rule::parse(&rule).unwrap();
+        assert_eq!(rule.condition, Condition::Unusual);
+        assert!(!rule.is_relative());
+        assert_eq!(rule.warning, Some(130.0));
+        assert_eq!(rule.metric.name(), "total_cost");
     }
 
     #[test]

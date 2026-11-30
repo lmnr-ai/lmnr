@@ -37,7 +37,9 @@ const toText = (value: number | null | undefined) => (value == null ? "" : Strin
 export const toRule = (values: MetricAlertFormValues): MetricRuleInput => {
   const meta = METRIC_META[values.metric];
   const perError = isPerError(values.conditionType);
-  const byModel = values.splitByModel && meta.splittable ? "model" : null;
+  // The usual range is learned for the whole project.
+  const canSplit = meta.splittable && values.conditionType !== "unusual";
+  const byModel = values.splitByModel && canSplit ? "model" : null;
   const condition: MetricRuleInput["condition"] =
     values.conditionType === "change"
       ? { type: "change", compareTo: values.compareTo }

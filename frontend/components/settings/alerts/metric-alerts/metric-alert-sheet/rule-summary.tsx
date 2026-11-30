@@ -42,6 +42,12 @@ export default function RuleSummary({ rule }: { rule: MetricRuleInput }) {
           of <Term>the same window {COMPARE_TO_LABELS[rule.condition.compareTo]}</Term>
         </>
       )}
+      {rule.condition.type === "unusual" && (
+        <>
+          {" "}
+          and is <Term>outside what is usual at this time of day</Term>
+        </>
+      )}
       .
     </p>
   );

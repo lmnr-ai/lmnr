@@ -36,6 +36,8 @@ const ConditionSchema = z.discriminatedUnion("type", [
   // Both need `groupBy: "error_group"`: each error is checked on its own.
   z.object({ type: z.literal("new") }),
   z.object({ type: z.literal("escalating") }),
+  // The thresholds, and also outside what is usual at this time of day.
+  z.object({ type: z.literal("unusual") }),
 ]);
 
 /**
@@ -139,6 +141,8 @@ export interface RuleCadence {
 export interface PreviewPoint {
   at: string;
   value: number | null;
+  /** Where an `unusual` rule starts alerting at this point, once it has a usual range. */
+  threshold?: number;
 }
 
 export interface PreviewIncident {
