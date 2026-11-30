@@ -21,7 +21,7 @@ use crate::{
 /// A session without any client ID ends after this long without a call.
 const SESSION_IDLE_TIMEOUT_SECS: u64 = 30 * 60;
 /// A turn without any client ID ends after this long without a call.
-pub(super) const TURN_QUIET_GAP_SECS: u64 = 60;
+const TURN_QUIET_GAP_SECS: u64 = 60;
 /// Client IDs are opaque; anything longer than this is cut before it is stored on a span.
 const MAX_KEY_LEN: usize = 256;
 
@@ -128,7 +128,7 @@ pub(super) async fn resolve(cache: &Cache, signals: &CallSignals<'_>) -> Groupin
                     signals.user_agent.unwrap_or_default(),
                 ])
             );
-            let session = claim(cache, &key, SESSION_IDLE_TIMEOUT_SECS).await;
+            let session = claim(cache, &key, Uuid::new_v4(), SESSION_IDLE_TIMEOUT_SECS).await;
             (SessionSource::Idle, session.to_string())
         }
     };
@@ -143,7 +143,7 @@ pub(super) async fn resolve(cache: &Cache, signals: &CallSignals<'_>) -> Groupin
         ),
         None => {
             let key = format!("{MCP_QUIET_TURN_CACHE_KEY}:{session_id}");
-            let trace_id = claim(cache, &key, TURN_QUIET_GAP_SECS).await;
+            let trace_id = claim(cache, &key, Uuid::new_v4(), TURN_QUIET_GAP_SECS).await;
             (TurnSource::QuietGap, trace_id, Some(key))
         }
     };
@@ -158,8 +158,15 @@ pub(super) async fn resolve(cache: &Cache, signals: &CallSignals<'_>) -> Groupin
     }
 }
 
+/// Restart the quiet gap of turn `trace_id` when one of its calls ends. A call longer than the
+/// gap outlives the entry, and `set_ttl` can't recreate it, so this claims it again: a missing
+/// entry comes back for this turn, and one a newer turn already holds is extended instead.
+pub(super) async fn end_quiet_turn_call(cache: &Cache, key: &str, trace_id: Uuid) {
+    claim(cache, key, trace_id, TURN_QUIET_GAP_SECS).await;
+}
+
 /// Push back the end of a quiet-gap turn or idle session to `ttl` from now.
-pub(super) async fn extend(cache: &Cache, key: &str, ttl: u64) {
+async fn extend(cache: &Cache, key: &str, ttl: u64) {
     if let Err(e) = cache.set_ttl(key, ttl).await {
         log::warn!("Failed to extend MCP grouping entry {key}: {e}");
     }
@@ -221,9 +228,8 @@ fn meta_id(value: Option<&Value>) -> Option<String> {
     }
 }
 
-/// Take `key` for a fresh ID, or join the one already there and extend it by `ttl`.
-async fn claim(cache: &Cache, key: &str, ttl: u64) -> Uuid {
-    let candidate = Uuid::new_v4();
+/// Take `key` for `candidate`, or join the ID already there and extend it by `ttl`.
+async fn claim(cache: &Cache, key: &str, candidate: Uuid, ttl: u64) -> Uuid {
     let held = match cache
         .try_acquire_lock_with_owner(key, &candidate.to_string(), ttl)
         .await
@@ -425,6 +431,36 @@ mod tests {
         .await;
         assert_ne!(a.session_id, other_client.session_id);
         assert_ne!(a.trace_id, other_client.trace_id);
+    }
+
+    /// A call longer than the gap outlives the entry; its end brings the turn back.
+    #[tokio::test]
+    async fn a_long_call_keeps_its_quiet_turn() {
+        let cache = cache();
+        let empty = Map::new();
+        let long_call = resolve(&cache, &signals(&empty)).await;
+        let key = long_call.quiet_turn_key.clone().unwrap();
+        cache.remove(&key).await.unwrap();
+
+        end_quiet_turn_call(&cache, &key, long_call.trace_id).await;
+        let next = resolve(&cache, &signals(&empty)).await;
+        assert_eq!(next.trace_id, long_call.trace_id);
+    }
+
+    /// A call ending after a newer turn started leaves that turn alone.
+    #[tokio::test]
+    async fn a_late_call_end_keeps_the_newer_turn() {
+        let cache = cache();
+        let empty = Map::new();
+        let old = resolve(&cache, &signals(&empty)).await;
+        let key = old.quiet_turn_key.clone().unwrap();
+        cache.remove(&key).await.unwrap();
+        let newer = resolve(&cache, &signals(&empty)).await;
+        assert_ne!(newer.trace_id, old.trace_id);
+
+        end_quiet_turn_call(&cache, &key, old.trace_id).await;
+        let next = resolve(&cache, &signals(&empty)).await;
+        assert_eq!(next.trace_id, newer.trace_id);
     }
 
     #[test]

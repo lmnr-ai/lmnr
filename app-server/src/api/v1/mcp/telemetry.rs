@@ -72,6 +72,7 @@ fn client_from_session_id(session_id: &str) -> Option<ClientIdentity> {
 pub(super) struct ToolCallSpan {
     span: tracing::Span,
     cache: Arc<Cache>,
+    trace_id: Uuid,
     quiet_turn_key: Option<String>,
 }
 
@@ -181,6 +182,7 @@ impl ToolCallSpan {
         Some(Self {
             span,
             cache,
+            trace_id: grouping.trace_id,
             quiet_turn_key: grouping.quiet_turn_key,
         })
     }
@@ -210,8 +212,9 @@ impl ToolCallSpan {
         // The quiet gap runs from the end of the last call, so a long call doesn't split its turn.
         if let Some(key) = self.quiet_turn_key {
             let cache = self.cache;
+            let trace_id = self.trace_id;
             tokio::spawn(async move {
-                grouping::extend(&cache, &key, grouping::TURN_QUIET_GAP_SECS).await;
+                grouping::end_quiet_turn_call(&cache, &key, trace_id).await;
             });
         }
     }
