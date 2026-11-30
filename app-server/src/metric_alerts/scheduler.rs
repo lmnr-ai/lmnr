@@ -19,7 +19,7 @@ use crate::{
         Cache, CacheTrait,
         keys::{METRIC_ALERTS_LAST_MINUTE_CACHE_KEY, METRIC_ALERTS_SCHEDULER_LOCK_CACHE_KEY},
     },
-    db::metric_alerts::{MetricAlertRow, get_all_metric_alerts},
+    db::metric_alerts::{MetricAlertRow, get_all_metric_alerts, get_all_muted_errors},
     env::metric_alerts::METRIC_ALERTS_SETTLE_MINUTES,
     mq::MessageQueue,
     notifications::{
@@ -33,7 +33,7 @@ use super::{
     engine::{State, Transition, evaluate},
     ingestion,
     message::{self, Event, Subject},
-    query::{fetch_error_group, fetch_error_groups_at, fetch_series},
+    query::{fetch_error_group, fetch_error_groups_at, fetch_muted_errors_at, fetch_series},
     rule::{GroupBy, Rule},
     series::{Series, observe, ranges_of, time_of, window_of},
     store::{self, StateKey},
@@ -66,6 +66,8 @@ struct Tick<'a> {
     clickhouse: &'a clickhouse::Client,
     queue: &'a Arc<MessageQueue>,
     cache: &'a Cache,
+    /// Fingerprints of the muted error groups, by project.
+    muted_errors: &'a HashMap<Uuid, Vec<u64>>,
 }
 
 /// Runs `work` unless another replica holds the scheduler lock. Returns
@@ -206,11 +208,13 @@ async fn run_tick(
     }
 
     let alerts = load_alerts(pool).await?;
+    let muted_errors = get_all_muted_errors(pool).await?;
     let tick = Tick {
         pool,
         clickhouse,
         queue,
         cache,
+        muted_errors: &muted_errors,
     };
 
     let mut rules_due = 0;
@@ -251,7 +255,8 @@ async fn run_tick(
 }
 
 /// Reads what the due rules of a project need: the span rollup for most
-/// rules, the error groups for the rules split by them.
+/// rules, the error groups for the rules split by them, and the muted error
+/// groups for the rules over all failed spans.
 async fn fetch(
     tick: &Tick<'_>,
     project_id: &Uuid,
@@ -273,6 +278,27 @@ async fn fetch(
             tick.cache,
             project_id,
             &by_error_group,
+            minute,
+        )
+        .await?;
+    }
+
+    let muted = tick
+        .muted_errors
+        .get(project_id)
+        .map_or(&[][..], Vec::as_slice);
+    series.error_groups.set_muted(muted);
+    let over_failed_spans: Vec<&Rule> = rest
+        .into_iter()
+        .filter(|rule| rule.metric.counts_failed_spans())
+        .collect();
+    if !muted.is_empty() && !over_failed_spans.is_empty() {
+        series.muted_errors = fetch_muted_errors_at(
+            tick.clickhouse,
+            tick.cache,
+            project_id,
+            muted,
+            &over_failed_spans,
             minute,
         )
         .await?;

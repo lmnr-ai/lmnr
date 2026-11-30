@@ -1531,6 +1531,24 @@ export const metricAlertStates = pgTable(
   ]
 );
 
+export const metricAlertMutedErrors = pgTable(
+  "metric_alert_muted_errors",
+  {
+    projectId: uuid("project_id").notNull(),
+    // The error group's UInt64 fingerprint in decimal, as in `metric_alert_states.group_key`.
+    fingerprint: text().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.projectId, table.fingerprint], name: "metric_alert_muted_errors_pkey" }),
+    foreignKey({
+      columns: [table.projectId],
+      foreignColumns: [projects.id],
+      name: "metric_alert_muted_errors_project_id_fkey",
+    }).onDelete("cascade"),
+  ]
+);
+
 export const sqlTemplates = pgTable(
   "sql_templates",
   {

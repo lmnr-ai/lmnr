@@ -5,7 +5,7 @@ import { callAppServer } from "@/lib/api/backend";
 import { NotFoundError } from "@/lib/api/errors";
 import { clickhouseClient } from "@/lib/clickhouse/client";
 import { db } from "@/lib/db/drizzle";
-import { alerts, metricAlertIncidents, metricAlertStates } from "@/lib/db/migrations/schema";
+import { alerts, metricAlertIncidents, metricAlertMutedErrors, metricAlertStates } from "@/lib/db/migrations/schema";
 
 import {
   METRIC_ALERT_TYPE,
@@ -161,17 +161,53 @@ export const getMetricAlert = async (
     .limit(INCIDENT_HISTORY_LIMIT);
 
   if (alert.rule.groupBy !== "error_group") return { ...alert, incidents: incidents as MetricAlertDetail["incidents"] };
-  const titles = await getErrorGroupTitles(
-    projectId,
-    incidents.map((incident) => incident.group)
-  );
+  const [titles, muted] = await Promise.all([
+    getErrorGroupTitles(
+      projectId,
+      incidents.map((incident) => incident.group)
+    ),
+    getMutedErrors(projectId),
+  ]);
   return {
     ...alert,
     incidents: incidents.map((incident) => ({
       ...incident,
       groupTitle: titles.get(incident.group),
+      groupMuted: muted.has(incident.group),
     })) as MetricAlertDetail["incidents"],
   };
+};
+
+const getMutedErrors = async (projectId: string): Promise<Set<string>> => {
+  const rows = await db
+    .select({ fingerprint: metricAlertMutedErrors.fingerprint })
+    .from(metricAlertMutedErrors)
+    .where(eq(metricAlertMutedErrors.projectId, projectId));
+  return new Set(rows.map((row) => row.fingerprint));
+};
+
+const MuteErrorSchema = z.object({
+  projectId: z.guid(),
+  /** The error group's key: its UInt64 fingerprint in decimal. */
+  fingerprint: z.string().regex(/^\d{1,20}$/),
+  muted: z.boolean(),
+});
+
+/**
+ * Mutes an error group until it escalates, or ends that. A muted group is left out of
+ * the rules over all failed spans and is never a new error; the app-server decides when
+ * it counts again.
+ */
+export const setErrorMuted = async (input: z.input<typeof MuteErrorSchema>) => {
+  const { projectId, fingerprint, muted } = MuteErrorSchema.parse(input);
+  if (muted) {
+    await db.insert(metricAlertMutedErrors).values({ projectId, fingerprint }).onConflictDoNothing();
+  } else {
+    await db
+      .delete(metricAlertMutedErrors)
+      .where(and(eq(metricAlertMutedErrors.projectId, projectId), eq(metricAlertMutedErrors.fingerprint, fingerprint)));
+  }
+  return { fingerprint, muted };
 };
 
 const SnoozeSchema = z.object({

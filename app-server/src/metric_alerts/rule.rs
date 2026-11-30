@@ -70,6 +70,12 @@ impl Metric {
         !self.is_sum()
     }
 
+    /// Built from the failed spans of the whole project, which is where a
+    /// muted error group is left out.
+    pub fn counts_failed_spans(self) -> bool {
+        matches!(self, Metric::SpanErrors | Metric::SpanErrorRate)
+    }
+
     /// Read over spans of every type. `min_calls` then counts spans, not LLM calls.
     pub fn counts_every_span(self) -> bool {
         matches!(

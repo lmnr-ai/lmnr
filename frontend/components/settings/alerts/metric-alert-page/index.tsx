@@ -9,6 +9,7 @@ import { useProjectContext } from "@/contexts/project-context";
 import { useUserContext } from "@/contexts/user-context";
 import { type MetricAlertDetail } from "@/lib/actions/alerts/metric-rule";
 import { swrFetcher } from "@/lib/api/fetch-api";
+import { useToast } from "@/lib/hooks/use-toast";
 
 import { REFRESH_MS } from "../metric-alerts/constants";
 import MetricAlertSheet from "../metric-alerts/metric-alert-sheet";
@@ -26,6 +27,7 @@ export default function MetricAlertPage({ projectId, alertId }: { projectId: str
   const { workspace, settingsHref } = useProjectContext();
   const { email } = useUserContext();
   const slackAvailable = useSlackAvailable();
+  const { toast } = useToast();
 
   const {
     data: alert,
@@ -40,6 +42,17 @@ export default function MetricAlertPage({ projectId, alertId }: { projectId: str
   // Asked on its own: the replay behind the chart can be slow or fail.
   const { cadence } = useRuleCheck(projectId, alert?.rule ?? null, { refreshMs: REFRESH_MS });
   const openIncident = alert?.incidents.find((incident) => !incident.resolvedAt);
+
+  const muteError = async (fingerprint: string, muted: boolean) => {
+    const response = await fetch(`/api/projects/${projectId}/alerts/metric/muted-errors`, {
+      method: "POST",
+      body: JSON.stringify({ fingerprint, muted }),
+    });
+    if (!response.ok) {
+      toast({ variant: "destructive", title: muted ? "Could not mute the error" : "Could not unmute the error" });
+    }
+    await mutate();
+  };
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
@@ -86,6 +99,7 @@ export default function MetricAlertPage({ projectId, alertId }: { projectId: str
                   rule={alert.rule}
                   incidents={alert.incidents}
                   cadence={cadence}
+                  onMuteError={muteError}
                 />
               </section>
               {workspace && (

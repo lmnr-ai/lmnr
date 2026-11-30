@@ -1,4 +1,5 @@
-//! Typed access to `metric_alert_states` and `metric_alert_incidents`.
+//! Typed access to `metric_alert_states`, `metric_alert_incidents` and
+//! `metric_alert_muted_errors`.
 
 use std::collections::HashMap;
 
@@ -35,6 +36,36 @@ pub async fn get_all_metric_alerts(pool: &PgPool) -> anyhow::Result<Vec<MetricAl
     .await?;
 
     Ok(rows)
+}
+
+/// The fingerprints of the error groups muted in every project, by project.
+/// The scheduler is the only caller.
+pub async fn get_all_muted_errors(pool: &PgPool) -> anyhow::Result<HashMap<Uuid, Vec<u64>>> {
+    let rows = sqlx::query_as::<_, (Uuid, String)>(
+        "SELECT project_id, fingerprint FROM metric_alert_muted_errors",
+    )
+    .fetch_all(pool)
+    .await?;
+
+    let mut muted: HashMap<Uuid, Vec<u64>> = HashMap::new();
+    for (project_id, fingerprint) in rows {
+        if let Ok(fingerprint) = fingerprint.parse() {
+            muted.entry(project_id).or_default().push(fingerprint);
+        }
+    }
+    Ok(muted)
+}
+
+/// The fingerprints of the error groups muted in one project.
+pub async fn get_muted_errors(pool: &PgPool, project_id: &Uuid) -> anyhow::Result<Vec<u64>> {
+    let rows = sqlx::query_scalar::<_, String>(
+        "SELECT fingerprint FROM metric_alert_muted_errors WHERE project_id = $1",
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(rows.iter().filter_map(|f| f.parse().ok()).collect())
 }
 
 /// Evaluation state of one rule for one group. `group_key` is empty for rules

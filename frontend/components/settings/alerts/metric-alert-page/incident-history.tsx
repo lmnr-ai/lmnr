@@ -14,13 +14,15 @@ interface IncidentHistoryProps {
   incidents: MetricAlertIncident[];
   /** Unknown until the rule's cadence has loaded. */
   cadence?: RuleCadence;
+  /** Mutes an error group until it escalates, or ends that. */
+  onMuteError?: (group: string, muted: boolean) => void;
 }
 
 const time = (value: string | null) => (value ? format(parseUtcTimestamp(value), "MMM d, HH:mm") : "-");
 
 const LEVEL_LABEL = { ok: "OK", warning: "Warning", critical: "Critical" } as const;
 
-export default function IncidentHistory({ projectId, rule, incidents, cadence }: IncidentHistoryProps) {
+export default function IncidentHistory({ projectId, rule, incidents, cadence, onMuteError }: IncidentHistoryProps) {
   if (incidents.length === 0) {
     return (
       <p className="rounded-md border border-dashed p-6 text-center text-sm text-muted-foreground">
@@ -69,7 +71,17 @@ export default function IncidentHistory({ projectId, rule, incidents, cadence }:
                     ? formatDistanceStrict(parseUtcTimestamp(incident.resolvedAt), opened)
                     : formatDistanceToNowStrict(opened)}
                 </td>
-                <td className="text-right">
+                <td className="space-x-3 text-right">
+                  {onMuteError && incident.groupMuted !== undefined && (
+                    <button
+                      type="button"
+                      className="text-xs text-muted-foreground hover:underline"
+                      title="A muted error is left out of Error spike and Error rate and is never a new error. It counts again while it is far above its usual level."
+                      onClick={() => onMuteError(incident.group, !incident.groupMuted)}
+                    >
+                      {incident.groupMuted ? "Unmute" : "Mute until it escalates"}
+                    </button>
+                  )}
                   {tracesHref && (
                     <Link href={tracesHref} className="text-xs text-primary-text hover:underline">
                       Open traces

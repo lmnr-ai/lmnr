@@ -10,9 +10,9 @@ use crate::env::metric_alerts::METRIC_ALERTS_SETTLE_MINUTES;
 use super::{
     cadence::{check_interval_minutes, is_due},
     engine::{Level, Observation, State, TransitionKind, compared_value, evaluate},
-    error_groups::{Days, history_days},
+    error_groups::{Days, ErrorGroups, history_days},
     message::error_title,
-    query::{fetch_error_groups, fetch_error_peaks, fetch_series},
+    query::{fetch_error_groups, fetch_error_peaks, fetch_muted_errors, fetch_series},
     rule::{Condition, Direction, MAX_GROUPS, Rule},
     series::{Minutes, Series, is_checked, observe, ranges_of, window_of},
 };
@@ -218,14 +218,36 @@ async fn error_group_series(
     Ok(series)
 }
 
+/// Reads the muted groups a replay of a rule over all failed spans leaves
+/// out, with the peaks of every day a check in `checked` compares them to.
+async fn muted_error_series(
+    clickhouse: &clickhouse::Client,
+    project_id: &Uuid,
+    rule: &Rule,
+    muted: &[u64],
+    ranges: Vec<Minutes>,
+    checked: Minutes,
+) -> anyhow::Result<ErrorGroups> {
+    let mut groups = fetch_muted_errors(clickhouse, project_id, muted, ranges).await?;
+    let days = Days {
+        start: history_days(checked.start).start,
+        end: history_days(checked.end).end,
+    };
+    let peaks = fetch_error_peaks(clickhouse, project_id, rule.window.minutes, days).await?;
+    groups.add_peaks(rule.window.minutes, &peaks);
+    Ok(groups)
+}
+
 /// Replays `rule` over the last `hours`. `alert_id` picks the same check grid
-/// the scheduler uses for a saved rule.
+/// the scheduler uses for a saved rule. `muted` are the project's muted error
+/// groups as they are now: the replay reads them as muted all along.
 pub async fn preview(
     clickhouse: &clickhouse::Client,
     project_id: &Uuid,
     rule: &Rule,
     alert_id: &Uuid,
     hours: i64,
+    muted: &[u64],
 ) -> anyhow::Result<Preview> {
     // Snooze and mute only stop messages, and a preview sends none.
     let mut rule = rule.clone();
@@ -245,13 +267,19 @@ pub async fn preview(
         end: newest,
     };
     let (series, split) = if rule.splits_by_error_group() {
-        let series = error_group_series(clickhouse, project_id, &rule, whole_range).await?;
+        let mut series = error_group_series(clickhouse, project_id, &rule, whole_range).await?;
+        series.error_groups.set_muted(muted);
         let candidates = series.error_groups.candidates(&rule, whole_range);
         (series, Some(candidates))
     } else {
         let plotted = minutes.iter().chain([&newest]);
-        let ranges = plotted.flat_map(|m| ranges_of(&rule, *m)).collect();
-        let series = fetch_series(clickhouse, project_id, ranges).await?;
+        let ranges: Vec<Minutes> = plotted.flat_map(|m| ranges_of(&rule, *m)).collect();
+        let mut series = fetch_series(clickhouse, project_id, ranges.clone()).await?;
+        if rule.metric.counts_failed_spans() && !muted.is_empty() {
+            series.muted_errors =
+                muted_error_series(clickhouse, project_id, &rule, muted, ranges, whole_range)
+                    .await?;
+        }
         let models = rule.group_by.map(|_| series.top_models(&rule, whole_range));
         (series, models)
     };
