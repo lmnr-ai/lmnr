@@ -77,6 +77,14 @@ impl Default for State {
     }
 }
 
+impl State {
+    /// Firing, or building up to a change of level.
+    pub fn is_active(&self) -> bool {
+        let open = |incident: &Incident| incident.resolved_at.is_none();
+        self.streak_count > 0 || self.incident.as_ref().is_some_and(open)
+    }
+}
+
 /// One check of one rule and group.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Observation {
@@ -84,7 +92,8 @@ pub struct Observation {
     pub at: DateTime<Utc>,
     /// `None` when nothing matched in the window.
     pub value: Option<f64>,
-    /// What a `change` condition divides by: the past window.
+    /// What a relative condition divides by: the past window of a `change`,
+    /// the busiest past window of an `escalating` error group.
     pub baseline: Option<f64>,
     /// LLM calls (or spans) in the window, which `min_calls` is compared to.
     pub volume: u64,
@@ -188,8 +197,8 @@ fn read(rule: &Rule, current: Level, observation: &Observation) -> Option<Readin
     }
 
     let (level, compared) = match rule.condition {
-        Condition::Value => (threshold_level(rule, current, value), value),
-        Condition::Change { .. } => {
+        Condition::Value | Condition::New => (threshold_level(rule, current, value), value),
+        Condition::Change { .. } | Condition::Escalating => {
             let baseline = observation.baseline.filter(|b| *b > 0.0)?;
             let percent = value / baseline * 100.0;
             let too_small = rule
@@ -209,6 +218,11 @@ fn read(rule: &Rule, current: Level, observation: &Observation) -> Option<Readin
         value: has_data.then_some(value),
         compared: Some(compared),
     })
+}
+
+/// Whether this check alone asks for an alert, before any streak.
+pub fn breaches(rule: &Rule, observation: &Observation) -> bool {
+    read(rule, Level::Ok, observation).is_some_and(|reading| reading.level > Level::Ok)
 }
 
 /// Applies the checks-in-a-row rule. Returns the new level once enough

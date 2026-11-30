@@ -30,9 +30,12 @@ export default function TemplateCard({ template, suggestion, onPick }: TemplateC
       {/* Pinned to the bottom, so the thresholds of cards in one row line up. */}
       <span className="mt-auto flex flex-wrap items-baseline gap-x-2 pt-1 text-xs text-secondary-foreground">
         {rule.direction === "below" && "below"}
+        {rule.condition.type === "new" && "more than"}
         {rule.warning != null && <LevelValue level="warning" value={formatRuleValue(rule, rule.warning)} />}
         {rule.critical != null && <LevelValue level="critical" value={formatRuleValue(rule, rule.critical)} />}
         {rule.condition.type === "change" && <span>vs {COMPARE_TO_LABELS[rule.condition.compareTo]}</span>}
+        {rule.condition.type === "new" && <span>failed spans in an hour</span>}
+        {rule.condition.type === "escalating" && <span>vs its busiest hour before</span>}
         {suggestion && <span className="text-muted-foreground">suggested from your data</span>}
       </span>
     </button>

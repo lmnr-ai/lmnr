@@ -2,7 +2,7 @@ import { type MetricAlert, type MetricRule, type MetricRuleInput } from "@/lib/a
 import { ALERT_TARGET_TYPE } from "@/lib/actions/alerts/types";
 
 import { DEFAULT_CHECKS_IN_A_ROW, DEFAULT_MIN_CALLS, METRIC_META } from "../constants";
-import { windowKey } from "../utils";
+import { isPerError, isRelative, windowKey } from "../utils";
 import { type MetricAlertFormValues } from "./types";
 
 export const DEFAULT_FORM_VALUES: MetricAlertFormValues = {
@@ -36,17 +36,23 @@ const toText = (value: number | null | undefined) => (value == null ? "" : Strin
 /** The rule a form describes. Fields a condition or metric does not use are left out. */
 export const toRule = (values: MetricAlertFormValues): MetricRuleInput => {
   const meta = METRIC_META[values.metric];
-  const change = values.conditionType === "change";
+  const perError = isPerError(values.conditionType);
+  const byModel = values.splitByModel && meta.splittable ? "model" : null;
+  const condition: MetricRuleInput["condition"] =
+    values.conditionType === "change"
+      ? { type: "change", compareTo: values.compareTo }
+      : { type: values.conditionType };
+  const relative = isRelative({ condition });
   return {
     metric: values.metric,
-    groupBy: values.splitByModel && meta.splittable ? "model" : null,
+    groupBy: perError ? "error_group" : byModel,
     window: { minutes: Number(values.window) },
-    condition: change ? { type: "change", compareTo: values.compareTo } : { type: "value" },
-    direction: values.direction,
+    condition,
+    direction: perError ? "above" : values.direction,
     warning: toNumber(values.warning),
     critical: toNumber(values.critical),
     resolve: toNumber(values.resolve),
-    minChange: change ? toNumber(values.minChange) : null,
+    minChange: relative ? toNumber(values.minChange) : null,
     checksInARow: toNumber(values.checksInARow) ?? DEFAULT_CHECKS_IN_A_ROW,
     minCalls: meta.needsMinCalls ? (toNumber(values.minCalls) ?? DEFAULT_MIN_CALLS) : DEFAULT_MIN_CALLS,
     onNoData: values.onNoData === "default" ? null : values.onNoData,

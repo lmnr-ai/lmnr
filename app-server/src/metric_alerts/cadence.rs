@@ -15,7 +15,7 @@ pub fn check_interval_minutes(rule: &Rule) -> i64 {
     // A change rule reads two windows per check, so it runs half as often.
     match rule.condition {
         Condition::Change { .. } => base * 2,
-        Condition::Value => base,
+        Condition::Value | Condition::New | Condition::Escalating => base,
     }
 }
 

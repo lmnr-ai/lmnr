@@ -28,7 +28,7 @@ export default function IncidentHistory({ projectId, rule, incidents, cadence }:
       </p>
     );
   }
-  const split = rule.groupBy === "model";
+  const split = rule.groupBy != null;
 
   return (
     <div className="overflow-x-auto rounded-md border bg-surface-up">
@@ -36,7 +36,7 @@ export default function IncidentHistory({ projectId, rule, incidents, cadence }:
         <thead className="text-left text-xs text-muted-foreground">
           <tr className="border-b [&>th]:px-3 [&>th]:py-2 [&>th]:font-medium">
             <th>Opened</th>
-            {split && <th>Model</th>}
+            {split && <th>{rule.groupBy === "model" ? "Model" : "Error"}</th>}
             <th>Peak</th>
             <th>Escalated</th>
             <th>Resolved</th>
@@ -51,7 +51,11 @@ export default function IncidentHistory({ projectId, rule, incidents, cadence }:
             return (
               <tr key={incident.id} className="[&>td]:px-3 [&>td]:py-2 [&>td]:whitespace-nowrap">
                 <td>{time(incident.openedAt)}</td>
-                {split && <td className="max-w-48 truncate">{incident.group}</td>}
+                {split && (
+                  <td className="max-w-48 truncate" title={incident.groupTitle}>
+                    {incident.groupTitle ?? incident.group}
+                  </td>
+                )}
                 <td>
                   <span className="flex items-center gap-2">
                     <StatusPill status={{ label: LEVEL_LABEL[incident.peakLevel], tone: incident.peakLevel }} />

@@ -302,6 +302,9 @@ pub const DEBUGGER_CACHE_LOCK_KEY: &str = "debugger_replay_lock";
 pub const METRIC_ALERTS_SCHEDULER_LOCK_CACHE_KEY: &str = "metric_alerts_scheduler_lock";
 /// Last window end the scheduler evaluated, in unix minutes.
 pub const METRIC_ALERTS_LAST_MINUTE_CACHE_KEY: &str = "metric_alerts_last_minute";
+/// `{key}:{project}:{window minutes}:{day}` → the daily peaks of a project's
+/// error groups that `escalating` rules compare to on that UTC day.
+pub const METRIC_ALERTS_ERROR_PEAKS_CACHE_KEY: &str = "metric_alerts_error_peaks";
 /// Sorted set of the span consumer processes that have a batch in flight.
 pub const SPANS_IN_FLIGHT_PROCESSES_CACHE_KEY: &str = "spans_in_flight_processes";
 /// Per process: the intake time of its oldest batch in flight, in unix

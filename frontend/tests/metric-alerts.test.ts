@@ -42,13 +42,14 @@ const points = (...entries: [number, number, number | null][]) =>
   entries.map(([day, hour, value]) => ({ at: new Date(Date.UTC(2026, 0, day, hour)).toISOString(), value }));
 
 describe("metric alert templates", () => {
-  it("offers seven templates, each in one of the two categories", () => {
+  it("offers nine templates, each in one of the three categories", () => {
     assert.deepEqual(
       TEMPLATE_CATEGORIES.map((category) =>
         METRIC_ALERT_TEMPLATES.filter((t) => t.category === category).map((t) => t.id)
       ),
       [
-        ["cost-spike", "error-spike", "error-rate", "slow-llm-calls"],
+        ["new-error", "error-escalating", "error-spike", "error-rate"],
+        ["cost-spike", "slow-llm-calls"],
         ["traffic-stopped", "cost-tracking-stopped", "token-usage-missing"],
       ]
     );
@@ -64,8 +65,8 @@ describe("metric alert templates", () => {
     }
   });
 
-  it("sets no resolve threshold, so every template resolves at its warning", () => {
-    for (const { id, values } of TEMPLATES) assert.equal(values.resolve, "", id);
+  it("sets no resolve threshold, so a template resolves at its warning, except a new error, which has to stop", () => {
+    for (const { id, values } of TEMPLATES) assert.equal(values.resolve, id === "new-error" ? "0" : "", id);
   });
 });
 
@@ -169,6 +170,17 @@ describe("metric alert form", () => {
     assert.equal(split.minCalls, 20);
   });
 
+  it("checks every error on its own for the new and escalating conditions", () => {
+    const fresh = rule(template("new-error"));
+    assert.equal(fresh.groupBy, "error_group");
+    assert.deepEqual(fresh.condition, { type: "new" });
+    assert.equal(fresh.minChange, null);
+    const escalating = rule({ ...template("error-escalating"), splitByModel: true, direction: "below" });
+    assert.equal(escalating.groupBy, "error_group");
+    assert.equal(escalating.direction, "above");
+    assert.equal(escalating.minChange, 20);
+  });
+
   it("accepts the count metrics, the 30 minute window and the 30 minutes earlier comparison", () => {
     for (const metric of ["span_count", "llm_calls", "llm_errors"] as const) {
       const parsed = rule({ metric, window: "30", conditionType: "change", compareTo: "30m", warning: "150" });
@@ -187,6 +199,14 @@ describe("metric alert summaries", () => {
       "Failed spans over 15 minutes above 200% of 1 hour earlier"
     );
     assert.equal(conditionSummary(rule(template("error-rate"))), "Span error rate over 15 minutes above 5%");
+    assert.equal(
+      conditionSummary(rule(template("new-error"))),
+      "A new error with more than 4 failed spans over 1 hour"
+    );
+    assert.equal(
+      conditionSummary(rule(template("error-escalating"))),
+      "An error over 1 hour above 300% of its busiest window of the week before"
+    );
     assert.equal(conditionSummary(rule(template("traffic-stopped"))), "Span count over 15 minutes below 1");
     assert.equal(conditionSummary(rule(template("slow-llm-calls"))), "p95 LLM latency over 15 minutes above 10 s");
     assert.equal(

@@ -154,7 +154,7 @@ pub struct MetricAlertNotification {
     pub transition: TransitionKind,
     /// The level after the transition.
     pub level: Level,
-    /// The model, for rules split by model.
+    /// The model or the name of the error, for rules that are split.
     pub group: Option<String>,
     /// What happened in a few words, e.g. "Escalated to Critical".
     pub headline: String,
@@ -189,7 +189,7 @@ impl MetricAlertNotification {
         )
     }
 
-    /// The rule name, with the model for split rules.
+    /// The rule name, with the model or the error for split rules.
     pub fn subject(&self) -> String {
         match &self.group {
             Some(group) => format!("{} ({})", self.alert_name, group),

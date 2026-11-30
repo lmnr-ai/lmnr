@@ -33,6 +33,9 @@ const WindowSchema = z.object({ minutes: z.number().int().positive() }).strict()
 const ConditionSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("value") }),
   z.object({ type: z.literal("change"), compareTo: z.enum(COMPARE_TO) }),
+  // Both need `groupBy: "error_group"`: each error is checked on its own.
+  z.object({ type: z.literal("new") }),
+  z.object({ type: z.literal("escalating") }),
 ]);
 
 /**
@@ -42,7 +45,7 @@ const ConditionSchema = z.discriminatedUnion("type", [
  */
 export const MetricRuleSchema = z.object({
   metric: z.enum(METRICS),
-  groupBy: z.enum(["model"]).nullish(),
+  groupBy: z.enum(["model", "error_group"]).nullish(),
   window: WindowSchema,
   condition: ConditionSchema,
   direction: z.enum(["above", "below"]).default("above"),
@@ -111,6 +114,8 @@ export interface MetricAlert {
 export interface MetricAlertIncident {
   id: string;
   group: string;
+  /** The error's name when `group` is the key of an error group that is still known. */
+  groupTitle?: string;
   level: MetricAlertLevel;
   peakLevel: MetricAlertLevel;
   peakValue: number;
@@ -144,6 +149,8 @@ export interface PreviewIncident {
 
 export interface PreviewGroup {
   group: string;
+  /** What to call the group when `group` is the key of an error group. */
+  title?: string;
   points: PreviewPoint[];
   incidents: PreviewIncident[];
 }
