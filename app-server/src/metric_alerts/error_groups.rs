@@ -32,7 +32,7 @@ pub struct Days {
     pub end: i64,
 }
 
-fn day_of(minute: i64) -> i64 {
+pub(super) fn day_of(minute: i64) -> i64 {
     minute.div_euclid(MINUTES_PER_DAY)
 }
 

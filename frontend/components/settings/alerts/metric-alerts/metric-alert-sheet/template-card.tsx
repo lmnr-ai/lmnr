@@ -36,6 +36,7 @@ export default function TemplateCard({ template, suggestion, onPick }: TemplateC
         {rule.condition.type === "change" && <span>vs {COMPARE_TO_LABELS[rule.condition.compareTo]}</span>}
         {rule.condition.type === "new" && <span>failed spans in an hour</span>}
         {rule.condition.type === "escalating" && <span>vs its busiest hour before</span>}
+        {rule.condition.type === "unusual" && <span>and unusual for the time of day</span>}
         {suggestion && <span className="text-muted-foreground">suggested from your data</span>}
       </span>
     </button>

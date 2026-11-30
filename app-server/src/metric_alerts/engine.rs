@@ -10,6 +10,11 @@ use super::rule::{Condition, Direction, OnNoData, Rule};
 const REOPEN_WINDOW_HOURS: i64 = 24;
 const REMINDER_MIN_GAP_MINUTES: i64 = 30;
 const REMINDER_MAX_GAP_MINUTES: i64 = 24 * 60;
+/// How far past the edge of its usual range an `unusual` rule's value has to
+/// be: twice for a warning and 4 times for critical, or that many times under
+/// it for a rule that alerts below.
+const UNUSUAL_WARNING_FACTOR: f64 = 2.0;
+const UNUSUAL_CRITICAL_FACTOR: f64 = 4.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -93,7 +98,8 @@ pub struct Observation {
     /// `None` when nothing matched in the window.
     pub value: Option<f64>,
     /// What a relative condition divides by: the past window of a `change`,
-    /// the busiest past window of an `escalating` error group.
+    /// the busiest past window of an `escalating` error group. For `unusual`,
+    /// the edge of the usual range at this time of day, on the alerting side.
     pub baseline: Option<f64>,
     /// LLM calls (or spans) in the window, which `min_calls` is compared to.
     pub volume: u64,
@@ -159,16 +165,57 @@ fn past(rule: &Rule, compared: f64, threshold: f64) -> f64 {
     }
 }
 
+/// The thresholds one check is held against.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Thresholds {
+    pub warning: Option<f64>,
+    pub critical: Option<f64>,
+    pub resolve: f64,
+}
+
+impl Thresholds {
+    /// The threshold a level was reached at. A rule may define only one of them.
+    pub fn of(&self, level: Level) -> Option<f64> {
+        match level {
+            Level::Critical => self.critical.or(self.warning),
+            _ => self.warning.or(self.critical),
+        }
+    }
+}
+
+/// The rule's own thresholds. For an `unusual` rule with a usual range, each
+/// is moved out to where the value is unusual too, so the rule alerts only
+/// past both, and resolves once back at its threshold or inside the range.
+pub fn thresholds(rule: &Rule, baseline: Option<f64>) -> Thresholds {
+    let fixed = Thresholds {
+        warning: rule.warning,
+        critical: rule.critical,
+        resolve: rule.resolve_threshold(),
+    };
+    let (Condition::Unusual, Some(edge)) = (rule.condition, baseline) else {
+        return fixed;
+    };
+    let further = |threshold: f64, factor: f64| match rule.direction {
+        Direction::Above => threshold.max(edge * factor),
+        Direction::Below => threshold.min(edge / factor),
+    };
+    Thresholds {
+        warning: fixed.warning.map(|t| further(t, UNUSUAL_WARNING_FACTOR)),
+        critical: fixed.critical.map(|t| further(t, UNUSUAL_CRITICAL_FACTOR)),
+        resolve: further(fixed.resolve, 1.0),
+    }
+}
+
 /// The level a single number asks for. While firing, only the resolve
 /// threshold leads back to OK.
-fn threshold_level(rule: &Rule, current: Level, compared: f64) -> Level {
+fn threshold_level(rule: &Rule, thresholds: &Thresholds, current: Level, compared: f64) -> Level {
     let breaches = |threshold: f64| past(rule, compared, threshold) > 0.0;
-    if rule.critical.is_some_and(breaches) {
+    if thresholds.critical.is_some_and(breaches) {
         Level::Critical
-    } else if rule.warning.is_some_and(breaches) {
+    } else if thresholds.warning.is_some_and(breaches) {
         Level::Warning
-    } else if current != Level::Ok && past(rule, compared, rule.resolve_threshold()) > 0.0 {
-        match rule.warning {
+    } else if current != Level::Ok && past(rule, compared, thresholds.resolve) > 0.0 {
+        match thresholds.warning {
             Some(_) => Level::Warning,
             None => current,
         }
@@ -196,8 +243,11 @@ fn read(rule: &Rule, current: Level, observation: &Observation) -> Option<Readin
         return None;
     }
 
+    let thresholds = thresholds(rule, observation.baseline);
     let (level, compared) = match rule.condition {
-        Condition::Value | Condition::New => (threshold_level(rule, current, value), value),
+        Condition::Value | Condition::New | Condition::Unusual => {
+            (threshold_level(rule, &thresholds, current, value), value)
+        }
         Condition::Change { .. } | Condition::Escalating => {
             let baseline = observation.baseline.filter(|b| *b > 0.0)?;
             let percent = value / baseline * 100.0;
@@ -207,7 +257,7 @@ fn read(rule: &Rule, current: Level, observation: &Observation) -> Option<Readin
             let level = if too_small {
                 Level::Ok
             } else {
-                threshold_level(rule, current, percent)
+                threshold_level(rule, &thresholds, current, percent)
             };
             (level, percent)
         }

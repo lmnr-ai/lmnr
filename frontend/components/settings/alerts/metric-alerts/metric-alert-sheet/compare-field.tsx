@@ -8,11 +8,13 @@ import Field from "./field";
 import { type ConditionType, type MetricAlertFormValues } from "./types";
 
 const FIXED = "fixed";
-const PER_ERROR: Record<string, ConditionType> = { new: "new", escalating: "escalating" };
+const isPlain = (type: ConditionType) => type === "value" || type === "unusual";
+const OWN_TYPE: Record<string, ConditionType> = { new: "new", escalating: "escalating", unusual: "unusual" };
 
 /**
- * Condition type and comparison as one choice: a fixed number, the same window
- * some time earlier, or, for failed spans, each error held against itself.
+ * Condition type and comparison as one choice: a fixed number, what is usual
+ * at this time of day, the same window some time earlier, or, for failed
+ * spans, each error held against itself.
  */
 export default function CompareField() {
   const { watch, setValue } = useFormContext<MetricAlertFormValues>();
@@ -20,11 +22,12 @@ export default function CompareField() {
   const current = conditionType === "value" ? FIXED : conditionType === "change" ? compareTo : conditionType;
 
   const change = (next: string) => {
-    const nextType: ConditionType = next === FIXED ? "value" : (PER_ERROR[next] ?? "change");
+    const nextType: ConditionType = next === FIXED ? "value" : (OWN_TYPE[next] ?? "change");
     if (nextType === "change") setValue("compareTo", next as CompareTo, { shouldDirty: true });
     if (nextType === conditionType) return;
     setValue("conditionType", nextType, { shouldDirty: true });
-    // A percentage of a baseline and a plain value are different numbers, so thresholds start over.
+    // A fixed and an unusual rule read the same thresholds. Between the others the numbers mean different things.
+    if (isPlain(nextType) && isPlain(conditionType)) return;
     for (const field of ["warning", "critical", "resolve"] as const) setValue(field, "");
   };
 
@@ -36,6 +39,7 @@ export default function CompareField() {
         </SelectTrigger>
         <SelectContent>
           <SelectItem value={FIXED}>A fixed number</SelectItem>
+          <SelectItem value="unusual">A fixed number and what is usual at this time of day</SelectItem>
           <SelectSeparator />
           {COMPARE_TO.map((shift) => (
             <SelectItem key={shift} value={shift}>

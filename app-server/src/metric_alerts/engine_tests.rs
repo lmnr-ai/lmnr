@@ -601,6 +601,64 @@ fn a_transition_carries_what_a_message_needs() {
     assert!(transition.notify);
 }
 
+#[test]
+fn an_unusual_rule_alerts_past_its_threshold_and_its_usual_range() {
+    // Warning above 100, critical above 200, resolved at 80.
+    let above = rule(json!({ "condition": { "type": "unusual" }, "checksInARow": 1 }));
+    let usually = |rule: &Rule, edge: Option<f64>, values: &[f64]| {
+        run(rule, &with_baseline(each_minute(values), edge))
+    };
+
+    // Without enough history the thresholds stand alone.
+    assert_eq!(
+        usually(&above, None, &[150., 250., 50.]),
+        vec![
+            (0, Opened, Warning),
+            (1, Escalated, Critical),
+            (2, Resolved, Okay)
+        ]
+    );
+    // Usually at most 120: a warning takes more than 240, critical more than
+    // 480, and the incident resolves back at 120.
+    assert_eq!(
+        usually(&above, Some(120.0), &[150., 241., 490., 130., 120.]),
+        vec![
+            (1, Opened, Warning),
+            (2, Escalated, Critical),
+            (3, Deescalated, Warning),
+            (4, Resolved, Okay)
+        ]
+    );
+    // A usual range under the thresholds changes nothing.
+    assert_eq!(
+        usually(&above, Some(10.0), &[150., 90., 80.]),
+        vec![(0, Opened, Warning), (2, Resolved, Okay)]
+    );
+
+    // Warning below 10, resolved at 20.
+    let below = below_rule(json!({ "condition": { "type": "unusual" }, "checksInARow": 1 }));
+    assert_eq!(
+        usually(&below, Some(90.0), &[5., 30.]),
+        vec![(0, Opened, Warning), (1, Resolved, Okay)]
+    );
+    // Usually at least 6: a warning takes less than 3, and 6 resolves it.
+    assert_eq!(
+        usually(&below, Some(6.0), &[5., 2., 5., 7.]),
+        vec![(1, Opened, Warning), (3, Resolved, Okay)]
+    );
+    // Where silence is usual, silence does not alert.
+    assert_eq!(usually(&below, Some(0.0), &[0., 0., 0.]), vec![]);
+
+    let mut state = State::default();
+    let breach = Check {
+        baseline: Some(120.0),
+        ..check(0, 300.0)
+    };
+    let transition = evaluate(&above, &mut state, &observation(&breach)).unwrap();
+    assert_eq!(transition.compared, Some(300.0));
+    assert_eq!(transition.baseline, Some(120.0));
+}
+
 fn incident_row(key: &StateKey<'_>, incident: &Incident) -> MetricAlertIncidentRow {
     MetricAlertIncidentRow {
         id: incident.id.unwrap_or_default(),

@@ -11,6 +11,7 @@ use super::{
     engine::{Observation, State},
     error_groups::ErrorGroups,
     rule::{Condition, MAX_GROUPS, Metric, Rule},
+    usual::Usual,
 };
 
 /// The model the ingestion pipeline stores for spans that have none.
@@ -112,9 +113,16 @@ pub struct Series {
     /// The muted error groups of the project, read only for rules over all
     /// failed spans.
     pub muted_errors: ErrorGroups,
+    /// The usual ranges of the project, read only for `unusual` rules.
+    pub usual: Usual,
 }
 
 impl Series {
+    /// The first minute with spans.
+    pub fn first_minute(&self) -> Option<i64> {
+        self.minutes.keys().next().copied()
+    }
+
     pub fn add_rows(&mut self, rows: &[SpanMetricsMinute]) {
         for row in rows {
             let sums = Sums {
@@ -200,15 +208,15 @@ pub struct Contributor {
     pub share: f64,
 }
 
-struct Measured {
-    value: Option<f64>,
+pub(super) struct Measured {
+    pub value: Option<f64>,
     /// What `min_calls` is compared to.
-    volume: u64,
+    pub volume: u64,
 }
 
 /// Measures `window` for the check ending at `end`. `window` is the check's
 /// own window or the earlier one a change rule compares to.
-fn measure(
+pub(super) fn measure(
     rule: &Rule,
     series: &Series,
     group: Option<&str>,
@@ -313,6 +321,7 @@ pub fn observe(rule: &Rule, series: &Series, group: Option<&str>, end: i64) -> O
             };
             measure(rule, series, group, past, end).value
         }
+        Condition::Unusual => series.usual.edge(rule, end),
         Condition::Value | Condition::New | Condition::Escalating => None,
     };
 

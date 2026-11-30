@@ -36,6 +36,7 @@ export default function RuleChart({ rule, group, className }: RuleChartProps) {
   const rows = useMemo(() => toRows(group), [group]);
   const lines = useMemo(() => thresholdLines(rule), [rule]);
   const bands = useMemo(() => incidentBands(group, rows), [group, rows]);
+  const learned = useMemo(() => rows.some((row) => row.threshold != null), [rows]);
   const span = rows.length > 1 ? rows[rows.length - 1].at - rows[0].at : 0;
 
   return (
@@ -59,6 +60,8 @@ export default function RuleChart({ rule, group, className }: RuleChartProps) {
           <YAxis
             width="auto"
             domain={yDomain(rows, lines)}
+            // A usual range far from the values would flatten them, so it is cut off at the edge instead.
+            allowDataOverflow={learned}
             tickCount={4}
             tickFormatter={(value: number) => formatRuleValue(rule, value)}
             tickLine={false}
@@ -90,6 +93,18 @@ export default function RuleChart({ rule, group, className }: RuleChartProps) {
             cursor={{ stroke: "var(--color-muted-foreground)", strokeOpacity: 0.4 }}
             content={<ChartTooltip rule={rule} />}
           />
+          {learned && (
+            <Line
+              dataKey="threshold"
+              type="stepAfter"
+              stroke={LEVEL_COLORS.warning}
+              strokeWidth={1.5}
+              strokeDasharray="2 3"
+              dot={false}
+              activeDot={false}
+              isAnimationActive={false}
+            />
+          )}
           <Line
             dataKey="value"
             stroke={SERIES_COLOR}
@@ -100,7 +115,7 @@ export default function RuleChart({ rule, group, className }: RuleChartProps) {
           />
         </LineChart>
       </ChartContainer>
-      <ThresholdLegend lines={lines} />
+      <ThresholdLegend lines={lines} learned={learned} />
     </div>
   );
 }

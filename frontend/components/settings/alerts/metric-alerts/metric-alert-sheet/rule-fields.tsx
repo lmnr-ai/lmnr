@@ -22,7 +22,7 @@ export default function RuleFields() {
       </div>
       <ThresholdFields />
       {(conditionType === "change" || conditionType === "escalating") && <MinChangeField />}
-      {!isPerError(conditionType) && <SplitField />}
+      {!isPerError(conditionType) && conditionType !== "unusual" && <SplitField />}
     </div>
   );
 }

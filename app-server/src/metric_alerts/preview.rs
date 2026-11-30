@@ -9,10 +9,10 @@ use crate::env::metric_alerts::METRIC_ALERTS_SETTLE_MINUTES;
 
 use super::{
     cadence::{check_interval_minutes, is_due},
-    engine::{Level, Observation, State, TransitionKind, compared_value, evaluate},
-    error_groups::{Days, ErrorGroups, history_days},
+    engine::{Level, Observation, State, TransitionKind, compared_value, evaluate, thresholds},
+    error_groups::{Days, ErrorGroups, day_of, history_days},
     message::error_title,
-    query::{fetch_error_groups, fetch_error_peaks, fetch_muted_errors, fetch_series},
+    query::{fetch_error_groups, fetch_error_peaks, fetch_fits, fetch_muted_errors, fetch_series},
     rule::{Condition, Direction, MAX_GROUPS, Rule},
     series::{Minutes, Series, is_checked, observe, ranges_of, window_of},
 };
@@ -29,6 +29,10 @@ pub struct Point {
     /// The number held against the thresholds, with an empty window read as
     /// zero. `None` only when a relative condition has nothing to compare to.
     pub value: Option<f64>,
+    /// The first alerting threshold at this check, for an `unusual` rule
+    /// whose thresholds move with the time of day.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub threshold: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -83,12 +87,17 @@ fn point_of(rule: &Rule, observation: &Observation) -> Point {
         value: Some(value),
         ..observation.clone()
     };
+    let moving = rule.condition == Condition::Unusual && observation.baseline.is_some();
     Point {
         at: observation.at,
         value: if quiet {
             Some(0.0)
         } else {
             compared_value(rule, &filled)
+        },
+        threshold: match moving {
+            true => thresholds(rule, observation.baseline).of(Level::Warning),
+            false => None,
         },
     }
 }
@@ -275,6 +284,17 @@ pub async fn preview(
         let plotted = minutes.iter().chain([&newest]);
         let ranges: Vec<Minutes> = plotted.flat_map(|m| ranges_of(&rule, *m)).collect();
         let mut series = fetch_series(clickhouse, project_id, ranges.clone()).await?;
+        if rule.condition == Condition::Unusual {
+            // One fit per day of the replay, each from the days before it, as
+            // the scheduler would have made them.
+            let days = Days {
+                start: day_of(first),
+                end: day_of(newest) + 1,
+            };
+            for (day, fit) in fetch_fits(clickhouse, project_id, &rule, days).await? {
+                series.usual.add(&rule, day, fit);
+            }
+        }
         if rule.metric.counts_failed_spans() && !muted.is_empty() {
             series.muted_errors =
                 muted_error_series(clickhouse, project_id, &rule, muted, ranges, whole_range)

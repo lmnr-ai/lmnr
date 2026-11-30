@@ -7,6 +7,8 @@ export type ChartRule = Pick<MetricRuleInput, "metric" | "condition" | "warning"
 export interface ChartRow {
   at: number;
   value: number | null;
+  /** Where an `unusual` rule starts alerting at this time of day. */
+  threshold?: number;
 }
 
 export interface ThresholdLine {
@@ -29,7 +31,7 @@ export const LEVEL_COLORS = {
 } as const;
 
 export const toRows = (group: PreviewGroup): ChartRow[] =>
-  group.points.map((point) => ({ at: new Date(point.at).getTime(), value: point.value }));
+  group.points.map((point) => ({ at: new Date(point.at).getTime(), value: point.value, threshold: point.threshold }));
 
 /** The lines a rule draws across its chart. */
 export const thresholdLines = (rule: ChartRule): ThresholdLine[] => {

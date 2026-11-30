@@ -56,7 +56,8 @@ export const conditionSummary = (rule: MetricRule): string => {
     return `An error ${over} above ${threshold} of its busiest window of the week before`;
 
   const against = rule.condition.type === "change" ? ` of ${COMPARE_TO_LABELS[rule.condition.compareTo]}` : "";
-  const summary = `${label} ${over} ${rule.direction} ${threshold}${against}`;
+  const unusual = rule.condition.type === "unusual" ? " and unusual for the time of day" : "";
+  const summary = `${label} ${over} ${rule.direction} ${threshold}${against}${unusual}`;
   return rule.groupBy === "model" ? `${summary} · by model` : summary;
 };
 

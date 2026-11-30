@@ -48,6 +48,8 @@ export default function ThresholdFields() {
         {conditionType === "change" && " 100% is no change, 200% is double the earlier window."}
         {conditionType === "new" &&
           " An error is new on the day it first appears and the day after. It alerts once it fails more spans than this in the window."}
+        {conditionType === "unusual" &&
+          " Alerts only when the value is also outside what is usual at this time of day, learned from the last 28 days. Until there are 7 days of history the thresholds apply alone."}
         {conditionType === "escalating" &&
           " 100% is the error's busiest window of the 7 days before yesterday, 300% is three times that."}
       </p>

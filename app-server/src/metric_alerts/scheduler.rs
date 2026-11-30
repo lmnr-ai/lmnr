@@ -33,7 +33,10 @@ use super::{
     engine::{State, Transition, evaluate},
     ingestion,
     message::{self, Event, Subject},
-    query::{fetch_error_group, fetch_error_groups_at, fetch_muted_errors_at, fetch_series},
+    query::{
+        fetch_error_group, fetch_error_groups_at, fetch_muted_errors_at, fetch_series,
+        fetch_usual_at,
+    },
     rule::{GroupBy, Rule},
     series::{Series, observe, ranges_of, time_of, window_of},
     store::{self, StateKey},
@@ -255,8 +258,9 @@ async fn run_tick(
 }
 
 /// Reads what the due rules of a project need: the span rollup for most
-/// rules, the error groups for the rules split by them, and the muted error
-/// groups for the rules over all failed spans.
+/// rules, the error groups for the rules split by them, the muted error
+/// groups for the rules over all failed spans, and the day's usual ranges for
+/// the `unusual` rules.
 async fn fetch(
     tick: &Tick<'_>,
     project_id: &Uuid,
@@ -272,6 +276,7 @@ async fn fetch(
         .flat_map(|rule| ranges_of(rule, minute))
         .collect();
     let mut series = fetch_series(tick.clickhouse, project_id, ranges).await?;
+    series.usual = fetch_usual_at(tick.clickhouse, tick.cache, project_id, &rest, minute).await?;
     if !by_error_group.is_empty() {
         series.error_groups = fetch_error_groups_at(
             tick.clickhouse,

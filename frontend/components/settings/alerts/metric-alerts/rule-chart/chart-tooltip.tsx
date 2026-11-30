@@ -21,6 +21,11 @@ export default function ChartTooltip({ rule, active, payload }: ChartTooltipProp
           {row.value == null ? "No data" : formatRuleValue(rule, row.value)}
         </span>
       </span>
+      {row.threshold != null && (
+        <span className="text-muted-foreground tabular-nums">
+          Alerts from {formatRuleValue(rule, row.threshold)} at this time of day
+        </span>
+      )}
     </div>
   );
 }

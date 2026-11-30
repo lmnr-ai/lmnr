@@ -11,7 +11,7 @@ use crate::{
 };
 
 use super::{
-    engine::{Incident, Level, Transition, TransitionKind},
+    engine::{Incident, Level, Transition, TransitionKind, thresholds},
     error_groups::{ErrorGroup, HISTORY_DAYS},
     rule::{CompareTo, Condition, Direction, Metric, Rule, Window},
     series::{Contributor, time_of, window_of},
@@ -236,11 +236,11 @@ fn headline(transition: &Transition) -> String {
     }
 }
 
-/// The threshold a level was reached at. A rule may define only one of them.
-fn level_threshold(rule: &Rule, level: Level) -> Option<f64> {
-    match level {
-        Level::Critical => rule.critical.or(rule.warning),
-        _ => rule.warning.or(rule.critical),
+/// "at most" for a rule that alerts above its usual range, "at least" below.
+fn usual_bound(direction: Direction) -> &'static str {
+    match direction {
+        Direction::Above => "at most",
+        Direction::Below => "at least",
     }
 }
 
@@ -320,6 +320,11 @@ fn measurement(subject: &Subject, transition: &Transition) -> String {
             shift_label(compare_to),
             metric_value(rule.metric, baseline),
         ),
+        (Condition::Unusual, Some((_, edge))) => format!(
+            "{what} is {value}. At this time of day it is usually {} {}.",
+            usual_bound(rule.direction),
+            metric_value(rule.metric, edge),
+        ),
         _ => format!("{what} is {value}."),
     }
 }
@@ -329,12 +334,13 @@ fn standing(rule: &Rule, transition: &Transition) -> Option<String> {
     transition.value?;
     let sides = sides(rule.direction);
     let level = level_label(transition.to).to_lowercase();
-    let resolve = compared_value(rule, rule.resolve_threshold());
+    let thresholds = thresholds(rule, transition.baseline);
+    let resolve = compared_value(rule, thresholds.resolve);
     let sentence = match transition.kind {
         TransitionKind::Resolved if rule.is_relative() => {
             format!("The resolve threshold is {resolve}.")
         }
-        TransitionKind::Resolved if transition.compared == Some(rule.resolve_threshold()) => {
+        TransitionKind::Resolved if transition.compared == Some(thresholds.resolve) => {
             format!("That is back at the resolve threshold of {resolve}.")
         }
         TransitionKind::Resolved => {
@@ -344,14 +350,14 @@ fn standing(rule: &Rule, transition: &Transition) -> Option<String> {
             )
         }
         TransitionKind::Deescalated => {
-            let critical = compared_value(rule, level_threshold(rule, Level::Critical)?);
+            let critical = compared_value(rule, thresholds.of(Level::Critical)?);
             format!(
                 "That is back {} the critical threshold of {critical}. The incident resolves at {resolve}.",
                 sides.back
             )
         }
         _ => {
-            let threshold = compared_value(rule, level_threshold(rule, transition.to)?);
+            let threshold = compared_value(rule, thresholds.of(transition.to)?);
             if rule.is_relative() {
                 format!("The {level} threshold is {threshold}.")
             } else {
@@ -446,16 +452,23 @@ fn details(subject: &Subject, event: &Event) -> Vec<MetricAlertDetail> {
             number(baseline, 0),
         ));
     }
+    if let (Condition::Unusual, Some(edge)) = (rule.condition, transition.baseline) {
+        rows.push(detail(
+            &format!("Usually {}", usual_bound(rule.direction)),
+            metric_value(rule.metric, edge),
+        ));
+    }
     if let (true, Some(compared)) = (rule.is_relative(), transition.compared) {
         rows.push(detail("Compared", percent(compared)));
     }
 
+    let thresholds = thresholds(rule, transition.baseline);
     if resolved {
         rows.push(detail(
             "Resolve threshold",
-            compared_value(rule, rule.resolve_threshold()),
+            compared_value(rule, thresholds.resolve),
         ));
-    } else if let Some(threshold) = level_threshold(rule, transition.to) {
+    } else if let Some(threshold) = thresholds.of(transition.to) {
         rows.push(detail(
             &format!("{} threshold", level_label(transition.to)),
             compared_value(rule, threshold),
@@ -833,6 +846,43 @@ mod tests {
             message
                 .details
                 .contains(&detail("Model", "gpt-4o".to_string()))
+        );
+    }
+
+    #[test]
+    fn an_unusual_value_is_held_against_the_time_of_day() {
+        let rule = rule(json!({
+            "metric": "total_cost",
+            "window": { "minutes": 60 },
+            "condition": { "type": "unusual" },
+            "warning": 2.0,
+        }));
+        let mut opened = transition(TransitionKind::Opened, Level::Warning, 9.5);
+        opened.baseline = Some(4.0);
+        let message = message(&rule, "", &opened, &incident());
+
+        // The threshold of $2.00 is moved out to twice the usual $4.00.
+        assert_eq!(
+            message.summary,
+            "Total cost over the last hour is $9.50. At this time of day it is usually at most $4.00. That is above the warning threshold of $8.00."
+        );
+        assert!(
+            message
+                .details
+                .contains(&detail("Usually at most", "$4.00".to_string()))
+        );
+        assert!(
+            message
+                .details
+                .contains(&detail("Warning threshold", "$8.00".to_string()))
+        );
+
+        // Without enough history the rule's own threshold is the one named.
+        opened.baseline = None;
+        let message = super::tests::message(&rule, "", &opened, &incident());
+        assert_eq!(
+            message.summary,
+            "Total cost over the last hour is $9.50. That is above the warning threshold of $2.00."
         );
     }
 
