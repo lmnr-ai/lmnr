@@ -1,5 +1,9 @@
-import { DEFAULT_FORM_VALUES, thresholdsLine } from "./form-rule";
+import { COMPARE_TO_LABELS } from "../constants";
+import { formatRuleValue } from "../utils";
+import { DEFAULT_FORM_VALUES, toRule } from "./form-rule";
+import LevelValue from "./level-value";
 import { type Suggestion } from "./suggestions";
+import TemplateIcon from "./template-icon";
 import { type FormTemplate } from "./templates";
 
 interface TemplateCardProps {
@@ -10,17 +14,26 @@ interface TemplateCardProps {
 }
 
 export default function TemplateCard({ template, suggestion, onPick }: TemplateCardProps) {
-  const line = thresholdsLine({ ...DEFAULT_FORM_VALUES, ...template.values, ...suggestion });
+  const rule = toRule({ ...DEFAULT_FORM_VALUES, ...template.values, ...suggestion });
+
   return (
     <button
       type="button"
       onClick={onPick}
-      className="flex flex-col gap-1 rounded-md border bg-surface-up p-3 text-left transition-colors hover:overlay-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className="flex flex-col gap-2 rounded-lg p-3 text-left transition-colors overlay-hover hover:overlay-selected focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
-      <span className="text-sm font-medium">{template.title}</span>
+      <span className="flex items-center gap-2">
+        <TemplateIcon icon={template.icon} />
+        <span className="text-sm font-medium">{template.title}</span>
+      </span>
       <span className="text-xs text-muted-foreground">{template.description}</span>
-      <span className="mt-auto pt-2 text-xs text-secondary-foreground tabular-nums">
-        {line ? (suggestion ? `Suggested: ${line}` : line) : "You set the threshold"}
+      {/* Pinned to the bottom, so the thresholds of cards in one row line up. */}
+      <span className="mt-auto flex flex-wrap items-baseline gap-x-2 pt-1 text-xs text-secondary-foreground">
+        {rule.direction === "below" && "below"}
+        {rule.warning != null && <LevelValue level="warning" value={formatRuleValue(rule, rule.warning)} />}
+        {rule.critical != null && <LevelValue level="critical" value={formatRuleValue(rule, rule.critical)} />}
+        {rule.condition.type === "change" && <span>vs {COMPARE_TO_LABELS[rule.condition.compareTo]}</span>}
+        {suggestion && <span className="text-muted-foreground">suggested from your data</span>}
       </span>
     </button>
   );

@@ -8,6 +8,8 @@ export const METRIC_ALERT_TYPE = "METRIC";
 
 export const METRICS = [
   "span_count",
+  "span_errors",
+  "span_error_rate",
   "total_cost",
   "input_tokens",
   "output_tokens",
@@ -51,8 +53,8 @@ export const MetricRuleSchema = z.object({
   checksInARow: z.number().int("Checks in a row must be a whole number").default(3),
   minCalls: z
     .number()
-    .int("Minimum LLM calls must be a whole number")
-    .min(0, "Minimum LLM calls cannot be negative")
+    .int("The minimum number of calls must be a whole number")
+    .min(0, "The minimum number of calls cannot be negative")
     .default(50),
   onNoData: z.enum(["skip", "zero", "alert"]).nullish(),
   snoozedUntil: z.iso.datetime({ offset: true }).nullish(),

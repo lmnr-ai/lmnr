@@ -22,16 +22,17 @@ export default function AdvancedFields() {
   ]);
   const back = direction === "above" ? "at or below" : "at or above";
   const first = warning.trim() === "" && critical.trim() !== "" ? "critical" : "warning";
-  const { needsMinCalls } = METRIC_META[metric];
+  const { needsMinCalls, everySpan } = METRIC_META[metric];
+  const calls = everySpan ? "spans" : "LLM calls";
 
   return (
     // Open when the rule has its own resolve threshold, so a set value is never hidden.
-    <Collapsible defaultOpen={getValues("resolve") !== ""} className="rounded-md border">
-      <CollapsibleTrigger className="group flex w-full items-center gap-1.5 px-3 py-2 text-sm">
+    <Collapsible defaultOpen={getValues("resolve") !== ""}>
+      <CollapsibleTrigger className="group flex items-center gap-1.5 text-sm text-secondary-foreground hover:text-foreground">
         <ChevronRight className="size-3.5 text-muted-foreground transition-transform group-data-[state=open]:rotate-90" />
         Advanced
       </CollapsibleTrigger>
-      <CollapsibleContent className="flex flex-col gap-4 border-t p-3">
+      <CollapsibleContent className="flex flex-col gap-4 pt-4">
         <Field
           label="Resolve"
           hint={`The incident closes once the value is back ${back} this. Leave empty to follow the ${first} threshold.`}
@@ -47,10 +48,10 @@ export default function AdvancedFields() {
         </Field>
         {needsMinCalls && (
           <Field
-            label="Minimum LLM calls"
-            hint="A window with fewer LLM calls is skipped, so a few LLM calls cannot alert."
+            label={`Minimum ${calls}`}
+            hint={`A window with fewer ${calls} is skipped, so a few ${calls} cannot alert.`}
           >
-            <NumberInput min={0} step={1} unit="LLM calls" {...register("minCalls")} />
+            <NumberInput min={0} step={1} unit={calls} {...register("minCalls")} />
           </Field>
         )}
         <Field label="When there is no data">

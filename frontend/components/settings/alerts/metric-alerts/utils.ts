@@ -40,12 +40,6 @@ export const formatRuleValue = (rule: Pick<MetricRuleInput, "metric" | "conditio
 
 export const windowKey = (rule: Pick<MetricRule, "window">): string => String(rule.window.minutes);
 
-/** "the last hour" */
-const windowName = (rule: Pick<MetricRuleInput, "window">): string => {
-  const label = WINDOW_LABELS[String(rule.window.minutes)] ?? `${rule.window.minutes} minutes`;
-  return `the last ${label.replace(/^1 /, "")}`;
-};
-
 /** One line that says what the rule watches, e.g. "Total cost over 1 hour above $5.00". */
 export const conditionSummary = (rule: MetricRule): string => {
   const label = METRIC_META[rule.metric].label;
@@ -59,27 +53,8 @@ export const conditionSummary = (rule: MetricRule): string => {
 };
 
 /** Lowercases the first letter, unless the text opens with an acronym such as "LLM". */
-const lowerFirst = (text: string) => (/^[A-Z]{2}/.test(text) ? text : text.charAt(0).toLowerCase() + text.slice(1));
-
-/**
- * The rule as one sentence, e.g. "Alerts when total cost over the last hour is
- * above $5.00 (warning) or $10.00 (critical)." `null` until a threshold is set.
- */
-export const alertsWhen = (rule: MetricRuleInput): string | null => {
-  const levels = [
-    rule.warning == null ? null : `${formatRuleValue(rule, rule.warning)} (warning)`,
-    rule.critical == null ? null : `${formatRuleValue(rule, rule.critical)} (critical)`,
-  ].filter(Boolean);
-  if (levels.length === 0) return null;
-  const thresholds = levels.join(" or ");
-  const direction = rule.direction ?? "above";
-
-  const perModel = rule.groupBy === "model" ? " of a model" : "";
-  const subject = `${lowerFirst(METRIC_META[rule.metric].label)}${perModel} over ${windowName(rule)}`;
-  const against =
-    rule.condition.type === "change" ? ` of the same window ${COMPARE_TO_LABELS[rule.condition.compareTo]}` : "";
-  return `Alerts when ${subject} is ${direction} ${thresholds}${against}.`;
-};
+export const lowerFirst = (text: string) =>
+  /^[A-Z]{2}/.test(text) ? text : text.charAt(0).toLowerCase() + text.slice(1);
 
 export type AlertStatusTone = "ok" | "warning" | "critical" | "muted";
 

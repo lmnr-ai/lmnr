@@ -59,13 +59,13 @@ export const METRIC_ALERT_TEMPLATES: MetricAlertTemplate[] = [
     },
   },
   {
-    id: "llm-error-spike",
+    id: "error-spike",
     category: "Spikes",
-    title: "LLM error spike",
-    description: "Far more LLM calls are failing than an hour earlier.",
-    name: "LLM error spike",
+    title: "Error spike",
+    description: "Failed spans, tools and LLM calls alike, jump compared with an hour earlier. No minimum traffic.",
+    name: "Error spike",
     rule: {
-      metric: "llm_errors",
+      metric: "span_errors",
       window: { minutes: 15 },
       condition: { type: "change", compareTo: "1h" },
       direction: "above",
@@ -75,13 +75,14 @@ export const METRIC_ALERT_TEMPLATES: MetricAlertTemplate[] = [
     },
   },
   {
-    id: "llm-error-rate",
+    id: "error-rate",
     category: "Spikes",
-    title: "LLM error rate",
-    description: "Too large a share of LLM calls is failing.",
-    name: "LLM error rate",
+    title: "Error rate",
+    description:
+      "The share of spans that fail, tools and LLM calls alike, passes a fixed limit. Needs at least 50 spans.",
+    name: "Error rate",
     rule: {
-      metric: "llm_error_rate",
+      metric: "span_error_rate",
       window: { minutes: 15 },
       condition: { type: "value" },
       direction: "above",

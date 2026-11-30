@@ -11,11 +11,12 @@ import { Switch } from "@/components/ui/switch";
 import { type SlackChannel } from "@/lib/actions/slack";
 import { fetchApi, swrFetcher } from "@/lib/api/fetch-api";
 import { useToast } from "@/lib/hooks/use-toast";
+import { cn } from "@/lib/utils";
 
 import SlackChannelPicker from "../../slack-channel-picker";
 import { type MetricAlertFormValues } from "./types";
 
-interface NotifyStepProps {
+export interface NotifyStepProps {
   workspaceId: string;
   userEmail: string;
   /** Null when the workspace has no Slack connection. */
@@ -24,6 +25,8 @@ interface NotifyStepProps {
   slackAvailable: boolean;
   /** One line that says what the rule watches, sent with the test message. */
   summary: string;
+  /** Without the frame and the paragraph on how incidents are delivered. */
+  compact?: boolean;
 }
 
 export default function NotifyStep({
@@ -32,6 +35,7 @@ export default function NotifyStep({
   integrationId,
   slackAvailable,
   summary,
+  compact = false,
 }: NotifyStepProps) {
   const { toast } = useToast();
   const { control, watch } = useFormContext<MetricAlertFormValues>();
@@ -63,12 +67,12 @@ export default function NotifyStep({
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex flex-col divide-y rounded-md border">
+      <div className={cn("flex flex-col", compact ? "gap-4" : "divide-y rounded-md border")}>
         <Controller
           name="emailEnabled"
           control={control}
           render={({ field }) => (
-            <div className="flex items-center justify-between p-3">
+            <div className={cn("flex items-center justify-between", !compact && "p-3")}>
               <div className="flex items-center gap-3">
                 <Mail className="size-4 text-muted-foreground" />
                 <div className="flex items-baseline gap-2">
@@ -80,7 +84,7 @@ export default function NotifyStep({
             </div>
           )}
         />
-        <div className="grid gap-2 p-3">
+        <div className={cn("grid gap-2", !compact && "p-3")}>
           <div className="flex items-center gap-3">
             <IconSlack className="size-4 shrink-0 text-muted-foreground" />
             <p className="text-sm font-medium">Slack channels</p>
@@ -121,10 +125,13 @@ export default function NotifyStep({
           )}
         </div>
       </div>
-      <p className="text-xs text-muted-foreground">
-        Each incident is one Slack thread: a message when it opens, replies when it gets worse and when it resolves.
-        Email is sent when an incident opens, gets worse or resolves. Every event also shows in the notification panel.
-      </p>
+      {!compact && (
+        <p className="text-xs text-muted-foreground">
+          Each incident is one Slack thread: a message when it opens, replies when it gets worse and when it resolves.
+          Email is sent when an incident opens, gets worse or resolves. Every event also shows in the notification
+          panel.
+        </p>
+      )}
     </div>
   );
 }

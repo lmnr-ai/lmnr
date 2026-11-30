@@ -42,7 +42,7 @@ export default function ThresholdFields() {
       </div>
       <p className="text-xs text-muted-foreground">
         Set a warning, a critical threshold, or both.
-        {conditionType === "change" && " 100% means no change. 130% is 30% more than the earlier window."}
+        {conditionType === "change" && " 100% is no change, 200% is double the earlier window."}
       </p>
     </div>
   );

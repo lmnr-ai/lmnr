@@ -11,7 +11,6 @@ import {
 import {
   DEFAULT_FORM_VALUES,
   fromRule,
-  thresholdsLine,
   toRule,
 } from "@/components/settings/alerts/metric-alerts/metric-alert-sheet/form-rule";
 import {
@@ -23,12 +22,7 @@ import {
 import { TEMPLATES } from "@/components/settings/alerts/metric-alerts/metric-alert-sheet/templates";
 import { type MetricAlertFormValues } from "@/components/settings/alerts/metric-alerts/metric-alert-sheet/types";
 import { thresholdLines } from "@/components/settings/alerts/metric-alerts/rule-chart/series";
-import {
-  alertStatus,
-  alertsWhen,
-  cadenceLine,
-  conditionSummary,
-} from "@/components/settings/alerts/metric-alerts/utils";
+import { alertStatus, cadenceLine, conditionSummary } from "@/components/settings/alerts/metric-alerts/utils";
 import {
   mergeRulePatch,
   type MetricRule,
@@ -54,7 +48,7 @@ describe("metric alert templates", () => {
         METRIC_ALERT_TEMPLATES.filter((t) => t.category === category).map((t) => t.id)
       ),
       [
-        ["cost-spike", "llm-error-spike", "llm-error-rate", "slow-llm-calls"],
+        ["cost-spike", "error-spike", "error-rate", "slow-llm-calls"],
         ["traffic-stopped", "cost-tracking-stopped", "token-usage-missing"],
       ]
     );
@@ -100,7 +94,7 @@ describe("metric alert suggestions", () => {
 
   it("suggests nothing without data or for a template with fixed thresholds", () => {
     assert.equal(suggestValues(formTemplate("slow-llm-calls"), null), null);
-    assert.equal(suggestValues(formTemplate("llm-error-rate"), 12), null);
+    assert.equal(suggestValues(formTemplate("error-rate"), 12), null);
   });
 
   it("reads a template's series with a rule that can be saved and never fires", () => {
@@ -112,14 +106,6 @@ describe("metric alert suggestions", () => {
     for (const t of probed) assert.ok(MetricRuleSchema.safeParse(probeRule(t)).success, t.id);
     assert.equal(probeRule(formTemplate("slow-llm-calls")).warning, 1e15);
     assert.equal(probeRule(formTemplate("slow-llm-calls")).critical, null);
-  });
-
-  it("names the thresholds a template would set", () => {
-    assert.equal(thresholdsLine(form(template("llm-error-rate"))), "Warning above 5% · Critical above 20%");
-    assert.equal(thresholdsLine(form(template("traffic-stopped"))), "Warning below 1");
-    assert.equal(thresholdsLine(form(template("cost-spike"))), "Warning above 150% · Critical above 300%");
-    assert.equal(thresholdsLine(form(template("slow-llm-calls"))), "Warning above 10 s · Critical above 30 s");
-    assert.equal(thresholdsLine(form({})), null);
   });
 });
 
@@ -159,8 +145,8 @@ describe("metric alert form", () => {
   });
 
   it("keeps a resolve threshold the user typed", () => {
-    assert.equal(toRule(form({ ...template("llm-error-rate"), resolve: "3" })).resolve, 3);
-    assert.equal(toRule(form(template("llm-error-rate"))).resolve, null);
+    assert.equal(toRule(form({ ...template("error-rate"), resolve: "3" })).resolve, 3);
+    assert.equal(toRule(form(template("error-rate"))).resolve, null);
   });
 
   it("leaves an empty threshold out instead of storing zero", () => {
@@ -172,7 +158,7 @@ describe("metric alert form", () => {
   it("compares a change with 15 minutes earlier unless told otherwise", () => {
     assert.deepEqual(rule({ conditionType: "change", warning: "150" }).condition, { type: "change", compareTo: "15m" });
     assert.equal(template("cost-spike").compareTo, "1d");
-    assert.equal(template("llm-error-spike").compareTo, "1h");
+    assert.equal(template("error-spike").compareTo, "1h");
   });
 
   it("points the missing cost and token templates at LLM calls, which can be split by model", () => {
@@ -197,10 +183,10 @@ describe("metric alert summaries", () => {
   it("describes each kind of condition in one line", () => {
     assert.equal(conditionSummary(rule(template("cost-spike"))), "Total cost over 1 hour above 150% of 1 day earlier");
     assert.equal(
-      conditionSummary(rule(template("llm-error-spike"))),
-      "Failed LLM calls over 15 minutes above 200% of 1 hour earlier"
+      conditionSummary(rule(template("error-spike"))),
+      "Failed spans over 15 minutes above 200% of 1 hour earlier"
     );
-    assert.equal(conditionSummary(rule(template("llm-error-rate"))), "LLM error rate over 15 minutes above 5%");
+    assert.equal(conditionSummary(rule(template("error-rate"))), "Span error rate over 15 minutes above 5%");
     assert.equal(conditionSummary(rule(template("traffic-stopped"))), "Span count over 15 minutes below 1");
     assert.equal(conditionSummary(rule(template("slow-llm-calls"))), "p95 LLM latency over 15 minutes above 10 s");
     assert.equal(
@@ -209,40 +195,9 @@ describe("metric alert summaries", () => {
     );
   });
 
-  it("reads a rule back as an 'Alerts when' sentence", () => {
-    assert.equal(
-      alertsWhen(toRule(form({ warning: "5", critical: "10" }))),
-      "Alerts when total cost over the last hour is above $5.00 (warning) or $10.00 (critical)."
-    );
-    assert.equal(
-      alertsWhen(toRule(form(template("traffic-stopped")))),
-      "Alerts when span count over the last 15 minutes is below 1 (warning)."
-    );
-    assert.equal(
-      alertsWhen(toRule(form(template("cost-tracking-stopped")))),
-      "Alerts when LLM calls with no cost over the last hour is above 50% (warning) or 90% (critical)."
-    );
-    assert.equal(
-      alertsWhen(toRule(form(template("cost-spike")))),
-      "Alerts when total cost over the last hour is above 150% (warning) or 300% (critical) of the same window 1 day earlier."
-    );
-    assert.equal(
-      alertsWhen(toRule(form(template("slow-llm-calls")))),
-      "Alerts when p95 LLM latency over the last 15 minutes is above 10 s (warning) or 30 s (critical)."
-    );
-    assert.equal(
-      alertsWhen(toRule(form({ ...template("slow-llm-calls"), splitByModel: true }))),
-      "Alerts when p95 LLM latency of a model over the last 15 minutes is above 10 s (warning) or 30 s (critical)."
-    );
-  });
-
-  it("has no sentence until a threshold is set", () => {
-    assert.equal(alertsWhen(toRule(form({}))), null);
-  });
-
   it("draws a line for each threshold the rule sets", () => {
     assert.deepEqual(
-      thresholdLines(rule(template("llm-error-rate"))).map((line) => line.label),
+      thresholdLines(rule(template("error-rate"))).map((line) => line.label),
       ["Critical 20%", "Warning 5%"]
     );
     assert.deepEqual(thresholdLines(rule({ ...template("slow-llm-calls"), critical: "", resolve: "8" })), [
@@ -252,7 +207,7 @@ describe("metric alert summaries", () => {
   });
 
   it("calls a level by its name and a muted rule 'Muted'", () => {
-    const errorRate = rule(template("llm-error-rate"));
+    const errorRate = rule(template("error-rate"));
     assert.deepEqual(alertStatus({ rule: errorRate, level: "warning" }), { label: "Warning", tone: "warning" });
     assert.deepEqual(alertStatus({ rule: errorRate, level: "critical" }), { label: "Critical", tone: "critical" });
     assert.deepEqual(alertStatus({ rule: { ...errorRate, disabled: true }, level: "critical" }), {
@@ -336,7 +291,7 @@ describe("chartAlertPreset", () => {
 });
 
 describe("traces link", () => {
-  const errorRate = rule(template("llm-error-rate"));
+  const errorRate = rule(template("error-rate"));
 
   it("carries the time range and sorts by cost", () => {
     const href = tracesHref("p1", new Date("2026-01-01T10:00:00Z"), new Date("2026-01-01T11:00:00Z"));
@@ -398,7 +353,7 @@ describe("metric rule patches", () => {
     assert.equal(parsed.success, false);
     assert.equal(wholeNumberError(parsed.error!), "Checks in a row must be a whole number");
     const calls = MetricRuleSchema.safeParse({ ...stored, minCalls: 2.5 });
-    assert.equal(wholeNumberError(calls.error!), "Minimum LLM calls must be a whole number");
+    assert.equal(wholeNumberError(calls.error!), "The minimum number of calls must be a whole number");
     const other = MetricRuleSchema.safeParse({ ...stored, metric: "nope" });
     assert.equal(wholeNumberError(other.error!), undefined);
   });

@@ -1,8 +1,10 @@
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Plus } from "lucide-react";
+
 import { TEMPLATE_CATEGORIES } from "@/lib/actions/alerts/metric-templates";
 
 import { type Suggestion } from "./suggestions";
 import TemplateCard from "./template-card";
+import TemplateIcon from "./template-icon";
 import { BLANK_TEMPLATE, type FormTemplate, TEMPLATES } from "./templates";
 
 interface TemplateStepProps {
@@ -13,17 +15,12 @@ interface TemplateStepProps {
 
 export default function TemplateStep({ suggestions, onPick }: TemplateStepProps) {
   return (
-    <div className="flex flex-col gap-4">
-      <Tabs defaultValue={TEMPLATE_CATEGORIES[0]} className="gap-3">
-        <TabsList size="sm">
-          {TEMPLATE_CATEGORIES.map((category) => (
-            <TabsTrigger key={category} value={category} className="px-3">
-              {category}
-            </TabsTrigger>
-          ))}
-        </TabsList>
-        {TEMPLATE_CATEGORIES.map((category) => (
-          <TabsContent key={category} value={category} className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+    <div className="flex flex-col gap-6">
+      <p className="text-sm text-muted-foreground">Start from a common alert. You can change every number after.</p>
+      {TEMPLATE_CATEGORIES.map((category) => (
+        <section key={category} className="flex flex-col gap-2">
+          <h3 className="text-xs font-medium text-muted-foreground">{category}</h3>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             {TEMPLATES.filter((template) => template.category === category).map((template) => (
               <TemplateCard
                 key={template.id}
@@ -32,19 +29,17 @@ export default function TemplateStep({ suggestions, onPick }: TemplateStepProps)
                 onPick={() => onPick(template)}
               />
             ))}
-          </TabsContent>
-        ))}
-      </Tabs>
-      <p className="text-xs text-muted-foreground">
-        Suggested thresholds sit above this project&apos;s usual peak in the last 7 days. Every number can be changed in
-        the next steps.
-      </p>
+          </div>
+        </section>
+      ))}
       <button
         type="button"
         onClick={() => onPick(BLANK_TEMPLATE)}
-        className="self-start text-xs text-secondary-foreground underline underline-offset-2 hover:text-foreground"
+        className="flex items-center gap-2 rounded-lg p-3 text-left transition-colors hover:overlay-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
-        {BLANK_TEMPLATE.title}
+        <TemplateIcon icon={Plus} />
+        <span className="text-sm font-medium">{BLANK_TEMPLATE.title}</span>
+        <span className="text-xs text-muted-foreground">{BLANK_TEMPLATE.description}</span>
       </button>
     </div>
   );

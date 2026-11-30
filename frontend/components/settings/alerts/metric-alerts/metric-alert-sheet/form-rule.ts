@@ -2,7 +2,7 @@ import { type MetricAlert, type MetricRule, type MetricRuleInput } from "@/lib/a
 import { ALERT_TARGET_TYPE } from "@/lib/actions/alerts/types";
 
 import { DEFAULT_CHECKS_IN_A_ROW, DEFAULT_MIN_CALLS, METRIC_META } from "../constants";
-import { formatRuleValue, windowKey } from "../utils";
+import { windowKey } from "../utils";
 import { type MetricAlertFormValues } from "./types";
 
 export const DEFAULT_FORM_VALUES: MetricAlertFormValues = {
@@ -51,16 +51,6 @@ export const toRule = (values: MetricAlertFormValues): MetricRuleInput => {
     minCalls: meta.needsMinCalls ? (toNumber(values.minCalls) ?? DEFAULT_MIN_CALLS) : DEFAULT_MIN_CALLS,
     onNoData: values.onNoData === "default" ? null : values.onNoData,
   };
-};
-
-/** The numbers a form alerts at, e.g. "Warning above $4.00 · Critical above $8.00". */
-export const thresholdsLine = (values: MetricAlertFormValues): string | null => {
-  const rule = toRule(values);
-  const levels = [
-    rule.warning == null ? null : `Warning ${rule.direction} ${formatRuleValue(rule, rule.warning)}`,
-    rule.critical == null ? null : `Critical ${rule.direction} ${formatRuleValue(rule, rule.critical)}`,
-  ].filter(Boolean);
-  return levels.length > 0 ? levels.join(" · ") : null;
 };
 
 export const fromRule = (rule: MetricRule): Omit<MetricAlertFormValues, "name" | "slackChannels" | "emailEnabled"> => ({

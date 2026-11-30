@@ -1,3 +1,5 @@
+import { Activity, CircleDollarSign, Coins, type LucideIcon, Percent, Timer, TrendingUp, Zap } from "lucide-react";
+
 import { type MetricRule } from "@/lib/actions/alerts/metric-rule";
 import {
   METRIC_ALERT_TEMPLATES,
@@ -14,9 +16,20 @@ export interface FormTemplate {
   category?: TemplateCategory;
   title: string;
   description: string;
+  icon: LucideIcon;
   values: Partial<MetricAlertFormValues>;
   suggest?: TemplateSuggestion;
 }
+
+const ICONS: Record<string, LucideIcon> = {
+  "traffic-stopped": Activity,
+  "cost-spike": TrendingUp,
+  "error-spike": Zap,
+  "error-rate": Percent,
+  "cost-tracking-stopped": CircleDollarSign,
+  "token-usage-missing": Coins,
+  "slow-llm-calls": Timer,
+};
 
 /** The shared templates as form values. */
 export const TEMPLATES: FormTemplate[] = METRIC_ALERT_TEMPLATES.map(
@@ -25,6 +38,7 @@ export const TEMPLATES: FormTemplate[] = METRIC_ALERT_TEMPLATES.map(
     category,
     title,
     description,
+    icon: ICONS[id] ?? Activity,
     suggest,
     values: { name, ...fromRule({ ...toRule(DEFAULT_FORM_VALUES), ...rule } as MetricRule) },
   })
@@ -33,6 +47,7 @@ export const TEMPLATES: FormTemplate[] = METRIC_ALERT_TEMPLATES.map(
 export const BLANK_TEMPLATE: FormTemplate = {
   id: "blank",
   title: "Start from scratch",
-  description: "An empty rule.",
+  description: "Pick a metric and thresholds yourself.",
+  icon: Activity,
   values: {},
 };

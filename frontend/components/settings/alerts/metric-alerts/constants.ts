@@ -7,12 +7,22 @@ interface MetricMeta {
   unit: MetricUnit;
   /** Whether the rule can keep one state per model. */
   splittable: boolean;
-  /** Rates and percentiles, which mean little on a handful of LLM calls. */
+  /** Rates and percentiles, which mean little on a handful of calls. */
   needsMinCalls: boolean;
+  /** Read over spans of every type, so the minimum counts spans rather than LLM calls. */
+  everySpan?: boolean;
 }
 
 export const METRIC_META: Record<Metric, MetricMeta> = {
-  span_count: { label: "Span count", unit: "spans", splittable: false, needsMinCalls: false },
+  span_count: { label: "Span count", unit: "spans", splittable: false, needsMinCalls: false, everySpan: true },
+  span_errors: { label: "Failed spans", unit: "spans", splittable: false, needsMinCalls: false, everySpan: true },
+  span_error_rate: {
+    label: "Span error rate",
+    unit: "percent",
+    splittable: false,
+    needsMinCalls: true,
+    everySpan: true,
+  },
   total_cost: { label: "Total cost", unit: "usd", splittable: true, needsMinCalls: false },
   input_tokens: { label: "Input tokens", unit: "tokens", splittable: true, needsMinCalls: false },
   output_tokens: { label: "Output tokens", unit: "tokens", splittable: true, needsMinCalls: false },
@@ -30,7 +40,10 @@ export const METRIC_META: Record<Metric, MetricMeta> = {
 export const METRIC_GROUPS: { label: string; metrics: Metric[] }[] = [
   { label: "Cost", metrics: ["total_cost", "llm_no_cost_rate"] },
   { label: "Tokens", metrics: ["input_tokens", "output_tokens", "total_tokens", "llm_no_tokens_rate"] },
-  { label: "Traffic and errors", metrics: ["span_count", "llm_calls", "llm_errors", "llm_error_rate"] },
+  {
+    label: "Traffic and errors",
+    metrics: ["span_count", "span_errors", "span_error_rate", "llm_calls", "llm_errors", "llm_error_rate"],
+  },
   { label: "Latency", metrics: ["llm_latency_p50", "llm_latency_p95"] },
 ];
 
