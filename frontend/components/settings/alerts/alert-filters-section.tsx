@@ -1,6 +1,6 @@
 "use client";
 
-import { Info, Plus, Trash2, X } from "lucide-react";
+import { Plus, Trash2, X } from "lucide-react";
 import { useMemo } from "react";
 import { Controller, useFieldArray, useFormContext } from "react-hook-form";
 
@@ -8,9 +8,7 @@ import { jsonSchemaToSchemaFields, type SchemaField } from "@/components/signals
 import { Button } from "@/components/ui/button";
 import { type ColumnFilter, dataTypeOperationsMap } from "@/components/ui/infinite-datatable/ui/datatable-filter/utils";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select.tsx";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { type Filter, type StringFilter } from "@/lib/actions/common/filters";
 
 export type AlertFilterFormItem = {
@@ -197,11 +195,11 @@ function FilterCard({
       <Button
         type="button"
         variant="outline"
-        size="sm"
+        className="w-fit gap-1.5 bg-transparent"
         disabled={columns.length === 0}
         onClick={() => append(getDefaultFilter(columns))}
       >
-        <Plus data-icon="inline-start" className="w-3.5 h-3.5 mr-1" />
+        <Plus className="size-3.5" />
         Add condition
       </Button>
     </div>
@@ -213,49 +211,27 @@ export default function AlertFiltersSection({ schema }: { schema: unknown }) {
   const { control } = useFormContext<{ alertFilters: AlertFilterFormItem[] }>();
   const { fields, append, remove } = useFieldArray({ control, name: "alertFilters" });
 
+  if (columns.length === 0) {
+    return <p className="text-xs text-muted-foreground">This signal has no output fields to filter on.</p>;
+  }
+
   return (
-    <div className="grid gap-2">
-      <div className="flex items-center justify-between">
-        <TooltipProvider delayDuration={200}>
-          <div className="flex items-center gap-1.5">
-            <Label className="text-sm font-medium">Output schema filters</Label>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Info className="w-3.5 h-3.5 text-muted-foreground cursor-help" />
-              </TooltipTrigger>
-              <TooltipContent side="right" className="max-w-60">
-                <p>Only notify when an event&apos;s extracted output matches one of these filters.</p>
-              </TooltipContent>
-            </Tooltip>
-          </div>
-        </TooltipProvider>
-        <Button
-          type="button"
-          variant="outline"
-          className="w-fit"
-          disabled={columns.length === 0}
-          onClick={() => append({ filters: [getDefaultFilter(columns)] })}
-        >
-          <Plus data-icon="inline-start" className="w-3.5 h-3.5 mr-1" />
-          Add filter
-        </Button>
-      </div>
-      <div className="space-y-2">
-        {columns.length === 0 ? (
-          <div className="text-sm text-muted-foreground text-center py-3 border border-dashed rounded-md">
-            This signal has no output fields to build filters from.
-          </div>
-        ) : (
-          fields.length === 0 && (
-            <div className="text-sm text-muted-foreground text-center py-3 border border-dashed rounded-md">
-              No filters. The alert fires on every matching event. Click &quot;Add filter&quot; to filter by output.
-            </div>
-          )
-        )}
-        {fields.map((field, index) => (
-          <FilterCard key={field.id} columns={columns} groupIndex={index} onRemove={() => remove(index)} />
-        ))}
-      </div>
+    <div className="flex flex-col gap-2">
+      <p className="text-xs text-muted-foreground">
+        Only alert when the event&apos;s output matches one of these filters.
+      </p>
+      {fields.map((field, index) => (
+        <FilterCard key={field.id} columns={columns} groupIndex={index} onRemove={() => remove(index)} />
+      ))}
+      <Button
+        type="button"
+        variant="outline"
+        className="w-fit gap-1.5 bg-transparent"
+        onClick={() => append({ filters: [getDefaultFilter(columns)] })}
+      >
+        <Plus className="size-3.5" />
+        Add filter
+      </Button>
     </div>
   );
 }

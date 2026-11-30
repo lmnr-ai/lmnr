@@ -2,8 +2,8 @@
 
 import useSWR from "swr";
 
-import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
-import { type AlertType, type AlertWithDetails } from "@/lib/actions/alerts/types";
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { ALERT_TYPE, type AlertType, type AlertWithDetails } from "@/lib/actions/alerts/types";
 import { type Signal, type SignalRow } from "@/lib/actions/signals";
 import { swrFetcher } from "@/lib/api/fetch-api";
 
@@ -69,9 +69,21 @@ export default function ManageAlertSheet({
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent side="right" className="sm:max-w-none! w-[45vw] flex flex-col gap-0 focus:outline-none">
-        <SheetHeader className="py-4 px-4 border-b">
-          <SheetTitle>{isEditMode ? "Edit alert" : "New alert"}</SheetTitle>
+      <SheetContent
+        side="right"
+        className="sm:max-w-none! flex w-[45vw] min-w-[480px] flex-col gap-0 focus:outline-none"
+        // Radix would focus the name and select it, which reads as an unwanted highlight.
+        onOpenAutoFocus={(e) => e.preventDefault()}
+      >
+        <SheetHeader className="space-y-0 border-b px-4 py-3">
+          <SheetTitle className="text-base">
+            {isEditMode
+              ? "Edit alert"
+              : defaultType === ALERT_TYPE.NEW_CLUSTER
+                ? "New cluster alert"
+                : "New event alert"}
+          </SheetTitle>
+          <SheetDescription className="sr-only">Set what to watch and who to notify.</SheetDescription>
         </SheetHeader>
         {ready ? (
           <AlertForm
@@ -80,8 +92,8 @@ export default function ManageAlertSheet({
             workspaceId={workspaceId}
             integrationId={integrationId}
             alert={alert}
-            onOpenChange={onOpenChange}
             onSaved={onSaved}
+            onClose={() => onOpenChange(false)}
             userEmail={userEmail}
             fixedSignalId={fixedSignalId}
             signals={signalsData?.items ?? []}
