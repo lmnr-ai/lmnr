@@ -19,6 +19,8 @@ pub use crate::db::spans::SpanType;
 
 // Macros need a literal; mirrors `super::INTERNAL_TRACING_TARGET`. Used by `record_error`.
 const INTERNAL_TRACING_TARGET: &str = "lmnr::internal";
+// Read by ingest (`traces::spans`), which clears the span's parent when it is `true`.
+const OVERRIDE_PARENT_SPAN_ATTR: &str = "lmnr.internal.override_parent_span";
 
 /// Serializable handle to a live span, so a parent minted in one process can re-root child spans
 /// minted in another (e.g. signals carries it across RabbitMQ). Holds the native OTEL ids directly:
@@ -92,6 +94,20 @@ impl InternalSpan {
             }
         }
         self
+    }
+
+    /// Put this span in trace `trace_id` as a root span, for spans of one trace emitted by
+    /// unrelated requests. OTEL only takes a trace ID from a parent, so the span gets a remote
+    /// parent that is never emitted, and ingest drops it (`lmnr.internal.override_parent_span`).
+    pub fn join_trace(self, trace_id: Uuid) -> Self {
+        let trace_id = trace_id.as_u128();
+        let parent = SpanContextCarrier {
+            trace_id,
+            // Any valid (non-zero) id; it never reaches storage.
+            span_id: (trace_id as u64) | 1,
+        };
+        self.span.set_attribute(OVERRIDE_PARENT_SPAN_ATTR, true);
+        self.parent(Some(parent))
     }
 
     /// Destination project for the exporter. `None` → not stamped (internal tracing disabled).

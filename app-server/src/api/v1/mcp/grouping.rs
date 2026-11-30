@@ -1,0 +1,435 @@
+//! Groups MCP tool calls into sessions and turns (one trace per turn).
+//!
+//! Every client goes through the same check: the first ID it sends wins, in a fixed order, and
+//! timing is used only when it sends none. Every session is scoped by the caller (user or API
+//! key), so two callers never share one. A client turn ID becomes the trace ID by hashing it with
+//! the session, so every server copy derives the same trace without coordinating. Timing-based
+//! sessions and turns live in the shared cache instead.
+
+use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+use crate::{
+    cache::{
+        Cache, CacheTrait, LockClaim,
+        keys::{MCP_IDLE_SESSION_CACHE_KEY, MCP_QUIET_TURN_CACHE_KEY},
+    },
+    instrumentation::spans::SpanContextCarrier,
+};
+
+/// A session without any client ID ends after this long without a call.
+const SESSION_IDLE_TIMEOUT_SECS: u64 = 30 * 60;
+/// A turn without any client ID ends after this long without a call.
+pub(super) const TURN_QUIET_GAP_SECS: u64 = 60;
+/// Client IDs are opaque; anything longer than this is cut before it is stored on a span.
+const MAX_KEY_LEN: usize = 256;
+
+const META_CODEX_THREAD: &str = "threadId";
+const META_CODEX_TURN: &str = "x-codex-turn-metadata";
+const META_VSCODE_CONVERSATION: &str = "vscode.conversationId";
+const META_VSCODE_REQUEST: &str = "vscode.requestId";
+const META_OPENAI_SESSION: &str = "openai/session";
+const META_AI_INVOCATION: &str = "io.modelcontextprotocol/aiInvocation";
+const META_TRACEPARENT: &str = "traceparent";
+
+/// Where a session ID came from, most specific first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SessionSource {
+    CodexThread,
+    VscodeConversation,
+    OpenaiSession,
+    McpSessionId,
+    /// Caller + client name + user agent, ended by [`SESSION_IDLE_TIMEOUT_SECS`].
+    Idle,
+}
+
+impl SessionSource {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::CodexThread => "codex_thread_id",
+            Self::VscodeConversation => "vscode_conversation_id",
+            Self::OpenaiSession => "openai_session",
+            Self::McpSessionId => "mcp_session_id",
+            Self::Idle => "idle_timeout",
+        }
+    }
+}
+
+/// Where a turn ID came from, most specific first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TurnSource {
+    AiInvocation,
+    CodexTurn,
+    VscodeRequest,
+    Traceparent,
+    /// No ID: calls less than [`TURN_QUIET_GAP_SECS`] apart share a turn.
+    QuietGap,
+}
+
+impl TurnSource {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::AiInvocation => "ai_invocation_turn_id",
+            Self::CodexTurn => "codex_turn_id",
+            Self::VscodeRequest => "vscode_request_id",
+            Self::Traceparent => "traceparent",
+            Self::QuietGap => "quiet_gap",
+        }
+    }
+}
+
+/// What one tool call carries that can identify its session and turn.
+pub(super) struct CallSignals<'a> {
+    /// Caller identity: `user:<id>` or `api_key:<id>`.
+    pub caller: &'a str,
+    /// The request's `_meta`.
+    pub meta: &'a Map<String, Value>,
+    pub mcp_session_id: Option<&'a str>,
+    pub traceparent: Option<&'a str>,
+    pub client_name: Option<&'a str>,
+    pub user_agent: Option<&'a str>,
+}
+
+/// The session and turn a call belongs to.
+#[derive(Debug)]
+pub(super) struct Grouping {
+    /// Caller-scoped session ID, what Laminar groups sessions by.
+    pub session_id: String,
+    /// The client's own session value, before scoping.
+    pub session_key: String,
+    pub session_source: SessionSource,
+    pub trace_id: Uuid,
+    pub turn_source: TurnSource,
+    /// The cache entry holding a quiet-gap turn, extended again when the call ends.
+    pub quiet_turn_key: Option<String>,
+}
+
+impl Grouping {
+    /// `<session source>/<turn source>`, one value to compare grouping quality per client.
+    pub(super) fn source(&self) -> String {
+        format!(
+            "{}/{}",
+            self.session_source.as_str(),
+            self.turn_source.as_str()
+        )
+    }
+}
+
+pub(super) async fn resolve(cache: &Cache, signals: &CallSignals<'_>) -> Grouping {
+    let (session_source, session_key) = match session_key(signals) {
+        Some(found) => found,
+        None => {
+            let key = format!(
+                "{MCP_IDLE_SESSION_CACHE_KEY}:{}",
+                scoped_id(&[
+                    signals.caller,
+                    signals.client_name.unwrap_or_default(),
+                    signals.user_agent.unwrap_or_default(),
+                ])
+            );
+            let session = claim(cache, &key, SESSION_IDLE_TIMEOUT_SECS).await;
+            (SessionSource::Idle, session.to_string())
+        }
+    };
+    let session_id =
+        scoped_id(&[signals.caller, session_source.as_str(), &session_key]).to_string();
+
+    let (turn_source, trace_id, quiet_turn_key) = match turn_key(signals) {
+        Some((source, turn)) => (
+            source,
+            scoped_id(&[&session_id, source.as_str(), &turn]),
+            None,
+        ),
+        None => {
+            let key = format!("{MCP_QUIET_TURN_CACHE_KEY}:{session_id}");
+            let trace_id = claim(cache, &key, TURN_QUIET_GAP_SECS).await;
+            (TurnSource::QuietGap, trace_id, Some(key))
+        }
+    };
+
+    Grouping {
+        session_id,
+        session_key: truncate(session_key),
+        session_source,
+        trace_id,
+        turn_source,
+        quiet_turn_key,
+    }
+}
+
+/// Push back the end of a quiet-gap turn or idle session to `ttl` from now.
+pub(super) async fn extend(cache: &Cache, key: &str, ttl: u64) {
+    if let Err(e) = cache.set_ttl(key, ttl).await {
+        log::warn!("Failed to extend MCP grouping entry {key}: {e}");
+    }
+}
+
+fn session_key(signals: &CallSignals<'_>) -> Option<(SessionSource, String)> {
+    let meta = signals.meta;
+    if let Some(thread) = meta_id(meta.get(META_CODEX_THREAD)) {
+        Some((SessionSource::CodexThread, thread))
+    } else if let Some(conversation) = meta_id(meta.get(META_VSCODE_CONVERSATION)) {
+        Some((SessionSource::VscodeConversation, conversation))
+    } else if let Some(session) = meta_id(meta.get(META_OPENAI_SESSION)) {
+        Some((SessionSource::OpenaiSession, session))
+    } else {
+        signals
+            .mcp_session_id
+            .filter(|id| !id.is_empty())
+            .map(|id| (SessionSource::McpSessionId, id.to_string()))
+    }
+}
+
+fn turn_key(signals: &CallSignals<'_>) -> Option<(TurnSource, String)> {
+    let meta = signals.meta;
+    if let Some(turn) = meta_id(
+        meta.get(META_AI_INVOCATION)
+            .and_then(|invocation| invocation.get("turnId")),
+    ) {
+        Some((TurnSource::AiInvocation, turn))
+    } else if let Some(turn) = codex_turn_id(meta.get(META_CODEX_TURN)) {
+        Some((TurnSource::CodexTurn, turn))
+    } else if let Some(request) = meta_id(meta.get(META_VSCODE_REQUEST)) {
+        Some((TurnSource::VscodeRequest, request))
+    } else {
+        meta.get(META_TRACEPARENT)
+            .and_then(Value::as_str)
+            .or(signals.traceparent)
+            .and_then(SpanContextCarrier::from_w3c_traceparent)
+            .map(|parent| (TurnSource::Traceparent, format!("{:032x}", parent.trace_id)))
+    }
+}
+
+/// `x-codex-turn-metadata` is an object with `turn_id`, or the same object as a JSON string.
+fn codex_turn_id(value: Option<&Value>) -> Option<String> {
+    match value? {
+        Value::String(text) => {
+            let parsed: Value = serde_json::from_str(text).ok()?;
+            meta_id(parsed.get("turn_id"))
+        }
+        value => meta_id(value.get("turn_id")),
+    }
+}
+
+/// A non-empty string or number ID.
+fn meta_id(value: Option<&Value>) -> Option<String> {
+    match value? {
+        Value::String(id) if !id.is_empty() => Some(id.clone()),
+        Value::Number(id) => Some(id.to_string()),
+        _ => None,
+    }
+}
+
+/// Take `key` for a fresh ID, or join the one already there and extend it by `ttl`.
+async fn claim(cache: &Cache, key: &str, ttl: u64) -> Uuid {
+    let candidate = Uuid::new_v4();
+    let held = match cache
+        .try_acquire_lock_with_owner(key, &candidate.to_string(), ttl)
+        .await
+    {
+        Ok(LockClaim::Acquired) => return candidate,
+        Ok(LockClaim::Held(owner)) => owner.and_then(|owner| Uuid::parse_str(&owner).ok()),
+        Err(e) => {
+            log::warn!("Failed to claim MCP grouping entry {key}: {e}");
+            return candidate;
+        }
+    };
+    match held {
+        Some(existing) => {
+            extend(cache, key, ttl).await;
+            existing
+        }
+        None => {
+            if let Err(e) = cache.insert_with_ttl(key, candidate.to_string(), ttl).await {
+                log::warn!("Failed to replace MCP grouping entry {key}: {e}");
+            }
+            candidate
+        }
+    }
+}
+
+/// A UUID from the SHA-256 of `parts`, each length-prefixed so no two lists hash alike.
+fn scoped_id(parts: &[&str]) -> Uuid {
+    let mut hasher = Sha256::new();
+    for part in parts {
+        hasher.update((part.len() as u64).to_be_bytes());
+        hasher.update(part.as_bytes());
+    }
+    let digest = hasher.finalize();
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    Uuid::from_bytes(bytes)
+}
+
+fn truncate(mut value: String) -> String {
+    if value.len() > MAX_KEY_LEN {
+        let mut end = MAX_KEY_LEN;
+        while !value.is_char_boundary(end) {
+            end -= 1;
+        }
+        value.truncate(end);
+    }
+    value
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::cache::in_memory::InMemoryCache;
+
+    const CALLER: &str = "user:00000000-0000-0000-0000-000000000001";
+
+    fn signals<'a>(meta: &'a Map<String, Value>) -> CallSignals<'a> {
+        CallSignals {
+            caller: CALLER,
+            meta,
+            mcp_session_id: None,
+            traceparent: None,
+            client_name: Some("client"),
+            user_agent: Some("agent/1.0"),
+        }
+    }
+
+    fn meta(value: Value) -> Map<String, Value> {
+        value.as_object().cloned().unwrap()
+    }
+
+    fn cache() -> Cache {
+        Cache::InMemory(InMemoryCache::new(None))
+    }
+
+    #[tokio::test]
+    async fn codex_ids_group_into_exact_turns() {
+        let cache = cache();
+        let first = meta(json!({
+            "threadId": "thread-1",
+            "callId": "call-1",
+            "x-codex-turn-metadata": { "turn_id": "turn-1" },
+        }));
+        let second = meta(json!({
+            "threadId": "thread-1",
+            "callId": "call-2",
+            "x-codex-turn-metadata": "{\"turn_id\":\"turn-1\"}",
+        }));
+        let next_turn = meta(json!({
+            "threadId": "thread-1",
+            "x-codex-turn-metadata": { "turn_id": "turn-2" },
+        }));
+        let a = resolve(&cache, &signals(&first)).await;
+        let b = resolve(&cache, &signals(&second)).await;
+        let c = resolve(&cache, &signals(&next_turn)).await;
+        assert_eq!(a.session_source, SessionSource::CodexThread);
+        assert_eq!(a.turn_source, TurnSource::CodexTurn);
+        assert_eq!(a.session_id, b.session_id);
+        assert_eq!(a.trace_id, b.trace_id);
+        assert_eq!(a.session_id, c.session_id);
+        assert_ne!(a.trace_id, c.trace_id);
+        assert_eq!(a.source(), "codex_thread_id/codex_turn_id");
+    }
+
+    #[tokio::test]
+    async fn vscode_ids_group_into_exact_turns() {
+        let cache = cache();
+        let call = meta(json!({ "vscode.conversationId": "c-1", "vscode.requestId": "r-1" }));
+        let a = resolve(&cache, &signals(&call)).await;
+        let b = resolve(&cache, &signals(&call)).await;
+        assert_eq!(a.session_source, SessionSource::VscodeConversation);
+        assert_eq!(a.turn_source, TurnSource::VscodeRequest);
+        assert_eq!(a.trace_id, b.trace_id);
+        assert!(a.quiet_turn_key.is_none());
+    }
+
+    #[tokio::test]
+    async fn ids_are_scoped_by_caller() {
+        let cache = cache();
+        let call =
+            meta(json!({ "threadId": "thread-1", "x-codex-turn-metadata": { "turn_id": "t" } }));
+        let mine = resolve(&cache, &signals(&call)).await;
+        let theirs = resolve(
+            &cache,
+            &CallSignals {
+                caller: "api_key:00000000-0000-0000-0000-000000000002",
+                ..signals(&call)
+            },
+        )
+        .await;
+        assert_ne!(mine.session_id, theirs.session_id);
+        assert_ne!(mine.trace_id, theirs.trace_id);
+    }
+
+    #[tokio::test]
+    async fn the_first_known_id_wins() {
+        let cache = cache();
+        let call = meta(json!({
+            "openai/session": "s-1",
+            "vscode.conversationId": "c-1",
+            "io.modelcontextprotocol/aiInvocation": { "turnId": "t-1" },
+            "vscode.requestId": "r-1",
+        }));
+        let grouping = resolve(&cache, &signals(&call)).await;
+        assert_eq!(grouping.session_source, SessionSource::VscodeConversation);
+        assert_eq!(grouping.session_key, "c-1");
+        assert_eq!(grouping.turn_source, TurnSource::AiInvocation);
+    }
+
+    #[tokio::test]
+    async fn traceparent_names_the_turn() {
+        let cache = cache();
+        let empty = Map::new();
+        let header = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+        let from_header = resolve(
+            &cache,
+            &CallSignals {
+                mcp_session_id: Some("session-1"),
+                traceparent: Some(header),
+                ..signals(&empty)
+            },
+        )
+        .await;
+        let in_meta = meta(json!({ "traceparent": header }));
+        let from_meta = resolve(
+            &cache,
+            &CallSignals {
+                mcp_session_id: Some("session-1"),
+                ..signals(&in_meta)
+            },
+        )
+        .await;
+        assert_eq!(from_header.session_source, SessionSource::McpSessionId);
+        assert_eq!(from_header.turn_source, TurnSource::Traceparent);
+        assert_eq!(from_header.trace_id, from_meta.trace_id);
+    }
+
+    #[tokio::test]
+    async fn calls_without_ids_share_an_idle_session_and_a_quiet_turn() {
+        let cache = cache();
+        let empty = Map::new();
+        let a = resolve(&cache, &signals(&empty)).await;
+        let b = resolve(&cache, &signals(&empty)).await;
+        assert_eq!(a.session_source, SessionSource::Idle);
+        assert_eq!(a.turn_source, TurnSource::QuietGap);
+        assert_eq!(a.session_id, b.session_id);
+        assert_eq!(a.trace_id, b.trace_id);
+        assert!(a.quiet_turn_key.is_some());
+
+        let other_client = resolve(
+            &cache,
+            &CallSignals {
+                client_name: Some("other"),
+                ..signals(&empty)
+            },
+        )
+        .await;
+        assert_ne!(a.session_id, other_client.session_id);
+        assert_ne!(a.trace_id, other_client.trace_id);
+    }
+
+    #[test]
+    fn scoped_ids_do_not_collide_across_part_boundaries() {
+        assert_ne!(scoped_id(&["ab", "c"]), scoped_id(&["a", "bc"]));
+        assert_eq!(scoped_id(&["a", "b"]), scoped_id(&["a", "b"]));
+    }
+}
