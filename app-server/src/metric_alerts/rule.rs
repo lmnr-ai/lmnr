@@ -60,6 +60,11 @@ impl Metric {
         !self.counts_every_span()
     }
 
+    /// Error groups count failed spans and nothing else.
+    pub fn can_split_by_error_group(self) -> bool {
+        self == Metric::SpanErrors
+    }
+
     /// Rates and latencies mean little on a handful of calls.
     pub fn needs_min_calls(self) -> bool {
         !self.is_sum()
@@ -78,6 +83,9 @@ impl Metric {
 #[serde(rename_all = "snake_case")]
 pub enum GroupBy {
     Model,
+    /// One check per error group: failed spans with the same exception
+    /// fingerprint (`span_error_groups`).
+    ErrorGroup,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,6 +135,12 @@ pub enum Condition {
         #[serde(rename = "compareTo")]
         compare_to: CompareTo,
     },
+    /// An error group first seen today or yesterday (UTC): compare its failed
+    /// spans in the window, so one stray event does not alert.
+    New,
+    /// An older error group: compare its failed spans in the window to its
+    /// busiest window of the week before, as a percentage.
+    Escalating,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -227,7 +241,14 @@ impl Rule {
 
     /// Whether the compared number is a percentage of a baseline.
     pub fn is_relative(&self) -> bool {
-        matches!(self.condition, Condition::Change { .. })
+        matches!(
+            self.condition,
+            Condition::Change { .. } | Condition::Escalating
+        )
+    }
+
+    pub fn splits_by_error_group(&self) -> bool {
+        self.group_by == Some(GroupBy::ErrorGroup)
     }
 
     pub fn resolve_threshold(&self) -> f64 {
@@ -277,10 +298,30 @@ impl Rule {
         if !WINDOW_MINUTES.contains(&self.window.minutes) {
             return Err("Window must be 5, 15 or 30 minutes, 1 hour or 1 day".to_string());
         }
-        if self.group_by.is_some() && !self.metric.can_split_by_model() {
-            return Err("This metric cannot be split by model".to_string());
-        }
+        self.validate_split()?;
         self.validate_thresholds()
+    }
+
+    fn validate_split(&self) -> Result<(), String> {
+        let per_error_group = matches!(self.condition, Condition::New | Condition::Escalating);
+        match self.group_by {
+            Some(GroupBy::Model) if !self.metric.can_split_by_model() => {
+                Err("This metric cannot be split by model".to_string())
+            }
+            Some(GroupBy::ErrorGroup) if !self.metric.can_split_by_error_group() => {
+                Err("Only failed spans can be split by error group".to_string())
+            }
+            Some(GroupBy::ErrorGroup) if !per_error_group => {
+                Err("A rule split by error group checks for new or escalating errors".to_string())
+            }
+            Some(GroupBy::ErrorGroup) if self.direction != Direction::Above => {
+                Err("A rule split by error group alerts above its thresholds".to_string())
+            }
+            Some(GroupBy::Model) | None if per_error_group => {
+                Err("New and escalating errors need a rule split by error group".to_string())
+            }
+            _ => Ok(()),
+        }
     }
 
     fn validate_thresholds(&self) -> Result<(), String> {
@@ -383,6 +424,12 @@ mod tests {
                 "cannot be split by model",
             ),
             ("metric", json!("trace_count"), "unknown variant"),
+            ("groupBy", json!("error_group"), "Only failed spans"),
+            (
+                "condition",
+                json!({ "type": "new" }),
+                "need a rule split by error group",
+            ),
         ];
         for (field, value, expected) in cases {
             let mut rule = contract();
@@ -390,6 +437,31 @@ mod tests {
             let error = Rule::parse(&rule).unwrap_err();
             assert!(error.contains(expected), "{field}: {error}");
         }
+    }
+
+    #[test]
+    fn error_group_rules_check_new_or_escalating_failed_spans() {
+        let rule = |condition: Value| {
+            json!({
+                "metric": "span_errors",
+                "groupBy": "error_group",
+                "window": { "minutes": 60 },
+                "condition": condition,
+                "warning": 200
+            })
+        };
+        let new = Rule::parse(&rule(json!({ "type": "new" }))).unwrap();
+        assert_eq!(new.condition, Condition::New);
+        assert!(!new.is_relative());
+        let escalating = Rule::parse(&rule(json!({ "type": "escalating" }))).unwrap();
+        assert!(escalating.is_relative());
+
+        let error = Rule::parse(&rule(json!({ "type": "value" }))).unwrap_err();
+        assert!(error.contains("new or escalating"), "{error}");
+        let mut below = rule(json!({ "type": "new" }));
+        below["direction"] = json!("below");
+        let error = Rule::parse(&below).unwrap_err();
+        assert!(error.contains("alerts above"), "{error}");
     }
 
     #[test]

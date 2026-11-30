@@ -33,7 +33,7 @@ use super::{
     engine::{State, Transition, evaluate},
     ingestion,
     message::{self, Event, Subject},
-    query::fetch_series,
+    query::{fetch_error_group, fetch_error_groups_at, fetch_series},
     rule::{GroupBy, Rule},
     series::{Series, observe, ranges_of, time_of, window_of},
     store::{self, StateKey},
@@ -65,6 +65,7 @@ struct Tick<'a> {
     pool: &'a PgPool,
     clickhouse: &'a clickhouse::Client,
     queue: &'a Arc<MessageQueue>,
+    cache: &'a Cache,
 }
 
 /// Runs `work` unless another replica holds the scheduler lock. Returns
@@ -209,6 +210,7 @@ async fn run_tick(
         pool,
         clickhouse,
         queue,
+        cache,
     };
 
     let mut rules_due = 0;
@@ -248,12 +250,38 @@ async fn run_tick(
     Ok(())
 }
 
-async fn check_project(tick: &Tick<'_>, project_id: Uuid, alerts: Vec<&MetricAlert>, minute: i64) {
-    let ranges = alerts
+/// Reads what the due rules of a project need: the span rollup for most
+/// rules, the error groups for the rules split by them.
+async fn fetch(
+    tick: &Tick<'_>,
+    project_id: &Uuid,
+    alerts: &[&MetricAlert],
+    minute: i64,
+) -> anyhow::Result<Series> {
+    let rules = alerts.iter().map(|alert| &alert.rule);
+    let (by_error_group, rest): (Vec<&Rule>, Vec<&Rule>) =
+        rules.partition(|rule| rule.splits_by_error_group());
+
+    let ranges = rest
         .iter()
-        .flat_map(|alert| ranges_of(&alert.rule, minute))
+        .flat_map(|rule| ranges_of(rule, minute))
         .collect();
-    let series = match fetch_series(tick.clickhouse, &project_id, ranges).await {
+    let mut series = fetch_series(tick.clickhouse, project_id, ranges).await?;
+    if !by_error_group.is_empty() {
+        series.error_groups = fetch_error_groups_at(
+            tick.clickhouse,
+            tick.cache,
+            project_id,
+            &by_error_group,
+            minute,
+        )
+        .await?;
+    }
+    Ok(series)
+}
+
+async fn check_project(tick: &Tick<'_>, project_id: Uuid, alerts: Vec<&MetricAlert>, minute: i64) {
+    let series = match fetch(tick, &project_id, &alerts, minute).await {
         Ok(series) => series,
         Err(e) => {
             log::error!(
@@ -277,7 +305,8 @@ async fn check_project(tick: &Tick<'_>, project_id: Uuid, alerts: Vec<&MetricAle
 }
 
 /// The groups to check: the whole project, or the top models of the window
-/// plus every model that is firing or building up to a change.
+/// plus every model that is firing or building up to a change, or the error
+/// groups that are active or could alert.
 fn groups(
     rule: &Rule,
     series: &Series,
@@ -289,17 +318,13 @@ fn groups(
         Some(GroupBy::Model) => {
             let mut groups = series.top_models(rule, window_of(rule, minute));
             for (group, state) in states {
-                let active = state
-                    .incident
-                    .as_ref()
-                    .is_some_and(|i| i.resolved_at.is_none())
-                    || state.streak_count > 0;
-                if active && !groups.contains(group) {
+                if state.is_active() && !groups.contains(group) {
                     groups.push(group.clone());
                 }
             }
             groups
         }
+        Some(GroupBy::ErrorGroup) => series.error_groups.checked(rule, minute, states),
     }
 }
 
@@ -347,7 +372,7 @@ async fn check_alert(
                 top_model,
                 sent_at: Utc::now(),
             };
-            notify(tick, alert, &group, &event).await;
+            notify(tick, alert, series, &group, &event).await;
         }
     }
 
@@ -370,7 +395,26 @@ fn log_transition(alert: &MetricAlert, group: &str, transition: &Transition) {
 
 /// Hands the transition to the notification pipeline. The state is already
 /// stored, so a failed publish loses this message instead of repeating it.
-async fn notify(tick: &Tick<'_>, alert: &MetricAlert, group: &str, event: &Event<'_>) {
+async fn notify(
+    tick: &Tick<'_>,
+    alert: &MetricAlert,
+    series: &Series,
+    group: &str,
+    event: &Event<'_>,
+) {
+    let project_id = alert.row.project_id;
+    let by_error_group = alert.rule.splits_by_error_group();
+    let error_group = match series.error_groups.get(group) {
+        _ if !by_error_group => None,
+        Some(known) => Some(known.clone()),
+        // A group without failed spans in the window was not read.
+        None => fetch_error_group(tick.clickhouse, &project_id, group)
+            .await
+            .unwrap_or_else(|e| {
+                log::warn!("[Metric alerts] Failed to read error group {group}: {e:?}");
+                None
+            }),
+    };
     let subject = Subject {
         project_id: alert.row.project_id,
         project_name: &alert.row.project_name,
@@ -379,6 +423,7 @@ async fn notify(tick: &Tick<'_>, alert: &MetricAlert, group: &str, event: &Event
         rule: &alert.rule,
         interval_minutes: alert.interval_minutes,
         group,
+        error_group: error_group.as_ref(),
     };
     let Some(notification) = message::build(&subject, event) else {
         return;

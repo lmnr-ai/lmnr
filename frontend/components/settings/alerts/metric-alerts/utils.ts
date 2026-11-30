@@ -31,8 +31,12 @@ export const formatMetricValue = (metric: MetricRule["metric"], value: number): 
   }
 };
 
-/** A change rule compares a percentage of a baseline; a value rule compares the metric. */
-export const isRelative = (rule: Pick<MetricRuleInput, "condition">) => rule.condition.type === "change";
+/** A change or escalating rule compares a percentage of a baseline; the others compare the metric. */
+export const isRelative = (rule: Pick<MetricRuleInput, "condition">) =>
+  rule.condition.type === "change" || rule.condition.type === "escalating";
+
+/** Conditions that check every error on its own instead of the project's total. */
+export const isPerError = (type: MetricRuleInput["condition"]["type"]) => type === "new" || type === "escalating";
 
 /** A number held against the thresholds: a threshold, or a checked value. */
 export const formatRuleValue = (rule: Pick<MetricRuleInput, "metric" | "condition">, value: number): string =>
@@ -46,6 +50,10 @@ export const conditionSummary = (rule: MetricRule): string => {
   const first = rule.warning ?? rule.critical;
   const threshold = first == null ? "" : formatRuleValue(rule, first);
   const over = `over ${WINDOW_LABELS[windowKey(rule)] ?? "the window"}`;
+
+  if (rule.condition.type === "new") return `A new error with more than ${threshold} failed spans ${over}`;
+  if (rule.condition.type === "escalating")
+    return `An error ${over} above ${threshold} of its busiest window of the week before`;
 
   const against = rule.condition.type === "change" ? ` of ${COMPARE_TO_LABELS[rule.condition.compareTo]}` : "";
   const summary = `${label} ${over} ${rule.direction} ${threshold}${against}`;

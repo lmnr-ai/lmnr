@@ -10,9 +10,11 @@ use crate::env::metric_alerts::METRIC_ALERTS_SETTLE_MINUTES;
 use super::{
     cadence::{check_interval_minutes, is_due},
     engine::{Level, Observation, State, TransitionKind, compared_value, evaluate},
-    query::fetch_series,
-    rule::{Direction, GroupBy, Rule},
-    series::{Minutes, Series, observe, ranges_of, window_of},
+    error_groups::{Days, history_days},
+    message::error_title,
+    query::{fetch_error_groups, fetch_error_peaks, fetch_series},
+    rule::{Condition, Direction, MAX_GROUPS, Rule},
+    series::{Minutes, Series, is_checked, observe, ranges_of, window_of},
 };
 
 pub const MAX_PREVIEW_HOURS: i64 = 7 * 24;
@@ -51,6 +53,9 @@ pub struct IncidentPreview {
 #[serde(rename_all = "camelCase")]
 pub struct GroupPreview {
     pub group: String,
+    /// What to call the group when `group` is the key of an error group.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     pub points: Vec<Point>,
     pub incidents: Vec<IncidentPreview>,
 }
@@ -138,8 +143,11 @@ pub fn replay(
 
     for minute in minutes {
         let observation = observe(rule, series, group, *minute);
-        let transition = evaluate(rule, &mut state, &observation);
         points.push(point_of(rule, &observation));
+        if !is_checked(rule, series, group, *minute, &state, &observation) {
+            continue;
+        }
+        let transition = evaluate(rule, &mut state, &observation);
 
         if let (Some(transition), Some(incident)) = (&transition, &state.incident) {
             if transition.kind == TransitionKind::Opened {
@@ -173,8 +181,10 @@ pub fn replay(
         points.push(point_of(rule, &observation));
     }
 
+    let error_group = group.and_then(|group| series.error_groups.get(group));
     GroupPreview {
         group: group.unwrap_or_default().to_string(),
+        title: error_group.map(error_title),
         points: downsample(rule, points),
         incidents,
     }
@@ -185,6 +195,27 @@ fn check_minutes(alert_id: &Uuid, interval_minutes: i64, hours: i64, newest: i64
     (newest - hours * 60..=newest)
         .filter(|minute| is_due(alert_id, interval_minutes, *minute))
         .collect()
+}
+
+/// Reads the error groups a replay over `range` needs: their failed spans,
+/// and for `escalating` the peaks of every day a check in the range compares to.
+async fn error_group_series(
+    clickhouse: &clickhouse::Client,
+    project_id: &Uuid,
+    rule: &Rule,
+    range: Minutes,
+) -> anyhow::Result<Series> {
+    let mut series = Series::default();
+    series.error_groups = fetch_error_groups(clickhouse, project_id, vec![range]).await?;
+    if rule.condition == Condition::Escalating {
+        let days = Days {
+            start: history_days(range.start).start,
+            end: history_days(range.end).end,
+        };
+        let peaks = fetch_error_peaks(clickhouse, project_id, rule.window.minutes, days).await?;
+        series.error_groups.add_peaks(rule.window.minutes, &peaks);
+    }
+    Ok(series)
 }
 
 /// Replays `rule` over the last `hours`. `alert_id` picks the same check grid
@@ -209,23 +240,28 @@ pub async fn preview(
         anyhow::bail!("No checks in the preview range");
     };
 
-    let plotted = minutes.iter().chain([&newest]);
-    let ranges = plotted.flat_map(|m| ranges_of(&rule, *m)).collect();
-    let series = fetch_series(clickhouse, project_id, ranges).await?;
+    let whole_range = Minutes {
+        start: window_of(&rule, first).start,
+        end: newest,
+    };
+    let (series, split) = if rule.splits_by_error_group() {
+        let series = error_group_series(clickhouse, project_id, &rule, whole_range).await?;
+        let candidates = series.error_groups.candidates(&rule, whole_range);
+        (series, Some(candidates))
+    } else {
+        let plotted = minutes.iter().chain([&newest]);
+        let ranges = plotted.flat_map(|m| ranges_of(&rule, *m)).collect();
+        let series = fetch_series(clickhouse, project_id, ranges).await?;
+        let models = rule.group_by.map(|_| series.top_models(&rule, whole_range));
+        (series, models)
+    };
 
-    let groups: Vec<GroupPreview> = match rule.group_by {
+    let mut groups: Vec<GroupPreview> = match split {
         None => vec![replay(&rule, &series, None, &minutes, newest)],
-        Some(GroupBy::Model) => {
-            let whole_range = Minutes {
-                start: window_of(&rule, first).start,
-                end: newest,
-            };
-            series
-                .top_models(&rule, whole_range)
-                .iter()
-                .map(|model| replay(&rule, &series, Some(model), &minutes, newest))
-                .collect()
-        }
+        Some(split) => split
+            .iter()
+            .map(|group| replay(&rule, &series, Some(group), &minutes, newest))
+            .collect(),
     };
 
     let fired_count = groups
@@ -234,6 +270,10 @@ pub async fn preview(
         .flat_map(|incident| &incident.transitions)
         .filter(|t| matches!(t.kind, TransitionKind::Opened | TransitionKind::Reopened))
         .count();
+    // A project can have hundreds of error groups. The charts show the ones
+    // that alerted, then the busiest; the count above covers all of them.
+    groups.sort_by_key(|group| group.incidents.is_empty());
+    groups.truncate(MAX_GROUPS);
 
     Ok(Preview {
         check_interval_minutes: interval,

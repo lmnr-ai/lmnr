@@ -53,7 +53,7 @@ export default function ReviewPreview({ projectId, rule, alertId }: ReviewPrevie
               <SelectContent>
                 {preview.groups.map((g) => (
                   <SelectItem key={g.group} value={g.group}>
-                    {g.group}
+                    {g.title ?? g.group}
                   </SelectItem>
                 ))}
               </SelectContent>

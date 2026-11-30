@@ -8,7 +8,8 @@ use chrono::{DateTime, TimeZone, Utc};
 use crate::ch::span_metrics::{LATENCY_BUCKET_BASE, SpanMetricsMinute};
 
 use super::{
-    engine::Observation,
+    engine::{Observation, State},
+    error_groups::ErrorGroups,
     rule::{Condition, MAX_GROUPS, Metric, Rule},
 };
 
@@ -106,6 +107,8 @@ impl Sums {
 #[derive(Debug, Clone, Default)]
 pub struct Series {
     minutes: BTreeMap<i64, HashMap<String, Sums>>,
+    /// Read only for rules split by error group.
+    pub error_groups: ErrorGroups,
 }
 
 impl Series {
@@ -257,8 +260,32 @@ pub fn merge_ranges(mut ranges: Vec<Minutes>) -> Vec<Minutes> {
     merged
 }
 
+/// Whether a group is checked at `minute`. Only error groups are ever left
+/// out, see `ErrorGroups::is_checked`.
+pub fn is_checked(
+    rule: &Rule,
+    series: &Series,
+    group: Option<&str>,
+    minute: i64,
+    state: &State,
+    observation: &Observation,
+) -> bool {
+    match group {
+        Some(group) if rule.splits_by_error_group() => {
+            series
+                .error_groups
+                .is_checked(rule, group, minute, state, observation)
+        }
+        _ => true,
+    }
+}
+
 /// Builds the check of one rule and group for the window ending at `end`.
 pub fn observe(rule: &Rule, series: &Series, group: Option<&str>, end: i64) -> Observation {
+    if rule.splits_by_error_group() {
+        let group = group.unwrap_or_default();
+        return series.error_groups.observe(rule, group, end);
+    }
     let window = window_of(rule, end);
     let measured = measure(rule, series, group, window);
 
@@ -271,7 +298,7 @@ pub fn observe(rule: &Rule, series: &Series, group: Option<&str>, end: i64) -> O
             };
             measure(rule, series, group, past).value
         }
-        Condition::Value => None,
+        Condition::Value | Condition::New | Condition::Escalating => None,
     };
 
     Observation {

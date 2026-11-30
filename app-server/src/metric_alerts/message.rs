@@ -5,10 +5,14 @@ use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use url::form_urlencoded;
 use uuid::Uuid;
 
-use crate::notifications::{MetricAlertDetail, MetricAlertNotification};
+use crate::{
+    notifications::{MetricAlertDetail, MetricAlertNotification},
+    utils::truncate_chars,
+};
 
 use super::{
     engine::{Incident, Level, Transition, TransitionKind},
+    error_groups::{ErrorGroup, HISTORY_DAYS},
     rule::{CompareTo, Condition, Direction, Metric, Rule, Window},
     series::{Contributor, time_of, window_of},
 };
@@ -23,6 +27,9 @@ pub struct Subject<'a> {
     pub interval_minutes: i64,
     /// Empty for rules that are not split.
     pub group: &'a str,
+    /// What `group` stands for in a rule split by error group. `None` once
+    /// ClickHouse has forgotten the group.
+    pub error_group: Option<&'a ErrorGroup>,
 }
 
 /// What a check found, with the incident as it is after the transition.
@@ -36,6 +43,8 @@ pub struct Event<'a> {
 
 /// A check this far behind the clock says that it was delayed.
 const DELAYED_AFTER_MINUTES: i64 = 5;
+const MAX_ERROR_TITLE_CHARS: usize = 140;
+const MAX_ERROR_NAME_CHARS: usize = 60;
 
 fn separated(digits: &str) -> String {
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
@@ -149,6 +158,45 @@ fn window_label(window: Window) -> String {
     }
 }
 
+/// "hour" in "its busiest hour".
+fn window_noun(window: Window) -> String {
+    match window.minutes {
+        60 => "hour".to_string(),
+        1440 => "day".to_string(),
+        minutes => format!("{minutes} minutes"),
+    }
+}
+
+/// "RateLimitError: Rate limit reached for <str>"
+pub fn error_title(group: &ErrorGroup) -> String {
+    let title = match (group.exception_type.as_str(), group.template.as_str()) {
+        ("", "") => "Error without a type or a message".to_string(),
+        (kind, "") => kind.to_string(),
+        ("", template) => template.to_string(),
+        (kind, template) => format!("{kind}: {template}"),
+    };
+    truncate_chars(&title, MAX_ERROR_TITLE_CHARS)
+}
+
+/// The exception type, or the start of the message for an error without one.
+fn error_name(group: &ErrorGroup) -> String {
+    let name = match group.exception_type.as_str() {
+        "" => &group.template,
+        kind => kind,
+    };
+    truncate_chars(name, MAX_ERROR_NAME_CHARS)
+}
+
+fn error_label(label: &str) -> Option<&'static str> {
+    match label {
+        "billing" => Some("Billing"),
+        "rate_limit" => Some("Rate limit"),
+        "auth" => Some("Authentication"),
+        "timeout" => Some("Timeout"),
+        _ => None,
+    }
+}
+
 fn shift_label(compare_to: CompareTo) -> String {
     match compare_to {
         CompareTo::Week => "1 week".to_string(),
@@ -226,12 +274,41 @@ fn measured_what(subject: &Subject) -> String {
     }
 }
 
+/// "RateLimitError: Rate limit reached" has 120 failed spans over the last hour, ...
+fn error_group_measurement(subject: &Subject, transition: &Transition, value: f64) -> String {
+    let rule = subject.rule;
+    let title = match subject.error_group {
+        Some(group) => format!("\"{}\"", error_title(group)),
+        None => "This error group".to_string(),
+    };
+    let count = plural(value.round(), "failed span");
+    let window = window_label(rule.window);
+    let relative = transition.compared.zip(transition.baseline);
+
+    match (rule.condition, relative, subject.error_group) {
+        (Condition::Escalating, Some((compared, baseline)), _) => format!(
+            "{title} has {count} over {window}, {} of its busiest {} in the {HISTORY_DAYS} days before ({}).",
+            percent(compared),
+            window_noun(rule.window),
+            number(baseline, 0),
+        ),
+        (Condition::New, _, Some(group)) => format!(
+            "{title} has {count} over {window}. It was first seen on {}.",
+            timestamp(time_of(group.first_seen))
+        ),
+        _ => format!("{title} has {count} over {window}."),
+    }
+}
+
 /// The sentence that holds the value against the baseline.
 fn measurement(subject: &Subject, transition: &Transition) -> String {
     let rule = subject.rule;
     let Some(value) = transition.value else {
         return format!("No data in {}.", window_label(rule.window));
     };
+    if rule.splits_by_error_group() {
+        return error_group_measurement(subject, transition, value);
+    }
     let what = measured_what(subject);
     let value = metric_value(rule.metric, value);
     let relative = transition.compared.zip(transition.baseline);
@@ -256,6 +333,9 @@ fn standing(rule: &Rule, transition: &Transition) -> Option<String> {
     let sentence = match transition.kind {
         TransitionKind::Resolved if rule.is_relative() => {
             format!("The resolve threshold is {resolve}.")
+        }
+        TransitionKind::Resolved if transition.compared == Some(rule.resolve_threshold()) => {
+            format!("That is back at the resolve threshold of {resolve}.")
         }
         TransitionKind::Resolved => {
             format!(
@@ -360,6 +440,12 @@ fn details(subject: &Subject, event: &Event) -> Vec<MetricAlertDetail> {
             metric_value(rule.metric, baseline),
         ));
     }
+    if let (Condition::Escalating, Some(baseline)) = (rule.condition, transition.baseline) {
+        rows.push(detail(
+            &format!("Busiest {} before", window_noun(rule.window)),
+            number(baseline, 0),
+        ));
+    }
     if let (true, Some(compared)) = (rule.is_relative(), transition.compared) {
         rows.push(detail("Compared", percent(compared)));
     }
@@ -376,7 +462,13 @@ fn details(subject: &Subject, event: &Event) -> Vec<MetricAlertDetail> {
         ));
     }
 
-    if !subject.group.is_empty() {
+    if let Some(group) = subject.error_group {
+        rows.push(detail("Error", error_title(group)));
+        if let Some(label) = error_label(&group.label) {
+            rows.push(detail("Kind", label.to_string()));
+        }
+        rows.push(detail("First seen", timestamp(time_of(group.first_seen))));
+    } else if !subject.group.is_empty() && !rule.splits_by_error_group() {
         rows.push(detail("Model", subject.group.to_string()));
     }
     if let Some(top) = &event.top_model {
@@ -448,6 +540,15 @@ pub fn alert_path(project_id: &Uuid, alert_id: &Uuid) -> String {
     format!("/project/{project_id}/settings/alerts/{alert_id}")
 }
 
+/// What the subject line shows after the rule name: the model, or the name
+/// of the error. Never the fingerprint an error group is keyed by.
+fn group_name(subject: &Subject) -> Option<String> {
+    if subject.rule.splits_by_error_group() {
+        return subject.error_group.map(error_name);
+    }
+    (!subject.group.is_empty()).then(|| subject.group.to_string())
+}
+
 /// Builds the message for a transition. `None` while the incident is not
 /// stored, since replies are threaded by its id.
 pub fn build(subject: &Subject, event: &Event) -> Option<MetricAlertNotification> {
@@ -460,7 +561,7 @@ pub fn build(subject: &Subject, event: &Event) -> Option<MetricAlertNotification
         incident_id: event.incident.id?,
         transition: transition.kind,
         level: transition.to,
-        group: (!subject.group.is_empty()).then(|| subject.group.to_string()),
+        group: group_name(subject),
         headline: headline(transition),
         summary: summary(subject, event),
         details: details(subject, event),
@@ -537,6 +638,7 @@ mod tests {
             rule,
             interval_minutes: 1,
             group,
+            error_group: None,
         };
         let event = Event {
             transition,
@@ -803,6 +905,101 @@ mod tests {
         );
     }
 
+    fn error_group_message(rule: &Rule, transition: &Transition) -> MetricAlertNotification {
+        let error_group = ErrorGroup {
+            first_seen: at(18, 50).timestamp() / 60,
+            exception_type: "RateLimitError".to_string(),
+            label: "rate_limit".to_string(),
+            template: "Rate limit reached for <str> on requests per min".to_string(),
+        };
+        let subject = Subject {
+            project_id: Uuid::from_u128(1),
+            project_name: "prod",
+            alert_id: Uuid::from_u128(2),
+            alert_name: "New error",
+            rule,
+            interval_minutes: 3,
+            group: "1234567890",
+            error_group: Some(&error_group),
+        };
+        let incident = incident();
+        let event = Event {
+            transition,
+            incident: &incident,
+            top_model: None,
+            sent_at: transition.at,
+        };
+        build(&subject, &event).unwrap()
+    }
+
+    fn error_group_rule(condition: &str, warning: f64) -> Rule {
+        rule(json!({
+            "metric": "span_errors",
+            "groupBy": "error_group",
+            "window": { "minutes": 60 },
+            "condition": { "type": condition },
+            "warning": warning,
+            "resolve": 0,
+        }))
+    }
+
+    #[test]
+    fn a_new_error_is_named_and_dated() {
+        let rule = error_group_rule("new", 4.0);
+        let opened = transition(TransitionKind::Opened, Level::Warning, 12.0);
+        let message = error_group_message(&rule, &opened);
+        // The subject names the error, never the fingerprint.
+        assert_eq!(message.group.as_deref(), Some("RateLimitError"));
+        assert_eq!(
+            message.summary,
+            "\"RateLimitError: Rate limit reached for <str> on requests per min\" has 12 failed \
+             spans over the last hour. It was first seen on Nov 25, 2026 at 6:50 PM UTC. That is \
+             above the warning threshold of 4."
+        );
+        let labels: Vec<&str> = message.details.iter().map(|d| d.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            ["Value", "Warning threshold", "Error", "Kind", "First seen"]
+        );
+        assert_eq!(message.details[3].value, "Rate limit");
+
+        let mut resolved = transition(TransitionKind::Resolved, Level::Ok, 0.0);
+        resolved.from = Level::Warning;
+        let message = error_group_message(&rule, &resolved);
+        assert!(
+            message
+                .summary
+                .contains("has 0 failed spans over the last hour."),
+            "{}",
+            message.summary
+        );
+        assert!(
+            message
+                .summary
+                .contains("That is back at the resolve threshold of 0."),
+            "{}",
+            message.summary
+        );
+    }
+
+    #[test]
+    fn an_escalating_error_is_held_against_its_busiest_window() {
+        let rule = error_group_rule("escalating", 200.0);
+        let mut opened = transition(TransitionKind::Opened, Level::Warning, 120.0);
+        opened.compared = Some(480.0);
+        opened.baseline = Some(25.0);
+        let message = error_group_message(&rule, &opened);
+        assert_eq!(
+            message.summary,
+            "\"RateLimitError: Rate limit reached for <str> on requests per min\" has 120 failed \
+             spans over the last hour, 480% of its busiest hour in the 7 days before (25). The \
+             warning threshold is 200%."
+        );
+        let busiest = &message.details[1];
+        assert_eq!(busiest.label, "Busiest hour before");
+        assert_eq!(busiest.value, "25");
+    }
+
     #[test]
     fn unstored_incident_has_no_message() {
         let rule = cost_rule();
@@ -817,6 +1014,7 @@ mod tests {
             rule: &rule,
             interval_minutes: 1,
             group: "",
+            error_group: None,
         };
         let event = Event {
             transition: &opened,

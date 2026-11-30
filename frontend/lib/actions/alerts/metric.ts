@@ -3,6 +3,7 @@ import { z } from "zod/v4";
 
 import { callAppServer } from "@/lib/api/backend";
 import { NotFoundError } from "@/lib/api/errors";
+import { clickhouseClient } from "@/lib/clickhouse/client";
 import { db } from "@/lib/db/drizzle";
 import { alerts, metricAlertIncidents, metricAlertStates } from "@/lib/db/migrations/schema";
 
@@ -105,6 +106,35 @@ export const getMetricAlerts = async (
   });
 };
 
+const MAX_ERROR_TITLE_CHARS = 140;
+
+/**
+ * Names of error groups by key, built like `error_title` in app-server/src/metric_alerts/message.rs.
+ * A group ClickHouse no longer holds is left out.
+ */
+const getErrorGroupTitles = async (projectId: string, groups: string[]): Promise<Map<string, string>> => {
+  // The keys stay strings on the way in: a UInt64 does not fit a JS number.
+  const fingerprints = [...new Set(groups.filter((group) => /^\d+$/.test(group)))];
+  if (fingerprints.length === 0) return new Map();
+  const result = await clickhouseClient.query({
+    query: `
+      SELECT toString(fingerprint) AS fingerprint, any(exception_type) AS exceptionType, any(template) AS template
+      FROM span_error_groups
+      WHERE project_id = {projectId: UUID}
+        AND fingerprint IN (SELECT toUInt64OrZero(arrayJoin({fingerprints: Array(String)})))
+      GROUP BY fingerprint`,
+    query_params: { projectId, fingerprints },
+    format: "JSONEachRow",
+  });
+  const rows = await result.json<{ fingerprint: string; exceptionType: string; template: string }>();
+  return new Map(
+    rows.map((row) => {
+      const title = [row.exceptionType, row.template].filter(Boolean).join(": ") || "Error without a type or a message";
+      return [row.fingerprint, title.slice(0, MAX_ERROR_TITLE_CHARS)];
+    })
+  );
+};
+
 export const getMetricAlert = async (
   projectId: string,
   alertId: string,
@@ -130,7 +160,18 @@ export const getMetricAlert = async (
     .orderBy(desc(metricAlertIncidents.openedAt))
     .limit(INCIDENT_HISTORY_LIMIT);
 
-  return { ...alert, incidents: incidents as MetricAlertDetail["incidents"] };
+  if (alert.rule.groupBy !== "error_group") return { ...alert, incidents: incidents as MetricAlertDetail["incidents"] };
+  const titles = await getErrorGroupTitles(
+    projectId,
+    incidents.map((incident) => incident.group)
+  );
+  return {
+    ...alert,
+    incidents: incidents.map((incident) => ({
+      ...incident,
+      groupTitle: titles.get(incident.group),
+    })) as MetricAlertDetail["incidents"],
+  };
 };
 
 const SnoozeSchema = z.object({

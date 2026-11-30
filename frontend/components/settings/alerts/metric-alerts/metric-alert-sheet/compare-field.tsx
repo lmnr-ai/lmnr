@@ -5,19 +5,23 @@ import { COMPARE_TO, type CompareTo } from "@/lib/actions/alerts/metric-rule";
 
 import { COMPARE_TO_LABELS } from "../constants";
 import Field from "./field";
-import { type MetricAlertFormValues } from "./types";
+import { type ConditionType, type MetricAlertFormValues } from "./types";
 
 const FIXED = "fixed";
+const PER_ERROR: Record<string, ConditionType> = { new: "new", escalating: "escalating" };
 
-/** Condition type and comparison as one choice: a fixed number, or the same window some time earlier. */
+/**
+ * Condition type and comparison as one choice: a fixed number, the same window
+ * some time earlier, or, for failed spans, each error held against itself.
+ */
 export default function CompareField() {
   const { watch, setValue } = useFormContext<MetricAlertFormValues>();
-  const [conditionType, compareTo] = watch(["conditionType", "compareTo"]);
-  const current = conditionType === "value" ? FIXED : compareTo;
+  const [metric, conditionType, compareTo] = watch(["metric", "conditionType", "compareTo"]);
+  const current = conditionType === "value" ? FIXED : conditionType === "change" ? compareTo : conditionType;
 
   const change = (next: string) => {
-    const nextType = next === FIXED ? "value" : "change";
-    if (next !== FIXED) setValue("compareTo", next as CompareTo, { shouldDirty: true });
+    const nextType: ConditionType = next === FIXED ? "value" : (PER_ERROR[next] ?? "change");
+    if (nextType === "change") setValue("compareTo", next as CompareTo, { shouldDirty: true });
     if (nextType === conditionType) return;
     setValue("conditionType", nextType, { shouldDirty: true });
     // A percentage of a baseline and a plain value are different numbers, so thresholds start over.
@@ -38,6 +42,13 @@ export default function CompareField() {
               The same window {COMPARE_TO_LABELS[shift]}
             </SelectItem>
           ))}
+          {metric === "span_errors" && (
+            <>
+              <SelectSeparator />
+              <SelectItem value="new">Per error: only new errors</SelectItem>
+              <SelectItem value="escalating">Per error: its busiest window of the week before</SelectItem>
+            </>
+          )}
         </SelectContent>
       </Select>
     </Field>

@@ -1,4 +1,15 @@
-import { Activity, CircleDollarSign, Coins, type LucideIcon, Percent, Timer, TrendingUp, Zap } from "lucide-react";
+import {
+  Activity,
+  Bug,
+  ChartNoAxesCombined,
+  CircleDollarSign,
+  Coins,
+  type LucideIcon,
+  Percent,
+  Timer,
+  TrendingUp,
+  Zap,
+} from "lucide-react";
 
 import { type MetricRule } from "@/lib/actions/alerts/metric-rule";
 import {
@@ -22,6 +33,8 @@ export interface FormTemplate {
 }
 
 const ICONS: Record<string, LucideIcon> = {
+  "new-error": Bug,
+  "error-escalating": ChartNoAxesCombined,
   "traffic-stopped": Activity,
   "cost-spike": TrendingUp,
   "error-spike": Zap,

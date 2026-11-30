@@ -2,7 +2,7 @@ import { type MetricRuleInput } from "./metric-rule";
 
 // Client-safe: the alert form shows these, and the CLI write API starts a rule from one by id.
 
-export const TEMPLATE_CATEGORIES = ["Spikes", "Missing data"] as const;
+export const TEMPLATE_CATEGORIES = ["Errors", "Spikes", "Missing data"] as const;
 export type TemplateCategory = (typeof TEMPLATE_CATEGORIES)[number];
 
 /**
@@ -28,6 +28,40 @@ export interface MetricAlertTemplate {
 }
 
 export const METRIC_ALERT_TEMPLATES: MetricAlertTemplate[] = [
+  {
+    id: "new-error",
+    category: "Errors",
+    title: "New error",
+    description: "An error this project has not had before fails 5 or more spans within an hour.",
+    name: "New error",
+    rule: {
+      metric: "span_errors",
+      groupBy: "error_group",
+      window: { minutes: 60 },
+      condition: { type: "new" },
+      direction: "above",
+      warning: 4,
+      resolve: 0,
+      checksInARow: 1,
+    },
+  },
+  {
+    id: "error-escalating",
+    category: "Errors",
+    title: "Error escalating",
+    description: "A known error fails far more spans than in its busiest hour of the week before.",
+    name: "Error escalating",
+    rule: {
+      metric: "span_errors",
+      groupBy: "error_group",
+      window: { minutes: 60 },
+      condition: { type: "escalating" },
+      direction: "above",
+      warning: 300,
+      critical: 1000,
+      minChange: 20,
+    },
+  },
   {
     id: "traffic-stopped",
     category: "Missing data",
@@ -60,7 +94,7 @@ export const METRIC_ALERT_TEMPLATES: MetricAlertTemplate[] = [
   },
   {
     id: "error-spike",
-    category: "Spikes",
+    category: "Errors",
     title: "Error spike",
     description: "Failed spans, tools and LLM calls alike, jump compared with an hour earlier. No minimum traffic.",
     name: "Error spike",
@@ -76,7 +110,7 @@ export const METRIC_ALERT_TEMPLATES: MetricAlertTemplate[] = [
   },
   {
     id: "error-rate",
-    category: "Spikes",
+    category: "Errors",
     title: "Error rate",
     description:
       "The share of spans that fail, tools and LLM calls alike, passes a fixed limit. Needs at least 50 spans.",
