@@ -34,6 +34,30 @@ Threshold and percent-change rules on a project's traffic, cost, tokens, LLM err
 - **`metric_alert_incidents`** (Postgres) holds one row per incident: level, peak, open/escalate/reopen/resolve times, last notification time and `slack_threads` (channel id to the `ts` of the message that opened the thread).
 - drizzle-kit drops `DESC` from a `.desc()` index column when it writes the migration SQL but keeps it in the snapshot. Declare index columns ascending so the SQL and the snapshot agree.
 
+## Error groups (ClickHouse, migration 91)
+
+Failed spans grouped by a fingerprint of their exception, so a rule can tell a new error from a known one.
+
+- **The fingerprint is computed in ClickHouse, not in the app-server.** `span_error_occurrences_mv` runs on every insert into `spans`, only over rows with `status = 'error'` and a production trace type, and writes to `span_error_occurrences`, a `Null` table that stores nothing and feeds two more views. `spans` has no fingerprint column and `span_metrics_1m` is untouched. Measured on a local insert of 500k spans: about 13 µs per failed span, nothing for the others.
+- **`fingerprint = sipHash64(exception type, template)`**, a `UInt64`. The template is the first line of `exception.message` (first 1000 bytes) with URLs, UUIDs, emails, dates, quoted words, paths, hex strings, mixed letter-digit ids and numbers replaced by placeholders, cut at 200 characters. The steps are listed above the view in the migration.
+- **The span name is not in the fingerprint.** One failure is recorded on every ancestor span it propagates through (3 to 5 names for one error in our own data), and span names can be dynamic. `span_names` keeps up to 5 for display.
+- **A 3-digit number after `status` / `code` / `http` / `error` is kept**: `Code: 241` and `Code: 159`, or `API error (500)` and `(502)`, are different errors. Every other number becomes `<n>`.
+- **Quoted strings.** A single-quoted or backtick string without a space is a value (`'customer_id'`) and becomes `<str>`. One with a space is prose and stays, and double-quoted strings always stay: they are what tells one error body from another (`Error code: 400 - {'error': {'message': '...'}}`).
+- **`label`** is `billing`, `rate_limit`, `auth`, `timeout` or empty, matched on the lowercased type and message, first match wins in that order (a "no credits" error sent with HTTP 429 is billing). It is display metadata, not part of the fingerprint.
+- **`span_error_groups_1m`**: failed spans per `(project_id, minute, fingerprint)`, same minute (span end) and 45-day TTL as the span rollup. **`span_error_groups`**: one row per `(project_id, fingerprint)` with `first_seen`, `last_seen`, `errors`, `exception_type`, `label`, `template`, `span_names` (`groupUniqArrayMerge(5)`). Readers must aggregate and `GROUP BY` on both.
+- **A group is forgotten 45 days after it was last seen** (`TTL last_seen + INTERVAL 45 DAY`), which bounds the table and makes "new" mean "not seen in the last 45 days". The TTL can drop an old unmerged row of a group that is still active, so `first_seen` can move forward; it never moves into the recent past for a group that kept occurring.
+- **Nothing merges near-duplicates and nothing caps the groups of a project at insert.** On 30 days of our own projects 15 of 16 had at most 50 groups. The one with thousands had a single error kind that appends model output to its message; those groups hold one event each, so a rule that needs a few events never sees them. SimHash merging (`ngramSimHash`, Hamming distance 3 to 10) did not collapse that kind into one group before it started merging unrelated errors.
+- Both tables are in the purge list of `deleteProjectDataFromClickHouse`.
+- The tables have no rows from before the migration ran. To fill history, run once per deployment `INSERT INTO span_error_occurrences` followed by the `SELECT` of `span_error_occurrences_mv`, with two more conditions in its inner `WHERE`. Inserting into the `Null` table fills both tables:
+
+  ```sql
+  WHERE status = 'error' AND trace_type NOT IN (1, 3)
+    AND end_time >= now() - INTERVAL 45 DAY
+    AND created_at < (SELECT metadata_modification_time FROM system.tables WHERE name = 'span_error_occurrences_mv')
+  ```
+
+- **Testing the template through the SQL API** (`lmnr-cli sql query`): the API unescapes string literals once before ClickHouse does, so double every backslash of a regex and write a literal `?` as `??`. A pattern sent as `'\\b'` otherwise reaches ClickHouse as a backspace character and silently matches nothing.
+
 ## Evaluation (`app-server/src/metric_alerts/`)
 
 - **`engine::evaluate(rule, &mut state, observation) -> Option<Transition>` is pure** and is the only place that decides levels, incidents and reminders. The scheduler and the preview both call it, so a rule previews exactly as it will run. Keep IO out of it; add a row to the table test in `engine_tests.rs` for every behaviour change.
