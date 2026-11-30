@@ -125,7 +125,6 @@ function FilterConditionRow({
       <Controller
         name={`alertFilters.${groupIndex}.filters.${conditionIndex}.value`}
         control={control}
-        rules={{ required: "Value is required" }}
         render={({ field }) =>
           dataType === "enum" && column && "options" in column ? (
             <Select value={field.value as string} onValueChange={field.onChange}>

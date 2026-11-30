@@ -54,9 +54,18 @@ export default function NotifyFields({ workspaceId, userEmail, integrationId }: 
       )
     );
     setIsTesting(false);
-    const failed = results.find((result) => result.error !== null);
-    if (failed) toast({ variant: "destructive", title: "Test not sent", description: failed.error });
-    else toast({ title: "Test sent", description: "Check the selected Slack channels." });
+    const failed = slackChannels.filter((_, i) => results[i].error !== null);
+    if (failed.length === 0) {
+      toast({ title: "Test sent", description: "Check the selected Slack channels." });
+      return;
+    }
+    // Name the channels that missed it, so a retry is not mistaken for a resend to the rest.
+    const error = results.find((result) => result.error !== null)?.error;
+    toast({
+      variant: "destructive",
+      title: failed.length === slackChannels.length ? "Test not sent" : "Test sent to some channels",
+      description: `Not sent to ${failed.map((c) => `#${c.name}`).join(", ")}. ${error}`,
+    });
   };
 
   return (
