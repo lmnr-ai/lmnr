@@ -133,7 +133,7 @@ pub fn error_response(e: CrudError) -> actix_web::HttpResponse {
     transform = crate::utils::describe_type_tags
 )]
 pub enum Trigger {
-    /// The trace's root span finished. Right for most traces.
+    /// Evaluate the trace once its root span finishes. Right for most traces.
     #[default]
     RootSpanFinished,
     /// A span with any of these names finished. For distributed traces where no
@@ -263,20 +263,26 @@ impl Mode {
     }
 }
 
-#[derive(Debug, Serialize)]
+// `JsonSchema`: the MCP signal tools' `outputSchema`.
+#[derive(Debug, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SignalResponse {
     pub id: Uuid,
     pub project_id: Uuid,
     pub name: String,
     pub prompt: String,
+    /// JSON schema of the payload each event carries.
     pub structured_output: Value,
+    /// Percent of matching traces evaluated; `null` evaluates every one.
     pub sample_rate: Option<i64>,
     pub disabled: bool,
+    #[schemars(with = "String")]
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub trigger: Trigger,
+    /// Conditions a trace must meet, as `{"column", "operator", "value"}` objects.
     pub filters: Vec<Value>,
     pub mode: Mode,
+    /// Current definition version (`list_signal_versions`).
     pub version: i32,
     /// Workspace LLM profile id + pinned model; both `null` when the signal
     /// runs on the server's env `LLM_PROVIDER`. The name rides along for display.
@@ -325,12 +331,13 @@ impl SignalResponse {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SignalVersionResponse {
     pub version: i32,
-    /// Stored snapshot blob.
+    /// Stored snapshot of the prompt and payload schema this version ran with.
     pub definition: Value,
+    #[schemars(with = "String")]
     pub created_at: chrono::DateTime<chrono::Utc>,
 }
 
@@ -603,7 +610,7 @@ pub async fn list_signal_versions(
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateSignalInput {
-    /// New display name, unique within the project.
+    /// New display name; events carry it as `signal_name`. Omit to keep the current one.
     #[serde(default)]
     #[schemars(length(min = 1, max = 255))]
     pub name: Option<String>,
