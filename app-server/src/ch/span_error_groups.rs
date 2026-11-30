@@ -40,26 +40,29 @@ pub struct ErrorGroupDailyPeak {
 /// a peak of one is what a group without history is compared to anyway.
 const MAX_DAILY_PEAKS: usize = 10_000;
 
-/// Failed spans per minute and error group for one project over all `ranges`.
+/// Failed spans per minute and error group for one project over all `ranges`,
+/// for every group or only for `fingerprints`.
 pub async fn get_error_group_minutes(
     clickhouse: &clickhouse::Client,
     project_id: &Uuid,
     ranges: &[MinuteRange],
+    fingerprints: Option<&[u64]>,
 ) -> Result<Vec<ErrorGroupMinute>> {
-    if ranges.is_empty() {
+    if ranges.is_empty() || fingerprints.is_some_and(|f| f.is_empty()) {
         return Ok(vec![]);
     }
 
     let range_predicates =
         vec!["(minute >= toDateTime(?, 'UTC') AND minute < toDateTime(?, 'UTC'))"; ranges.len()]
             .join(" OR ");
+    let only = fingerprints.map_or("", |_| " AND fingerprint IN ?");
     // Unmerged parts hold several rows per key, so the aggregates are required.
     let query_str = format!(
         "SELECT toUnixTimestamp(minute) AS minute,
                 fingerprint,
                 sum(errors) AS errors
          FROM span_error_groups_1m
-         WHERE project_id = ? AND ({range_predicates})
+         WHERE project_id = ? AND ({range_predicates}){only}
          GROUP BY minute, fingerprint
          ORDER BY minute, fingerprint"
     );
@@ -67,6 +70,9 @@ pub async fn get_error_group_minutes(
     let mut query = clickhouse.query(&query_str).bind(project_id);
     for range in ranges {
         query = query.bind(range.start).bind(range.end);
+    }
+    if let Some(fingerprints) = fingerprints {
+        query = query.bind(fingerprints);
     }
 
     Ok(query.fetch_all::<ErrorGroupMinute>().await?)

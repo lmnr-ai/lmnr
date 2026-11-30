@@ -2,7 +2,7 @@
 //! and `escalating`. Pure, like `series`: the scheduler and the preview check
 //! a group the same way.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::ch::span_error_groups::{ErrorGroupDailyPeak, ErrorGroupMinute, ErrorGroupRow};
 
@@ -18,6 +18,10 @@ const MINUTES_PER_DAY: i64 = 1440;
 const NEW_FOR_DAYS: i64 = 1;
 /// How many days of its own history an older group is compared to.
 pub const HISTORY_DAYS: i64 = 7;
+/// A muted group counts again while its window is this far above its busiest
+/// window of the days before, the defaults of the "Error escalating" template.
+const MUTE_ENDS_AT_PERCENT: f64 = 300.0;
+const MUTE_ENDS_AT_CHANGE: f64 = 20.0;
 /// Groups a preview follows. Past that, the quieter ones are left out.
 const MAX_REPLAYED_GROUPS: usize = 500;
 
@@ -69,6 +73,8 @@ pub struct ErrorGroups {
     /// By window length in minutes, group and UTC day: the most failed spans
     /// the group had in one window of that day.
     peaks: HashMap<u32, HashMap<String, BTreeMap<i64, u64>>>,
+    /// Groups the project muted until they escalate.
+    muted: HashSet<String>,
 }
 
 impl ErrorGroups {
@@ -103,6 +109,10 @@ impl ErrorGroups {
                 .or_default()
                 .insert(row.day, row.peak);
         }
+    }
+
+    pub fn set_muted(&mut self, fingerprints: &[u64]) {
+        self.muted = fingerprints.iter().map(|f| group_key(*f)).collect();
     }
 
     pub fn get(&self, group: &str) -> Option<&ErrorGroup> {
@@ -169,7 +179,7 @@ impl ErrorGroups {
         };
         let is_new = day_of(first_seen) >= day_of(minute) - NEW_FOR_DAYS;
         match rule.condition {
-            Condition::New => is_new && first_seen <= minute,
+            Condition::New => is_new && first_seen <= minute && !self.muted.contains(group),
             Condition::Escalating => !is_new,
             _ => false,
         }
@@ -187,6 +197,26 @@ impl ErrorGroups {
         observation: &Observation,
     ) -> bool {
         state.is_active() || (self.can_open(rule, group, minute) && breaches(rule, observation))
+    }
+
+    /// Failed spans in `range` of the groups that are at their usual level in
+    /// the rule's window ending at `end`. Read on the muted groups of a
+    /// project: this is what a rule over all failed spans leaves out. A group
+    /// far above its own history is not in it, so it counts again, in the
+    /// window and in the earlier window a change rule compares to.
+    pub fn quiet_errors(&self, rule: &Rule, end: i64, range: Minutes) -> u64 {
+        let window = window_of(rule, end);
+        self.errors
+            .keys()
+            .filter(|group| {
+                let errors = self.errors_in(group, window) as f64;
+                let busiest = self.busiest_before(rule, group, end);
+                let escalating = errors > busiest * MUTE_ENDS_AT_PERCENT / 100.0
+                    && errors - busiest >= MUTE_ENDS_AT_CHANGE;
+                !escalating
+            })
+            .map(|group| self.errors_in(group, range))
+            .sum()
     }
 
     /// The groups a rule checks at `minute`: every active one, and the
@@ -230,7 +260,9 @@ impl ErrorGroups {
         };
         match rule.condition {
             Condition::New => {
-                day_of(first_seen) >= day_of(range.start) - NEW_FOR_DAYS && first_seen <= range.end
+                day_of(first_seen) >= day_of(range.start) - NEW_FOR_DAYS
+                    && first_seen <= range.end
+                    && !self.muted.contains(group)
             }
             Condition::Escalating => day_of(first_seen) < day_of(range.end) - NEW_FOR_DAYS,
             _ => false,
@@ -343,6 +375,38 @@ mod tests {
         let mut state = State::default();
         let transition = evaluate(&rule, &mut state, &observation).unwrap();
         assert_eq!(transition.kind, TransitionKind::Opened);
+    }
+
+    #[test]
+    fn a_muted_group_is_not_a_new_error() {
+        let rule = rule("new", json!({}));
+        let first_seen = TODAY + 600;
+        let mut repeating = groups(first_seen, &[(first_seen, 5)]);
+        repeating.set_muted(&[GROUP]);
+        assert!(checked(&repeating, &rule, first_seen + 10).is_empty());
+    }
+
+    #[test]
+    fn a_muted_group_counts_again_above_its_busiest_window() {
+        let rule = rule("escalating", json!({}));
+        let today = day_of(TODAY);
+        let now = TODAY + 600;
+        let window = window_of(&rule, now);
+        let peaks = [peak(today - 3, 30)];
+
+        let mut usual = groups(TODAY - 20 * DAY, &[(now - 5, 90)]);
+        usual.add_peaks(60, &peaks);
+        assert_eq!(usual.quiet_errors(&rule, now, window), 90);
+
+        let mut escalating = groups(TODAY - 20 * DAY, &[(now - 5, 91)]);
+        escalating.add_peaks(60, &peaks);
+        assert_eq!(escalating.quiet_errors(&rule, now, window), 0);
+
+        // Without history a handful is the usual level, a burst is not.
+        let quiet = groups(TODAY - 20 * DAY, &[(now - 5, 20)]);
+        assert_eq!(quiet.quiet_errors(&rule, now, window), 20);
+        let burst = groups(TODAY - 20 * DAY, &[(now - 5, 21)]);
+        assert_eq!(burst.quiet_errors(&rule, now, window), 0);
     }
 
     #[test]

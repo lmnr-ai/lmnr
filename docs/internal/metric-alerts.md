@@ -31,6 +31,7 @@ Threshold and percent-change rules on a project's traffic, cost, tokens, LLM err
 
 - `span_metrics_1m` is project-scoped, so it is in the purge list of `deleteProjectDataFromClickHouse`.
 - **`metric_alert_states`** (Postgres) holds one row per `(alert_id, group_key)`: current level, the streak being counted, the last processed observation time and the current incident. `group_key` is `''` for rules that are not split. `rule_fingerprint` identifies the rule version the state belongs to.
+- **`metric_alert_muted_errors`** (Postgres) holds the error groups a project muted, see "Muted error groups".
 - **`metric_alert_incidents`** (Postgres) holds one row per incident: level, peak, open/escalate/reopen/resolve times, last notification time and `slack_threads` (channel id to the `ts` of the message that opened the thread).
 - drizzle-kit drops `DESC` from a `.desc()` index column when it writes the migration SQL but keeps it in the snapshot. Declare index columns ascending so the SQL and the snapshot agree.
 
@@ -90,6 +91,19 @@ A rule on `span_errors` can check every error group of the project on its own. T
 - **Data Plane** workspaces are not covered: the error-group tables are read from the main ClickHouse only.
 - The cadence of both conditions is the window's base interval, as for `value`.
 
+## Muted error groups ("mute until it escalates")
+
+A project can mute an error group it knows about. `metric_alert_muted_errors` (Postgres) holds one row per `(project_id, fingerprint)`, the fingerprint in decimal as in `group_key`. The mute belongs to the project, not to a rule.
+
+- **There is no mute state.** Whether a muted group counts is worked out on every check from the same history the `escalating` condition reads, so nothing is stored when a mute "ends" and nothing has to be reset. The row stays until someone unmutes the group.
+- **A muted group is never a new error** (`ErrorGroups::can_open`). An `escalating` rule checks it like any other group: that is the "until".
+- **Rules over all failed spans leave it out while it is at its usual level** (`Metric::counts_failed_spans`: `span_errors`, `span_error_rate`; `series::measure`). The group counts again while its failed spans in the rule's window are above 300% of its busiest window of the history days and at least 20 more (`MUTE_ENDS_AT_PERCENT`, `MUTE_ENDS_AT_CHANGE`, the defaults of the `error-escalating` template; `ErrorGroups::quiet_errors`). It then counts in the window and in the earlier window a `change` rule compares to, so the comparison is like for like.
+- **Muting does not make a `change` rule quieter by itself.** Taking a steady group out lowers both windows, so the percentage of what remains moves more. In the replay, muting each project's 3 largest groups took Error rate from 87 firings to 27 over 4 weeks and left Error spike where it was (308 to 307); it took the 10 largest to bring Error spike to 142, because those firings come from many short-lived groups.
+- **`llm_errors` and `llm_error_rate` are untouched**: the error groups count failed spans of every type and cannot be taken out of an LLM-only count.
+- **Reads.** The scheduler loads every mute once per tick (`get_all_muted_errors`) and reads the muted groups' minutes only for a project that has mutes and a due rule over failed spans, with the same cached daily peaks as `escalating`. The preview reads the project's mutes, or takes `mutedErrors` (decimal fingerprints) in the request to show what muting would change, and treats them as muted over the whole replay.
+- **UI.** The mute button is on an incident row of a per-error rule (`incident-history.tsx`), through `POST /api/projects/[projectId]/alerts/metric/muted-errors` with `{ fingerprint, muted }`. An incident already open for the group runs to its resolve. There is no page that lists a project's muted groups yet.
+- **Data Plane** workspaces are not covered, as for the error-group rules.
+
 ## Data
 
 - One query per project per tick: `query::fetch_series` reads `span_metrics_1m` over the merged minute ranges of every due rule (`series::ranges_of`: the window, and the past window of a change rule) and returns a `Series` of per-minute, per-model sums. `series::observe` adds up the minutes of a window.
@@ -125,7 +139,7 @@ A rule on `span_errors` can check every error group of the project on its own. T
 
 ## Preview
 
-`POST /api/v1/projects/{project_id}/metric-alerts/preview` with `{ rule, alertId?, hours? }` replays the rule over up to 7 days (`preview::replay`) and returns the points, the incidents with their transitions, `checkIntervalMinutes`, `firesAfterMinutes` and `firedCount`. An invalid rule returns 400 with the validation message, which is the same `Rule::validate` the scheduler uses.
+`POST /api/v1/projects/{project_id}/metric-alerts/preview` with `{ rule, alertId?, hours?, mutedErrors? }` replays the rule over up to 7 days (`preview::replay`) and returns the points, the incidents with their transitions, `checkIntervalMinutes`, `firesAfterMinutes` and `firedCount`. An invalid rule returns 400 with the validation message, which is the same `Rule::validate` the scheduler uses.
 
 - **The points are for a chart, the incidents are what the rule does.** A point plots an empty window as 0 whatever `onNoData` says, so a quiet stretch is a flat line and not a gap. A relative condition plots 0 when both windows are empty, and has no value only when the window has data and the earlier one has none.
 - **The chart ends at the newest settled minute.** A rule with a 1-day window is checked every 15 minutes; when the last check is older than the newest settled minute, the window ending there is added as a last point. It is plotted, never evaluated, so incidents still match the scheduler.

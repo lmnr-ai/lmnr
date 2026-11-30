@@ -109,6 +109,9 @@ pub struct Series {
     minutes: BTreeMap<i64, HashMap<String, Sums>>,
     /// Read only for rules split by error group.
     pub error_groups: ErrorGroups,
+    /// The muted error groups of the project, read only for rules over all
+    /// failed spans.
+    pub muted_errors: ErrorGroups,
 }
 
 impl Series {
@@ -203,8 +206,20 @@ struct Measured {
     volume: u64,
 }
 
-fn measure(rule: &Rule, series: &Series, group: Option<&str>, window: Minutes) -> Measured {
-    let sums = series.window(group, window);
+/// Measures `window` for the check ending at `end`. `window` is the check's
+/// own window or the earlier one a change rule compares to.
+fn measure(
+    rule: &Rule,
+    series: &Series,
+    group: Option<&str>,
+    window: Minutes,
+    end: i64,
+) -> Measured {
+    let mut sums = series.window(group, window);
+    if let (Some(sums), true) = (sums.as_mut(), rule.metric.counts_failed_spans()) {
+        let muted = series.muted_errors.quiet_errors(rule, end, window);
+        sums.span_errors = sums.span_errors.saturating_sub(muted);
+    }
     Measured {
         value: sums.as_ref().and_then(|s| s.metric(rule.metric)),
         volume: sums
@@ -287,7 +302,7 @@ pub fn observe(rule: &Rule, series: &Series, group: Option<&str>, end: i64) -> O
         return series.error_groups.observe(rule, group, end);
     }
     let window = window_of(rule, end);
-    let measured = measure(rule, series, group, window);
+    let measured = measure(rule, series, group, window, end);
 
     let baseline = match rule.condition {
         Condition::Change { compare_to } => {
@@ -296,7 +311,7 @@ pub fn observe(rule: &Rule, series: &Series, group: Option<&str>, end: i64) -> O
                 start: window.start - shift,
                 end: window.end - shift,
             };
-            measure(rule, series, group, past).value
+            measure(rule, series, group, past, end).value
         }
         Condition::Value | Condition::New | Condition::Escalating => None,
     };
@@ -314,6 +329,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::ch::span_error_groups::ErrorGroupMinute;
 
     fn rule(fields: Value) -> Rule {
         let mut rule = json!({
@@ -513,6 +529,37 @@ mod tests {
         assert_eq!(rate.value, Some(6.5));
         // The minimum volume counts spans, since there are no LLM calls here.
         assert_eq!(rate.volume, 200);
+    }
+
+    #[test]
+    fn a_muted_error_group_is_left_out_until_it_escalates() {
+        let spans = |minute: i64, spans: u64, errors: u64| SpanMetricsMinute {
+            span_count: spans,
+            span_errors: errors,
+            llm_calls: 0,
+            ..row(minute, "", 0.0, 0)
+        };
+        let muted = |minute: i64, errors: u64| ErrorGroupMinute {
+            minute: (minute * 60) as u32,
+            fingerprint: 7,
+            errors,
+        };
+        let failed = json!({ "metric": "span_errors", "groupBy": null });
+        let mut series = Series::default();
+        series.add_rows(&[spans(96, 100, 12), spans(98, 100, 40)]);
+
+        // 10 of the 52 failed spans are the muted group at its usual level.
+        series.muted_errors.add_minutes(&[muted(96, 10)]);
+        assert_eq!(
+            observed(&series, failed.clone(), None, 100).value,
+            Some(42.0)
+        );
+        let rate = json!({ "metric": "span_error_rate", "groupBy": null });
+        assert_eq!(observed(&series, rate, None, 100).value, Some(21.0));
+
+        // Far above anything it did before, the group counts again.
+        series.muted_errors.add_minutes(&[muted(98, 30)]);
+        assert_eq!(observed(&series, failed, None, 100).value, Some(52.0));
     }
 
     #[test]

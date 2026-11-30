@@ -19,7 +19,7 @@ use crate::{
 use super::{
     error_groups::{Days, ErrorGroup, ErrorGroups, history_days},
     rule::{Condition, Rule},
-    series::{Minutes, Series, merge_ranges, window_of},
+    series::{Minutes, Series, merge_ranges, ranges_of, window_of},
 };
 
 /// The peaks cover whole past days, so they are read once per day. The key
@@ -56,12 +56,56 @@ pub async fn fetch_error_groups(
     project_id: &Uuid,
     ranges: Vec<Minutes>,
 ) -> Result<ErrorGroups> {
-    let rows = get_error_group_minutes(clickhouse, project_id, &minute_ranges(ranges)).await?;
+    let rows =
+        get_error_group_minutes(clickhouse, project_id, &minute_ranges(ranges), None).await?;
 
     let mut groups = ErrorGroups::default();
     groups.add_minutes(&rows);
     let known = get_error_groups(clickhouse, project_id, &groups.fingerprints()).await?;
     groups.add_groups(known);
+    Ok(groups)
+}
+
+/// Reads the failed spans of the `muted` groups over `ranges`. The peaks that
+/// say whether a muted group is escalating are added by the caller.
+pub async fn fetch_muted_errors(
+    clickhouse: &clickhouse::Client,
+    project_id: &Uuid,
+    muted: &[u64],
+    ranges: Vec<Minutes>,
+) -> Result<ErrorGroups> {
+    let ranges = minute_ranges(ranges);
+    let rows = get_error_group_minutes(clickhouse, project_id, &ranges, Some(muted)).await?;
+
+    let mut groups = ErrorGroups::default();
+    groups.add_minutes(&rows);
+    Ok(groups)
+}
+
+/// What the rules over all failed spans among `rules` leave out at `minute`:
+/// the muted groups' failed spans over the rules' ranges, and the cached peaks.
+pub async fn fetch_muted_errors_at(
+    clickhouse: &clickhouse::Client,
+    cache: &Cache,
+    project_id: &Uuid,
+    muted: &[u64],
+    rules: &[&Rule],
+    minute: i64,
+) -> Result<ErrorGroups> {
+    let ranges = rules
+        .iter()
+        .flat_map(|rule| ranges_of(rule, minute))
+        .collect();
+    let mut groups = fetch_muted_errors(clickhouse, project_id, muted, ranges).await?;
+
+    let mut windows: Vec<u32> = rules.iter().map(|rule| rule.window.minutes).collect();
+    windows.sort_unstable();
+    windows.dedup();
+    for window_minutes in windows {
+        let peaks =
+            cached_error_peaks(clickhouse, cache, project_id, window_minutes, minute).await?;
+        groups.add_peaks(window_minutes, &peaks);
+    }
     Ok(groups)
 }
 

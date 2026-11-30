@@ -116,6 +116,8 @@ export interface MetricAlertIncident {
   group: string;
   /** The error's name when `group` is the key of an error group that is still known. */
   groupTitle?: string;
+  /** Set for an error group: whether the project muted it until it escalates. */
+  groupMuted?: boolean;
   level: MetricAlertLevel;
   peakLevel: MetricAlertLevel;
   peakValue: number;
