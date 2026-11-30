@@ -110,7 +110,8 @@ pub struct ProfileConfig {
     /// Endpoint URL: required for a custom gateway; Azure takes this or `resourceId`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
-    /// Azure API version; omit for the provider default.
+    /// `api-version` query parameter an Azure OpenAI profile sends, e.g. `preview`; omit to
+    /// call Azure's v1 API without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_version: Option<String>,
     /// Names of extra headers a custom gateway receives, with their values in
@@ -127,17 +128,18 @@ pub struct ProfileConfig {
 #[serde(tag = "type", rename_all = "snake_case")]
 #[schemars(transform = crate::utils::describe_type_tags)]
 pub enum ProfileAuth {
-    /// The key in `secrets.apiKey`.
+    /// Authenticate with the provider API key in `secrets.apiKey`.
     #[default]
     ApiKey,
-    /// An AWS access key pair, with the secret half in `secrets.secretAccessKey`.
+    /// Authenticate to Bedrock with an AWS access key pair, the secret half in
+    /// `secrets.secretAccessKey`.
     AwsKeys {
         /// Access key id of the IAM user or role, e.g. `AKIAIOSFODNN7EXAMPLE`, from the AWS
         /// console (IAM > Security credentials).
         #[serde(rename = "accessKeyId")]
         access_key_id: String,
     },
-    /// A Bedrock API key, in `secrets.token`.
+    /// Authenticate to Bedrock with a Bedrock API key in `secrets.token`.
     BearerToken,
 }
 

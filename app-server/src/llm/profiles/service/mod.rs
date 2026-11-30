@@ -128,7 +128,8 @@ pub struct ProbeLlmProfileInput {
     pub model: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+// `JsonSchema`: the MCP LLM profile tools' `outputSchema`.
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct LlmProfileResponse {
     pub id: Uuid,
@@ -136,9 +137,12 @@ pub struct LlmProfileResponse {
     pub name: String,
     pub provider: LlmProfileProvider,
     pub config: ProfileConfig,
+    /// Model ids a signal can run on with this profile.
     pub models: Vec<String>,
     pub secrets: SecretsPresence,
+    #[schemars(with = "String")]
     pub created_at: DateTime<Utc>,
+    #[schemars(with = "String")]
     pub updated_at: DateTime<Utc>,
 }
 

@@ -1974,6 +1974,12 @@ fn main() -> anyhow::Result<()> {
                                 "/v1/mcp/server-card",
                                 web::get().to(api::v1::mcp::server_card),
                             )
+                            .route(
+                                "/v1/mcp",
+                                web::get()
+                                    .guard(actix_web::guard::fn_guard(api::v1::mcp::accepts_html))
+                                    .to(api::v1::mcp::setup_page),
+                            )
                             .service(
                                 web::scope("/v1/mcp")
                                     .wrap(actix_web::middleware::from_fn(
