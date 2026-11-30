@@ -252,8 +252,27 @@ impl ErrorGroups {
             .collect()
     }
 
+    /// Whether the rule's condition applies to the group at some check of
+    /// `range`, see `can_open`.
+    fn can_open_within(&self, rule: &Rule, group: &str, range: Minutes) -> bool {
+        let Some(first_seen) = self.groups.get(group).map(|g| g.first_seen) else {
+            return false;
+        };
+        match rule.condition {
+            Condition::New => {
+                day_of(first_seen) >= day_of(range.start) - NEW_FOR_DAYS
+                    && first_seen <= range.end
+                    && !self.muted.contains(group)
+            }
+            Condition::Escalating => day_of(first_seen) < day_of(range.end) - NEW_FOR_DAYS,
+            _ => false,
+        }
+    }
+
     /// The groups a replay over `range` has to follow, busiest first: the ones
-    /// with enough failed spans in the whole range to alert in one window.
+    /// with enough failed spans in the whole range to alert in one window, and
+    /// of an age the condition applies to. Without the age, the older groups
+    /// of a busy project take every place of a `new` rule's replay.
     pub fn candidates(&self, rule: &Rule, range: Minutes) -> Vec<String> {
         let first_threshold = rule.warning.or(rule.critical).unwrap_or(0.0);
         let needed = match rule.condition {
@@ -265,7 +284,9 @@ impl ErrorGroups {
             .errors
             .keys()
             .map(|group| (group.as_str(), self.errors_in(group, range)))
-            .filter(|(_, errors)| *errors as f64 > needed)
+            .filter(|(group, errors)| {
+                *errors as f64 > needed && self.can_open_within(rule, group, range)
+            })
             .collect();
         ranked.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
         ranked.truncate(MAX_REPLAYED_GROUPS);
@@ -497,5 +518,31 @@ mod tests {
         assert_eq!(checked.len(), MAX_GROUPS);
         assert_eq!(checked[0], group_key(MAX_GROUPS as u64 + 4));
         assert!(!checked.contains(&group_key(0)));
+    }
+
+    #[test]
+    fn a_replay_follows_only_groups_of_an_age_the_rule_applies_to() {
+        let new = rule("new", json!({}));
+        let escalating = rule("escalating", json!({ "warning": 200 }));
+        let key = vec![group_key(GROUP)];
+        let range = Minutes {
+            start: TODAY - 7 * DAY + 600,
+            end: TODAY + 600,
+        };
+        let errors = [(TODAY - 5 * DAY, 50)];
+
+        // Still new on the first day of the replay, and old enough to escalate later in it.
+        let young = groups(TODAY - 8 * DAY, &errors);
+        assert_eq!(young.candidates(&new, range), key);
+        assert_eq!(young.candidates(&escalating, range), key);
+
+        let old = groups(TODAY - 9 * DAY, &errors);
+        assert!(old.candidates(&new, range).is_empty());
+        assert_eq!(old.candidates(&escalating, range), key);
+
+        // First seen yesterday: new until the replay ends.
+        let newest = groups(TODAY - DAY, &[(TODAY - DAY, 50)]);
+        assert_eq!(newest.candidates(&new, range), key);
+        assert!(newest.candidates(&escalating, range).is_empty());
     }
 }
