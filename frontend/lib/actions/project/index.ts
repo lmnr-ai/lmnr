@@ -131,6 +131,8 @@ async function deleteProjectDataFromClickHouse(
     "default.spans",
     "default.spans_large_io",
     "default.span_metrics_1m",
+    "default.span_error_groups_1m",
+    "default.span_error_groups",
     "default.traces_replacing",
     "default.traces_agg",
     "default.traces_static",
