@@ -30,6 +30,7 @@ function InfiniteTableCellInner<TData extends RowData>({ cell, size, start, isPi
     <TableCell
       className={cn(
         "relative px-4 m-0 truncate h-full my-auto",
+        cell.column.columnDef.meta?.cellClassName,
         isPinned &&
           "bg-secondary border-r shadow-[2px_0_6px_-2px_rgba(0,0,0,0.35)] group-hover/row:overlay-hover group-data-[state=selected]/row:bg-primary/15 group-data-[focused=true]/row:overlay-selected"
       )}
