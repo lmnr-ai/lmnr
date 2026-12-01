@@ -21,7 +21,7 @@ use crate::{
     cache::Cache,
     instrumentation::{
         INTERNAL_TRACING_TARGET,
-        spans::{self, InternalSpan, SpanType},
+        spans::{self, InternalSpan, SpanContextCarrier, SpanType},
     },
 };
 
@@ -71,6 +71,7 @@ fn client_from_session_id(session_id: &str) -> Option<ClientIdentity> {
 /// The span of one tool call, open until [`ToolCallSpan::finish`].
 pub(super) struct ToolCallSpan {
     span: tracing::Span,
+    tool: String,
     cache: Arc<Cache>,
     project_id: Uuid,
     trace_id: Uuid,
@@ -201,6 +202,7 @@ impl ToolCallSpan {
 
         Some(Self {
             span,
+            tool: tool.to_string(),
             cache,
             project_id,
             trace_id: grouping.trace_id,
@@ -235,7 +237,10 @@ impl ToolCallSpan {
                 spans::set_output(&self.span, &summarize_output(structured));
             }
         }
+        // Read before the span ends below, so the turn end can name it as its parent.
+        let last_call = SpanContextCarrier::from_span(&self.span);
         let Self {
+            tool,
             cache,
             project_id,
             trace_id,
@@ -252,20 +257,24 @@ impl ToolCallSpan {
             let call = Uuid::new_v4();
             grouping::record_last_call(&cache, trace_id, call).await;
             tokio::time::sleep(grouping::turn_end_wait(turn_source)).await;
-            if grouping::is_last_call(&cache, trace_id, call).await {
-                emit_turn_end(project_id, trace_id);
+            if let Some(last_call) = last_call
+                && grouping::is_last_call(&cache, trace_id, call).await
+            {
+                emit_turn_end(project_id, last_call, &tool);
             }
         });
     }
 }
 
-/// Close turn `trace_id` once it has gone quiet. Signals trigger on this span's name, so they run
-/// once per turn with every call already in the trace.
-fn emit_turn_end(project_id: Uuid, trace_id: Uuid) {
+/// Close a turn once it has gone quiet. Signals trigger on this span's name, so they run once per
+/// turn with every call already in the trace. It is a child of the turn's last call, not a root:
+/// `traces_static` keeps the last root written, so a root here would rename every turn's trace.
+fn emit_turn_end(project_id: Uuid, last_call: SpanContextCarrier, last_tool: &str) {
     let span = info_span!(target: INTERNAL_TRACING_TARGET, parent: None, "mcp.turn_end");
     InternalSpan::wrap(span, SpanType::Default)
         .project(Some(project_id))
-        .join_trace(trace_id)
+        .parent(Some(last_call))
+        .span_path_root(last_tool)
         .build();
 }
 
