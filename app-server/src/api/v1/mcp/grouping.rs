@@ -1,10 +1,11 @@
 //! Groups MCP tool calls into sessions and turns (one trace per turn).
 //!
-//! Every client goes through the same check: the first ID it sends wins, in a fixed order, and
-//! timing is used only when it sends none. Every session is scoped by the caller (user or API
-//! key), so two callers never share one. A client turn ID becomes the trace ID by hashing it with
-//! the session, so every server copy derives the same trace without coordinating. Timing-based
-//! sessions and turns live in the shared cache instead.
+//! Every client goes through the same check: the first ID it sends wins, in a fixed order. A
+//! session comes only from a client ID; a call without one belongs to no session. Turns fall back
+//! to timing when the client sends no turn ID. Sessions and turns are scoped by the caller (user
+//! or API key), so two callers never share one. A client turn ID becomes the trace ID by hashing
+//! it with that scope, so every server copy derives the same trace without coordinating; only
+//! timing-based turns live in the shared cache.
 
 use std::time::Duration;
 
@@ -15,15 +16,11 @@ use uuid::Uuid;
 use crate::{
     cache::{
         Cache, CacheTrait, LockClaim,
-        keys::{
-            MCP_IDLE_SESSION_CACHE_KEY, MCP_QUIET_TURN_CACHE_KEY, MCP_TURN_LAST_CALL_CACHE_KEY,
-        },
+        keys::{MCP_QUIET_TURN_CACHE_KEY, MCP_TURN_LAST_CALL_CACHE_KEY},
     },
     instrumentation::spans::SpanContextCarrier,
 };
 
-/// A session without any client ID ends after this long without a call.
-const SESSION_IDLE_TIMEOUT_SECS: u64 = 30 * 60;
 /// A turn without any client ID ends after this long without a call.
 const TURN_QUIET_GAP_SECS: u64 = 60;
 /// A turn with a client ID is over after this long without a call: it can pause longer than the
@@ -52,8 +49,6 @@ pub(super) enum SessionSource {
     VscodeConversation,
     OpenaiSession,
     AntigravityConversation,
-    /// Caller + client name + user agent, ended by [`SESSION_IDLE_TIMEOUT_SECS`].
-    Idle,
 }
 
 impl SessionSource {
@@ -63,7 +58,6 @@ impl SessionSource {
             Self::VscodeConversation => "vscode_conversation_id",
             Self::OpenaiSession => "openai_session",
             Self::AntigravityConversation => "antigravity_conversation_id",
-            Self::Idle => "idle_timeout",
         }
     }
 }
@@ -102,14 +96,21 @@ pub(super) struct CallSignals<'a> {
     pub user_agent: Option<&'a str>,
 }
 
+/// A session the client named.
+#[derive(Debug)]
+pub(super) struct Session {
+    /// Caller-scoped session ID, what Laminar groups sessions by.
+    pub id: String,
+    /// The client's own session value, before scoping.
+    pub key: String,
+    pub source: SessionSource,
+}
+
 /// The session and turn a call belongs to.
 #[derive(Debug)]
 pub(super) struct Grouping {
-    /// Caller-scoped session ID, what Laminar groups sessions by.
-    pub session_id: String,
-    /// The client's own session value, before scoping.
-    pub session_key: String,
-    pub session_source: SessionSource,
+    /// `None` when the client sends no session ID.
+    pub session: Option<Session>,
     pub trace_id: Uuid,
     pub turn_source: TurnSource,
     /// The cache entry holding a quiet-gap turn, extended again when the call ends.
@@ -119,50 +120,42 @@ pub(super) struct Grouping {
 impl Grouping {
     /// `<session source>/<turn source>`, one value to compare grouping quality per client.
     pub(super) fn source(&self) -> String {
-        format!(
-            "{}/{}",
-            self.session_source.as_str(),
-            self.turn_source.as_str()
-        )
+        let session = self
+            .session
+            .as_ref()
+            .map_or("none", |session| session.source.as_str());
+        format!("{session}/{}", self.turn_source.as_str())
     }
 }
 
 pub(super) async fn resolve(cache: &Cache, signals: &CallSignals<'_>) -> Grouping {
-    let (session_source, session_key) = match session_key(signals) {
-        Some(found) => found,
-        None => {
-            let key = format!(
-                "{MCP_IDLE_SESSION_CACHE_KEY}:{}",
-                scoped_id(&[
-                    signals.caller,
-                    signals.client_name.unwrap_or_default(),
-                    signals.user_agent.unwrap_or_default(),
-                ])
-            );
-            let session = claim(cache, &key, Uuid::new_v4(), SESSION_IDLE_TIMEOUT_SECS).await;
-            (SessionSource::Idle, session.to_string())
-        }
+    let session = session_key(signals).map(|(source, key)| Session {
+        id: scoped_id(&[signals.caller, source.as_str(), &key]).to_string(),
+        key: truncate(key),
+        source,
+    });
+    // Without a session, a caller's calls from one client share turns.
+    let scope = match &session {
+        Some(session) => session.id.clone(),
+        None => scoped_id(&[
+            signals.caller,
+            signals.client_name.unwrap_or_default(),
+            signals.user_agent.unwrap_or_default(),
+        ])
+        .to_string(),
     };
-    let session_id =
-        scoped_id(&[signals.caller, session_source.as_str(), &session_key]).to_string();
 
     let (turn_source, trace_id, quiet_turn_key) = match turn_key(signals) {
-        Some((source, turn)) => (
-            source,
-            scoped_id(&[&session_id, source.as_str(), &turn]),
-            None,
-        ),
+        Some((source, turn)) => (source, scoped_id(&[&scope, source.as_str(), &turn]), None),
         None => {
-            let key = format!("{MCP_QUIET_TURN_CACHE_KEY}:{session_id}");
+            let key = format!("{MCP_QUIET_TURN_CACHE_KEY}:{scope}");
             let trace_id = claim(cache, &key, Uuid::new_v4(), TURN_QUIET_GAP_SECS).await;
             (TurnSource::QuietGap, trace_id, Some(key))
         }
     };
 
     Grouping {
-        session_id,
-        session_key: truncate(session_key),
-        session_source,
+        session,
         trace_id,
         turn_source,
         quiet_turn_key,
@@ -334,6 +327,10 @@ mod tests {
     use super::*;
     use crate::cache::in_memory::InMemoryCache;
 
+    fn session(grouping: &Grouping) -> &Session {
+        grouping.session.as_ref().expect("a session")
+    }
+
     const CALLER: &str = "user:00000000-0000-0000-0000-000000000001";
 
     fn signals<'a>(meta: &'a Map<String, Value>) -> CallSignals<'a> {
@@ -374,11 +371,11 @@ mod tests {
         let a = resolve(&cache, &signals(&first)).await;
         let b = resolve(&cache, &signals(&second)).await;
         let c = resolve(&cache, &signals(&next_turn)).await;
-        assert_eq!(a.session_source, SessionSource::CodexThread);
+        assert_eq!(session(&a).source, SessionSource::CodexThread);
         assert_eq!(a.turn_source, TurnSource::CodexTurn);
-        assert_eq!(a.session_id, b.session_id);
+        assert_eq!(session(&a).id, session(&b).id);
         assert_eq!(a.trace_id, b.trace_id);
-        assert_eq!(a.session_id, c.session_id);
+        assert_eq!(session(&a).id, session(&c).id);
         assert_ne!(a.trace_id, c.trace_id);
         assert_eq!(a.source(), "codex_thread_id/codex_turn_id");
     }
@@ -389,7 +386,7 @@ mod tests {
         let call = meta(json!({ "vscode.conversationId": "c-1", "vscode.requestId": "r-1" }));
         let a = resolve(&cache, &signals(&call)).await;
         let b = resolve(&cache, &signals(&call)).await;
-        assert_eq!(a.session_source, SessionSource::VscodeConversation);
+        assert_eq!(session(&a).source, SessionSource::VscodeConversation);
         assert_eq!(a.turn_source, TurnSource::VscodeRequest);
         assert_eq!(a.trace_id, b.trace_id);
         assert!(a.quiet_turn_key.is_none());
@@ -408,19 +405,19 @@ mod tests {
         let subagent = resolve(&cache, &signals(&turn("conv-1", "sub-1"))).await;
         let other = resolve(&cache, &signals(&turn("conv-2", "conv-2"))).await;
         assert_eq!(
-            parent.session_source,
+            session(&parent).source,
             SessionSource::AntigravityConversation
         );
-        assert_eq!(parent.session_id, subagent.session_id);
-        assert_ne!(parent.session_id, other.session_id);
+        assert_eq!(session(&parent).id, session(&subagent).id);
+        assert_ne!(session(&parent).id, session(&other).id);
 
         let only_conversation = meta(json!({ "antigravity.google/conversation_id": "conv-3" }));
         let fallback = resolve(&cache, &signals(&only_conversation)).await;
         assert_eq!(
-            fallback.session_source,
+            session(&fallback).source,
             SessionSource::AntigravityConversation
         );
-        assert_eq!(fallback.session_key, "conv-3");
+        assert_eq!(session(&fallback).key, "conv-3");
     }
 
     #[tokio::test]
@@ -450,7 +447,7 @@ mod tests {
             },
         )
         .await;
-        assert_ne!(mine.session_id, theirs.session_id);
+        assert_ne!(session(&mine).id, session(&theirs).id);
         assert_ne!(mine.trace_id, theirs.trace_id);
     }
 
@@ -464,8 +461,8 @@ mod tests {
             "vscode.requestId": "r-1",
         }));
         let grouping = resolve(&cache, &signals(&call)).await;
-        assert_eq!(grouping.session_source, SessionSource::VscodeConversation);
-        assert_eq!(grouping.session_key, "c-1");
+        assert_eq!(session(&grouping).source, SessionSource::VscodeConversation);
+        assert_eq!(session(&grouping).key, "c-1");
         assert_eq!(grouping.turn_source, TurnSource::AiInvocation);
     }
 
@@ -484,22 +481,32 @@ mod tests {
         .await;
         let in_meta = meta(json!({ "traceparent": header }));
         let from_meta = resolve(&cache, &signals(&in_meta)).await;
-        assert_eq!(from_header.session_source, SessionSource::Idle);
+        assert!(from_header.session.is_none());
         assert_eq!(from_header.turn_source, TurnSource::Traceparent);
         assert_eq!(from_header.trace_id, from_meta.trace_id);
     }
 
     #[tokio::test]
-    async fn calls_without_ids_share_an_idle_session_and_a_quiet_turn() {
+    async fn calls_without_ids_share_a_quiet_turn_and_no_session() {
         let cache = cache();
         let empty = Map::new();
         let a = resolve(&cache, &signals(&empty)).await;
         let b = resolve(&cache, &signals(&empty)).await;
-        assert_eq!(a.session_source, SessionSource::Idle);
+        assert!(a.session.is_none());
         assert_eq!(a.turn_source, TurnSource::QuietGap);
-        assert_eq!(a.session_id, b.session_id);
         assert_eq!(a.trace_id, b.trace_id);
         assert!(a.quiet_turn_key.is_some());
+        assert_eq!(a.source(), "none/quiet_gap");
+
+        let other_caller = resolve(
+            &cache,
+            &CallSignals {
+                caller: "api_key:00000000-0000-0000-0000-000000000002",
+                ..signals(&empty)
+            },
+        )
+        .await;
+        assert_ne!(a.trace_id, other_caller.trace_id);
 
         let other_client = resolve(
             &cache,
@@ -509,7 +516,6 @@ mod tests {
             },
         )
         .await;
-        assert_ne!(a.session_id, other_client.session_id);
         assert_ne!(a.trace_id, other_client.trace_id);
     }
 

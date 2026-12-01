@@ -142,10 +142,13 @@ impl ToolCallSpan {
         let span = InternalSpan::wrap(span, SpanType::Tool)
             .project(Some(project_id))
             .join_trace(grouping.trace_id)
-            .session_id(&grouping.session_id)
             .input(&tool_input(call.params.arguments.as_ref()))
             .metadata_str("grouping_source", &grouping.source())
             .metadata_str("auth", auth_kind(&caller));
+        let span = match &grouping.session {
+            Some(session) => span.session_id(&session.id),
+            None => span,
+        };
         let span = match recorded_user_id(&caller) {
             Some(user_id) => span.user_id(&user_id.to_string()),
             None => span,
@@ -283,12 +286,10 @@ fn set_call_attributes(span: &tracing::Span, grouping: &Grouping, tool: &str, re
     spans::set_attr_str(span, "gen_ai.operation.name", "execute_tool");
     spans::set_attr_str(span, "gen_ai.tool.name", tool);
     spans::set_attr_str(span, "jsonrpc.request.id", request_id);
-    spans::set_attr_str(span, "mcp.grouping.session_key", &grouping.session_key);
-    spans::set_attr_str(
-        span,
-        "mcp.grouping.session_source",
-        grouping.session_source.as_str(),
-    );
+    if let Some(session) = &grouping.session {
+        spans::set_attr_str(span, "mcp.grouping.session_key", &session.key);
+        spans::set_attr_str(span, "mcp.grouping.session_source", session.source.as_str());
+    }
     spans::set_attr_str(
         span,
         "mcp.grouping.turn_source",

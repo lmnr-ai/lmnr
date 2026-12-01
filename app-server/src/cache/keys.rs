@@ -9,9 +9,6 @@ pub const PROJECT_CACHE_KEY: &str = "project";
 pub const POSTHOG_USER_EMAIL_CACHE_KEY: &str = "posthog_user_email";
 /// `posthog_workspace_name:{workspace_id}` → the PostHog `workspace` group key. Expires by TTL only.
 pub const POSTHOG_WORKSPACE_NAME_CACHE_KEY: &str = "posthog_workspace_name";
-/// `mcp_idle_session:{hash of caller, client name, user agent}` → the session ID of MCP calls
-/// that carry no client session ID. Extended on every call; idles out after 30 minutes.
-pub const MCP_IDLE_SESSION_CACHE_KEY: &str = "mcp_idle_session";
 /// `mcp_quiet_turn:{session_id}` → the trace ID of the current turn for MCP calls that carry no
 /// client turn ID. Extended on every call; a minute without one starts a new turn.
 pub const MCP_QUIET_TURN_CACHE_KEY: &str = "mcp_quiet_turn";
