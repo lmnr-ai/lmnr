@@ -17,6 +17,9 @@ use super::notification_deliveries::CHNotificationDelivery;
 use super::notifications::CHNotification;
 use super::spans::CHSpan;
 use super::spans_large_io::CHSpanLargeIo;
+use super::trace_content::CHTraceContent;
+use super::trace_first_inputs::CHTraceFirstInput;
+use super::trace_spans::CHTraceSpan;
 use super::traces_agg::CHTraceAgg;
 use super::traces_static::CHTraceStatic;
 use super::unique_content::CHUniqueContent;
@@ -35,6 +38,11 @@ pub enum DataPlaneBatch {
     UniqueContent(Vec<CHUniqueContent>),
     /// Never sent today: offloading is skipped for data-plane workspaces.
     SpansLargeIo(Vec<CHSpanLargeIo>),
+    /// Never sent: the per-trace tables are not written for data-plane
+    /// workspaces (`crate::trace_tables`).
+    TraceSpans(Vec<CHTraceSpan>),
+    TraceContent(Vec<CHTraceContent>),
+    TraceFirstInputs(Vec<CHTraceFirstInput>),
 }
 
 /// Data plane ClickHouse client that sends data to a remote data plane server.

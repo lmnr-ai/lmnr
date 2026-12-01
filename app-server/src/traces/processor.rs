@@ -36,6 +36,12 @@ use crate::{
         IndexerQueuePayload, QuickwitIndexedEvent, QuickwitIndexedSpan,
         producer::publish_for_indexing,
     },
+    trace_tables::{
+        self,
+        writer::{
+            SpanVerdicts, TraceContentBatch, TraceTableRows, first_input_rows, trace_span_rows,
+        },
+    },
     traces::{
         dedup::{
             SeenMarks, SharedContentBatch,
@@ -90,10 +96,23 @@ fn field_bytes(
             raw.as_ref().map_or(0, crate::utils::estimate_json_size)
         }
     } else if let Some(d) = wire_dedup {
-        d.hashes.len() * 32 + d.contents.values().map(|s| s.len()).sum::<usize>()
+        d.hashes.len() * 32 + legacy_shipped_bytes(d)
     } else {
         raw.as_ref().map_or(0, crate::utils::estimate_json_size)
     }
+}
+
+/// Bytes of the shipped contents the legacy tables account for: the
+/// trace-new and storage-miss positions. Owner-miss content shipped only for
+/// `trace_content` is not billed.
+fn legacy_shipped_bytes(d: &MessageDedup) -> usize {
+    d.contents
+        .iter()
+        .filter(|(pos, _)| {
+            d.trace_new_indices.contains(pos) || d.storage_miss_indices.contains(pos)
+        })
+        .map(|(_, content)| content.len())
+        .sum()
 }
 
 /// Raw JSON size of one field for `original_size_bytes`. The producer
@@ -122,7 +141,10 @@ fn tool_bytes(
 ) -> usize {
     match (dedup_idx, tool_dedup) {
         (Some(idx), Some(_)) => 32 + tool_content_bytes.get(idx).copied().unwrap_or(0),
-        (None, Some(td)) => 32 + td.content.as_ref().map(|c| c.len()).unwrap_or(0),
+        (None, Some(td)) if !td.storage_hit => {
+            32 + td.content.as_ref().map(|c| c.len()).unwrap_or(0)
+        }
+        (None, Some(_)) => 32,
         _ => 0,
     }
 }
@@ -305,6 +327,13 @@ pub async fn process_span_messages(
         &cache,
     )
     .await?;
+    // Data planes have no per-trace tables.
+    let mut trace_content = (config.is_none() && trace_tables::writes_enabled()).then(|| {
+        TraceContentBatch::build(
+            &span_verdicts(&batch, &recordable_indices),
+            &dedup.shared_content,
+        )
+    });
 
     let pii_outcome = redact_pii(
         &mut batch.spans,
@@ -314,6 +343,16 @@ pub async fn process_span_messages(
         &pii_modes,
     )
     .await;
+    if let Some(trace_content) = trace_content.as_mut() {
+        trace_content
+            .redact(
+                &dedup.shared_content,
+                &pii_outcome,
+                pii_redactor.as_ref(),
+                &pii_modes,
+            )
+            .await;
+    }
     let original_sizes = charge_span_sizes(&mut batch, &recordable_indices, &dedup);
     let mut ch_spans = build_ch_spans(
         &batch,
@@ -333,7 +372,19 @@ pub async fn process_span_messages(
         .iter()
         .map(|&i| &batch.spans[i])
         .collect();
-    let seen_marks = collect_seen_marks(&dedup, &recordable_refs, &pii_outcome);
+    let mut seen_marks = collect_seen_marks(&dedup, &recordable_refs, &pii_outcome);
+    let trace_table_rows = match trace_content {
+        Some(trace_content) => {
+            trace_content.owner_marks(&mut seen_marks);
+            let verdicts = span_verdicts(&batch, &recordable_indices);
+            TraceTableRows {
+                content: trace_content.into_rows(),
+                spans: trace_span_rows(&ch_spans, &verdicts),
+                first_inputs: first_input_rows(&verdicts, &cache).await,
+            }
+        }
+        None => TraceTableRows::default(),
+    };
 
     // The trace tables run in parallel with the span path; the span path
     // itself is strictly ordered (see `write_span_tables`).
@@ -359,6 +410,7 @@ pub async fn process_span_messages(
         config,
         &dedup.shared_content,
         &large_io_rows,
+        &trace_table_rows,
         &ch_spans,
         &seen_marks,
         &cache,
@@ -562,6 +614,19 @@ async fn enrich_spans_with_usage(
         batch.tool_dedups.push(m.tool_dedup);
     }
     batch
+}
+
+/// The recordable spans with their verdicts, in `dedup_idx` order.
+fn span_verdicts<'a>(batch: &'a SpanBatch, recordable_indices: &[usize]) -> Vec<SpanVerdicts<'a>> {
+    recordable_indices
+        .iter()
+        .map(|&i| SpanVerdicts {
+            span: &batch.spans[i],
+            input: batch.input_dedups[i].as_ref(),
+            output: batch.output_dedups[i].as_ref(),
+            tools: batch.tool_dedups[i].as_ref(),
+        })
+        .collect()
 }
 
 /// Resolves every dedup verdict up front so billing and the CHSpan build can
@@ -982,10 +1047,12 @@ fn build_traces_static_rows(
     rows
 }
 
-/// Strict order: unique_content -> spans_large_io -> spans -> stamp. `spans`
-/// is plain MergeTree, so a retry after a successful spans insert + failed
-/// content insert would duplicate every span row; an offloaded `spans` row
-/// also needs its `spans_large_io` row to exist first.
+/// Strict order: unique_content -> spans_large_io -> per-trace tables -> spans
+/// -> stamp. `spans` is plain MergeTree, so a retry after a successful spans
+/// insert + failed earlier insert would duplicate every span row; the other
+/// tables deduplicate by key, so they go first. An offloaded row also needs
+/// its `spans_large_io` row to exist first. The per-trace tables fail the
+/// batch like the rest: a shadow copy with holes would be useless to compare.
 /// Stamping runs LAST because the two key axes are backed by different tables:
 /// `s2:` by `unique_content`, `tn:` by `spans.*_new_message_indices` — a `tn:`
 /// key stamped before a permanently-dropped spans insert made later spans ship empty
@@ -996,6 +1063,7 @@ async fn write_span_tables(
     config: Option<&WorkspaceDeployment>,
     shared_content: &SharedContentBatch,
     large_io_rows: &[CHSpanLargeIo],
+    trace_table_rows: &TraceTableRows,
     ch_spans: &[CHSpan],
     seen_marks: &SeenMarks,
     cache: &Cache,
@@ -1024,6 +1092,17 @@ async fn write_span_tables(
         );
         return Err(HandlerError::transient(anyhow::anyhow!(
             "Failed to insert spans_large_io to Clickhouse: {:?}",
+            e
+        )));
+    }
+
+    if let Err(e) = trace_table_rows.insert(ch).await {
+        log::error!(
+            "Failed to insert per-trace table rows to ClickHouse: {:?}",
+            e
+        );
+        return Err(HandlerError::transient(anyhow::anyhow!(
+            "Failed to insert per-trace tables to Clickhouse: {:?}",
             e
         )));
     }

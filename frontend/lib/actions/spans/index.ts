@@ -310,15 +310,17 @@ export async function getTraceSpans(input: z.infer<typeof GetTraceSpansSchema>):
 export async function deleteSpans(input: z.infer<typeof DeleteSpansSchema>) {
   const { projectId, spanIds } = DeleteSpansSchema.parse(input);
 
-  await clickhouseClient.command({
-    query: `
-        DELETE FROM spans
-        WHERE project_id = {projectId: UUID} 
+  for (const table of ["spans", "trace_spans"]) {
+    await clickhouseClient.command({
+      query: `
+        DELETE FROM ${table}
+        WHERE project_id = {projectId: UUID}
             AND span_id in ({spanIds: Array(UUID)})
       `,
-    query_params: {
-      spanIds,
-      projectId,
-    },
-  });
+      query_params: {
+        spanIds,
+        projectId,
+      },
+    });
+  }
 }

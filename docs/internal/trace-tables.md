@@ -1,0 +1,38 @@
+# Per-trace tables (`trace_spans`, `trace_content`, `trace_first_inputs`)
+
+<!-- Detailed working notes for coding agents and developers. -->
+<!-- Referenced from the index in the repo-root CLAUDE.md; read when working in this area. -->
+<!-- Sibling files in docs/internal/ may be cross-referenced by section name. -->
+
+Design and rollout plan: Linear document "Trace storage for Signals reads: design and rollout plan" (LAM-2614 / LAM-2620). Code: `app-server/src/trace_tables/` (writer, reader, first inputs), row types `ch/trace_spans.rs`, `ch/trace_content.rs`, `ch/trace_first_inputs.rs`, CH migration `90_trace_tables.sql`.
+
+## Why
+
+- A trace-scoped read of `spans` / `unique_content` selected one granule in every part: trace ids are random, so the sparse primary index cannot prove a trace is absent from a part. The new tables are keyed `(project_id, trace_id, …)`, partitioned by month on `start_time`, and carry `bloom_filter(0.01) GRANULARITY 1` on `trace_id`; a read bounded by the trace's window touches only the parts holding the trace (verified locally under `FINAL`: 1 of 3 parts selected).
+- Content is stored once per **owner trace** (the trace that first wrote it). A later trace of the same session references it through `trace_spans.foreign_refs` (`Map(FixedString(32), UUID)`, hash → owner trace) instead of copying it.
+
+## Write path (phase 1, behind `TRACE_TABLES_WRITE_ENABLED`, default off)
+
+- **Producer**: a third Redis axis `co:{project}:{group}:{hash} → owner trace id` (`dedup::content_owner`), checked per message next to `s2:` / `tn:`. Unknown (miss, Redis error, unparsable) → ship the content, this trace owns it (`MessageDedup.owner_miss_indices`, `ToolDedup.owner_miss`); owner = this trace → hash only; owner = another trace → `foreign_owners` / `foreign_owner`. `MessageDedup.contents` then also covers owner-miss positions that are `s2:` hits, and `ToolDedup.content` can be `Some` with `storage_hit = true`.
+- **Billing must not see that extra content**: `legacy_shipped_bytes` only counts trace-new + storage-miss positions, `tool_bytes` ignores `storage_hit` content, and `resolve_tool_dedup` only inserts into `unique_content` on a storage miss. The pipeline test `per_trace_tables_are_written_beside_the_legacy_tables` runs the same flushes with the flag off and on and asserts every legacy row (sizes included) is identical; keep it that way while both writes run.
+- The producer also clamps start/end times more than 1h in the future to ingest time (`trace_tables::clamp_future_times`) and stamps the input verdict's conversation key (`first_inputs::input_scope_key`). Both run only while the flag is on, before `spans` / `traces_agg` are built, so every table agrees.
+- **Consumer order**: `unique_content` → `spans_large_io` → `trace_content` → `trace_spans` → `trace_first_inputs` → `spans` → Redis stamps. The new tables deduplicate by key (ReplacingMergeTree), so a failure in them fails the batch before the plain-MergeTree `spans` insert. `co:` stamps are written with the other seen-marks, only after every insert succeeds, with TTL `TRACE_CONTENT_OWNER_TTL_SECS` (default 3600; a storage knob, never correctness).
+- **PII**: `trace_content` rows copy the redacted bytes/masks of the `unique_content` row for the same `(project, group, hash)` when the flush has one (`SharedContentBatch::position`), and the remaining rows go through one extra `redact_spans_in_place` call with only shared rows. A failed redaction leaves the row unchecked and unstamped, like `unique_content`.
+- **First inputs**: per batch the earliest LLM span per `(project, trace, scope_key)`, then `CacheTrait::store_if_not_above` (`tfi:` key, Redis Lua script; equal values pass so a retry rewrites) skips spans later than one already recorded. Redis errors write anyway; `ver = u64::MAX - start_µs` decides on merge.
+- Data-plane workspaces write none of these tables (known gap; the `DataPlaneBatch` variants exist only to satisfy `ClickhouseInsertable`). Within one consumer batch, two traces of a session both own their copies: the producer checked Redis before either was stamped.
+
+## Read path (`trace_tables::reader`)
+
+- One resolver: `TraceReader` (window from `traces_agg`, padded 1 min; unbounded when the trace has no row) with query A `spans()` (no payloads, no `attributes`; `events` only when `has_exception`), B `payloads()`, C `content()` (owners' windows come from `traces_agg` too, since a referenced row's `start_time` is the owner span's), and `large_payloads()` for `spans_large_io`. `TraceContent::rebuild` is byte-identical to the `spans_v0` reconstruction (`'[' + join(',') + ']'`, `null` for a missing row).
+- Every query uses `FINAL` and sends `use_skip_indexes_if_final = 1` + `use_skip_indexes_if_final_exact_mode = 0` (gated by `SQL_QUERY_SKIP_INDEXES_IF_FINAL`). Cloud's compatibility level turns skip indexes off under `FINAL`; non-exact mode is sound because `trace_id` is identical across row versions.
+- No access policy is applied: rows come back as stored. Only system readers (signals evaluation) may use it until a masking reader exists.
+- `trace_content` is not in the SQL allowlist and no view reads these tables yet; `spans_v0` / `spans_v1` move onto `trace_spans` in a later phase.
+
+## Deletes
+
+- Project deletion lists all three tables. Trace and span deletes also delete from `trace_spans` (and `trace_first_inputs` for traces) but leave `trace_content`: later traces of the session may reference it. Session deletes resolve the session's trace ids from `trace_spans` first, then delete their `trace_content` / `trace_first_inputs` rows (no subquery mutation).
+
+## Testing
+
+- `traces::processor_tests::per_trace_tables_are_written_beside_the_legacy_tables` covers the write path end to end with the in-memory doubles. `trace_tables::force_writes_in_this_thread(true)` turns the flag on for one `#[tokio::test]` (thread-local) without touching the process env other tests share.
+- `hash_uuid_map` / `uuid_vec` (`ch/utils.rs`) branch on `is_human_readable`: the recording ClickHouse double and the data-plane batch go through JSON, RowBinary needs the `(u64, u64)` UUID form.

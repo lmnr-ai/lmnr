@@ -88,6 +88,7 @@ mod tests {
             storage_miss_indices: vec![],
             contents: Default::default(),
             size_bytes: 0,
+            ..Default::default()
         }
     }
 

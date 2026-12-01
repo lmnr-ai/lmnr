@@ -4,14 +4,16 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use uuid::Uuid;
 
 use super::{
-    ContentHash, SeenMarks, SharedContentBatch, content_hash, is_seen, span_group_id,
-    storage_seen_key, trace_new_key,
+    ContentHash, ContentOwner, SeenMarks, SharedContentBatch, content_hash, content_owner, is_seen,
+    span_group_id, storage_seen_key, trace_new_key,
 };
 use crate::{
     cache::Cache,
     db::spans::Span,
+    trace_tables,
     utils::{estimate_json_size, sanitize_string},
 };
 
@@ -25,7 +27,11 @@ use crate::{
 /// `size_bytes` is the whole array's raw JSON size: the producer strips the
 /// field off the span, so this is all the consumer has for
 /// `original_size_bytes`.
-#[derive(Serialize, Deserialize, Debug, Clone)]
+///
+/// The `owner_*` / `foreign_owners` / `scope_key` fields are filled only while
+/// the per-trace tables are written (`crate::trace_tables`); `contents` then
+/// also covers every owner-miss position.
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
 pub struct MessageDedup {
     pub hashes: Vec<ContentHash>,
     #[serde(default)]
@@ -36,6 +42,16 @@ pub struct MessageDedup {
     pub contents: BTreeMap<u16, String>,
     #[serde(default)]
     pub size_bytes: usize,
+    /// Positions with no `trace_content` row under the span's group: written
+    /// as rows owned by this trace.
+    #[serde(default)]
+    pub owner_miss_indices: Vec<u16>,
+    /// Positions whose row an earlier trace of the session owns.
+    #[serde(default)]
+    pub foreign_owners: BTreeMap<u16, Uuid>,
+    /// Conversation key of an input verdict (`trace_tables::first_inputs`).
+    #[serde(default)]
+    pub scope_key: Option<ContentHash>,
 }
 
 /// Producer-side: hash each message and consult both Redis axes. `None` when
@@ -46,6 +62,8 @@ pub async fn build_message_dedup(
     value: Option<&Value>,
     cache: &Cache,
 ) -> Option<MessageDedup> {
+    // The `co:` axis, only while the per-trace tables are written.
+    let track_owners = trace_tables::writes_enabled();
     if !span.is_llm_span() {
         return None;
     }
@@ -59,6 +77,8 @@ pub async fn build_message_dedup(
     let mut trace_new_indices: Vec<u16> = Vec::new();
     let mut storage_miss_indices: Vec<u16> = Vec::new();
     let mut contents: BTreeMap<u16, String> = BTreeMap::new();
+    let mut owner_miss_indices: Vec<u16> = Vec::new();
+    let mut foreign_owners: BTreeMap<u16, Uuid> = BTreeMap::new();
     let mut seen_in_span: HashSet<ContentHash> = HashSet::new();
 
     for (idx, item) in items.iter().enumerate() {
@@ -75,15 +95,36 @@ pub async fn build_message_dedup(
         // one an earlier span in this trace stored the hash under.
         let trace_key = trace_new_key(span.project_id, span.trace_id, &hash);
         let storage_key = storage_seen_key(span.project_id, &group_id, &hash);
-        let (trace_seen, storage_seen) =
-            tokio::join!(is_seen(cache, &trace_key), is_seen(cache, &storage_key));
+        let owner_lookup = async {
+            if track_owners {
+                content_owner(cache, span.project_id, &group_id, span.trace_id, &hash).await
+            } else {
+                ContentOwner::ThisTrace
+            }
+        };
+        let (trace_seen, storage_seen, owner) = tokio::join!(
+            is_seen(cache, &trace_key),
+            is_seen(cache, &storage_key),
+            owner_lookup
+        );
         if !trace_seen {
             trace_new_indices.push(pos);
         }
         if !storage_seen {
             storage_miss_indices.push(pos);
         }
-        if !trace_seen || !storage_seen {
+        let owner_miss = match owner {
+            ContentOwner::Unknown => {
+                owner_miss_indices.push(pos);
+                true
+            }
+            ContentOwner::ThisTrace => false,
+            ContentOwner::Earlier(owner) => {
+                foreign_owners.insert(pos, owner);
+                false
+            }
+        };
+        if !trace_seen || !storage_seen || owner_miss {
             // Ingest-order JSON (serde `preserve_order`) so reads reconstruct
             // byte-identical to the non-dedup path; only the hash is canonical.
             contents.insert(pos, sanitize_string(&item.to_string()));
@@ -96,6 +137,9 @@ pub async fn build_message_dedup(
         storage_miss_indices,
         contents,
         size_bytes: items.iter().map(estimate_json_size).sum(),
+        owner_miss_indices,
+        foreign_owners,
+        scope_key: None,
     })
 }
 
@@ -248,6 +292,7 @@ mod tests {
             storage_miss_indices: vec![],
             contents: BTreeMap::from([(0, "{}".to_string())]),
             size_bytes: 4,
+            ..Default::default()
         };
         let back: MessageDedup =
             serde_json::from_str(&serde_json::to_string(&dedup).unwrap()).unwrap();
@@ -421,6 +466,99 @@ mod tests {
         assert!(skipped.is_empty(), "a skipped entry stamps nothing");
     }
 
+    #[tokio::test]
+    async fn owner_axis_is_off_without_trace_tables() {
+        let span = llm_span(Uuid::new_v4(), Uuid::new_v4(), json!([msg_hi()]));
+        let dedup = build_message_dedup(&span, span.input.as_ref(), &make_cache())
+            .await
+            .unwrap();
+        assert!(dedup.owner_miss_indices.is_empty());
+        assert!(dedup.foreign_owners.is_empty());
+    }
+
+    fn msg_hi() -> Value {
+        json!({"role": "user", "content": "hi"})
+    }
+
+    async fn stamp_owner(cache: &Cache, span: &Span, hash: &ContentHash, owner: Uuid) {
+        let key =
+            crate::traces::dedup::content_owner_key(span.project_id, &span_group_id(span), hash);
+        cache
+            .insert_with_ttl(&key, owner.to_string(), 60)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn owner_miss_ships_content_even_on_a_storage_hit() {
+        crate::trace_tables::force_writes_in_this_thread(true);
+        let project_id = Uuid::new_v4();
+        let trace_id = Uuid::new_v4();
+        let cache = make_cache();
+        let hash = content_hash(&msg_hi());
+        mark_seen(&cache, &trace_new_key(project_id, trace_id, &hash)).await;
+        mark_seen(
+            &cache,
+            &storage_seen_key(project_id, &trace_id.to_string(), &hash),
+        )
+        .await;
+
+        let span = llm_span(project_id, trace_id, json!([msg_hi()]));
+        let dedup = build_message_dedup(&span, span.input.as_ref(), &cache)
+            .await
+            .unwrap();
+        assert!(dedup.trace_new_indices.is_empty());
+        assert!(dedup.storage_miss_indices.is_empty());
+        assert_eq!(dedup.owner_miss_indices, vec![0]);
+        assert!(dedup.contents[&0].contains("\"hi\""));
+
+        // Shipped for `trace_content` only: no `unique_content` row.
+        let mut shared = SharedContentBatch::default();
+        MessageBatch::build(&[&span], &[Some(dedup)], &mut shared);
+        assert!(shared.is_empty());
+    }
+
+    #[tokio::test]
+    async fn content_owned_by_this_trace_rides_as_a_hash() {
+        crate::trace_tables::force_writes_in_this_thread(true);
+        let project_id = Uuid::new_v4();
+        let trace_id = Uuid::new_v4();
+        let cache = make_cache();
+        let span = llm_span(project_id, trace_id, json!([msg_hi()]));
+        let hash = content_hash(&msg_hi());
+        mark_seen(&cache, &trace_new_key(project_id, trace_id, &hash)).await;
+        mark_seen(
+            &cache,
+            &storage_seen_key(project_id, &trace_id.to_string(), &hash),
+        )
+        .await;
+        stamp_owner(&cache, &span, &hash, trace_id).await;
+
+        let dedup = build_message_dedup(&span, span.input.as_ref(), &cache)
+            .await
+            .unwrap();
+        assert!(dedup.owner_miss_indices.is_empty());
+        assert!(dedup.foreign_owners.is_empty());
+        assert!(dedup.contents.is_empty());
+    }
+
+    #[tokio::test]
+    async fn content_owned_by_an_earlier_session_trace_is_a_foreign_ref() {
+        crate::trace_tables::force_writes_in_this_thread(true);
+        let project_id = Uuid::new_v4();
+        let earlier = Uuid::new_v4();
+        let cache = make_cache();
+        let span = session_span(project_id, Uuid::new_v4(), "sess", json!([msg_hi()]));
+        let hash = content_hash(&msg_hi());
+        stamp_owner(&cache, &span, &hash, earlier).await;
+
+        let dedup = build_message_dedup(&span, span.input.as_ref(), &cache)
+            .await
+            .unwrap();
+        assert!(dedup.owner_miss_indices.is_empty());
+        assert_eq!(dedup.foreign_owners.get(&0), Some(&earlier));
+    }
+
     #[test]
     fn batch_inserts_storage_miss_under_span_group_once() {
         let project_id = Uuid::new_v4();
@@ -432,6 +570,7 @@ mod tests {
             storage_miss_indices: vec![0],
             contents: BTreeMap::from([(0, msg.to_string())]),
             size_bytes: 0,
+            ..Default::default()
         };
         let a = llm_span(project_id, trace_id, json!([msg]));
         let b = a.clone();
@@ -456,6 +595,7 @@ mod tests {
             storage_miss_indices: vec![0],
             contents: BTreeMap::new(),
             size_bytes: 0,
+            ..Default::default()
         };
         let span = llm_span(Uuid::new_v4(), Uuid::new_v4(), json!([msg]));
 

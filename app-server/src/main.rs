@@ -170,6 +170,7 @@ mod signals;
 mod sql;
 mod storage;
 mod table_views;
+mod trace_tables;
 mod traces;
 mod utils;
 mod worker;

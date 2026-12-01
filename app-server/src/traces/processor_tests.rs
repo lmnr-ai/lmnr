@@ -38,6 +38,7 @@ use crate::{
     },
     pubsub::{PubSub, PubSubTrait, in_memory::InMemoryPubSub},
     quickwit::{SPANS_INDEXER_EXCHANGE, SPANS_INDEXER_ROUTING_KEY},
+    trace_tables::{self, first_inputs},
     traces::{
         dedup::{
             content_hash,
@@ -182,8 +183,13 @@ impl Harness {
         convert_span_to_provider_format(&mut span);
         resolve_session(&mut span, &self.cache).await;
         let tool_dedup = build_tool_dedup(&mut span, &self.cache).await;
-        let input_dedup = build_message_dedup(&span, span.input.as_ref(), &self.cache).await;
+        let mut input_dedup = build_message_dedup(&span, span.input.as_ref(), &self.cache).await;
         let output_dedup = build_message_dedup(&span, span.output.as_ref(), &self.cache).await;
+        if trace_tables::writes_enabled()
+            && let Some(input) = input_dedup.as_mut()
+        {
+            input.scope_key = first_inputs::input_scope_key(&span, &input.hashes);
+        }
         if input_dedup.is_some() {
             span.input = None;
         }
@@ -1192,6 +1198,259 @@ async fn large_non_llm_payloads_move_to_spans_large_io() {
     let s1 = f.span_row(id(S1));
     assert_eq!(s1["input_offloaded"], false);
     assert_eq!(s1["input"], stored);
+}
+
+/// One session over two traces: T1 writes everything, T2 repeats T1's
+/// history and adds one message.
+fn session_flushes() -> (Vec<Span>, Vec<Span>) {
+    let session = json!({ "lmnr.association.properties.session_id": "sess" });
+    let with_session = |extra: Value| {
+        let mut attrs = session.clone();
+        attrs
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        attrs
+    };
+    let first_turn = vec![
+        msg("system", "You are helpful."),
+        msg("user", "Fix the tests."),
+    ];
+    let mut second_turn = first_turn.clone();
+    second_turn.push(msg("assistant", "Sure, looking."));
+    second_turn.push(msg("user", "Any luck?"));
+    let mut next_trace = second_turn.clone();
+    next_trace.push(msg("assistant", "Fixed."));
+    next_trace.push(msg("user", "Thanks, now the docs."));
+
+    let llm = |trace: u128, id_: u128, start: i64, input: Vec<Value>, output: Value| {
+        build(SpanSpec {
+            project: P_OFF,
+            trace,
+            id: id_,
+            parent: Some(trace * 0x10),
+            name: "openai.chat",
+            span_type: SpanType::LLM,
+            attrs: with_session(llm_attrs(json!({
+                "lmnr.span.prompt_hash": "ph",
+                "ai.prompt.tools": tools(),
+                "gen_ai.response.finish_reason": "length",
+            }))),
+            input: Some(Value::Array(input)),
+            output: Some(json!([output])),
+            start,
+            end: start + 1,
+            events: vec![],
+        })
+    };
+    let root = |trace: u128| {
+        build(SpanSpec {
+            project: P_OFF,
+            trace,
+            id: trace * 0x10,
+            parent: None,
+            name: "agent",
+            span_type: SpanType::Default,
+            attrs: with_session(json!({ "lmnr.span.path": ["agent"] })),
+            input: Some(json!({ "task": "fix" })),
+            output: Some(json!("ok")),
+            start: 0,
+            end: 100,
+            events: vec![("exception", json!({ "exception.message": "boom" }))],
+        })
+    };
+    let tool = build(SpanSpec {
+        project: P_OFF,
+        trace: T1,
+        id: S3,
+        parent: Some(T1 * 0x10),
+        name: "execute_tool search",
+        span_type: SpanType::Tool,
+        attrs: with_session(json!({
+            "lmnr.span.type": "TOOL",
+            "gen_ai.tool.name": "search",
+            "gen_ai.tool.call.id": "call_1",
+        })),
+        input: Some(json!({ "q": "tests" })),
+        output: Some(json!("results")),
+        start: 12,
+        end: 13,
+        events: vec![],
+    });
+    (
+        vec![
+            root(T1),
+            llm(T1, S2, 10, first_turn, msg("assistant", "Sure, looking.")),
+            tool,
+            llm(T1, S4, 20, second_turn, msg("assistant", "Fixed.")),
+        ],
+        vec![
+            root(T2),
+            llm(T2, S5, 30, next_trace, msg("assistant", "On it.")),
+        ],
+    )
+}
+
+const LEGACY_TABLES: [&str; 5] = [
+    "spans",
+    "unique_content",
+    "spans_large_io",
+    "traces_agg",
+    "traces_static",
+];
+
+async fn run_session_flushes(enabled: bool) -> (Harness, Flush, Flush) {
+    trace_tables::force_writes_in_this_thread(enabled);
+    let mut h = Harness::new().await;
+    h.seed_project(id(P_OFF), PiiMode::Off).await;
+    let (first, second) = session_flushes();
+    let mut messages = Vec::new();
+    for span in first {
+        messages.push(h.produce(span).await);
+    }
+    let f1 = h.flush(messages).await;
+    let mut messages = Vec::new();
+    for span in second {
+        messages.push(h.produce(span).await);
+    }
+    let f2 = h.flush(messages).await;
+    (h, f1, f2)
+}
+
+/// Per legacy table, in insert order and `normalize`d: the trace and span
+/// branches run concurrently, and attribute maps have no stable key order.
+fn legacy_inserts(f: &Flush) -> Vec<(&'static str, Vec<Value>)> {
+    LEGACY_TABLES
+        .iter()
+        .map(|table| (*table, f.rows(table).into_iter().map(normalize).collect()))
+        .collect()
+}
+
+fn hashes_hex(v: &Value) -> Vec<String> {
+    hashes_of(v).iter().map(hex::encode).collect()
+}
+
+#[tokio::test]
+async fn per_trace_tables_are_written_beside_the_legacy_tables() {
+    let (_, off1, off2) = run_session_flushes(false).await;
+    assert!(off1.rows("trace_spans").is_empty() && off2.rows("trace_content").is_empty());
+
+    let (h, f1, f2) = run_session_flushes(true).await;
+    trace_tables::force_writes_in_this_thread(false);
+    assert_eq!(
+        legacy_inserts(&off1),
+        legacy_inserts(&f1),
+        "the legacy writes, billing included, do not change"
+    );
+    assert_eq!(legacy_inserts(&off2), legacy_inserts(&f2));
+
+    for f in [&f1, &f2] {
+        let order: Vec<Option<usize>> = ["spans_large_io", "trace_content", "trace_spans", "spans"]
+            .iter()
+            .map(|t| f.first_insert_of(t))
+            .filter(Option::is_some)
+            .collect();
+        assert!(
+            order.windows(2).all(|w| w[0] < w[1]),
+            "{:?}",
+            f.inserts.iter().map(|(t, _)| t).collect::<Vec<_>>()
+        );
+        assert_eq!(f.rows("trace_spans").len(), f.rows("spans").len());
+    }
+
+    // Flush 1: T1 owns every message once, and its tool definitions.
+    let content = f1.rows("trace_content");
+    assert!(content.iter().all(|r| uuid_of(&r["trace_id"]) == id(T1)));
+    let stored: Vec<&str> = content
+        .iter()
+        .map(|r| r["content"].as_str().unwrap())
+        .collect();
+    for expected in [
+        msg("system", "You are helpful.").to_string(),
+        msg("user", "Fix the tests.").to_string(),
+        msg("assistant", "Sure, looking.").to_string(),
+        msg("user", "Any luck?").to_string(),
+        msg("assistant", "Fixed.").to_string(),
+        tools().to_string(),
+    ] {
+        assert_eq!(
+            stored.iter().filter(|c| **c == expected).count(),
+            1,
+            "{expected}"
+        );
+    }
+    assert_eq!(content.len(), 6);
+
+    let row = |f: &Flush, sid: u128| -> Value {
+        f.rows("trace_spans")
+            .into_iter()
+            .find(|r| uuid_of(&r["span_id"]) == id(sid))
+            .unwrap()
+    };
+    let s2 = row(&f1, S2);
+    let legacy_s2 = f1.span_row(id(S2));
+    assert_eq!(s2["span_type"], 1);
+    assert_eq!(s2["prompt_hash"], "ph");
+    assert_eq!(s2["finish_reason"], "length");
+    assert_eq!(s2["path"], json!(["agent", "llm", "openai.chat"]));
+    assert_eq!(s2["input"], "");
+    assert_eq!(
+        hashes_hex(&s2["input_message_hashes"]),
+        hashes_hex(&legacy_s2["input_message_hashes"])
+    );
+    assert_eq!(s2["size_bytes"], legacy_s2["size_bytes"]);
+    assert_eq!(s2["foreign_refs"], json!([]));
+    let s3 = row(&f1, S3);
+    assert_eq!(s3["span_type"], 6);
+    assert_eq!(s3["tool_name"], "search");
+    assert_eq!(s3["tool_call_id"], "call_1");
+    assert_eq!(s3["input"], json!({ "q": "tests" }).to_string());
+    let root = row(&f1, T1 * 0x10);
+    assert_eq!(root["has_exception"], true);
+    assert_eq!(root["session_id"], "sess");
+
+    let first_inputs = f1.rows("trace_first_inputs");
+    assert_eq!(
+        first_inputs.len(),
+        1,
+        "S2 and S4 are one conversation: {first_inputs:?}"
+    );
+    assert_eq!(uuid_of(&first_inputs[0]["span_id"]), id(S2));
+
+    // Flush 2: T2 stores only its new messages and references T1 for the rest.
+    let content = f2.rows("trace_content");
+    let stored: Vec<&str> = content
+        .iter()
+        .map(|r| r["content"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        stored.len(),
+        2,
+        "the new user message and the new output: {stored:?}"
+    );
+    assert!(content.iter().all(|r| uuid_of(&r["trace_id"]) == id(T2)));
+    let s5 = row(&f2, S5);
+    let refs = s5["foreign_refs"].as_array().unwrap();
+    assert_eq!(
+        refs.len(),
+        6,
+        "five history messages and the tools: {refs:?}"
+    );
+    assert!(refs.iter().all(|r| uuid_of(&r[1]) == id(T1)));
+    assert_eq!(f2.rows("trace_first_inputs").len(), 1);
+
+    let span = session_flushes().0.remove(1);
+    let owner_key = format!(
+        "co:{}:sess:{}",
+        id(P_OFF),
+        hex::encode(content_hash(&msg("system", "You are helpful.")))
+    );
+    assert_eq!(
+        h.cache.get::<String>(&owner_key).await.unwrap(),
+        Some(id(T1).to_string()),
+        "{}",
+        span_group_id(&span)
+    );
 }
 
 fn nanos(secs: i64) -> Value {

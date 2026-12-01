@@ -297,6 +297,13 @@ pub const DEDUP_TRACE_NEW_CACHE_KEY: &str = "tn";
 /// batch without a session id to the session channel. Written by the ingest
 /// producer, the one producer-side Redis write in the dedup path.
 pub const TRACE_SESSION_HINT_CACHE_KEY: &str = "trace_session";
+/// `co:{project}:{group}:{hash} → owner trace id` — the content row is durable
+/// in `trace_content` under that trace (`trace_tables`). Storage hint only: a
+/// miss or a lost key costs a duplicate row, never a missing one.
+pub const DEDUP_CONTENT_OWNER_CACHE_KEY: &str = "co";
+/// `tfi:{project}:{trace}:{scope_key} → start (µs)` — earliest LLM span of the
+/// conversation recorded in `trace_first_inputs`. Skips later writes only.
+pub const TRACE_FIRST_INPUT_CACHE_KEY: &str = "tfi";
 
 // Debugger replay cache (LAM-1715). Concrete Redis keys are namespaced by
 // `(project_id, replay_trace_id)` — see `traces/debug_cache.rs`.

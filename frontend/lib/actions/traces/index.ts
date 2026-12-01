@@ -189,15 +189,19 @@ export async function countTraces(input: z.infer<typeof GetTracesSchema>): Promi
 export async function deleteTraces(input: z.infer<typeof DeleteTracesSchema>) {
   const { projectId, traceIds } = input;
 
-  await clickhouseClient.command({
-    query: `
-        DELETE FROM spans
-        WHERE project_id = {projectId: UUID} 
+  // `trace_content` rows stay: later traces of the same session may reference
+  // them. They go with the session, the project, or retention.
+  for (const table of ["spans", "trace_spans", "trace_first_inputs"]) {
+    await clickhouseClient.command({
+      query: `
+        DELETE FROM ${table}
+        WHERE project_id = {projectId: UUID}
             AND trace_id in ({traceIds: Array(UUID)})
       `,
-    query_params: {
-      traceIds,
-      projectId,
-    },
-  });
+      query_params: {
+        traceIds,
+        projectId,
+      },
+    });
+  }
 }

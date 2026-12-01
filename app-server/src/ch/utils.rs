@@ -57,6 +57,58 @@ pub mod uuid_vec {
     }
 }
 
+/// Ser/de `Vec<([u8; 32], Uuid)>` to/from `Map(FixedString(32), UUID)`.
+///
+/// RowBinary writes a Map as a varint length and the key/value pairs, the same
+/// bytes as a sequence of tuples. The UUID values need the `(u64, u64)` form
+/// for the reason given on [`uuid_vec`].
+pub mod hash_uuid_map {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use uuid::Uuid;
+
+    pub fn serialize<S>(entries: &[([u8; 32], Uuid)], serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        if serializer.is_human_readable() {
+            entries
+                .iter()
+                .map(|(hash, uuid)| (*hash, uuid.to_string()))
+                .collect::<Vec<_>>()
+                .serialize(serializer)
+        } else {
+            entries
+                .iter()
+                .map(|(hash, uuid)| (*hash, uuid.as_u64_pair()))
+                .collect::<Vec<_>>()
+                .serialize(serializer)
+        }
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Vec<([u8; 32], Uuid)>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        if deserializer.is_human_readable() {
+            let pairs: Vec<([u8; 32], String)> = Deserialize::deserialize(deserializer)?;
+            pairs
+                .into_iter()
+                .map(|(hash, uuid)| {
+                    Uuid::parse_str(&uuid)
+                        .map(|uuid| (hash, uuid))
+                        .map_err(serde::de::Error::custom)
+                })
+                .collect()
+        } else {
+            let pairs: Vec<([u8; 32], (u64, u64))> = Deserialize::deserialize(deserializer)?;
+            Ok(pairs
+                .into_iter()
+                .map(|(hash, (hi, lo))| (hash, Uuid::from_u64_pair(hi, lo)))
+                .collect())
+        }
+    }
+}
+
 pub fn chrono_to_nanoseconds(chrono_dt: DateTime<Utc>) -> i64 {
     let timestamp = chrono_dt.timestamp(); // seconds since the Unix epoch
     let nanos = chrono_dt.timestamp_subsec_nanos(); // nanoseconds part

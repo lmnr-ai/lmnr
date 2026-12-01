@@ -36,3 +36,15 @@ pub const LARGE_PAYLOAD_THRESHOLD_BYTES: NumEnv<usize> =
 /// offloaded field. Whole-trace readers (signals, the agent) see only this.
 pub const LARGE_PAYLOAD_PREVIEW_BYTES: NumEnv<usize> =
     NumEnv::new("LARGE_PAYLOAD_PREVIEW_BYTES", 16_384);
+
+/// Write every span batch to the per-trace tables (`trace_spans`,
+/// `trace_content`, `trace_first_inputs`) alongside `spans` / `unique_content`
+/// (`trace_tables`, LAM-2620). Off: the producer skips the owner lookups and
+/// the consumer writes only the legacy tables.
+pub const TRACE_TABLES_WRITE_ENABLED: BoolEnv = BoolEnv::new("TRACE_TABLES_WRITE_ENABLED", false);
+
+/// TTL of the `co:` content-owner stamps. A storage knob only: a longer TTL
+/// lets later traces of a session reference content instead of storing it
+/// again, at roughly 240 B of Redis per new content row per TTL window.
+pub const TRACE_CONTENT_OWNER_TTL_SECS: NumEnv<u64> =
+    NumEnv::new("TRACE_CONTENT_OWNER_TTL_SECS", 3600);

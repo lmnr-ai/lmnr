@@ -13,26 +13,42 @@ use std::collections::{BTreeSet, HashMap};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use uuid::Uuid;
+
 use super::{
-    ContentHash, SharedContentBatch, content_hash, is_seen, span_group_id, storage_seen_key,
+    ContentHash, ContentOwner, SharedContentBatch, content_hash, content_owner, is_seen,
+    span_group_id, storage_seen_key,
 };
 use crate::{
     agent_versioning,
     cache::Cache,
     db::spans::Span,
+    trace_tables,
     traces::sp_versioning::tool_text,
     utils::{estimate_json_size, sanitize_string},
 };
 
-/// Producer's verdict for a span's tool definitions. `content` is `Some` only
-/// on a storage miss; otherwise the hash alone rides the wire. `size_bytes`
-/// is the blob's raw JSON size either way, for `original_size_bytes`.
-#[derive(Serialize, Deserialize, Debug, Clone)]
+/// Producer's verdict for a span's tool definitions. `content` is `Some` on a
+/// storage miss or an owner miss; otherwise the hash alone rides the wire.
+/// `size_bytes` is the blob's raw JSON size either way, for
+/// `original_size_bytes`.
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
 pub struct ToolDedup {
     pub hash: ContentHash,
     pub content: Option<String>,
     #[serde(default)]
     pub size_bytes: usize,
+    /// Already in `unique_content`: `content` rides only for `trace_content`.
+    /// Defaults to false, so a verdict without it is a storage miss whenever
+    /// it carries content, as before the field existed.
+    #[serde(default)]
+    pub storage_hit: bool,
+    /// No `trace_content` row under the span's group (`crate::trace_tables`).
+    #[serde(default)]
+    pub owner_miss: bool,
+    /// An earlier trace of the session owns the `trace_content` row.
+    #[serde(default)]
+    pub foreign_owner: Option<Uuid>,
     /// The tool set's [`tool_text::render`] form, the tool half of the agent
     /// versioning prompt document. Set only while agent versioning is on. Read
     /// on the ingest producer, so it never rides the wire.
@@ -130,6 +146,8 @@ fn indexed_function(attrs: &HashMap<String, Value>, idx: u32) -> Option<Value> {
 /// Producer-side: extract, hash and consult storage for one LLM span's tool
 /// definitions. `None` when the span isn't an LLM span or has no tools.
 pub async fn build_tool_dedup(span: &mut Span, cache: &Cache) -> Option<ToolDedup> {
+    // The `co:` axis, only while the per-trace tables are written.
+    let track_owners = trace_tables::writes_enabled();
     if !span.is_llm_span() {
         return None;
     }
@@ -137,30 +155,43 @@ pub async fn build_tool_dedup(span: &mut Span, cache: &Cache) -> Option<ToolDedu
     let versioning_text = agent_versioning::is_enabled().then(|| tool_text::render(&tools));
     let tools = Value::Array(tools);
     let hash = content_hash(&tools);
-    let key = storage_seen_key(span.project_id, &span_group_id(span), &hash);
-    let content = if is_seen(cache, &key).await {
-        None
+    let group_id = span_group_id(span);
+    let key = storage_seen_key(span.project_id, &group_id, &hash);
+    let storage_hit = is_seen(cache, &key).await;
+    let owner = if track_owners {
+        content_owner(cache, span.project_id, &group_id, span.trace_id, &hash).await
     } else {
-        Some(sanitize_string(&tools.to_string()))
+        ContentOwner::ThisTrace
     };
+    let owner_miss = owner == ContentOwner::Unknown;
+    let content = (!storage_hit || owner_miss).then(|| sanitize_string(&tools.to_string()));
     Some(ToolDedup {
         hash,
         content,
         size_bytes: estimate_json_size(&tools),
+        storage_hit,
+        owner_miss,
+        foreign_owner: match owner {
+            ContentOwner::Earlier(owner) => Some(owner),
+            _ => None,
+        },
         versioning_text,
     })
 }
 
 /// Consumer-side: add the span's tool blob to the shared batch when the
-/// producer shipped it. Returns the bytes this span newly added.
+/// producer shipped it as a storage miss. Returns the bytes this span newly
+/// added.
 pub fn resolve_tool_dedup(
     span: &Span,
     dedup: &ToolDedup,
     shared: &mut SharedContentBatch,
 ) -> usize {
     match &dedup.content {
-        Some(content) => shared.insert(span.project_id, &span_group_id(span), dedup.hash, content),
-        None => 0,
+        Some(content) if !dedup.storage_hit => {
+            shared.insert(span.project_id, &span_group_id(span), dedup.hash, content)
+        }
+        _ => 0,
     }
 }
 
@@ -313,7 +344,7 @@ mod tests {
             hash: [7u8; 32],
             content: Some("[{}]".to_string()),
             size_bytes: 4,
-            versioning_text: None,
+            ..Default::default()
         };
         let mut shared = SharedContentBatch::default();
         assert_eq!(resolve_tool_dedup(&span, &dedup, &mut shared), 4);

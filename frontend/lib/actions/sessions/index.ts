@@ -177,15 +177,43 @@ async function querySessionTraces<T extends object>(
 export async function deleteSessions(input: z.infer<typeof DeleteSessionsSchema>) {
   const { projectId, sessionIds } = DeleteSessionsSchema.parse(input);
 
-  await clickhouseClient.command({
+  // A session's `trace_content` rows are keyed by trace, so resolve its traces
+  // before their `trace_spans` rows go.
+  const traceRows = await clickhouseClient.query({
     query: `
-        DELETE FROM spans
-        WHERE project_id = {projectId: UUID} 
+        SELECT DISTINCT trace_id
+        FROM trace_spans
+        WHERE project_id = {projectId: UUID}
             AND session_id in ({sessionIds: Array(String)})
       `,
-    query_params: {
-      sessionIds,
-      projectId,
-    },
+    query_params: { sessionIds, projectId },
+    format: "JSONEachRow",
   });
+  const traceIds = (await traceRows.json<{ trace_id: string }>()).map((row) => row.trace_id);
+  if (traceIds.length > 0) {
+    for (const table of ["trace_content", "trace_first_inputs"]) {
+      await clickhouseClient.command({
+        query: `
+          DELETE FROM ${table}
+          WHERE project_id = {projectId: UUID}
+              AND trace_id in ({traceIds: Array(UUID)})
+        `,
+        query_params: { traceIds, projectId },
+      });
+    }
+  }
+
+  for (const table of ["spans", "trace_spans"]) {
+    await clickhouseClient.command({
+      query: `
+        DELETE FROM ${table}
+        WHERE project_id = {projectId: UUID}
+            AND session_id in ({sessionIds: Array(String)})
+      `,
+      query_params: {
+        sessionIds,
+        projectId,
+      },
+    });
+  }
 }

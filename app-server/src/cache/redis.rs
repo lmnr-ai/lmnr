@@ -295,6 +295,40 @@ impl CacheTrait for RedisCache {
         })
     }
 
+    async fn store_if_not_above(
+        &self,
+        key: &str,
+        value: i64,
+        ttl_seconds: u64,
+    ) -> Result<bool, CacheError> {
+        // Values are written as JSON numbers, which are their decimal text, so
+        // `get::<i64>` reads them back. Lua numbers are doubles: exact below
+        // 2^53, which covers microsecond timestamps.
+        let script = redis::Script::new(
+            r"
+            local current = redis.call('GET', KEYS[1])
+            if current and tonumber(current) < tonumber(ARGV[1]) then
+                return 0
+            end
+            redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2])
+            return 1
+            ",
+        );
+        let result: RedisResult<i64> = script
+            .key(key)
+            .arg(value)
+            .arg(ttl_seconds)
+            .invoke_async(&mut self.connection.current_clone())
+            .await;
+        match result {
+            Ok(stored) => Ok(stored == 1),
+            Err(e) => {
+                self.on_error("store_if_not_above", &e);
+                Err(CacheError::InternalError(anyhow::Error::from(e)))
+            }
+        }
+    }
+
     fn is_healthy(&self) -> bool {
         self.connection.is_connected()
     }

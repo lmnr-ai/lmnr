@@ -136,6 +136,16 @@ pub trait CacheTrait {
     /// Check if a key exists in the cache
     async fn exists(&self, key: &str) -> Result<bool, CacheError>;
 
+    /// Atomically store `value` with `ttl_seconds` unless the key already holds
+    /// a smaller number. Returns true when stored, so an equal value (a retry of
+    /// the same write) passes again.
+    async fn store_if_not_above(
+        &self,
+        key: &str,
+        value: i64,
+        ttl_seconds: u64,
+    ) -> Result<bool, CacheError>;
+
     /// Returns true when the underlying transport is healthy. The InMemory
     /// variant is always healthy; the Redis variant reflects the
     /// `ResilientRedisConnection`'s last-known PING outcome.

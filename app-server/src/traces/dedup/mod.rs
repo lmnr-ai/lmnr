@@ -13,6 +13,12 @@
 //! - trace-new `tn:{project}:{trace}:{hash}` — first occurrence in the trace;
 //!   drives `*_new_message_indices` for search and Quickwit indexing.
 //!
+//! While the per-trace tables are written (`crate::trace_tables`), a third key
+//! `co:{project}:{group}:{hash} → owner trace` says which trace's
+//! `trace_content` rows hold the content: this trace (reference only), an
+//! earlier trace of the session (reference through `foreign_refs`), or none
+//! (ship the content; this trace becomes the owner).
+//!
 //! The producer only reads these; the consumer stamps them ([`SeenMarks`]) once
 //! the `unique_content` and `spans` inserts are both durable. The one
 //! producer-side write is the trace→session hint in [`session`].
@@ -22,7 +28,7 @@ pub mod session;
 pub mod tool_normalize;
 pub mod tools;
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use serde_json::Value;
 use uuid::Uuid;
@@ -30,10 +36,13 @@ use uuid::Uuid;
 use crate::{
     cache::{
         Cache, CacheTrait,
-        keys::{DEDUP_STORAGE_SEEN_CACHE_KEY, DEDUP_TRACE_NEW_CACHE_KEY},
+        keys::{
+            DEDUP_CONTENT_OWNER_CACHE_KEY, DEDUP_STORAGE_SEEN_CACHE_KEY, DEDUP_TRACE_NEW_CACHE_KEY,
+        },
     },
     ch::unique_content::CHUniqueContent,
     db::spans::Span,
+    env,
 };
 
 pub type ContentHash = [u8; 32];
@@ -134,6 +143,44 @@ fn trace_new_key(project_id: Uuid, trace_id: Uuid, hash: &ContentHash) -> String
     )
 }
 
+fn content_owner_key(project_id: Uuid, group_id: &str, hash: &ContentHash) -> String {
+    format!(
+        "{DEDUP_CONTENT_OWNER_CACHE_KEY}:{}:{group_id}:{}",
+        project_id.to_string(),
+        hex::encode(hash)
+    )
+}
+
+/// Which trace's `trace_content` rows hold a hash, per the `co:` stamp.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ContentOwner {
+    /// No stamp, or Redis failed: ship the content, this trace owns it.
+    Unknown,
+    ThisTrace,
+    Earlier(Uuid),
+}
+
+/// A Redis error or an unreadable value reads as [`ContentOwner::Unknown`]:
+/// the cost is a duplicate row, never a reference to a row that isn't there,
+/// because stamps are written only after the row is durable.
+pub async fn content_owner(
+    cache: &Cache,
+    project_id: Uuid,
+    group_id: &str,
+    trace_id: Uuid,
+    hash: &ContentHash,
+) -> ContentOwner {
+    let key = content_owner_key(project_id, group_id, hash);
+    match cache.get::<String>(&key).await {
+        Ok(Some(owner)) => match Uuid::parse_str(&owner) {
+            Ok(owner) if owner == trace_id => ContentOwner::ThisTrace,
+            Ok(owner) => ContentOwner::Earlier(owner),
+            Err(_) => ContentOwner::Unknown,
+        },
+        _ => ContentOwner::Unknown,
+    }
+}
+
 /// A Redis error reads as "unseen": the cost is a redundant insert the
 /// ReplacingMergeTree collapses, never a missing row.
 async fn is_seen(cache: &Cache, key: &str) -> bool {
@@ -147,11 +194,13 @@ async fn is_seen(cache: &Cache, key: &str) -> bool {
 #[derive(Default)]
 pub struct SeenMarks {
     keys: Vec<String>,
+    /// `co:` keys with their owner trace ids, backed by `trace_content`.
+    owners: Vec<(String, String)>,
 }
 
 impl SeenMarks {
     pub fn is_empty(&self) -> bool {
-        self.keys.is_empty()
+        self.keys.is_empty() && self.owners.is_empty()
     }
 
     pub fn storage(&mut self, project_id: Uuid, group_id: &str, hash: &ContentHash) {
@@ -162,12 +211,33 @@ impl SeenMarks {
         self.keys.push(trace_new_key(project_id, trace_id, hash));
     }
 
+    pub fn content_owner(
+        &mut self,
+        project_id: Uuid,
+        group_id: &str,
+        hash: &ContentHash,
+        owner: Uuid,
+    ) {
+        self.owners.push((
+            content_owner_key(project_id, group_id, hash),
+            owner.to_string(),
+        ));
+    }
+
     /// Best-effort: a failed chunk only costs its keys a redundant insert later.
-    #[tracing::instrument(skip_all, fields(keys_count = self.keys.len()))]
+    #[tracing::instrument(skip_all, fields(keys_count = self.keys.len() + self.owners.len()))]
     pub async fn stamp(&self, cache: &Cache) {
         for chunk in self.keys.chunks(STAMP_BATCH_SIZE) {
             let entries: Vec<(&str, &str)> = chunk.iter().map(|k| (k.as_str(), "1")).collect();
             let _ = cache.batch_insert_with_ttl(&entries, SEEN_TTL_SECONDS).await;
+        }
+        let owner_ttl = env::clickhouse::TRACE_CONTENT_OWNER_TTL_SECS.get();
+        for chunk in self.owners.chunks(STAMP_BATCH_SIZE) {
+            let entries: Vec<(&str, &str)> = chunk
+                .iter()
+                .map(|(k, owner)| (k.as_str(), owner.as_str()))
+                .collect();
+            let _ = cache.batch_insert_with_ttl(&entries, owner_ttl).await;
         }
     }
 }
@@ -178,7 +248,8 @@ impl SeenMarks {
 #[derive(Default)]
 pub struct SharedContentBatch {
     rows: Vec<CHUniqueContent>,
-    keys: HashSet<(Uuid, String, ContentHash)>,
+    /// Row index by table key.
+    keys: HashMap<(Uuid, String, ContentHash), usize>,
 }
 
 impl SharedContentBatch {
@@ -190,9 +261,11 @@ impl SharedContentBatch {
         hash: ContentHash,
         content: &str,
     ) -> usize {
-        if !self.keys.insert((project_id, group_id.to_string(), hash)) {
+        let key = (project_id, group_id.to_string(), hash);
+        if self.keys.contains_key(&key) {
             return 0;
         }
+        self.keys.insert(key, self.rows.len());
         self.rows.push(CHUniqueContent::new(
             project_id,
             group_id.to_string(),
@@ -204,6 +277,13 @@ impl SharedContentBatch {
 
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
+    }
+
+    /// Index of the row for this key, if the batch holds one.
+    pub fn position(&self, project_id: Uuid, group_id: &str, hash: &ContentHash) -> Option<usize> {
+        self.keys
+            .get(&(project_id, group_id.to_string(), *hash))
+            .copied()
     }
 
     pub fn len(&self) -> usize {
