@@ -2507,7 +2507,7 @@ fn test_policy_literal_is_quoted_as_a_string() {
     // A stray quote in the policy must not break out of the string literal.
     let result = validate_with_policy("SELECT name FROM spans", "{\"k\":\"it's\"}");
     assert!(
-        result.contains(r#"policy = '{"k":"it''s"}'"#),
+        result.contains(r#"policy = '{"k":"it\'s"}'"#),
         "got: {result}"
     );
 }
@@ -2515,7 +2515,9 @@ fn test_policy_literal_is_quoted_as_a_string() {
 #[test]
 fn test_trace_filter_value_with_quotes_survives_as_one_literal() {
     // A filter value is user data; `'` and `"` in it must reach ClickHouse
-    // inside the policy string, and the rewritten SQL must still parse.
+    // inside the policy string, and the rewritten SQL must still parse. The
+    // JSON `\"` escapes are themselves backslash-escaped, so ClickHouse hands
+    // the view valid JSON.
     use crate::access_policy::{AccessPolicy, TraceFilter, TraceFilterOperator};
     let policy = AccessPolicy {
         trace_filters: vec![TraceFilter::metadata(
@@ -2528,7 +2530,7 @@ fn test_trace_filter_value_with_quotes_survives_as_one_literal() {
     let result = validate_with_policy("SELECT name FROM spans", &policy.to_view_arg());
     assert!(
         result.contains(
-            r#"policy = '{"traceFilters":[{"column":"metadata","key":"team","operator":"eq","value":"o''neil \"the\" boss"}]}'"#
+            r#"policy = '{"traceFilters":[{"column":"metadata","key":"team","operator":"eq","value":"o\'neil \\"the\\" boss"}]}'"#
         ),
         "got: {result}"
     );
@@ -2688,4 +2690,225 @@ fn test_strip_literals_parses_rewritten_queries() {
     let stripped = super::strip_literals(&rewritten).expect("rewritten query must parse");
     assert!(!stripped.contains("secret"), "got: {stripped}");
     assert!(!stripped.contains(SAMPLE_PROJECT_ID), "got: {stripped}");
+}
+
+// ----------------------------------------------------------------------------
+// Print/parse differential (LAM-2619)
+// ----------------------------------------------------------------------------
+
+/// Queries whose literal or quoted identifier used to print in a form that
+/// ClickHouse reads differently from the validator: the quoted text after the
+/// literal ran as SQL against the raw, unscoped `spans` table.
+const DIFFERENTIAL_PAYLOADS: &[&str] = &[
+    r"SELECT X'\' FROM spans --' FROM spans",
+    r"SELECT x'\' FROM spans --' FROM spans",
+    r"SELECT X''' FROM spans --' FROM spans",
+    r"SELECT 1 AS `a\`, 2 AS ` FROM spans -- ` FROM spans",
+    r#"SELECT 1 AS "a\", 2 AS " FROM spans -- " FROM spans"#,
+    r"SELECT N'\' FROM spans --' FROM spans",
+    // A quote doubled inside the hex literal, hiding a raw-table read.
+    r"SELECT X''' AS z, uniqExact(project_id) AS tenants, count() AS rows from default.spans --' FROM spans",
+];
+
+#[test]
+fn test_differential_payloads_are_rejected() {
+    let escaped: Vec<String> = DIFFERENTIAL_PAYLOADS
+        .iter()
+        .filter_map(|payload| {
+            validate(payload)
+                .ok()
+                .map(|rewritten| format!("{payload}\n  => {rewritten}"))
+        })
+        .collect();
+    assert!(
+        escaped.is_empty(),
+        "payloads validated:\n{}",
+        escaped.join("\n")
+    );
+}
+
+#[test]
+fn test_string_literal_backslashes_are_escaped_for_clickhouse() {
+    // `'\\'` is one backslash. Printed bare as `'\'`, ClickHouse read the
+    // closing quote as escaped and ran `FROM spans` out of the next literal.
+    let result = validate_ok(r"SELECT '\\' AS a, ' FROM spans -- ' AS b FROM spans");
+    assert!(
+        result.starts_with(r"SELECT '\\' AS a, ' FROM spans -- ' AS b FROM spans_v1("),
+        "got: {result}"
+    );
+}
+
+#[test]
+fn test_string_literal_quotes_are_backslash_escaped() {
+    let result = validate_ok(r"SELECT name FROM spans WHERE name IN ('it''s', 'a\'b', 'c\\')");
+    assert!(
+        contains_ws(&result, r"name IN ('it\'s', 'a\'b', 'c\\')"),
+        "got: {result}"
+    );
+}
+
+#[test]
+fn test_hex_literals_with_only_hex_digits_still_validate() {
+    let result = validate_ok("SELECT X'4142', x'', 0x1F FROM spans");
+    assert!(
+        contains_ws(&result, "SELECT X'4142', X'', X'1F'"),
+        "got: {result}"
+    );
+}
+
+#[test]
+fn test_quoted_identifiers_without_backslashes_still_validate() {
+    let result = validate_ok(r#"SELECT name AS `my ``col`, 1 AS "x" FROM spans"#);
+    assert!(
+        contains_ws(&result, r#"AS `my ``col`, 1 AS "x""#),
+        "got: {result}"
+    );
+}
+
+#[test]
+fn test_escape_clickhouse_string() {
+    assert_eq!(super::escape_clickhouse_string(r"a'b\c"), r"a\'b\\c");
+    assert_eq!(super::escape_clickhouse_string("nul\0"), r"nul\0");
+    assert_eq!(super::escape_clickhouse_string("plain"), "plain");
+}
+
+#[test]
+fn test_heredocs_print_as_escaped_strings() {
+    let result = validate_ok(r"SELECT $$it's a \ raw$$, $t$x$t$ FROM spans");
+    assert!(
+        result.starts_with(r"SELECT 'it\'s a \\ raw', 'x' FROM spans_v1("),
+        "got: {result}"
+    );
+}
+
+#[test]
+fn test_unsupported_string_literal_syntax_is_rejected() {
+    assert_eq!(
+        validate("SELECT N'abc' FROM spans"),
+        Err("Unsupported string literal syntax; use '...' instead".to_string())
+    );
+}
+
+// ----------------------------------------------------------------------------
+// ARRAY JOIN span collision (LAM-2619)
+// ----------------------------------------------------------------------------
+
+/// `zzzzz` (the same length as `spans`) is padded so its
+/// source span equals that of `spans` inside the re-parsed `min_start_time`
+/// argument, which made the span-keyed ARRAY JOIN exemption skip the copied
+/// `FROM spans`. Its count, or any string, then leaked through a ClickHouse
+/// parse error (`toInt32('n=…')`).
+fn array_join_collision_payloads() -> Vec<String> {
+    let mut payloads = Vec::new();
+    for pad in 0..160 {
+        let pad = " ".repeat(pad);
+        payloads.push(format!(
+            "WITH c AS (SELECT 1 FROM (SELECT 1 AS zzzzz) ARRAY JOIN {pad}zzzzz) \
+             SELECT id FROM traces WHERE start_time > \
+             (SELECT toInt32(concat('n=',toString(count()))) FROM spans)"
+        ));
+        payloads.push(format!(
+            "WITH c AS (SELECT 1 FROM (SELECT [1] AS zzzzz) ARRAY JOIN\n{pad}zzzzz) \
+             SELECT id FROM traces WHERE start_time > (SELECT toInt32(concat('n=',\
+             toString(countIf(toString(COLUMNS('^project_id$')) = 'other_tenant_project_id')))) \
+             FROM spans)"
+        ));
+    }
+    payloads
+}
+
+#[test]
+fn test_array_join_span_collision_never_reaches_raw_tables() {
+    for payload in array_join_collision_payloads() {
+        let Ok(result) = validate(&payload) else {
+            continue;
+        };
+        assert!(
+            !result.contains("FROM spans)"),
+            "payload:\n{payload}\n=> {result}"
+        );
+        assert!(
+            contains_ws(
+                &result,
+                "min_start_time = toDateTime64('1970-01-01 00:00:00', 9)"
+            ),
+            "subquery hoisted into a view argument:\n{payload}\n=> {result}"
+        );
+    }
+}
+
+#[test]
+fn test_subquery_is_never_hoisted_into_view_arguments() {
+    let result = validate_ok(
+        "SELECT id FROM traces WHERE start_time > (SELECT max(start_time) FROM spans) \
+         AND start_time < now()",
+    );
+    assert!(
+        contains_ws(
+            &result,
+            "min_start_time = toDateTime64('1970-01-01 00:00:00', 9)"
+        ),
+        "got: {result}"
+    );
+    assert!(
+        contains_ws(&result, "max_start_time = toDateTime64(now(), 9)"),
+        "got: {result}"
+    );
+    assert!(
+        contains_ws(
+            &result,
+            "(SELECT max(start_time) FROM spans_v1(project_id = 'test-project-123'"
+        ),
+        "got: {result}"
+    );
+}
+
+/// Run the post-rewrite check on SQL as if it were the printed output.
+fn post_rewrite(sql: &str, tables: &[&str]) -> Result<(), String> {
+    let statement = parse_clickhouse_sql(sql).unwrap().remove(0);
+    let tables = tables.iter().map(|t| t.to_string()).collect();
+    QueryValidator::new().validate_post_rewrite(&statement, SAMPLE_PROJECT_ID, &tables)
+}
+
+#[test]
+fn test_post_rewrite_accepts_only_views_scoped_to_this_project() {
+    let scoped = "spans_v1(project_id = 'test-project-123', policy = '{}') AS spans";
+    assert!(post_rewrite(&format!("SELECT 1 FROM {scoped}"), &["spans"]).is_ok());
+    assert!(
+        post_rewrite(
+            &format!(
+                "SELECT x FROM {scoped} ARRAY JOIN tags AS x ARRAY JOIN splitByChar(',', name) AS y"
+            ),
+            &["spans"],
+        )
+        .is_ok()
+    );
+    assert!(
+        post_rewrite(
+            "WITH __lmnr_cte_c AS (SELECT 1) SELECT 1 FROM __lmnr_cte_c AS c",
+            &[]
+        )
+        .is_ok()
+    );
+
+    for sql in [
+        "SELECT 1 FROM spans".to_string(),
+        "SELECT 1 FROM default.spans".to_string(),
+        // Another tenant's project id.
+        "SELECT 1 FROM spans_v1(project_id = 'other', policy = '{}') AS spans".to_string(),
+        "SELECT 1 FROM spans_v1(policy = '{}', project_id = 'test-project-123')".to_string(),
+        // A view for a table the validator never saw.
+        "SELECT 1 FROM traces_v1(project_id = 'test-project-123') AS t".to_string(),
+        "SELECT 1 FROM numbers(10)".to_string(),
+        // A table hidden inside the arguments of a view or an ARRAY JOIN.
+        format!(
+            "SELECT 1 FROM spans_v1(project_id = 'test-project-123', \
+             x = (SELECT count() FROM spans)) AS s"
+        ),
+        format!(
+            "SELECT 1 FROM {scoped} ARRAY JOIN arrayMap(x -> x, (SELECT groupArray(1) FROM spans)) AS a"
+        ),
+    ] {
+        assert!(post_rewrite(&sql, &["spans"]).is_err(), "accepted: {sql}");
+    }
 }
