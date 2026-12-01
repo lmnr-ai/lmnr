@@ -47,7 +47,8 @@ const AdvancedSearchInner = ({
     reflowFromValue(value);
   }, [value, reflowFromValue]);
 
-  const autocompleteResource = resource === "traces" || resource === "spans" ? resource : null;
+  const autocompleteResource =
+    resource === "traces" || resource === "spans" || resource === "sessions" ? resource : null;
   useSWR<{ suggestions: AutocompleteSuggestion[] }>(
     suggestions || !autocompleteResource ? null : `/api/projects/${projectId}/${autocompleteResource}/autocomplete`,
     swrFetcher,

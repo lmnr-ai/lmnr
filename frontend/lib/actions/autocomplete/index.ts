@@ -6,7 +6,7 @@ import { executeQuery } from "@/lib/actions/sql";
 
 const GetAutocompleteSuggestionsSchema = z.object({
   projectId: z.guid(),
-  entity: z.enum(["traces", "spans"]),
+  entity: z.enum(["traces", "spans", "sessions"]),
   field: z.string().optional(),
 });
 
@@ -70,11 +70,11 @@ const getTracesSuggestions = async (projectId: string): Promise<AutocompleteSugg
 };
 
 const getFieldSuggestions = async (
-  entity: "traces" | "spans",
+  entity: "traces" | "spans" | "sessions",
   projectId: string,
   field: string
 ): Promise<AutocompleteSuggestion[]> => {
-  if (entity === "traces" && field === "clusters") {
+  if (entity !== "spans" && field === "clusters") {
     return (await getClusterNameSuggestions(projectId)).map(({ value, id }) => ({ field, value, id }));
   }
 
@@ -99,9 +99,11 @@ export async function getAutocompleteSuggestions(
 
   if (entity === "spans") {
     return await getSpansSuggestions(projectId);
-  } else {
-    return await getTracesSuggestions(projectId);
   }
+  if (entity === "sessions") {
+    return (await getClusterNameSuggestions(projectId)).map(({ value, id }) => ({ field: "clusters", value, id }));
+  }
+  return await getTracesSuggestions(projectId);
 }
 
 const getAutocompleteQueries = (field: string): { queries: string[] } => {

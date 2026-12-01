@@ -14,6 +14,7 @@ import {
   type QueryResult,
   type SelectQueryOptions,
 } from "@/lib/actions/common/query-builder";
+import { sessionClusterFilter } from "@/lib/actions/traces/cluster-filters";
 import { type CustomColumn } from "@/lib/actions/traces/utils";
 
 const sessionsWhereColumnFilterConfig: ColumnFilterConfig = {
@@ -38,6 +39,8 @@ const sessionsWhereColumnFilterConfig: ColumnFilterConfig = {
 
 const sessionsHavingColumnFilterConfig: ColumnFilterConfig = {
   processors: new Map([
+    ["clusters", sessionClusterFilter],
+    ["cluster_id", sessionClusterFilter],
     [
       "trace_count",
       createCustomFilter(
@@ -228,6 +231,8 @@ export const buildSessionsQueryWithParams = (options: BuildSessionsQueryOptions)
     "output_cost",
     "total_cost",
     "duration",
+    "clusters",
+    "cluster_id",
   ]);
 
   const customIds = new Set(customColumns.map((c) => c.id));

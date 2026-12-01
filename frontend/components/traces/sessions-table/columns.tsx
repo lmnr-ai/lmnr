@@ -2,6 +2,7 @@ import { type ColumnDef } from "@tanstack/react-table";
 
 import ClientTimestampFormatter from "@/components/client-timestamp-formatter";
 import { CostCell, DurationCell, TokensCell } from "@/components/traces/cells";
+import { clusterFilters } from "@/components/traces/cluster-filters";
 import UserIdCell from "@/components/traces/user-preview/user-id-cell";
 import CopyTooltip from "@/components/ui/copy-tooltip";
 import { type ColumnFilter } from "@/components/ui/infinite-datatable/ui/datatable-filter/utils";
@@ -26,6 +27,7 @@ export const filters: ColumnFilter[] = [
     name: "User ID",
     dataType: "string",
   },
+  ...clusterFilters,
   {
     key: "trace_count",
     name: "Trace Count",
