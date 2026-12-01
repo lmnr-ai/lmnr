@@ -6,19 +6,22 @@ import { chDateTime, type TraceCluster } from "@/lib/actions/traces/clusters";
 export const GetSessionsClustersSchema = z.object({
   projectId: z.guid(),
   sessionIds: z.array(z.string().min(1)).min(1).max(100),
-  // Earliest session start on the page. No upper bound: in-flight traces store an epoch-0
-  // end, so a session's last end can precede its newest trace.
+  // Earliest session start on the page.
   startTime: chDateTime.optional(),
+  // The table's own range end, not the sessions' last end: in-flight traces store an epoch-0 end,
+  // so a session's last end can precede its newest trace.
+  endTime: chDateTime.optional(),
 });
 
 // L1 only, matching the traces table: ancestors are coarser groupings of the same events.
-const buildQuery = (bounded: boolean) => `
+const buildQuery = (hasStart: boolean, hasEnd: boolean) => `
   SELECT session_id AS sessionId, c.id AS clusterId, c.name AS clusterName, c.signal_id AS signalId
   FROM traces
   ARRAY JOIN clusters AS c
   WHERE session_id IN ({sessionIds: Array(String)})
     AND c.level = 1
-    ${bounded ? "AND start_time >= {startTime: DateTime64(9)}" : ""}
+    ${hasStart ? "AND start_time >= {startTime: DateTime64(9)}" : ""}
+    ${hasEnd ? "AND start_time <= {endTime: DateTime64(9)}" : ""}
   GROUP BY sessionId, clusterId, clusterName, signalId
 `;
 
@@ -26,13 +29,12 @@ const buildQuery = (bounded: boolean) => `
 export async function getSessionsClusters(
   input: z.infer<typeof GetSessionsClustersSchema>
 ): Promise<Record<string, TraceCluster[]>> {
-  const { projectId, sessionIds, startTime } = GetSessionsClustersSchema.parse(input);
-  const bounded = !!startTime;
+  const { projectId, sessionIds, startTime, endTime } = GetSessionsClustersSchema.parse(input);
 
   const rows = await executeQuery<{ sessionId: string; clusterId: string; clusterName: string; signalId: string }>({
     projectId,
-    query: buildQuery(bounded),
-    parameters: { sessionIds, ...(bounded && { startTime }) },
+    query: buildQuery(!!startTime, !!endTime),
+    parameters: { sessionIds, ...(startTime && { startTime }), ...(endTime && { endTime }) },
   });
 
   const result: Record<string, TraceCluster[]> = Object.fromEntries(sessionIds.map((id) => [id, []]));

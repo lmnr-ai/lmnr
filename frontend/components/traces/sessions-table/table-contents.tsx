@@ -94,7 +94,7 @@ export const SessionsTableContents = memo(function SessionsTableContents({
         const data = (await res.json()) as { items: SessionRow[] };
 
         // Off the critical path: rows render while their clusters load.
-        void prefetchSessionClusters(String(projectId), data.items, globalMutate).then((clustersError) => {
+        void prefetchSessionClusters(String(projectId), data.items, globalMutate, endDate).then((clustersError) => {
           if (clustersError) {
             toast({ title: "Failed to load clusters", description: clustersError, variant: "destructive" });
           }

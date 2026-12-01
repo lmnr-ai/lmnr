@@ -10,15 +10,22 @@ const sessionClustersKey = (projectId: string, sessionId: string) =>
 
 const isValidTime = (value: string | undefined): value is string => !!value && new Date(value).getTime() > 0;
 
-/** One request per table page: fetch every loaded session's clusters and write each into its row's SWR key. */
+/**
+ * One request per table page: fetch every loaded session's clusters and write each into its row's SWR key.
+ * `rangeEnd` is the table's custom end date; a relative range ends now, which needs no bound.
+ */
 export async function prefetchSessionClusters(
   projectId: string,
   rows: Pick<SessionRow, "sessionId" | "startTime">[],
-  mutate: ScopedMutator
+  mutate: ScopedMutator,
+  rangeEnd: string | null
 ): Promise<string | null> {
   if (rows.length === 0) return null;
   const starts = rows.map((r) => r.startTime);
-  const bounds = starts.every(isValidTime) ? { startTime: starts.reduce((a, b) => (a < b ? a : b)) } : {};
+  const bounds = {
+    ...(starts.every(isValidTime) && { startTime: starts.reduce((a, b) => (a < b ? a : b)) }),
+    ...(rangeEnd && { endTime: rangeEnd }),
+  };
 
   const { data, error } = await fetchApi<Record<string, TraceCluster[]>>(
     `/api/projects/${projectId}/sessions/clusters`,
