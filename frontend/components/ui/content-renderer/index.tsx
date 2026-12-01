@@ -323,8 +323,8 @@ const PureContentRenderer = ({
             {/* Overlaid so hidden buttons don't narrow the content. */}
             <div
               className={cn(
-                "absolute top-0 right-0 z-10 flex items-center gap-0.5",
-                !(isHovered || isSettingsOpen) && "pointer-events-none"
+                "absolute top-0 right-0 z-10 flex items-center gap-0.5 rounded-md bg-surface transition-opacity",
+                isHovered || isSettingsOpen ? "opacity-100" : "pointer-events-none opacity-0"
               )}
             >
               {actionButtons}
