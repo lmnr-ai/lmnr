@@ -76,7 +76,7 @@ const replaceTargetProjects = async (tx: Transaction, targetId: string, projectI
     .set({ allProjects: projectIds === null })
     .where(eq(reportTargets.id, targetId));
   await tx.delete(reportTargetProjects).where(eq(reportTargetProjects.targetId, targetId));
-  if (projectIds !== null) {
+  if (projectIds !== null && projectIds.length > 0) {
     await tx.insert(reportTargetProjects).values(projectIds.map((projectId) => ({ targetId, projectId })));
   }
 };
