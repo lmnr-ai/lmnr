@@ -1,7 +1,6 @@
 import { and, eq, inArray, not, notInArray } from "drizzle-orm";
 import { z } from "zod/v4";
 
-import { ApiError } from "@/lib/api/errors";
 import { db } from "@/lib/db/drizzle";
 import { projects, reportProjects, reports, reportTargetProjects, reportTargets } from "@/lib/db/migrations/schema";
 
@@ -16,7 +15,8 @@ import {
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 // The projects a target receives; null means every project in the report, including future ones.
-const TargetProjectIdsSchema = z.array(z.guid()).min(1).nullable();
+// Empty is a stored state (every selected project was deleted), so it must round-trip on save.
+const TargetProjectIdsSchema = z.array(z.guid()).nullable();
 
 const OptInSchema = z.object({
   reportId: z.guid(),
@@ -47,7 +47,7 @@ const SetSlackTargetsSchema = z.object({
   ),
 });
 
-// Drops ids outside the workspace. A selection left empty would silence the target, so it is rejected.
+// Drops ids outside the workspace.
 const resolveTargetProjectIds = async (
   tx: Transaction,
   workspaceId: string,
@@ -65,14 +65,7 @@ const resolveTargetProjectIds = async (
     ).map((p) => p.id)
   );
 
-  return projectIds.map((ids) => {
-    if (ids === null) return null;
-    const resolved = [...new Set(ids)].filter((id) => valid.has(id));
-    if (resolved.length === 0) {
-      throw new ApiError("Select at least one project from this workspace.", 400);
-    }
-    return resolved;
-  });
+  return projectIds.map((ids) => (ids === null ? null : [...new Set(ids)].filter((id) => valid.has(id))));
 };
 
 // all_projects is explicit rather than "no rows" so that deleting a target's last selected

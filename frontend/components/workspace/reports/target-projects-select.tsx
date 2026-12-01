@@ -22,6 +22,7 @@ interface TargetProjectsSelectProps {
 
 const getLabel = (projects: Project[], value: string[] | null) => {
   if (value === null) return "All projects";
+  if (value.length === 0) return "No projects";
   const selected = projects.filter((p) => value.includes(p.id));
   if (selected.length === 1) return selected[0].name;
   return `${selected.length} projects`;

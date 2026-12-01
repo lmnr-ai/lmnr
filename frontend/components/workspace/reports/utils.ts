@@ -57,5 +57,6 @@ export const sameTargetProjects = (a: string[] | null, b: string[] | null): bool
 export const formatTargetProjects = (projectIds: string[] | null, projects: Project[]): string | undefined => {
   if (projectIds === null) return undefined;
   const names = projects.filter((p) => projectIds.includes(p.id)).map((p) => p.name);
+  if (names.length === 0) return "No projects";
   return names.length === 1 ? names[0] : `${names.length} projects`;
 };
