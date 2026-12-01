@@ -1,22 +1,31 @@
 "use client";
 
-import { type Ref } from "react";
+import { type Ref, useCallback } from "react";
 
 import TagInput from "@/components/common/advanced-search/components/tag-input";
 
-import { type FocusableRef, type FocusMode } from "../types";
+import { useAdvancedSearchContext } from "../store";
+import { type ColumnFilter, type FocusableRef, type FocusMode } from "../types";
+import { autocompleteIdKey } from "../utils";
 import { useValueInput } from "./use-value-input";
 
 interface ArrayValueInputProps {
   tagId: string;
+  columnFilter: ColumnFilter;
   suggestions: string[];
   focused: boolean;
   mode: FocusMode;
   ref?: Ref<FocusableRef>;
 }
 
-const ArrayValueInput = ({ tagId, suggestions, focused, mode, ref }: ArrayValueInputProps) => {
+const ArrayValueInput = ({ tagId, columnFilter, suggestions, focused, mode, ref }: ArrayValueInputProps) => {
   const { tag, setValue, complete, commitOnBlur, navigateLeft, navigateRight } = useValueInput(tagId, mode);
+  const autocompleteIds = useAdvancedSearchContext((state) => state.autocompleteIds);
+  const valueIcon = "valueIcon" in columnFilter ? columnFilter.valueIcon : undefined;
+  const renderIcon = useCallback(
+    (value: string) => valueIcon?.(value, autocompleteIds.get(autocompleteIdKey(columnFilter.key, value))),
+    [valueIcon, autocompleteIds, columnFilter.key]
+  );
   if (!tag) return null;
 
   return (
@@ -27,6 +36,7 @@ const ArrayValueInput = ({ tagId, suggestions, focused, mode, ref }: ArrayValueI
       onBlur={commitOnBlur}
       onComplete={complete}
       suggestions={suggestions}
+      renderIcon={valueIcon ? renderIcon : undefined}
       open={mode === "edit" && focused}
       onNavigateLeft={navigateLeft}
       onNavigateRight={navigateRight}

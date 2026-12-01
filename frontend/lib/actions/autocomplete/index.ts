@@ -13,6 +13,8 @@ const GetAutocompleteSuggestionsSchema = z.object({
 export type AutocompleteSuggestion = {
   field: string;
   value: string;
+  /** Id of the entity behind the value, when the UI draws something from it (a cluster's color). */
+  id?: string;
 };
 
 const getSuggestions = async (resource: string, projectId: string, field: string): Promise<string[]> => {
@@ -29,13 +31,13 @@ const getSuggestions = async (resource: string, projectId: string, field: string
 };
 
 // Read live, not from the span-name cache: a project has at most a few thousand clusters, all in `clusters_dict`.
-const getClusterNameSuggestions = async (projectId: string): Promise<string[]> => {
-  const rows = await executeQuery<{ value: string }>({
+// A name shared across signals takes the id (and so the color) of its largest cluster.
+const getClusterNameSuggestions = async (projectId: string): Promise<{ value: string; id: string }[]> =>
+  executeQuery<{ value: string; id: string }>({
     projectId,
-    query: `SELECT name AS value FROM clusters WHERE name != '' GROUP BY name ORDER BY max(num_signal_events) DESC LIMIT 2000`,
+    query: `SELECT name AS value, argMax(id, num_signal_events) AS id FROM clusters WHERE name != ''
+      GROUP BY name ORDER BY max(num_signal_events) DESC LIMIT 2000`,
   });
-  return rows.map((r) => r.value);
-};
 
 const getSpansSuggestions = async (projectId: string): Promise<AutocompleteSuggestion[]> => {
   const [names, tags, models] = await Promise.all([
@@ -63,7 +65,7 @@ const getTracesSuggestions = async (projectId: string): Promise<AutocompleteSugg
     ...topSpanNames.map((value) => ({ field: "top_span_name", value })),
     ...spanNames.map((value) => ({ field: "span_names", value })),
     ...tags.map((value) => ({ field: "tags", value })),
-    ...clusters.map((value) => ({ field: "clusters", value })),
+    ...clusters.map(({ value, id }) => ({ field: "clusters", value, id })),
   ];
 };
 
@@ -73,7 +75,7 @@ const getFieldSuggestions = async (
   field: string
 ): Promise<AutocompleteSuggestion[]> => {
   if (entity === "traces" && field === "clusters") {
-    return (await getClusterNameSuggestions(projectId)).map((value) => ({ field, value }));
+    return (await getClusterNameSuggestions(projectId)).map(({ value, id }) => ({ field, value, id }));
   }
 
   const cacheKey = FIELD_TO_CACHE_KEY[entity]?.[field];

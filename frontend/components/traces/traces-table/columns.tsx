@@ -2,6 +2,7 @@ import { type ColumnDef } from "@tanstack/react-table";
 import { capitalize } from "lodash";
 
 import ClientTimestampFormatter from "@/components/client-timestamp-formatter";
+import ClusterIcon from "@/components/signal/clusters-section/cluster-icon";
 import TagsCell from "@/components/tags/tags-cell";
 import TraceTagsCell from "@/components/tags/trace-tags-cell";
 import { CostCell, DurationCell, TokensCell } from "@/components/traces/cells";
@@ -16,6 +17,7 @@ import CopyTooltip from "@/components/ui/copy-tooltip.tsx";
 import { type ColumnFilter } from "@/components/ui/infinite-datatable/ui/datatable-filter/utils";
 import JsonTooltip from "@/components/ui/json-tooltip";
 import Mono from "@/components/ui/mono";
+import { getClusterColorById } from "@/lib/clusters/colors";
 import { SpanType, type TraceRow } from "@/lib/traces/types";
 import { cn } from "@/lib/utils";
 
@@ -226,6 +228,7 @@ export const filters: ColumnFilter[] = [
     name: "Clusters",
     key: "clusters",
     dataType: "array",
+    valueIcon: (_value, id) => <ClusterIcon iconVariant="box" color={getClusterColorById(id)} size={12} />,
   },
   {
     name: "Input",
