@@ -320,10 +320,10 @@ const PureContentRenderer = ({
         ) : (
           <div className="flex flex-1 min-h-0 w-full">
             <div className="flex-1 min-w-0 min-h-0 flex flex-col">{content}</div>
-            {/* Overlaid so hidden buttons don't narrow the content. */}
+            {/* Overlaid so hidden buttons don't narrow the content; surface + tint repaints the exact fill behind the text. */}
             <div
               className={cn(
-                "absolute top-0 right-0 z-10 flex items-center gap-0.5 rounded-md bg-surface transition-opacity",
+                "absolute top-0 right-0 z-10 flex items-center gap-0.5 bg-surface bg-linear-to-r from-[var(--surface-tint,transparent)] to-[var(--surface-tint,transparent)] transition-opacity",
                 isHovered || isSettingsOpen ? "opacity-100" : "pointer-events-none opacity-0"
               )}
             >
