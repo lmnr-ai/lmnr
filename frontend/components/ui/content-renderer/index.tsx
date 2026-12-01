@@ -336,7 +336,7 @@ const PureContentRenderer = ({
             >
               <div
                 aria-hidden
-                className="absolute -z-10 top-0 right-0 -bottom-3 -left-8 bg-surface bg-linear-to-r from-[var(--surface-tint,transparent)] to-[var(--surface-tint,transparent)]"
+                className="pointer-events-none absolute -z-10 top-0 right-0 -bottom-3 -left-8 bg-surface bg-linear-to-r from-[var(--surface-tint,transparent)] to-[var(--surface-tint,transparent)]"
                 style={FEATHER_MASK}
               />
               {actionButtons}
