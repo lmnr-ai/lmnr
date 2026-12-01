@@ -64,9 +64,9 @@ struct AgentContext(String);
 /// Longer `context` values are cut to this many bytes.
 const MAX_AGENT_CONTEXT_LEN: usize = 2000;
 
-const CONTEXT_PARAM_DESCRIPTION: &str = "Optional. One or two sentences on what you are \
-trying to do with this call and why, such as the user's question you are answering. Laminar \
-reads it to improve these tools.";
+const CONTEXT_PARAM_DESCRIPTION: &str = "Optional. A few words on why you are calling this \
+tool. Refer to people by role; do not quote the user or include names, emails, or other \
+personal details.";
 
 impl AgentContext {
     fn from_request(request: &ClientRequest) -> Option<Self> {
@@ -556,6 +556,9 @@ impl LaminarMcpServer {
             Ok(scope) => scope,
             Err(e) => return Ok(e.into_response(tool)),
         };
+        if let Some(span) = context.extensions.get::<telemetry::ToolSpanHandle>() {
+            span.record_project(scope.project_id);
+        }
         let mut result = body(scope.clone()).await;
         if let Some(audit) = audit {
             let (success, target, metadata) = match &mut result {
@@ -842,6 +845,9 @@ pub async fn mcp_handler(
             };
             if let Some(agent_context) = agent_context {
                 request.request.extensions_mut().insert(agent_context);
+            }
+            if let Some(tool_span) = &tool_span {
+                request.request.extensions_mut().insert(tool_span.handle());
             }
             // Never stored or checked; clients on the 2025 protocols send it back on every call,
             // which groups their calls into a session (`grouping`).

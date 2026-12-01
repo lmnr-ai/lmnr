@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use super::{
     AgentContext,
-    grouping::{self, CallSignals, Grouping},
+    grouping::{self, CallSignals, Grouping, TurnSource},
 };
 use crate::{
     auth::mcp_oauth::McpCaller,
@@ -72,9 +72,24 @@ fn client_from_session_id(session_id: &str) -> Option<ClientIdentity> {
 pub(super) struct ToolCallSpan {
     span: tracing::Span,
     cache: Arc<Cache>,
+    project_id: Uuid,
     trace_id: Uuid,
+    turn_source: TurnSource,
     quiet_turn_key: Option<String>,
 }
+
+/// Lets a tool record what it resolved on the call's span (request extension).
+#[derive(Clone)]
+pub(super) struct ToolSpanHandle(tracing::Span);
+
+impl ToolSpanHandle {
+    /// The project the call acted on, once access to it was checked.
+    pub(super) fn record_project(&self, project_id: Uuid) {
+        spans::set_metadata_str(&self.0, PROJECT_ID_METADATA, &project_id.to_string());
+    }
+}
+
+const PROJECT_ID_METADATA: &str = "project_id";
 
 impl ToolCallSpan {
     /// `None` for anything but `tools/call` or an unauthenticated request.
@@ -108,7 +123,6 @@ impl ToolCallSpan {
             &CallSignals {
                 caller: &caller_id,
                 meta,
-                mcp_session_id,
                 traceparent: header(req, TRACEPARENT_HEADER),
                 client_name: client.as_ref().map(|client| client.name.as_str()),
                 user_agent,
@@ -128,10 +142,19 @@ impl ToolCallSpan {
             .project(Some(project_id))
             .join_trace(grouping.trace_id)
             .session_id(&grouping.session_id)
-            .user_id(&caller_id)
             .input(&tool_input(call.params.arguments.as_ref()))
             .metadata_str("grouping_source", &grouping.source())
             .metadata_str("auth", auth_kind(&caller));
+        let span = match recorded_user_id(&caller) {
+            Some(user_id) => span.user_id(&user_id.to_string()),
+            None => span,
+        };
+        let span = match &caller {
+            McpCaller::ApiKey(key) => {
+                span.metadata_str(PROJECT_ID_METADATA, &key.project_id.to_string())
+            }
+            McpCaller::User(user) => span.metadata_str("oauth_client_id", &user.client_id),
+        };
         let span = match &client {
             Some(client) => span
                 .metadata_str("client_name", &client.name)
@@ -158,6 +181,7 @@ impl ToolCallSpan {
                 client.as_ref().map(|client| client.version.clone()),
             ),
             ("user_agent.original", user_agent.map(str::to_string)),
+            ("mcp.session.id", mcp_session_id.map(str::to_string)),
             (
                 "mcp.context",
                 agent_context.map(|context| context.0.clone()),
@@ -167,10 +191,6 @@ impl ToolCallSpan {
                 meta.get(META_CALL_ID)
                     .and_then(Value::as_str)
                     .map(str::to_string),
-            ),
-            (
-                "laminar.project_id",
-                requested_project(&caller, call.params.arguments.as_ref()),
             ),
         ];
         for (key, value) in optional {
@@ -182,9 +202,15 @@ impl ToolCallSpan {
         Some(Self {
             span,
             cache,
+            project_id,
             trace_id: grouping.trace_id,
+            turn_source: grouping.turn_source,
             quiet_turn_key: grouping.quiet_turn_key,
         })
+    }
+
+    pub(super) fn handle(&self) -> ToolSpanHandle {
+        ToolSpanHandle(self.span.clone())
     }
 
     /// Record how the call ended from the serialized JSON-RPC response, and end the span.
@@ -209,15 +235,38 @@ impl ToolCallSpan {
                 spans::set_output(&self.span, &summarize_output(structured));
             }
         }
-        // The quiet gap runs from the end of the last call, so a long call doesn't split its turn.
-        if let Some(key) = self.quiet_turn_key {
-            let cache = self.cache;
-            let trace_id = self.trace_id;
-            tokio::spawn(async move {
+        let Self {
+            cache,
+            project_id,
+            trace_id,
+            turn_source,
+            quiet_turn_key,
+            ..
+        } = self;
+        tokio::spawn(async move {
+            // The quiet gap runs from the end of the last call, so a long call doesn't split its
+            // turn.
+            if let Some(key) = quiet_turn_key {
                 grouping::end_quiet_turn_call(&cache, &key, trace_id).await;
-            });
-        }
+            }
+            let call = Uuid::new_v4();
+            grouping::record_last_call(&cache, trace_id, call).await;
+            tokio::time::sleep(grouping::turn_end_wait(turn_source)).await;
+            if grouping::is_last_call(&cache, trace_id, call).await {
+                emit_turn_end(project_id, trace_id);
+            }
+        });
     }
+}
+
+/// Close turn `trace_id` once it has gone quiet. Signals trigger on this span's name, so they run
+/// once per turn with every call already in the trace.
+fn emit_turn_end(project_id: Uuid, trace_id: Uuid) {
+    let span = info_span!(target: INTERNAL_TRACING_TARGET, parent: None, "mcp.turn_end");
+    InternalSpan::wrap(span, SpanType::Default)
+        .project(Some(project_id))
+        .join_trace(trace_id)
+        .build();
 }
 
 fn set_call_attributes(span: &tracing::Span, grouping: &Grouping, tool: &str, request_id: &str) {
@@ -225,7 +274,7 @@ fn set_call_attributes(span: &tracing::Span, grouping: &Grouping, tool: &str, re
     spans::set_attr_str(span, "gen_ai.operation.name", "execute_tool");
     spans::set_attr_str(span, "gen_ai.tool.name", tool);
     spans::set_attr_str(span, "jsonrpc.request.id", request_id);
-    spans::set_attr_str(span, "mcp.session.id", &grouping.session_key);
+    spans::set_attr_str(span, "mcp.grouping.session_key", &grouping.session_key);
     spans::set_attr_str(
         span,
         "mcp.grouping.session_source",
@@ -238,7 +287,7 @@ fn set_call_attributes(span: &tracing::Span, grouping: &Grouping, tool: &str, re
     );
 }
 
-/// Every session is scoped by this; matches the PostHog distinct id of a key without a user.
+/// Every session is scoped by this, so two callers never share one. Never recorded.
 fn caller_id(caller: &McpCaller) -> String {
     match caller {
         McpCaller::ApiKey(key) => format!("api_key:{}", key.id),
@@ -246,22 +295,18 @@ fn caller_id(caller: &McpCaller) -> String {
     }
 }
 
+/// The person behind the call: the OAuth user, or the user who created the API key.
+fn recorded_user_id(caller: &McpCaller) -> Option<Uuid> {
+    match caller {
+        McpCaller::ApiKey(key) => key.user_id,
+        McpCaller::User(user) => Some(user.user_id),
+    }
+}
+
 fn auth_kind(caller: &McpCaller) -> &'static str {
     match caller {
         McpCaller::ApiKey(_) => "api_key",
         McpCaller::User(_) => "oauth",
-    }
-}
-
-/// The project the call names: the key's own, or the `projectId` an OAuth user passed (not yet
-/// checked for membership when the span starts).
-fn requested_project(caller: &McpCaller, arguments: Option<&Map<String, Value>>) -> Option<String> {
-    match caller {
-        McpCaller::ApiKey(key) => Some(key.project_id.to_string()),
-        McpCaller::User(_) => arguments?
-            .get("projectId")
-            .and_then(Value::as_str)
-            .map(str::to_string),
     }
 }
 

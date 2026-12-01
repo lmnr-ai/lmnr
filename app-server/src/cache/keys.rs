@@ -15,6 +15,9 @@ pub const MCP_IDLE_SESSION_CACHE_KEY: &str = "mcp_idle_session";
 /// `mcp_quiet_turn:{session_id}` → the trace ID of the current turn for MCP calls that carry no
 /// client turn ID. Extended on every call; a minute without one starts a new turn.
 pub const MCP_QUIET_TURN_CACHE_KEY: &str = "mcp_quiet_turn";
+/// `mcp_turn_last_call:{trace_id}` → a token of the MCP turn's most recently ended call. The call
+/// whose token is still there once the turn has gone quiet writes the turn's `mcp.turn_end` span.
+pub const MCP_TURN_LAST_CALL_CACHE_KEY: &str = "mcp_turn_last_call";
 /// `hosted_evals_sandbox:{project_id}:{sandbox_id}` → the sandbox's Daytona toolbox
 /// URL. Present only once the sandbox was confirmed to carry the project's label.
 pub const HOSTED_EVALS_SANDBOX_CACHE_KEY: &str = "hosted_evals_sandbox";

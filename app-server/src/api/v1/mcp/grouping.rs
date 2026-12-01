@@ -6,6 +6,8 @@
 //! the session, so every server copy derives the same trace without coordinating. Timing-based
 //! sessions and turns live in the shared cache instead.
 
+use std::time::Duration;
+
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -13,7 +15,9 @@ use uuid::Uuid;
 use crate::{
     cache::{
         Cache, CacheTrait, LockClaim,
-        keys::{MCP_IDLE_SESSION_CACHE_KEY, MCP_QUIET_TURN_CACHE_KEY},
+        keys::{
+            MCP_IDLE_SESSION_CACHE_KEY, MCP_QUIET_TURN_CACHE_KEY, MCP_TURN_LAST_CALL_CACHE_KEY,
+        },
     },
     instrumentation::spans::SpanContextCarrier,
 };
@@ -22,6 +26,11 @@ use crate::{
 const SESSION_IDLE_TIMEOUT_SECS: u64 = 30 * 60;
 /// A turn without any client ID ends after this long without a call.
 const TURN_QUIET_GAP_SECS: u64 = 60;
+/// A turn with a client ID is over after this long without a call: it can pause longer than the
+/// quiet gap and still be the same turn.
+const CLIENT_TURN_QUIET_SECS: u64 = 3 * 60;
+/// Outlives the longest wait before a turn's end is checked.
+const TURN_LAST_CALL_TTL_SECS: u64 = 60 * 60;
 /// Client IDs are opaque; anything longer than this is cut before it is stored on a span.
 const MAX_KEY_LEN: usize = 256;
 
@@ -30,6 +39,9 @@ const META_CODEX_TURN: &str = "x-codex-turn-metadata";
 const META_VSCODE_CONVERSATION: &str = "vscode.conversationId";
 const META_VSCODE_REQUEST: &str = "vscode.requestId";
 const META_OPENAI_SESSION: &str = "openai/session";
+/// Antigravity's top-level conversation; a subagent conversation keeps its parent's.
+const META_ANTIGRAVITY_ROOT_CONVERSATION: &str = "antigravity.google/root_conversation_id";
+const META_ANTIGRAVITY_CONVERSATION: &str = "antigravity.google/conversation_id";
 const META_AI_INVOCATION: &str = "io.modelcontextprotocol/aiInvocation";
 const META_TRACEPARENT: &str = "traceparent";
 
@@ -39,7 +51,7 @@ pub(super) enum SessionSource {
     CodexThread,
     VscodeConversation,
     OpenaiSession,
-    McpSessionId,
+    AntigravityConversation,
     /// Caller + client name + user agent, ended by [`SESSION_IDLE_TIMEOUT_SECS`].
     Idle,
 }
@@ -50,7 +62,7 @@ impl SessionSource {
             Self::CodexThread => "codex_thread_id",
             Self::VscodeConversation => "vscode_conversation_id",
             Self::OpenaiSession => "openai_session",
-            Self::McpSessionId => "mcp_session_id",
+            Self::AntigravityConversation => "antigravity_conversation_id",
             Self::Idle => "idle_timeout",
         }
     }
@@ -85,7 +97,6 @@ pub(super) struct CallSignals<'a> {
     pub caller: &'a str,
     /// The request's `_meta`.
     pub meta: &'a Map<String, Value>,
-    pub mcp_session_id: Option<&'a str>,
     pub traceparent: Option<&'a str>,
     pub client_name: Option<&'a str>,
     pub user_agent: Option<&'a str>,
@@ -165,6 +176,40 @@ pub(super) async fn end_quiet_turn_call(cache: &Cache, key: &str, trace_id: Uuid
     claim(cache, key, trace_id, TURN_QUIET_GAP_SECS).await;
 }
 
+/// How long after a call ends to check whether its turn is over: a little past the point where
+/// a later call would have joined the turn.
+pub(super) fn turn_end_wait(turn_source: TurnSource) -> Duration {
+    let quiet = match turn_source {
+        TurnSource::QuietGap => TURN_QUIET_GAP_SECS,
+        _ => CLIENT_TURN_QUIET_SECS,
+    };
+    Duration::from_secs(quiet + 10)
+}
+
+/// Mark `call` as the most recently ended call of turn `trace_id`.
+pub(super) async fn record_last_call(cache: &Cache, trace_id: Uuid, call: Uuid) {
+    let key = format!("{MCP_TURN_LAST_CALL_CACHE_KEY}:{trace_id}");
+    if let Err(e) = cache
+        .insert_with_ttl(&key, call.to_string(), TURN_LAST_CALL_TTL_SECS)
+        .await
+    {
+        log::warn!("Failed to record MCP turn call {key}: {e}");
+    }
+}
+
+/// Whether `call` is still the most recently ended call of turn `trace_id`. A cache failure
+/// reads as no, so the turn gets no end rather than one per call.
+pub(super) async fn is_last_call(cache: &Cache, trace_id: Uuid, call: Uuid) -> bool {
+    let key = format!("{MCP_TURN_LAST_CALL_CACHE_KEY}:{trace_id}");
+    match cache.get::<String>(&key).await {
+        Ok(last) => last == Some(call.to_string()),
+        Err(e) => {
+            log::warn!("Failed to read MCP turn call {key}: {e}");
+            false
+        }
+    }
+}
+
 /// Push back the end of a quiet-gap turn or idle session to `ttl` from now.
 async fn extend(cache: &Cache, key: &str, ttl: u64) {
     if let Err(e) = cache.set_ttl(key, ttl).await {
@@ -172,6 +217,8 @@ async fn extend(cache: &Cache, key: &str, ttl: u64) {
     }
 }
 
+/// `Mcp-Session-Id` is not a session key: it names a connection, and some clients open one per
+/// call (Devin) or per run (`cursor-agent -p`), which would make every call its own session.
 fn session_key(signals: &CallSignals<'_>) -> Option<(SessionSource, String)> {
     let meta = signals.meta;
     if let Some(thread) = meta_id(meta.get(META_CODEX_THREAD)) {
@@ -180,11 +227,12 @@ fn session_key(signals: &CallSignals<'_>) -> Option<(SessionSource, String)> {
         Some((SessionSource::VscodeConversation, conversation))
     } else if let Some(session) = meta_id(meta.get(META_OPENAI_SESSION)) {
         Some((SessionSource::OpenaiSession, session))
+    } else if let Some(conversation) = meta_id(meta.get(META_ANTIGRAVITY_ROOT_CONVERSATION))
+        .or_else(|| meta_id(meta.get(META_ANTIGRAVITY_CONVERSATION)))
+    {
+        Some((SessionSource::AntigravityConversation, conversation))
     } else {
-        signals
-            .mcp_session_id
-            .filter(|id| !id.is_empty())
-            .map(|id| (SessionSource::McpSessionId, id.to_string()))
+        None
     }
 }
 
@@ -292,7 +340,6 @@ mod tests {
         CallSignals {
             caller: CALLER,
             meta,
-            mcp_session_id: None,
             traceparent: None,
             client_name: Some("client"),
             user_agent: Some("agent/1.0"),
@@ -349,6 +396,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn antigravity_conversation_names_the_session() {
+        let cache = cache();
+        let turn = |root: &str, conversation: &str| {
+            meta(json!({
+                "antigravity.google/root_conversation_id": root,
+                "antigravity.google/conversation_id": conversation,
+            }))
+        };
+        let parent = resolve(&cache, &signals(&turn("conv-1", "conv-1"))).await;
+        let subagent = resolve(&cache, &signals(&turn("conv-1", "sub-1"))).await;
+        let other = resolve(&cache, &signals(&turn("conv-2", "conv-2"))).await;
+        assert_eq!(
+            parent.session_source,
+            SessionSource::AntigravityConversation
+        );
+        assert_eq!(parent.session_id, subagent.session_id);
+        assert_ne!(parent.session_id, other.session_id);
+
+        let only_conversation = meta(json!({ "antigravity.google/conversation_id": "conv-3" }));
+        let fallback = resolve(&cache, &signals(&only_conversation)).await;
+        assert_eq!(
+            fallback.session_source,
+            SessionSource::AntigravityConversation
+        );
+        assert_eq!(fallback.session_key, "conv-3");
+    }
+
+    #[tokio::test]
+    async fn only_the_last_call_ends_the_turn() {
+        let cache = cache();
+        let trace_id = Uuid::new_v4();
+        let (first, last) = (Uuid::new_v4(), Uuid::new_v4());
+        record_last_call(&cache, trace_id, first).await;
+        record_last_call(&cache, trace_id, last).await;
+        assert!(!is_last_call(&cache, trace_id, first).await);
+        assert!(is_last_call(&cache, trace_id, last).await);
+        assert!(!is_last_call(&cache, Uuid::new_v4(), last).await);
+        assert!(turn_end_wait(TurnSource::CodexTurn) > turn_end_wait(TurnSource::QuietGap));
+    }
+
+    #[tokio::test]
     async fn ids_are_scoped_by_caller() {
         let cache = cache();
         let call =
@@ -389,22 +477,14 @@ mod tests {
         let from_header = resolve(
             &cache,
             &CallSignals {
-                mcp_session_id: Some("session-1"),
                 traceparent: Some(header),
                 ..signals(&empty)
             },
         )
         .await;
         let in_meta = meta(json!({ "traceparent": header }));
-        let from_meta = resolve(
-            &cache,
-            &CallSignals {
-                mcp_session_id: Some("session-1"),
-                ..signals(&in_meta)
-            },
-        )
-        .await;
-        assert_eq!(from_header.session_source, SessionSource::McpSessionId);
+        let from_meta = resolve(&cache, &signals(&in_meta)).await;
+        assert_eq!(from_header.session_source, SessionSource::Idle);
         assert_eq!(from_header.turn_source, TurnSource::Traceparent);
         assert_eq!(from_header.trace_id, from_meta.trace_id);
     }
