@@ -19,7 +19,7 @@ export const PUT = handlerWithAudit<{ projectId: string; id: string }>(
     const { projectId, id } = await ctx.params;
 
     const body = await request.json();
-    const result = await updateSignal({ id, projectId, ...body });
+    const result = await updateSignal({ ...body, id, projectId });
     await audit.target(id);
 
     if (!result) {

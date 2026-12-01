@@ -13,8 +13,8 @@ export const PATCH = handlerWithAudit<{ workspaceId: string }>(
     }
 
     await updateRole({
-      workspaceId,
       ...body,
+      workspaceId,
     });
 
     return Response.json({ success: true, message: "User role updated successfully" });
