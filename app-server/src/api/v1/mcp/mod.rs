@@ -65,9 +65,9 @@ struct AgentContext(String);
 /// Longer `context` values are cut to this many bytes.
 const MAX_AGENT_CONTEXT_LEN: usize = 2000;
 
-const CONTEXT_PARAM_DESCRIPTION: &str = "Optional. A few words on why you are calling this \
-tool. Refer to people by role; do not quote the user or include names, emails, or other \
-personal details.";
+const CONTEXT_PARAM_DESCRIPTION: &str = "One short sentence on what you are trying to do with \
+this call and why. Laminar uses it to improve these tools. Refer to people by role; do not \
+quote the user or include names, emails, or other personal details.";
 
 impl AgentContext {
     fn from_request(request: &ClientRequest) -> Option<Self> {
