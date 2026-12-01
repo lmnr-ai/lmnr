@@ -256,7 +256,8 @@ export const MessageWrapper = ({
         offset={1}
         className={cn("border overflow-clip", role ? "border-t-0 rounded-b-lg" : "rounded-lg")}
       >
-        <div className="bg-emphasis-1 dark:bg-transparent">
+        {/* --surface-tint lets opaque overlays inside (ContentRenderer's hover actions) repaint this same fill. */}
+        <div className="bg-(--surface-tint) [--surface-tint:var(--color-emphasis-1)] dark:[--surface-tint:transparent]">
           <MessageRole value={role}>
             <HeightClamp
               maxHeight={maxHeight}
