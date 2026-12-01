@@ -29,8 +29,8 @@ const TURN_QUIET_GAP_SECS: u64 = 60;
 /// A turn with a client ID is over after this long without a call: it can pause longer than the
 /// quiet gap and still be the same turn.
 const CLIENT_TURN_QUIET_SECS: u64 = 3 * 60;
-/// Outlives the longest wait before a turn's end is checked.
-const TURN_LAST_CALL_TTL_SECS: u64 = 60 * 60;
+/// Outlives the longest wait before a turn's end is checked (`turn_end_wait`).
+const TURN_LAST_CALL_TTL_SECS: u64 = 10 * 60;
 /// Client IDs are opaque; anything longer than this is cut before it is stored on a span.
 const MAX_KEY_LEN: usize = 256;
 

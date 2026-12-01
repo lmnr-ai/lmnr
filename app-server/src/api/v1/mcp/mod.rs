@@ -30,6 +30,7 @@ use crate::{
     cache::Cache,
     db::{self, DB},
     env::connections::MCP_INTERNAL_PROJECT_ID,
+    features::{Feature, is_feature_enabled},
     mq::MessageQueue,
     posthog::usage::McpCall,
     query_engine::QueryEngine,
@@ -782,9 +783,11 @@ impl McpState {
                 cache,
                 queue,
             ),
+            // Without internal tracing the spans export nowhere, so skip grouping work too.
             internal_project_id: std::env::var(MCP_INTERNAL_PROJECT_ID)
                 .ok()
-                .and_then(|id| Uuid::parse_str(&id).ok()),
+                .and_then(|id| Uuid::parse_str(&id).ok())
+                .filter(|_| is_feature_enabled(Feature::InternalTracing)),
         }
     }
 }
