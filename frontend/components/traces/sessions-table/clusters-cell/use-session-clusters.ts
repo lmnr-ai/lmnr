@@ -13,16 +13,12 @@ const isValidTime = (value: string | undefined): value is string => !!value && n
 /** One request per table page: fetch every loaded session's clusters and write each into its row's SWR key. */
 export async function prefetchSessionClusters(
   projectId: string,
-  rows: Pick<SessionRow, "sessionId" | "startTime" | "endTime">[],
+  rows: Pick<SessionRow, "sessionId" | "startTime">[],
   mutate: ScopedMutator
 ): Promise<string | null> {
   if (rows.length === 0) return null;
-  // In-flight sessions carry an epoch-0 end time, so the upper bound takes start times too.
   const starts = rows.map((r) => r.startTime);
-  const times = [...starts, ...rows.map((r) => r.endTime)].filter(isValidTime);
-  const bounds = starts.every(isValidTime)
-    ? { startTime: starts.reduce((a, b) => (a < b ? a : b)), endTime: times.reduce((a, b) => (a > b ? a : b)) }
-    : {};
+  const bounds = starts.every(isValidTime) ? { startTime: starts.reduce((a, b) => (a < b ? a : b)) } : {};
 
   const { data, error } = await fetchApi<Record<string, TraceCluster[]>>(
     `/api/projects/${projectId}/sessions/clusters`,
