@@ -32,6 +32,7 @@ use crate::{
     mq::MessageQueue,
     posthog::usage::McpCall,
     query_engine::QueryEngine,
+    quickwit::client::QuickwitClient,
     sql::{self, ClickhouseReadonlyClient, SqlQueryError, SqlQuerySource},
 };
 
@@ -40,6 +41,7 @@ mod enterprise;
 mod llm_profiles;
 mod setup;
 mod signals;
+mod spans;
 mod traces;
 
 pub use setup::{accepts_html, setup_page};
@@ -172,6 +174,7 @@ pub struct LaminarMcpServer {
     tool_router: ToolRouter<Self>,
     clickhouse: clickhouse::Client,
     clickhouse_ro: Option<Arc<ClickhouseReadonlyClient>>,
+    quickwit: Option<QuickwitClient>,
     query_engine: Arc<QueryEngine>,
     http_client: Arc<reqwest::Client>,
     db: Arc<DB>,
@@ -184,6 +187,7 @@ impl LaminarMcpServer {
     pub fn new(
         clickhouse: clickhouse::Client,
         clickhouse_ro: Option<Arc<ClickhouseReadonlyClient>>,
+        quickwit: Option<QuickwitClient>,
         query_engine: Arc<QueryEngine>,
         http_client: Arc<reqwest::Client>,
         db: Arc<DB>,
@@ -194,6 +198,7 @@ impl LaminarMcpServer {
             tool_router: Self::all_tools(),
             clickhouse,
             clickhouse_ro,
+            quickwit,
             query_engine,
             http_client,
             db,
@@ -208,7 +213,8 @@ impl LaminarMcpServer {
         let router = Self::tool_router()
             + Self::signal_tools()
             + Self::llm_profile_tools()
-            + Self::trace_tools();
+            + Self::trace_tools()
+            + Self::span_tools();
         #[cfg(feature = "signals")]
         let router = router + Self::enterprise_tools();
         router
@@ -690,6 +696,7 @@ impl McpState {
     pub fn new(
         clickhouse: clickhouse::Client,
         clickhouse_ro: Option<Arc<ClickhouseReadonlyClient>>,
+        quickwit: Option<QuickwitClient>,
         query_engine: Arc<QueryEngine>,
         http_client: Arc<reqwest::Client>,
         db: Arc<DB>,
@@ -700,6 +707,7 @@ impl McpState {
             server: LaminarMcpServer::new(
                 clickhouse,
                 clickhouse_ro,
+                quickwit,
                 query_engine,
                 http_client,
                 db,
@@ -824,6 +832,7 @@ mod tests {
             "list_signal_versions",
             "list_signals",
             "query_laminar_sql",
+            "search_spans",
             "update_llm_profile",
             "update_signal",
         ];
@@ -860,7 +869,7 @@ mod tests {
                 read_only || destructive.is_some(),
                 "write tool {name} has no destructiveHint"
             );
-            let is_read = ["list_", "get_", "query_", "ask_"]
+            let is_read = ["list_", "get_", "query_", "search_", "ask_"]
                 .iter()
                 .any(|p| name.starts_with(p));
             assert_eq!(
