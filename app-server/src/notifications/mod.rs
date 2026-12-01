@@ -240,6 +240,19 @@ pub enum NotificationKind {
     },
 }
 
+impl NotificationKind {
+    /// The project this notification is about; nil for workspace-level kinds.
+    pub fn project_id(&self) -> Uuid {
+        match self {
+            Self::EventIdentification { project_id, .. }
+            | Self::NewCluster { project_id, .. }
+            | Self::SignalsReport { project_id, .. }
+            | Self::SignalEmptyTrace { project_id, .. } => *project_id,
+            Self::UsageWarning { .. } | Self::UsageHardLimit { .. } => Uuid::nil(),
+        }
+    }
+}
+
 // ── NotificationMessage (producers → notifications queue) ──
 
 /// Message pushed to the `notifications` queue by producers (reports generator,
@@ -415,14 +428,7 @@ impl MessageHandler for NotificationHandler {
             let notification_id = Uuid::new_v4();
             notification_ids.push(notification_id);
 
-            let project_id = match kind {
-                NotificationKind::EventIdentification { project_id, .. } => *project_id,
-                NotificationKind::NewCluster { project_id, .. } => *project_id,
-                NotificationKind::SignalsReport { project_id, .. } => *project_id,
-                NotificationKind::SignalEmptyTrace { project_id, .. } => *project_id,
-                NotificationKind::UsageWarning { .. } => Uuid::nil(),
-                NotificationKind::UsageHardLimit { .. } => Uuid::nil(),
-            };
+            let project_id = kind.project_id();
 
             let payload = serde_json::to_string(kind).map_err(|e| {
                 HandlerError::permanent(anyhow::anyhow!(
@@ -470,7 +476,12 @@ impl MessageHandler for NotificationHandler {
             }
         };
 
-        if targets.is_empty() {
+        let deliveries: Vec<NotificationDeliveryMessage> = targets
+            .into_iter()
+            .filter_map(|target| delivery_for_target(&message, &notification_ids, target))
+            .collect();
+
+        if deliveries.is_empty() {
             log::info!(
                 "[Notifications] No targets for definition_type={}, definition_id={}",
                 message.definition_type,
@@ -479,19 +490,11 @@ impl MessageHandler for NotificationHandler {
             return Ok(());
         }
 
-        // 3. Fan-out: publish a delivery message per target with the full list of notifications.
+        // 3. Fan-out: publish a delivery message per target with its notifications.
         let mut failures = 0;
-        let total = targets.len();
+        let total = deliveries.len();
 
-        for target in targets {
-            let delivery = NotificationDeliveryMessage {
-                workspace_id: message.workspace_id,
-                project_id: message.project_id,
-                target,
-                notification_ids: notification_ids.clone(),
-                notifications: message.notifications.clone(),
-            };
-
+        for delivery in deliveries {
             let serialized_size = match serde_json::to_vec(&delivery) {
                 Ok(v) => v.len(),
                 Err(e) => {
@@ -544,7 +547,7 @@ impl NotificationHandler {
     async fn fetch_targets(
         &self,
         message: &NotificationMessage,
-    ) -> Result<Vec<DeliveryTarget>, HandlerError> {
+    ) -> Result<Vec<ScopedTarget>, HandlerError> {
         match message.definition_type {
             NotificationDefinitionType::Alert => {
                 let project_id = message.project_id.ok_or_else(|| {
@@ -566,13 +569,13 @@ impl NotificationHandler {
                     .into_iter()
                     .filter_map(|t| {
                         let target_type = t.r#type.parse::<TargetType>().ok()?;
-                        Some(DeliveryTarget {
+                        Some(ScopedTarget::unscoped(DeliveryTarget {
                             target_id: t.id,
                             target_type,
                             email: t.email,
                             channel_id: t.channel_id,
                             integration_id: t.integration_id,
-                        })
+                        }))
                     })
                     .collect())
             }
@@ -589,12 +592,15 @@ impl NotificationHandler {
                     .into_iter()
                     .filter_map(|t| {
                         let target_type = t.r#type.parse::<TargetType>().ok()?;
-                        Some(DeliveryTarget {
-                            target_id: t.id,
-                            target_type,
-                            email: t.email,
-                            channel_id: t.channel_id,
-                            integration_id: t.integration_id,
+                        Some(ScopedTarget {
+                            target: DeliveryTarget {
+                                target_id: t.id,
+                                target_type,
+                                email: t.email,
+                                channel_id: t.channel_id,
+                                integration_id: t.integration_id,
+                            },
+                            project_ids: t.project_ids,
                         })
                     })
                     .collect())
@@ -613,17 +619,67 @@ impl NotificationHandler {
 
                 Ok(owner_emails
                     .into_iter()
-                    .map(|email| DeliveryTarget {
-                        target_id: Uuid::nil(),
-                        target_type: TargetType::Email,
-                        email: Some(email),
-                        channel_id: None,
-                        integration_id: None,
+                    .map(|email| {
+                        ScopedTarget::unscoped(DeliveryTarget {
+                            target_id: Uuid::nil(),
+                            target_type: TargetType::Email,
+                            email: Some(email),
+                            channel_id: None,
+                            integration_id: None,
+                        })
                     })
                     .collect())
             }
         }
     }
+}
+
+/// A delivery target and the projects whose notifications it receives.
+struct ScopedTarget {
+    target: DeliveryTarget,
+    /// `None` receives every notification in the message.
+    project_ids: Option<Vec<Uuid>>,
+}
+
+impl ScopedTarget {
+    fn unscoped(target: DeliveryTarget) -> Self {
+        Self {
+            target,
+            project_ids: None,
+        }
+    }
+}
+
+/// The delivery for one target, holding only the notifications for its projects.
+/// `None` when the target receives none of them, since renderers need at least one.
+fn delivery_for_target(
+    message: &NotificationMessage,
+    notification_ids: &[Uuid],
+    scoped: ScopedTarget,
+) -> Option<NotificationDeliveryMessage> {
+    let (notification_ids, notifications): (Vec<Uuid>, Vec<NotificationKind>) = notification_ids
+        .iter()
+        .zip(&message.notifications)
+        .filter(|(_, kind)| {
+            scoped
+                .project_ids
+                .as_ref()
+                .is_none_or(|project_ids| project_ids.contains(&kind.project_id()))
+        })
+        .map(|(id, kind)| (*id, kind.clone()))
+        .unzip();
+
+    if notifications.is_empty() {
+        return None;
+    }
+
+    Some(NotificationDeliveryMessage {
+        workspace_id: message.workspace_id,
+        project_id: message.project_id,
+        target: scoped.target,
+        notification_ids,
+        notifications,
+    })
 }
 
 #[cfg(test)]
@@ -675,6 +731,66 @@ mod tests {
             reopened: false,
             report: None,
         }
+    }
+
+    fn project_report(project_id: Uuid) -> NotificationKind {
+        NotificationKind::SignalsReport {
+            workspace_name: "WS".to_string(),
+            project_id,
+            project_name: "proj".to_string(),
+            title: "Signal Events Summary".to_string(),
+            period_label: "Signal Events Summary".to_string(),
+            period_start: "Nov 01, 2026".to_string(),
+            period_end: "Nov 02, 2026".to_string(),
+            signal_event_counts: BTreeMap::new(),
+            signals: Vec::new(),
+        }
+    }
+
+    fn slack_target(project_ids: Option<Vec<Uuid>>) -> ScopedTarget {
+        ScopedTarget {
+            target: DeliveryTarget {
+                target_id: Uuid::from_u128(9),
+                target_type: TargetType::Slack,
+                email: None,
+                channel_id: Some("C1".to_string()),
+                integration_id: Some(Uuid::from_u128(10)),
+            },
+            project_ids,
+        }
+    }
+
+    #[test]
+    fn report_targets_receive_only_their_projects() {
+        let (staging, prod) = (Uuid::from_u128(20), Uuid::from_u128(21));
+        let report = message(
+            NotificationDefinitionType::Report,
+            vec![project_report(staging), project_report(prod)],
+        );
+        let ids = [Uuid::from_u128(30), Uuid::from_u128(31)];
+
+        let delivery = delivery_for_target(&report, &ids, slack_target(Some(vec![prod]))).unwrap();
+        assert_eq!(delivery.notification_ids, vec![ids[1]]);
+        assert_eq!(delivery.notifications.len(), 1);
+        assert_eq!(delivery.notifications[0].project_id(), prod);
+
+        let delivery = delivery_for_target(&report, &ids, slack_target(None)).unwrap();
+        assert_eq!(delivery.notification_ids, ids.to_vec());
+    }
+
+    #[test]
+    fn report_targets_without_matching_projects_are_skipped() {
+        let report = message(
+            NotificationDefinitionType::Report,
+            vec![project_report(Uuid::from_u128(20))],
+        );
+        let ids = [Uuid::from_u128(30)];
+
+        assert!(delivery_for_target(&report, &ids, slack_target(Some(vec![]))).is_none());
+        assert!(
+            delivery_for_target(&report, &ids, slack_target(Some(vec![Uuid::from_u128(22)])))
+                .is_none()
+        );
     }
 
     #[test]

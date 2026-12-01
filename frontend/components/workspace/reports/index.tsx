@@ -21,7 +21,7 @@ import { swrFetcher } from "@/lib/api/fetch-api";
 import { track } from "@/lib/posthog";
 
 import ManageReportSheet from "./manage-report-sheet";
-import { formatSchedule } from "./utils";
+import { formatSchedule, formatTargetProjects } from "./utils";
 
 interface WorkspaceReportsProps {
   workspaceId: string;
@@ -71,7 +71,9 @@ export default function WorkspaceReports({ workspaceId, slackClientId, slackRedi
       >
         {reports?.map((report) => {
           // Only show the current user's own email target + all Slack targets
-          const visibleTargets = report.targets.filter((t) => t.type !== "EMAIL" || t.email === userEmail);
+          const visibleTargets = report.targets
+            .filter((t) => t.type !== "EMAIL" || t.email === userEmail)
+            .map((t) => ({ ...t, detail: formatTargetProjects(t.projectIds, projects) }));
           return (
             <SettingsTableRow key={report.id}>
               <td className="px-4 text-sm font-medium max-w-48">

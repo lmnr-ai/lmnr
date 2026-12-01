@@ -1282,6 +1282,7 @@ export const reportTargets = pgTable(
     channelName: text("channel_name"),
     email: text(),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+    allProjects: boolean("all_projects").default(true).notNull(),
   },
   (table) => [
     foreignKey({
@@ -1294,6 +1295,29 @@ export const reportTargets = pgTable(
       foreignColumns: [workspaces.id],
       name: "report_targets_workspace_id_fkey",
     }).onDelete("cascade"),
+  ]
+);
+
+export const reportTargetProjects = pgTable(
+  "report_target_projects",
+  {
+    targetId: uuid("target_id").notNull(),
+    projectId: uuid("project_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+  },
+  (table) => [
+    index("report_target_projects_project_id_idx").using("btree", table.projectId.asc().nullsLast().op("uuid_ops")),
+    foreignKey({
+      columns: [table.targetId],
+      foreignColumns: [reportTargets.id],
+      name: "report_target_projects_target_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.projectId],
+      foreignColumns: [projects.id],
+      name: "report_target_projects_project_id_fkey",
+    }).onDelete("cascade"),
+    primaryKey({ columns: [table.targetId, table.projectId], name: "report_target_projects_pkey" }),
   ]
 );
 

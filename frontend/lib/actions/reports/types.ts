@@ -20,6 +20,8 @@ export interface ReportTargetRow {
   email: string | null;
   channelId: string | null;
   channelName: string | null;
+  /** Projects the target receives; null means every project in the report. */
+  projectIds: string[] | null;
 }
 
 export interface ReportWithDetails {

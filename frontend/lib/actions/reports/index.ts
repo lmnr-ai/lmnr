@@ -1,8 +1,9 @@
 import { and, eq, inArray, not, notInArray } from "drizzle-orm";
 import { z } from "zod/v4";
 
+import { ApiError } from "@/lib/api/errors";
 import { db } from "@/lib/db/drizzle";
-import { projects, reportProjects, reports, reportTargets } from "@/lib/db/migrations/schema";
+import { projects, reportProjects, reports, reportTargetProjects, reportTargets } from "@/lib/db/migrations/schema";
 
 import {
   getReportLabel,
@@ -12,10 +13,17 @@ import {
   type ReportWithDetails,
 } from "./types";
 
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+// The projects a target receives; null means every project in the report, including future ones.
+const TargetProjectIdsSchema = z.array(z.guid()).min(1).nullable();
+
 const OptInSchema = z.object({
   reportId: z.guid(),
   workspaceId: z.guid(),
   email: z.email(),
+  // Omitted keeps an existing subscription's projects (all projects for a new one).
+  projectIds: TargetProjectIdsSchema.optional(),
 });
 
 const OptOutSchema = z.object({
@@ -34,8 +42,51 @@ const SetSlackTargetsSchema = z.object({
   reportId: z.uuid(),
   workspaceId: z.uuid(),
   integrationId: z.uuid(),
-  channels: z.array(z.object({ id: z.string().min(1), name: z.string() })),
+  channels: z.array(
+    z.object({ id: z.string().min(1), name: z.string(), projectIds: TargetProjectIdsSchema.default(null) })
+  ),
 });
+
+// Drops ids outside the workspace. A selection left empty would silence the target, so it is rejected.
+const resolveTargetProjectIds = async (
+  tx: Transaction,
+  workspaceId: string,
+  projectIds: (string[] | null)[]
+): Promise<(string[] | null)[]> => {
+  const requested = [...new Set(projectIds.flatMap((ids) => ids ?? []))];
+  if (requested.length === 0) return projectIds;
+
+  const valid = new Set(
+    (
+      await tx
+        .select({ id: projects.id })
+        .from(projects)
+        .where(and(eq(projects.workspaceId, workspaceId), inArray(projects.id, requested)))
+    ).map((p) => p.id)
+  );
+
+  return projectIds.map((ids) => {
+    if (ids === null) return null;
+    const resolved = [...new Set(ids)].filter((id) => valid.has(id));
+    if (resolved.length === 0) {
+      throw new ApiError("Select at least one project from this workspace.", 400);
+    }
+    return resolved;
+  });
+};
+
+// all_projects is explicit rather than "no rows" so that deleting a target's last selected
+// project silences it instead of widening it to every project.
+const replaceTargetProjects = async (tx: Transaction, targetId: string, projectIds: string[] | null) => {
+  await tx
+    .update(reportTargets)
+    .set({ allProjects: projectIds === null })
+    .where(eq(reportTargets.id, targetId));
+  await tx.delete(reportTargetProjects).where(eq(reportTargetProjects.targetId, targetId));
+  if (projectIds !== null) {
+    await tx.insert(reportTargetProjects).values(projectIds.map((projectId) => ({ targetId, projectId })));
+  }
+};
 
 const SetExcludedProjectsSchema = z.object({
   reportId: z.uuid(),
@@ -67,9 +118,24 @@ export async function getReports(workspaceId: string, userEmail?: string): Promi
       email: reportTargets.email,
       channelId: reportTargets.channelId,
       channelName: reportTargets.channelName,
+      allProjects: reportTargets.allProjects,
     })
     .from(reportTargets)
     .where(eq(reportTargets.workspaceId, workspaceId));
+
+  const scopedTargetIds = targetRows.filter((t) => !t.allProjects).map((t) => t.id);
+  const targetProjectRows =
+    scopedTargetIds.length > 0
+      ? await db
+          .select({ targetId: reportTargetProjects.targetId, projectId: reportTargetProjects.projectId })
+          .from(reportTargetProjects)
+          .where(inArray(reportTargetProjects.targetId, scopedTargetIds))
+      : [];
+
+  const projectIdsByTarget = new Map<string, string[]>();
+  for (const row of targetProjectRows) {
+    projectIdsByTarget.set(row.targetId, [...(projectIdsByTarget.get(row.targetId) ?? []), row.projectId]);
+  }
 
   const excludedRows = await db
     .select({ reportId: reportProjects.reportId, projectId: reportProjects.projectId })
@@ -101,6 +167,7 @@ export async function getReports(workspaceId: string, userEmail?: string): Promi
       email: t.email,
       channelId: t.channelId,
       channelName: t.channelName,
+      projectIds: t.allProjects ? null : (projectIdsByTarget.get(t.id) ?? []),
     });
     targetsByReport.set(t.reportId, list);
   }
@@ -120,33 +187,41 @@ export async function getReports(workspaceId: string, userEmail?: string): Promi
   });
 }
 
+// Subscribes the email, or updates the projects of an existing subscription.
 export async function optInReport(input: z.infer<typeof OptInSchema>) {
-  const { reportId, workspaceId, email } = OptInSchema.parse(input);
+  const { reportId, workspaceId, email, projectIds } = OptInSchema.parse(input);
 
-  const existing = await db
-    .select({ id: reportTargets.id })
-    .from(reportTargets)
-    .where(
-      and(
-        eq(reportTargets.reportId, reportId),
-        eq(reportTargets.workspaceId, workspaceId),
-        eq(reportTargets.email, email)
+  return await db.transaction(async (tx) => {
+    const [resolvedProjectIds] =
+      projectIds === undefined ? [undefined] : await resolveTargetProjectIds(tx, workspaceId, [projectIds]);
+
+    const [existing] = await tx
+      .select({ id: reportTargets.id })
+      .from(reportTargets)
+      .where(
+        and(
+          eq(reportTargets.reportId, reportId),
+          eq(reportTargets.workspaceId, workspaceId),
+          eq(reportTargets.email, email)
+        )
       )
-    )
-    .limit(1);
+      .limit(1);
 
-  if (existing.length > 0) {
-    return { success: true, alreadySubscribed: true };
-  }
+    const targetId =
+      existing?.id ??
+      (
+        await tx
+          .insert(reportTargets)
+          .values({ workspaceId, reportId, type: REPORT_TARGET_TYPE.EMAIL, email })
+          .returning({ id: reportTargets.id })
+      )[0].id;
 
-  await db.insert(reportTargets).values({
-    workspaceId,
-    reportId,
-    type: REPORT_TARGET_TYPE.EMAIL,
-    email,
+    if (resolvedProjectIds !== undefined) {
+      await replaceTargetProjects(tx, targetId, resolvedProjectIds);
+    }
+
+    return { success: true, alreadySubscribed: !!existing };
   });
-
-  return { success: true };
 }
 
 export async function optOutReport(input: z.infer<typeof OptOutSchema>) {
@@ -165,8 +240,8 @@ export async function optOutReport(input: z.infer<typeof OptOutSchema>) {
   return { success: true };
 }
 
-// Overwrites the caller's email subscriptions across all reports in the
-// workspace — drops any not in `subscribedReportIds`, inserts the rest.
+// Overwrites the caller's email subscriptions across all reports in the workspace: drops any
+// not in `subscribedReportIds` and adds the missing ones. Kept subscriptions keep their projects.
 export async function setEmailSubscriptions(input: z.infer<typeof SetEmailSubscriptionsSchema>) {
   const { workspaceId, email, subscribedReportIds } = SetEmailSubscriptionsSchema.parse(input);
 
@@ -178,19 +253,26 @@ export async function setEmailSubscriptions(input: z.infer<typeof SetEmailSubscr
     const validIds = workspaceReports.map((r) => r.id);
     const targetIds = subscribedReportIds.filter((id) => validIds.includes(id));
 
+    const emailTargets = and(
+      eq(reportTargets.workspaceId, workspaceId),
+      eq(reportTargets.type, REPORT_TARGET_TYPE.EMAIL),
+      eq(reportTargets.email, email)
+    );
+
     await tx
       .delete(reportTargets)
-      .where(
-        and(
-          eq(reportTargets.workspaceId, workspaceId),
-          eq(reportTargets.type, REPORT_TARGET_TYPE.EMAIL),
-          eq(reportTargets.email, email)
-        )
-      );
+      .where(and(emailTargets, targetIds.length > 0 ? notInArray(reportTargets.reportId, targetIds) : undefined));
 
-    if (targetIds.length > 0) {
+    const kept = new Set(
+      (await tx.select({ reportId: reportTargets.reportId }).from(reportTargets).where(emailTargets)).map(
+        (t) => t.reportId
+      )
+    );
+    const missing = targetIds.filter((id) => !kept.has(id));
+
+    if (missing.length > 0) {
       await tx.insert(reportTargets).values(
-        targetIds.map((reportId) => ({
+        missing.map((reportId) => ({
           workspaceId,
           reportId,
           type: REPORT_TARGET_TYPE.EMAIL,
@@ -219,17 +301,36 @@ export async function setSlackTargets(input: z.infer<typeof SetSlackTargetsSchem
         )
       );
 
-    if (channels.length > 0) {
-      await tx.insert(reportTargets).values(
-        channels.map((c) => ({
-          workspaceId,
-          reportId,
-          type: REPORT_TARGET_TYPE.SLACK,
-          integrationId,
-          channelId: c.id,
-          channelName: c.name,
-        }))
+    const uniqueChannels = [...new Map(channels.map((c) => [c.id, c])).values()];
+    if (uniqueChannels.length > 0) {
+      const resolved = await resolveTargetProjectIds(
+        tx,
+        workspaceId,
+        uniqueChannels.map((c) => c.projectIds)
       );
+      const projectIdsByChannel = new Map(uniqueChannels.map((c, i) => [c.id, resolved[i]]));
+
+      const inserted = await tx
+        .insert(reportTargets)
+        .values(
+          uniqueChannels.map((c) => ({
+            workspaceId,
+            reportId,
+            type: REPORT_TARGET_TYPE.SLACK,
+            integrationId,
+            channelId: c.id,
+            channelName: c.name,
+            allProjects: projectIdsByChannel.get(c.id) === null,
+          }))
+        )
+        .returning({ id: reportTargets.id, channelId: reportTargets.channelId });
+
+      const links = inserted.flatMap((target) =>
+        (projectIdsByChannel.get(target.channelId!) ?? []).map((projectId) => ({ targetId: target.id, projectId }))
+      );
+      if (links.length > 0) {
+        await tx.insert(reportTargetProjects).values(links);
+      }
     }
 
     return { success: true };

@@ -28,10 +28,15 @@ export const POST = handlerWithAudit<{ workspaceId: string }>(
       return Response.json({ error: "Cannot manage report subscriptions for other users." }, { status: 403 });
     }
     const result = await optInReport({ ...body, workspaceId, email });
-    if (result.alreadySubscribed) {
+    if (result.alreadySubscribed && body.projectIds === undefined) {
       audit.skip();
     } else {
-      audit.set({ metadata: { emailSubscription: "subscribed" } });
+      audit.set({
+        metadata: {
+          emailSubscription: result.alreadySubscribed ? "projects_updated" : "subscribed",
+          projectIds: body.projectIds ?? null,
+        },
+      });
       await audit.target(body.reportId);
     }
     return Response.json(result);

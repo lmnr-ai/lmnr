@@ -11,6 +11,8 @@ export interface TargetChipItem {
   channelId?: string | null;
   channelName?: string | null;
   email?: string | null;
+  /** Shown muted after the label, e.g. the projects a report target receives. */
+  detail?: string;
 }
 
 function TargetIcon({ type }: { type: string }) {
@@ -57,6 +59,7 @@ export default function TargetChips({ targets, compact = false }: { targets: Tar
           <Badge key={target.id} variant="outline" className="gap-1.5 font-normal text-xs max-w-full">
             <TargetIcon type={type} />
             <span className="truncate">{getTargetLabel(target)}</span>
+            {target.detail && <span className="truncate text-muted-foreground">{target.detail}</span>}
           </Badge>
         ))
       )}

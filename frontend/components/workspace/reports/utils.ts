@@ -1,4 +1,5 @@
 import { type ReportSchedule } from "@/lib/actions/reports/types";
+import { type Project } from "@/lib/workspaces/types";
 
 const SHORT_NAMES: Record<number, string> = {
   0: "Mon",
@@ -46,3 +47,15 @@ export function formatSchedule(schedule: ReportSchedule): string {
   const dayNames = days.map((d) => SHORT_NAMES[d] ?? `day ${d}`).join(", ");
   return `${dayNames} at ${timeStr}`;
 }
+
+// null (every project) only equals null; explicit selections compare as sets.
+export const sameTargetProjects = (a: string[] | null, b: string[] | null): boolean => {
+  if (a === null || b === null) return a === b;
+  return a.length === b.length && a.every((id) => b.includes(id));
+};
+
+export const formatTargetProjects = (projectIds: string[] | null, projects: Project[]): string | undefined => {
+  if (projectIds === null) return undefined;
+  const names = projects.filter((p) => projectIds.includes(p.id)).map((p) => p.name);
+  return names.length === 1 ? names[0] : `${names.length} projects`;
+};

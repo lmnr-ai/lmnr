@@ -32,6 +32,7 @@ import {
   customModelCosts,
   reports,
   reportTargets,
+  reportTargetProjects,
   reportProjects,
   alerts,
   evaluations,
@@ -135,6 +136,7 @@ export const projectsRelations = relations(projects, ({ one, many }) => ({
   datasetExportJobs: many(datasetExportJobs),
   customModelCosts: many(customModelCosts),
   reportProjects: many(reportProjects),
+  reportTargetProjects: many(reportTargetProjects),
   alerts: many(alerts),
   evaluations: many(evaluations),
   projectApiKeys: many(projectApiKeys),
@@ -408,7 +410,7 @@ export const reportProjectsRelations = relations(reportProjects, ({ one }) => ({
   }),
 }));
 
-export const reportTargetsRelations = relations(reportTargets, ({ one }) => ({
+export const reportTargetsRelations = relations(reportTargets, ({ one, many }) => ({
   report: one(reports, {
     fields: [reportTargets.reportId],
     references: [reports.id],
@@ -416,6 +418,18 @@ export const reportTargetsRelations = relations(reportTargets, ({ one }) => ({
   workspace: one(workspaces, {
     fields: [reportTargets.workspaceId],
     references: [workspaces.id],
+  }),
+  reportTargetProjects: many(reportTargetProjects),
+}));
+
+export const reportTargetProjectsRelations = relations(reportTargetProjects, ({ one }) => ({
+  target: one(reportTargets, {
+    fields: [reportTargetProjects.targetId],
+    references: [reportTargets.id],
+  }),
+  project: one(projects, {
+    fields: [reportTargetProjects.projectId],
+    references: [projects.id],
   }),
 }));
 

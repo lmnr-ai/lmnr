@@ -119,25 +119,15 @@ impl MessageHandler for NotificationDeliveryHandler {
                 .notification_ids
                 .iter()
                 .zip(message.notifications.iter())
-                .map(|(notification_id, kind)| {
-                    let project_id = match kind {
-                        NotificationKind::EventIdentification { project_id, .. } => *project_id,
-                        NotificationKind::NewCluster { project_id, .. } => *project_id,
-                        NotificationKind::SignalsReport { project_id, .. } => *project_id,
-                        NotificationKind::SignalEmptyTrace { project_id, .. } => *project_id,
-                        NotificationKind::UsageWarning { .. } => Uuid::nil(),
-                        NotificationKind::UsageHardLimit { .. } => Uuid::nil(),
-                    };
-                    CHNotificationDelivery {
-                        workspace_id: message.workspace_id,
-                        project_id,
-                        notification_id: *notification_id,
-                        delivery_id: Uuid::new_v4(),
-                        target_id: message.target.target_id,
-                        target_type: message.target.target_type.to_string(),
-                        message: raw_message.clone(),
-                        created_at: now_ms,
-                    }
+                .map(|(notification_id, kind)| CHNotificationDelivery {
+                    workspace_id: message.workspace_id,
+                    project_id: kind.project_id(),
+                    notification_id: *notification_id,
+                    delivery_id: Uuid::new_v4(),
+                    target_id: message.target.target_id,
+                    target_type: message.target.target_type.to_string(),
+                    message: raw_message.clone(),
+                    created_at: now_ms,
                 })
                 .collect();
 

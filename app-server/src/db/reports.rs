@@ -43,6 +43,8 @@ pub struct ReportTarget {
     pub email: Option<String>,
     pub channel_id: Option<String>,
     pub integration_id: Option<Uuid>,
+    /// Projects this target receives; `None` means every project in the report.
+    pub project_ids: Option<Vec<Uuid>>,
 }
 
 /// Fetch all report targets (EMAIL and SLACK) for a given report in a single query.
@@ -52,7 +54,11 @@ pub async fn get_report_targets(
     workspace_id: &Uuid,
 ) -> anyhow::Result<Vec<ReportTarget>> {
     let targets = sqlx::query_as::<_, ReportTarget>(
-        "SELECT rt.id, rt.type, rt.email, rt.channel_id, rt.integration_id
+        "SELECT rt.id, rt.type, rt.email, rt.channel_id, rt.integration_id,
+            CASE WHEN rt.all_projects THEN NULL ELSE ARRAY(
+                SELECT rtp.project_id FROM report_target_projects rtp
+                WHERE rtp.target_id = rt.id
+            ) END AS project_ids
          FROM report_targets rt
          JOIN reports r ON rt.report_id = r.id
          WHERE rt.report_id = $1 AND r.workspace_id = $2",

@@ -4,7 +4,6 @@ import { Clock, Loader2, Mail } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import useSWR from "swr";
 
-import SlackChannelPicker, { type SlackChannelSelection } from "@/components/settings/alerts/slack-channel-picker";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -20,7 +19,9 @@ import { cn } from "@/lib/utils";
 import { type Project } from "@/lib/workspaces/types";
 
 import ReportProjectsPicker from "./report-projects-picker";
-import { formatSchedule } from "./utils";
+import ReportSlackTargets, { type ReportSlackChannel } from "./report-slack-targets";
+import TargetProjectsSelect from "./target-projects-select";
+import { formatSchedule, sameTargetProjects } from "./utils";
 
 interface ManageReportSheetProps {
   workspaceId: string;
@@ -49,31 +50,35 @@ export default function ManageReportSheet({
   const [isSaving, setIsSaving] = useState(false);
 
   // Derive current state from report targets
-  const currentEmailSubscribed = useMemo(
-    () => report?.targets.some((t) => t.type === REPORT_TARGET_TYPE.EMAIL && t.email === userEmail) ?? false,
+  const currentEmailTarget = useMemo(
+    () => report?.targets.find((t) => t.type === REPORT_TARGET_TYPE.EMAIL && t.email === userEmail),
     [report, userEmail]
   );
+  const currentEmailSubscribed = !!currentEmailTarget;
+  const currentEmailProjectIds = currentEmailTarget?.projectIds ?? null;
 
-  const currentSlackChannels = useMemo<SlackChannelSelection[]>(
+  const currentSlackChannels = useMemo<ReportSlackChannel[]>(
     () =>
       (report?.targets ?? [])
         .filter((t) => t.type === REPORT_TARGET_TYPE.SLACK && t.channelId && t.channelName)
-        .map((t) => ({ id: t.channelId!, name: t.channelName! })),
+        .map((t) => ({ id: t.channelId!, name: t.channelName!, projectIds: t.projectIds })),
     [report]
   );
 
   const currentExcludedProjectIds = useMemo(() => report?.excludedProjectIds ?? [], [report]);
 
   const [emailEnabled, setEmailEnabled] = useState(false);
-  const [slackChannels, setSlackChannels] = useState<SlackChannelSelection[]>([]);
+  const [emailProjectIds, setEmailProjectIds] = useState<string[] | null>(null);
+  const [slackChannels, setSlackChannels] = useState<ReportSlackChannel[]>([]);
   const [excludedProjectIds, setExcludedProjectIds] = useState<string[]>([]);
 
   useEffect(() => {
     if (!open || !report) return;
     setEmailEnabled(currentEmailSubscribed);
+    setEmailProjectIds(currentEmailProjectIds);
     setSlackChannels(currentSlackChannels);
     setExcludedProjectIds(currentExcludedProjectIds);
-  }, [open, report, currentEmailSubscribed, currentSlackChannels, currentExcludedProjectIds]);
+  }, [open, report, currentEmailSubscribed, currentEmailProjectIds, currentSlackChannels, currentExcludedProjectIds]);
 
   const { data: channelsResult, isLoading: isLoadingChannels } = useSWR<{
     channels: SlackChannel[];
@@ -92,9 +97,13 @@ export default function ManageReportSheet({
 
   const slackChanged = useMemo(() => {
     if (slackChannels.length !== currentSlackChannels.length) return true;
-    const current = new Set(currentSlackChannels.map((c) => c.id));
-    return slackChannels.some((c) => !current.has(c.id));
+    const current = new Map(currentSlackChannels.map((c) => [c.id, c.projectIds]));
+    return slackChannels.some((c) => !current.has(c.id) || !sameTargetProjects(c.projectIds, current.get(c.id)!));
   }, [slackChannels, currentSlackChannels]);
+
+  const emailChanged =
+    emailEnabled !== currentEmailSubscribed ||
+    (emailEnabled && !sameTargetProjects(emailProjectIds, currentEmailProjectIds));
 
   const projectsChanged = useMemo(() => {
     if (excludedProjectIds.length !== currentExcludedProjectIds.length) return true;
@@ -103,8 +112,8 @@ export default function ManageReportSheet({
 
   const hasChanges = useMemo(() => {
     if (!report) return false;
-    return emailEnabled !== currentEmailSubscribed || slackChanged || projectsChanged;
-  }, [report, emailEnabled, currentEmailSubscribed, slackChanged, projectsChanged]);
+    return emailChanged || slackChanged || projectsChanged;
+  }, [report, emailChanged, slackChanged, projectsChanged]);
 
   const handleSave = useCallback(async () => {
     if (!report) return;
@@ -112,13 +121,15 @@ export default function ManageReportSheet({
 
     let anyChangeCommitted = false;
     try {
-      const emailChanged = emailEnabled !== currentEmailSubscribed;
-
       if (emailChanged) {
         const res = await fetch(`/api/workspaces/${workspaceId}/reports`, {
           method: emailEnabled ? "POST" : "DELETE",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ reportId: report.id, email: userEmail }),
+          body: JSON.stringify({
+            reportId: report.id,
+            email: userEmail,
+            ...(emailEnabled && { projectIds: emailProjectIds }),
+          }),
         });
         if (!res.ok) {
           const error = (await res.json().catch(() => ({ error: "Failed to update email subscription" }))) as {
@@ -172,6 +183,8 @@ export default function ManageReportSheet({
         slack_channel_count: slackChannels.length,
         has_email: emailEnabled,
         excluded_project_count: excludedProjectIds.length,
+        scoped_target_count:
+          slackChannels.filter((c) => c.projectIds !== null).length + (emailEnabled && emailProjectIds ? 1 : 0),
       });
       onSaved();
       onOpenChange(false);
@@ -190,7 +203,8 @@ export default function ManageReportSheet({
   }, [
     report,
     emailEnabled,
-    currentEmailSubscribed,
+    emailChanged,
+    emailProjectIds,
     slackChannels,
     slackChanged,
     excludedProjectIds,
@@ -230,19 +244,19 @@ export default function ManageReportSheet({
 
                 <div className="grid gap-4">
                   <Label>Notification targets</Label>
-                  <p className="text-xs text-muted-foreground -mt-3">Choose where to send report notifications.</p>
+                  <p className="text-xs text-muted-foreground -mt-3">
+                    Choose where to send report notifications, and which projects each one gets.
+                  </p>
 
                   {hasSlackIntegration && (
-                    <div className="grid gap-2">
-                      <Label className="text-xs font-normal text-muted-foreground">Slack channels</Label>
-                      <SlackChannelPicker
-                        channels={channels}
-                        isLoading={isLoadingChannels}
-                        value={slackChannels}
-                        onChange={setSlackChannels}
-                        placeholder="Search for channels..."
-                      />
-                    </div>
+                    <ReportSlackTargets
+                      channels={channels}
+                      isLoading={isLoadingChannels}
+                      value={slackChannels}
+                      onChange={setSlackChannels}
+                      projects={projects}
+                      excludedProjectIds={excludedProjectIds}
+                    />
                   )}
 
                   <div className="flex items-center justify-between rounded-md border p-3">
@@ -253,7 +267,17 @@ export default function ManageReportSheet({
                         <p className="text-xs text-muted-foreground">{userEmail}</p>
                       </div>
                     </div>
-                    <Switch checked={emailEnabled} onCheckedChange={setEmailEnabled} />
+                    <div className="flex items-center gap-3">
+                      {emailEnabled && projects.length > 1 && (
+                        <TargetProjectsSelect
+                          projects={projects}
+                          excludedProjectIds={excludedProjectIds}
+                          value={emailProjectIds}
+                          onChange={setEmailProjectIds}
+                        />
+                      )}
+                      <Switch checked={emailEnabled} onCheckedChange={setEmailEnabled} />
+                    </div>
                   </div>
                 </div>
 
