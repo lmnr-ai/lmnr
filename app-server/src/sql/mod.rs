@@ -182,7 +182,7 @@ pub async fn run_sql_query(
     // Process query response
     let mut processing_span = tracer.start("process_query_response");
 
-    let results: Value = serde_json::from_slice(&data).map_err(|e| {
+    let mut results: Value = serde_json::from_slice(&data).map_err(|e| {
         log::error!("Failed to parse ClickHouse response as JSON: {}", e);
         processing_span.record_error(&e);
         processing_span.end();
@@ -190,27 +190,26 @@ pub async fn run_sql_query(
     })?;
 
     let data_array = results
-        .get("data")
+        .get_mut("data")
         .ok_or_else(|| {
             let msg = "Response missing 'data' field".to_string();
             processing_span.record_error(&SqlQueryError::InternalError(msg.clone()));
             processing_span.end();
             SqlQueryError::InternalError(msg)
         })?
-        .as_array()
-        .ok_or_else(|| {
-            let msg = "Response 'data' field is not an array".to_string();
-            processing_span.record_error(&SqlQueryError::InternalError(msg.clone()));
-            processing_span.end();
-            SqlQueryError::InternalError(msg)
-        })?;
+        .take();
+
+    let Value::Array(rows) = data_array else {
+        let error =
+            SqlQueryError::InternalError("Response 'data' field is not an array".to_string());
+        processing_span.record_error(&error);
+        processing_span.end();
+        return Err(error);
+    };
 
     processing_span.end();
 
-    Ok(SqlQueryOutput {
-        rows: data_array.clone(),
-        tables,
-    })
+    Ok(SqlQueryOutput { rows, tables })
 }
 
 fn find_query_start_idx(error_message: &str) -> Option<usize> {
