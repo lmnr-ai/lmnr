@@ -3,7 +3,9 @@
 import { type ColumnDef, type Row } from "@tanstack/react-table";
 import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
 import { memo, type PropsWithChildren, type RefObject, useCallback, useEffect } from "react";
+import { useSWRConfig } from "swr";
 
+import { prefetchSessionClusters } from "@/components/traces/sessions-table/clusters-cell/use-session-clusters";
 import { FETCH_SIZE, REALTIME_STORAGE_KEY } from "@/components/traces/sessions-table/constants";
 import { useSessionsRealtime } from "@/components/traces/sessions-table/use-sessions-realtime";
 import SearchWiderRangeButton from "@/components/ui/date-range-filter/search-wider-range-button";
@@ -54,6 +56,7 @@ export const SessionsTableContents = memo(function SessionsTableContents({
   const searchParams = useSearchParams();
   const { projectId } = useParams();
   const { toast } = useToast();
+  const { mutate: globalMutate } = useSWRConfig();
 
   const shouldFetch = !!(pastHours || startDate || endDate);
 
@@ -89,6 +92,14 @@ export const SessionsTableContents = memo(function SessionsTableContents({
         }
 
         const data = (await res.json()) as { items: SessionRow[] };
+
+        // Off the critical path: rows render while their clusters load.
+        void prefetchSessionClusters(String(projectId), data.items, globalMutate).then((clustersError) => {
+          if (clustersError) {
+            toast({ title: "Failed to load clusters", description: clustersError, variant: "destructive" });
+          }
+        });
+
         return { items: data.items, count: 0 };
       } catch (error) {
         toast({
@@ -98,7 +109,19 @@ export const SessionsTableContents = memo(function SessionsTableContents({
         throw error;
       }
     },
-    [customColumns, endDate, filter, pastHours, projectId, sortBy, sortDirection, startDate, textSearchFilter, toast]
+    [
+      customColumns,
+      endDate,
+      filter,
+      globalMutate,
+      pastHours,
+      projectId,
+      sortBy,
+      sortDirection,
+      startDate,
+      textSearchFilter,
+      toast,
+    ]
   );
 
   const {

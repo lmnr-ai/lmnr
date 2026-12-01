@@ -8,6 +8,7 @@ import { type ColumnFilter } from "@/components/ui/infinite-datatable/ui/datatab
 import Mono from "@/components/ui/mono";
 import { type SessionRow } from "@/lib/traces/types";
 
+import SessionClustersCell from "./clusters-cell";
 import FirstInputCell from "./first-input-cell";
 
 // Ingestion maps NULL Postgres times to epoch 0 in ClickHouse, so an all-in-flight session would render as 1970.
@@ -66,6 +67,12 @@ export const columns: ColumnDef<SessionRow, any>[] = [
     header: "Input",
     id: "first_input",
     size: 360,
+  },
+  {
+    cell: (row) => <SessionClustersCell sessionId={row.row.original.sessionId} />,
+    header: "Clusters",
+    id: "clusters",
+    size: 320,
   },
   {
     accessorFn: (row) => row.startTime,
@@ -134,6 +141,7 @@ export const columns: ColumnDef<SessionRow, any>[] = [
 export const defaultSessionsColumnOrder = [
   "id",
   "first_input",
+  "clusters",
   "user_id",
   "start_time",
   "end_time",

@@ -99,6 +99,12 @@ const tracesColumnFilterConfig: ColumnFilterConfig = {
     ["top_span_type", createStringFilter],
     ["top_span_name", createStringFilter],
     ["span_names", createArrayColumnFilter("String")],
+    // By name: `clusters` already carries L1 + ancestors, so naming a parent cluster matches its children's traces.
+    [
+      "clusters",
+      (filter, paramKey) =>
+        createArrayColumnFilter("String")({ ...filter, column: "arrayMap(c -> c.name, clusters)" }, paramKey),
+    ],
     // agent_input is stored as stringified JSON (a top-level JSON string for
     // plain-text tasks, or a JSON object). Match both the raw stored value AND
     // the JSON-decoded string form so a user can filter by the human-readable

@@ -28,6 +28,15 @@ const getSuggestions = async (resource: string, projectId: string, field: string
   return results.flatMap((result) => result.map((r) => r.value));
 };
 
+// Read live, not from the span-name cache: a project has at most a few thousand clusters, all in `clusters_dict`.
+const getClusterNameSuggestions = async (projectId: string): Promise<string[]> => {
+  const rows = await executeQuery<{ value: string }>({
+    projectId,
+    query: `SELECT name AS value FROM clusters WHERE name != '' GROUP BY name ORDER BY max(num_signal_events) DESC LIMIT 2000`,
+  });
+  return rows.map((r) => r.value);
+};
+
 const getSpansSuggestions = async (projectId: string): Promise<AutocompleteSuggestion[]> => {
   const [names, tags, models] = await Promise.all([
     getSuggestions("spans", projectId, "names"),
@@ -43,16 +52,18 @@ const getSpansSuggestions = async (projectId: string): Promise<AutocompleteSugge
 };
 
 const getTracesSuggestions = async (projectId: string): Promise<AutocompleteSuggestion[]> => {
-  const [topSpanNames, spanNames, tags] = await Promise.all([
+  const [topSpanNames, spanNames, tags, clusters] = await Promise.all([
     getSuggestions("spans", projectId, "top_span_names"),
     getSuggestions("spans", projectId, "names"),
     getSuggestions("spans", projectId, "tags"),
+    getClusterNameSuggestions(projectId),
   ]);
 
   return [
     ...topSpanNames.map((value) => ({ field: "top_span_name", value })),
     ...spanNames.map((value) => ({ field: "span_names", value })),
     ...tags.map((value) => ({ field: "tags", value })),
+    ...clusters.map((value) => ({ field: "clusters", value })),
   ];
 };
 
@@ -61,6 +72,10 @@ const getFieldSuggestions = async (
   projectId: string,
   field: string
 ): Promise<AutocompleteSuggestion[]> => {
+  if (entity === "traces" && field === "clusters") {
+    return (await getClusterNameSuggestions(projectId)).map((value) => ({ field, value }));
+  }
+
   const cacheKey = FIELD_TO_CACHE_KEY[entity]?.[field];
   if (!cacheKey) {
     return [];
