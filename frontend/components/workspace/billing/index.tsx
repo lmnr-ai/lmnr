@@ -226,7 +226,7 @@ export default function WorkspaceBilling({
         <div className="flex flex-col gap-1.5">
           <StartTrialButton workspaceId={workspace.id} onError={setError} />
           <Link
-            href={`/checkout?lookupKey=${TIER_CONFIG.hobby.lookupKey}&workspaceId=${workspace.id}&workspaceName=${encodeURIComponent(workspace.name)}`}
+            href={`/checkout?lookupKey=${TIER_CONFIG.hobby.lookupKey}&workspaceId=${workspace.id}`}
             className="text-xs text-center text-muted-foreground hover:text-foreground"
             onClick={() => track("billing", "upgrade_clicked", { from_tier: currentTierKey, to_tier: tierKey })}
           >
@@ -239,7 +239,7 @@ export default function WorkspaceBilling({
     if (isFree) {
       return (
         <Link
-          href={`/checkout?lookupKey=${TIER_CONFIG[tierKey as PaidTier].lookupKey}&workspaceId=${workspace.id}&workspaceName=${encodeURIComponent(workspace.name)}`}
+          href={`/checkout?lookupKey=${TIER_CONFIG[tierKey as PaidTier].lookupKey}&workspaceId=${workspace.id}`}
           className="block"
           onClick={() => track("billing", "upgrade_clicked", { from_tier: currentTierKey, to_tier: tierKey })}
         >
