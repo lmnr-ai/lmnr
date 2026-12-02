@@ -39,12 +39,11 @@ pub enum Feature {
     /// LLM backend: without one, ingest would wait for definitions nothing can
     /// write and label no span.
     AgentVersioning,
-    /// v2 static system-prompt extraction: per-agent prompt windows +
-    /// line-level version detection replacing the skeleton-hash keying.
-    /// Gated behind `SP_VERSIONING_ENABLED`, default off.
+    /// System-prompt versioning: per-agent prompt windows + line-level version
+    /// detection. Gated behind `SP_VERSIONING_ENABLED`, default on.
     SystemPromptVersioning,
-    /// Signals resolve static prompts through the v2 version registry rather
-    /// than the legacy per-naive-signature regex cache. Separate from
+    /// Signals resolve static prompts through the version registry rather
+    /// than the per-naive-signature regex cache. Separate from
     /// `SystemPromptVersioning` so versioning can run (and be inspected) for a
     /// while before summarization consumes it; needs BOTH switches on.
     #[cfg_attr(not(feature = "signals"), allow(dead_code))]

@@ -79,13 +79,9 @@ use traces::{
         },
     },
     sp_versioning::{VersionKind, consumer::SpVersioningHandler},
-    static_sp_extraction::{
-        STATIC_PROMPT_EXCHANGE, STATIC_PROMPT_QUEUE, STATIC_PROMPT_ROUTING_KEY,
-        consumer::StaticPromptHandler,
-        worker::{
-            SP_REGEX_EXTRACTION_EXCHANGE, SP_REGEX_EXTRACTION_QUEUE,
-            SP_REGEX_EXTRACTION_ROUTING_KEY, SpRegexExtractionHandler,
-        },
+    static_sp_extraction::worker::{
+        SP_REGEX_EXTRACTION_EXCHANGE, SP_REGEX_EXTRACTION_QUEUE, SP_REGEX_EXTRACTION_ROUTING_KEY,
+        SpRegexExtractionHandler,
     },
     stream_consumer::StreamSpanHandler,
 };
@@ -432,8 +428,6 @@ fn main() -> anyhow::Result<()> {
         queue.register_queue(LOGS_EXCHANGE, LOGS_QUEUE);
         // ==== 3.12 Reports message queue ====
         queue.register_queue(REPORT_TRIGGERS_EXCHANGE, REPORT_TRIGGERS_QUEUE);
-        // ==== 3.14 Static prompt message queue ====
-        queue.register_queue(STATIC_PROMPT_EXCHANGE, STATIC_PROMPT_QUEUE);
         // ==== 3.15 Versioning message queues ====
         for kind in VersionKind::ALL {
             queue.register_queue(kind.queues().exchange, kind.queues().queue);
@@ -843,8 +837,6 @@ fn main() -> anyhow::Result<()> {
         let num_logs_workers = env::workers::NUM_LOGS.get();
 
         let num_reports_workers = env::workers::NUM_REPORTS.get();
-
-        let num_static_prompt_workers = env::workers::NUM_STATIC_SP.get();
 
         let num_sp_versioning_workers = env::workers::NUM_SP_VERSIONING.get();
         let num_user_template_versioning_workers = env::user_template::NUM_WORKERS.get();
@@ -1524,32 +1516,6 @@ fn main() -> anyhow::Result<()> {
                         );
                     }
 
-                    // Spawn static prompt workers (legacy pipeline). Gate on
-                    // the shared LLM client exactly like input-extraction: a
-                    // handler without a client can only ack-and-drop messages,
-                    // so a node that failed to build the client must NOT
-                    // consume this queue — otherwise it silently discards work
-                    // another node enqueued instead of leaving it for a
-                    // consumer that can extract.
-                    if let Some(llm_client) = llm_provider_client.as_ref() {
-                        let cache = cache_for_consumer.clone();
-                        let llm_client = llm_client.clone();
-                        worker_pool_clone.spawn(
-                            WorkerType::StaticPrompt,
-                            num_static_prompt_workers,
-                            move || {
-                                StaticPromptHandler::new(cache.clone(), Some(llm_client.clone()))
-                            },
-                            QueueConfig::new(
-                                STATIC_PROMPT_QUEUE,
-                                STATIC_PROMPT_EXCHANGE,
-                                STATIC_PROMPT_ROUTING_KEY,
-                            ),
-                        );
-                    } else {
-                        log::warn!("LLM provider not available - skipping static prompt workers");
-                    }
-
                     // Spawn versioning classifier workers, one pool per kind.
                     // LLM-free, so they run unconditionally.
                     for kind in VersionKind::ALL {
@@ -1581,8 +1547,10 @@ fn main() -> anyhow::Result<()> {
                         );
                     }
 
-                    // Spawn SP-regex extraction workers (demand-driven).
-                    // Same LLM-client gate as above.
+                    // Spawn SP-regex extraction workers (demand-driven). A
+                    // node without the shared LLM client must NOT consume this
+                    // queue — it could only ack-and-drop work another node
+                    // enqueued.
                     if let Some(llm_client) = llm_provider_client.as_ref() {
                         let cache = cache_for_consumer.clone();
                         let clickhouse = clickhouse_for_consumer.clone();

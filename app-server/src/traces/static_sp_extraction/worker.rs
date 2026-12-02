@@ -23,7 +23,11 @@
 //! Failures DROP the request rather than retrying on a timer: the retry
 //! mechanism is demand itself — the next signal run that needs the still-
 //! absent regexes re-publishes. That self-proportions retries to real usage
-//! (a version nobody reads again never retries, and never needs to).
+//! (a version nobody reads again never retries, and never needs to). A failed
+//! AGENT run additionally starts a per-version cooldown
+//! (`REGEX_FAILURE_COOLDOWN_SECONDS`) during which demand is dropped: a version
+//! the agent can't collapse usually fails again, and a busy one would
+//! otherwise pay an agent run per signal run.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
@@ -33,7 +37,13 @@ use uuid::Uuid;
 
 use super::{ExtractionConfig, ExtractionTracing, extract_static_regexes, tool::LabeledRegex};
 use crate::{
-    cache::{Cache, CacheTrait, keys::SYSTEM_PROMPT_REGEX_EXTRACTION_LOCK_CACHE_KEY},
+    cache::{
+        Cache, CacheTrait,
+        keys::{
+            SYSTEM_PROMPT_REGEX_EXTRACTION_COOLDOWN_CACHE_KEY,
+            SYSTEM_PROMPT_REGEX_EXTRACTION_LOCK_CACHE_KEY,
+        },
+    },
     ch::system_prompt_versions::VersionSpanRef,
     env,
     llm::LlmClient,
@@ -58,6 +68,8 @@ static CANDIDATES_PER_BUCKET: LazyLock<usize> =
     LazyLock::new(|| env::static_sp::CANDIDATES_PER_BUCKET.get());
 
 static AGENT_SAMPLES: LazyLock<usize> = LazyLock::new(|| env::static_sp::AGENT_SAMPLES.get());
+static REGEX_FAILURE_COOLDOWN_SECONDS: LazyLock<u64> =
+    LazyLock::new(|| env::static_sp::REGEX_FAILURE_COOLDOWN_SECONDS.get());
 static SAMPLE_POOL_LIMIT: LazyLock<usize> =
     LazyLock::new(|| env::static_sp::SAMPLE_POOL_LIMIT.get());
 static MIN_SAMPLE_POOL_TRACES: LazyLock<usize> =
@@ -95,6 +107,13 @@ fn bucket_refs(pool: &[VersionSpanRef], k: usize, per_bucket: usize) -> Vec<Vec<
 fn run_lock_cache_key(project_id: Uuid, agent_hash: &str, version_hash: &str) -> String {
     format!(
         "{SYSTEM_PROMPT_REGEX_EXTRACTION_LOCK_CACHE_KEY}:{project_id}:{agent_hash}:{version_hash}"
+    )
+}
+
+/// Per-version marker blocking agent runs after a failed one.
+fn cooldown_cache_key(project_id: Uuid, agent_hash: &str, version_hash: &str) -> String {
+    format!(
+        "{SYSTEM_PROMPT_REGEX_EXTRACTION_COOLDOWN_CACHE_KEY}:{project_id}:{agent_hash}:{version_hash}"
     )
 }
 
@@ -215,6 +234,19 @@ impl SpRegexExtractionHandler {
             return Ok(());
         }
 
+        let cooldown_key = cooldown_cache_key(
+            request.project_id,
+            &request.agent_hash,
+            &request.version_hash,
+        );
+        if self.cache.exists(&cooldown_key).await.unwrap_or(false) {
+            log::debug!(
+                "[SP_REGEX_EXTRACTION] Version {} is cooling down after a failed run — dropping request",
+                request.version_hash
+            );
+            return Ok(());
+        }
+
         // One agent run per version: whoever holds the lock runs; everyone
         // else drops (the winner's write satisfies their demand).
         let lock_key = run_lock_cache_key(
@@ -255,9 +287,16 @@ impl SpRegexExtractionHandler {
             return Ok(());
         };
 
-        let regexes = self
+        let regexes = match self
             .run_extraction(&samples, &request.agent_hash, request.project_id)
-            .await?;
+            .await
+        {
+            Ok(regexes) => regexes,
+            Err(e) => {
+                self.start_cooldown(request).await;
+                return Err(e);
+            }
+        };
 
         versions::write_version_regexes(
             &self.cache,
@@ -276,6 +315,21 @@ impl SpRegexExtractionHandler {
             request.project_id
         );
         Ok(())
+    }
+
+    async fn start_cooldown(&self, request: &SpRegexExtractionRequest) {
+        let ttl = *REGEX_FAILURE_COOLDOWN_SECONDS;
+        if ttl == 0 {
+            return;
+        }
+        let key = cooldown_cache_key(
+            request.project_id,
+            &request.agent_hash,
+            &request.version_hash,
+        );
+        if let Err(e) = self.cache.insert_with_ttl(&key, "1", ttl).await {
+            log::warn!("[SP_REGEX_EXTRACTION] Failed to set cooldown {key}: {e:?}");
+        }
     }
 
     /// Sample set for the extraction agent, or `None` when the version's pool
@@ -409,7 +463,7 @@ impl SpRegexExtractionHandler {
     /// `{pattern, label}` removal regexes exactly as the agent produced them.
     /// The agent itself never errors — an empty regex list means every
     /// attempt failed, which is surfaced as an error so the request drops
-    /// (the next demand retries).
+    /// (the first demand after the cooldown retries).
     async fn run_extraction(
         &self,
         samples: &[String],
@@ -522,6 +576,14 @@ mod tests {
 
     fn lock_key(project_id: Uuid) -> String {
         run_lock_cache_key(project_id, AGENT, VERSION)
+    }
+
+    async fn cooling_down(worker: &SpRegexExtractionHandler, project_id: Uuid) -> bool {
+        worker
+            .cache
+            .exists(&cooldown_cache_key(project_id, AGENT, VERSION))
+            .await
+            .unwrap()
     }
 
     #[tokio::test]
@@ -747,7 +809,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn agent_failure_drops_and_releases_lock() {
+    async fn agent_failure_drops_starts_cooldown_and_releases_lock() {
         let mut worker = make_worker();
         let project_id = Uuid::new_v4();
         worker.test_pool = Some(pool(WIDE_POOL));
@@ -757,6 +819,7 @@ mod tests {
         worker.handle(make_request(project_id)).await.unwrap();
 
         assert_eq!(cached_regexes(&worker, project_id).await, None);
+        assert!(cooling_down(&worker, project_id).await);
         assert!(
             worker
                 .cache
@@ -784,5 +847,30 @@ mod tests {
 
         worker.handle(make_request(project_id)).await.unwrap();
         assert_eq!(cached_regexes(&worker, project_id).await, None);
+    }
+
+    #[tokio::test]
+    async fn cooldown_blocks_the_next_run() {
+        let mut worker = make_worker();
+        let project_id = Uuid::new_v4();
+        worker.test_pool = Some(pool(WIDE_POOL));
+        worker.test_regexes = Some(Vec::new());
+        worker.handle(make_request(project_id)).await.unwrap();
+
+        // The agent would now succeed, but the cooldown gates it.
+        worker.test_regexes = Some(vec![r"\d+".to_string()]);
+        worker.handle(make_request(project_id)).await.unwrap();
+        assert_eq!(cached_regexes(&worker, project_id).await, None);
+    }
+
+    #[tokio::test]
+    async fn sample_gate_drop_does_not_start_cooldown() {
+        let mut worker = make_worker();
+        let project_id = Uuid::new_v4();
+        worker.test_pool = Some(pool(*MIN_SAMPLE_POOL_TRACES - 1));
+        worker.test_regexes = Some(Vec::new());
+
+        worker.handle(make_request(project_id)).await.unwrap();
+        assert!(!cooling_down(&worker, project_id).await);
     }
 }
