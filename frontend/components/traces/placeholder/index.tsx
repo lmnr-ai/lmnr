@@ -1,18 +1,17 @@
 "use client";
 
 import { ArrowUpRight } from "lucide-react";
+import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import FrameworksGrid from "@/components/integrations/frameworks-grid";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useRealtime } from "@/lib/hooks/use-realtime";
 import { track } from "@/lib/posthog";
 
 import Header from "../../ui/header";
 import { AgentTab } from "./agent-tab";
-import { ManualTab } from "./manual-tab";
 
 export default function TracesPagePlaceholder() {
   const router = useRouter();
@@ -77,18 +76,19 @@ export default function TracesPagePlaceholder() {
             <FrameworksGrid />
           </div>
 
-          <Tabs defaultValue="agent" className="gap-8">
-            <TabsList>
-              <TabsTrigger value="agent">Coding agent</TabsTrigger>
-              <TabsTrigger value="manual">Manual</TabsTrigger>
-            </TabsList>
-            <TabsContent asChild value="agent">
-              <AgentTab />
-            </TabsContent>
-            <TabsContent asChild value="manual">
-              <ManualTab />
-            </TabsContent>
-          </Tabs>
+          <div className="flex flex-col gap-3">
+            <AgentTab />
+            <p className="text-sm text-muted-foreground">
+              Setting it up yourself? Generate a project API key in{" "}
+              <Link
+                href={`/project/${params.projectId}/settings?tab=project-api-keys`}
+                className="underline hover:text-primary-text transition-colors"
+              >
+                Settings
+              </Link>
+              .
+            </p>
+          </div>
 
           <div className="flex items-center gap-6 text-sm mt-12">
             <a
