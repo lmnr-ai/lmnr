@@ -50,6 +50,7 @@ export const GET = handlerWithAudit(
       const csv = json2csv(datapoints, {
         emptyFieldValue: "",
         expandNestedObjects: false,
+        preventCsvInjection: true,
       });
       const contentType = "text/csv";
       const filename = `${dataset.name.replace(/[^a-zA-Z0-9-_.]/g, "_")}-${datasetId}.csv`;
