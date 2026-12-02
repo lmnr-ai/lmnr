@@ -38,8 +38,7 @@ use crate::{
 
 use super::window::SpanRef;
 
-/// Fallback trigger shared with the legacy accumulator: total occurrences
-/// after which an unlabeled prompt is resolved even though the window never
+/// Fallback trigger: total occurrences after which an unlabeled prompt is resolved even though the window never
 /// diversified (a byte-identical prompt never grows the window).
 static OCCURRENCE_THRESHOLD: LazyLock<u64> =
     LazyLock::new(|| env::static_sp::OCCURRENCE_THRESHOLD.get());

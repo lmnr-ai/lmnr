@@ -189,23 +189,15 @@ pub const PROJECT_MEMBER_CACHE_KEY: &str = "project_member";
 /// Positive entries only; the frontend removes the key on role change and
 /// membership removal (`frontend/lib/actions/workspace`).
 pub const MEMBER_ROLE_CACHE_KEY: &str = "member_role";
-// Static system-prompt extraction (LAM-1899). All three are namespaced by
+// Static system-prompt extraction (LAM-1899), namespaced by
 // `(project_id, prompt_hash)` — the naive signature — see
-// `traces/system_extraction/mod.rs`.
+// `traces/static_sp_extraction/mod.rs`.
 /// `naive_signature → Vec<{pattern, label}>` whose patterns' matches are the
 /// prompt's dynamic parts. `_v2` abandons pre-label entries whose shape was a
 /// bare `Vec<String>` — readers of the old key (the enterprise summarizer)
 /// degrade to their raw-prompt fallback as those entries expire, instead of
 /// failing to deserialize objects where strings were cached.
 pub const STATIC_SP_REGEX_CACHE_KEY: &str = "static_sp_regex_v2";
-/// `naive_signature → Vec<system_prompt>` samples awaiting extraction.
-pub const STATIC_SP_ACCUMULATOR_CACHE_KEY: &str = "static_sp_accumulator";
-/// `naive_signature → total occurrences seen` (a small counter kept separate
-/// from the multi-KB samples blob so bumping it doesn't rewrite the samples).
-/// Drives the static-prompt fallback when unique samples never diversify.
-pub const STATIC_SP_OCCURRENCES_CACHE_KEY: &str = "static_sp_occurrences";
-/// Per-signature extraction lock (legacy pipeline).
-pub const STATIC_SP_LOCK_CACHE_KEY: &str = "static_sp_lock";
 
 // System-prompt version tracking (`Feature::StaticSpV2`) — the base layer
 // the derived-artifact caches (static-part regexes, later user-task regexes)
@@ -285,6 +277,10 @@ pub const USER_TEMPLATE_VERSION_LOCK_CACHE_KEY: &str = "user_template_version_lo
 /// (`static_sp_extraction::worker::run_lock_cache_key`).
 pub const SYSTEM_PROMPT_REGEX_EXTRACTION_LOCK_CACHE_KEY: &str =
     "system_prompt_regex_extraction_lock";
+/// Per-version marker set after a failed agent run; demand is ignored while it
+/// lives (`static_sp_extraction::worker::cooldown_cache_key`).
+pub const SYSTEM_PROMPT_REGEX_EXTRACTION_COOLDOWN_CACHE_KEY: &str =
+    "system_prompt_regex_extraction_cooldown";
 
 // Content dedup (`traces/dedup`). `s2` is scoped by the span's locality group
 // (session, else trace) and backed by `unique_content`; the retired `s`

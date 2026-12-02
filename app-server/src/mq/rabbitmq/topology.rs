@@ -31,10 +31,7 @@ use crate::{
             regex_agent::{USER_TASK_REGEX_EXCHANGE, USER_TASK_REGEX_QUEUE},
         },
         sp_versioning::VersionKind,
-        static_sp_extraction::{
-            STATIC_PROMPT_EXCHANGE, STATIC_PROMPT_QUEUE,
-            worker::{SP_REGEX_EXTRACTION_EXCHANGE, SP_REGEX_EXTRACTION_QUEUE},
-        },
+        static_sp_extraction::worker::{SP_REGEX_EXTRACTION_EXCHANGE, SP_REGEX_EXTRACTION_QUEUE},
     },
 };
 #[cfg(feature = "signals")]
@@ -246,7 +243,6 @@ fn plan() -> Vec<Op> {
     for (exchange, queue) in [
         (LOGS_EXCHANGE, LOGS_QUEUE),
         (REPORT_TRIGGERS_EXCHANGE, REPORT_TRIGGERS_QUEUE),
-        (STATIC_PROMPT_EXCHANGE, STATIC_PROMPT_QUEUE),
     ] {
         add_plain_queue(&mut ops, exchange, queue);
     }

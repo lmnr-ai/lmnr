@@ -45,12 +45,10 @@ use crate::{
     },
 };
 
-/// System prompt of an LLM span with its hashes: the skeleton (naive
-/// signature), the agent identity (`None` when no defined agent matches, see
-/// `agent_versioning::identity`), and the byte-identity hash (memo key for
-/// classification).
+/// System prompt of an LLM span with its hashes: the agent identity (`None`
+/// when no defined agent matches, see `agent_versioning::identity`) and the
+/// byte-identity hash (memo key for classification).
 struct SystemPromptVerdict {
-    skeleton_hash: String,
     agent_hash: Option<String>,
     full_prompt_hash: String,
     text: String,
@@ -100,7 +98,7 @@ async fn preprocess_for_queue(
             let agent_hash = agents.agent_hash(&system_text, hashes.first_sentence).await;
             span.attributes.raw_attributes.insert(
                 SPAN_PROMPT_HASH.to_string(),
-                serde_json::Value::String(hashes.skeleton.clone()),
+                serde_json::Value::String(hashes.skeleton),
             );
             if let Some(agent_hash) = &agent_hash {
                 span.attributes.raw_attributes.insert(
@@ -109,7 +107,6 @@ async fn preprocess_for_queue(
                 );
             }
             system_prompt = Some(SystemPromptVerdict {
-                skeleton_hash: hashes.skeleton,
                 agent_hash,
                 full_prompt_hash: sp_similarity::full_prompt_hash(&system_text),
                 text: system_text,
@@ -218,7 +215,6 @@ pub async fn publish_span_messages(
                 project_id,
                 trace_id: msg.span.trace_id,
                 span_id: msg.span.span_id,
-                prompt_hash: verdict.skeleton_hash,
                 agent_hash: verdict.agent_hash,
                 full_prompt_hash: verdict.full_prompt_hash,
                 system_prompt: verdict.text,
@@ -298,9 +294,10 @@ pub async fn publish_span_messages(
         }
     }
 
-    // Static-prompt extraction candidates ride a separate queue and are
+    // System-prompt versioning candidates ride a separate queue and are
     // best-effort — only after the span publish succeeded, so a rejected
-    // batch doesn't feed the accumulator with spans that were never stored.
+    // batch doesn't feed the versioning window with spans that were never
+    // stored.
     publish_static_prompt_candidates(static_prompt_candidates, cache.clone(), queue.clone()).await;
 
     // Runs after the batch is on the wire so attribute mutation inside the
