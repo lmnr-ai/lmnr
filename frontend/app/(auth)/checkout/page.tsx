@@ -2,6 +2,7 @@ import { eq } from "drizzle-orm";
 import { type Metadata } from "next";
 import { redirect } from "next/navigation";
 import Stripe from "stripe";
+import { z } from "zod/v4";
 
 import { getOrCreateStripeCustomer } from "@/lib/actions/checkout/customer";
 import { TIER_CONFIG } from "@/lib/actions/checkout/types";
@@ -17,23 +18,23 @@ export const metadata: Metadata = {
   description: "Complete your Laminar subscription.",
 };
 
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-const PLAN_LOOKUP_KEYS: string[] = Object.values(TIER_CONFIG).map((config) => config.lookupKey);
+const CheckoutParamsSchema = z.object({
+  workspaceId: z.guid(),
+  // Plan prices only: add-on and overage prices are attached server-side.
+  lookupKey: z.enum([TIER_CONFIG.hobby.lookupKey, TIER_CONFIG.pro.lookupKey]).default(TIER_CONFIG.hobby.lookupKey),
+  // Onboarding returns through a route that confirms the session and applies the queued invites
+  // and signals; anything else lands on billing.
+  returnTo: z.literal("onboarding").optional().catch(undefined),
+});
 
 export default async function CheckoutPage(props: {
   searchParams?: Promise<{ [key: string]: string | string[] | undefined }>;
 }) {
-  const searchParams = await props.searchParams;
-  const lookupKey = typeof searchParams?.lookupKey === "string" ? searchParams.lookupKey : TIER_CONFIG.hobby.lookupKey;
-  const workspaceId = typeof searchParams?.workspaceId === "string" ? searchParams.workspaceId : undefined;
-  // Caller-controlled landing target. Onboarding returns through a route that confirms the
-  // session and applies the queued invites and signals; in-app upgrades go to billing.
-  const returnTo = searchParams?.returnTo as string | undefined;
-
-  if (!workspaceId || !UUID_REGEX.test(workspaceId) || !PLAN_LOOKUP_KEYS.includes(lookupKey)) {
+  const params = CheckoutParamsSchema.safeParse((await props.searchParams) ?? {});
+  if (!params.success) {
     redirect("/projects");
   }
+  const { workspaceId, lookupKey, returnTo } = params.data;
 
   // The session's metadata binds the subscription to this workspace, so only its owners/admins may open one.
   const role = await checkUserWorkspaceRole({ workspaceId, roles: ["owner", "admin"] }).catch((e) => {
