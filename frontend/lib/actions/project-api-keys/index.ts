@@ -10,6 +10,8 @@ import { projectApiKeys } from "@/lib/db/migrations/schema";
 // (`lmnr-internal-evals-`, `RUN_KEY_NAME_PREFIX` in app-server/src/hosted_evals/mod.rs) and agent sandbox keys.
 export const INTERNAL_KEY_PREFIX = "lmnr-internal-";
 
+const PROJECT_API_KEY_PREWARM_TTL_SECONDS = 7 * 24 * 60 * 60;
+
 const CreateProjectApiKeySchema = z.object({
   projectId: z.guid(),
   name: z.string().optional().nullable(),
@@ -72,9 +74,9 @@ export async function createApiKey(input: z.infer<typeof CreateProjectApiKeySche
       isIngestOnly: key.isIngestOnly,
       expiresAt: key.expiresAt,
     },
-    // Match the app-server's 1-day cache TTL so an expired key can't outlive its
-    // window in cache; without expiry the app-server re-reads from the DB anyway.
-    key.expiresAt ? { expireAt: new Date(key.expiresAt) } : {}
+    // Pre-warm only; app-server re-reads on a miss and checks expiresAt on every call.
+    // The TTL bounds how long a key deleted outside deleteApiKey keeps authenticating.
+    { expireAfterSeconds: PROJECT_API_KEY_PREWARM_TTL_SECONDS }
   );
 
   return {

@@ -28,6 +28,7 @@ use std::str::FromStr;
 
 pub mod agent_versioning;
 pub mod audit;
+pub mod auth;
 pub mod batching;
 pub mod clickhouse;
 pub mod connections;
