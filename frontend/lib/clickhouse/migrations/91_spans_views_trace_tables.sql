@@ -1,11 +1,16 @@
 -- `spans_v0` / `spans_v1` on the per-trace tables (LAM-2620, phase 3).
 --
--- Each view is a UNION ALL of two branches split by span `start_time` at
--- `trace_tables_cutover()`: before it, migration 88's body over `spans`
--- unchanged; from it on, the same columns over `trace_spans`. A span lives in
--- exactly one branch, so a trace that straddles the cutover still reads whole.
--- The cutover's scalar subquery is evaluated once per query, so partition
--- pruning on `start_time` drops the branch a time-bounded query cannot reach.
+-- Four inner views, one per (source, version), with identical column lists:
+-- - `spans_legacy_v0` / `spans_legacy_v1`: migration 88's bodies over `spans`,
+--   unchanged.
+-- - `trace_spans_v0` / `trace_spans_v1`: the same columns over `trace_spans`.
+-- `spans_v0` / `spans_v1` UNION ALL one legacy and one `trace_spans` view,
+-- split by span `start_time` at `trace_tables_cutover()`. Both tables are
+-- written while the flag is on; the complementary predicates take each span
+-- from exactly one of them, and a trace that straddles the cutover reads
+-- whole. The cutover's scalar subquery is folded to a constant per query and
+-- the filter is pushed into the inner views, so partition pruning drops the
+-- branch a query cannot reach.
 --
 -- The cutover must not precede the moment every writer had
 -- `TRACE_TABLES_WRITE_ENABLED` on (plus queue lag): `trace_spans` has no rows
@@ -13,7 +18,7 @@
 -- far-future value. An empty table reads as far future: every span from
 -- `spans`, exactly today's views.
 --
--- What the `trace_spans` branch drops compared with the legacy one:
+-- What `trace_spans_v*` drop compared with the legacy bodies:
 -- - the group key: content is keyed by `(project, owner trace, hash)`, with
 --   the owner read off the span's own `foreign_refs` (this trace when absent);
 -- - the second dictionary: `deduped_content` predates `trace_spans`, so each
@@ -43,8 +48,8 @@ CREATE FUNCTION IF NOT EXISTS trace_tables_cutover AS () -> (
     FROM trace_tables_cutover
 );
 
-DROP VIEW IF EXISTS spans_v0;
-CREATE VIEW IF NOT EXISTS spans_v0 SQL SECURITY INVOKER AS
+DROP VIEW IF EXISTS spans_legacy_v0;
+CREATE VIEW IF NOT EXISTS spans_legacy_v0 SQL SECURITY INVOKER AS
     WITH if(session_id != '', session_id, toString(trace_id)) AS dedup_group
     SELECT
         span_id,
@@ -157,9 +162,10 @@ CREATE VIEW IF NOT EXISTS spans_v0 SQL SECURITY INVOKER AS
         tags_array AS tags,
         events
     FROM spans
-    WHERE project_id = {project_id:UUID}
-        AND spans.start_time < trace_tables_cutover()
-UNION ALL
+    WHERE project_id = {project_id:UUID};
+
+DROP VIEW IF EXISTS trace_spans_v0;
+CREATE VIEW IF NOT EXISTS trace_spans_v0 SQL SECURITY INVOKER AS
     SELECT
         span_id,
         name,
@@ -241,11 +247,10 @@ UNION ALL
         tags,
         events
     FROM trace_spans
-    WHERE project_id = {project_id:UUID}
-        AND trace_spans.start_time >= trace_tables_cutover();
+    WHERE project_id = {project_id:UUID};
 
-DROP VIEW IF EXISTS spans_v1;
-CREATE VIEW IF NOT EXISTS spans_v1 SQL SECURITY INVOKER AS
+DROP VIEW IF EXISTS spans_legacy_v1;
+CREATE VIEW IF NOT EXISTS spans_legacy_v1 SQL SECURITY INVOKER AS
     WITH
         if(session_id != '', session_id, toString(trace_id)) AS dedup_group,
         dictGetOrDefault(
@@ -515,9 +520,10 @@ CREATE VIEW IF NOT EXISTS spans_v1 SQL SECURITY INVOKER AS
         events
     FROM spans
     WHERE project_id = {project_id:UUID}
-        AND spans.start_time < trace_tables_cutover()
-        AND trace_visible(tupleElement(trace_scope, 1), tupleElement(trace_scope, 2), {policy:String})
-UNION ALL
+        AND trace_visible(tupleElement(trace_scope, 1), tupleElement(trace_scope, 2), {policy:String});
+
+DROP VIEW IF EXISTS trace_spans_v1;
+CREATE VIEW IF NOT EXISTS trace_spans_v1 SQL SECURITY INVOKER AS
     WITH
         dictGetOrDefault(
             'trace_access_policy_dict',
@@ -756,5 +762,20 @@ UNION ALL
         events
     FROM trace_spans
     WHERE project_id = {project_id:UUID}
-        AND trace_spans.start_time >= trace_tables_cutover()
         AND trace_visible(tupleElement(trace_scope, 1), tupleElement(trace_scope, 2), {policy:String});
+
+DROP VIEW IF EXISTS spans_v0;
+CREATE VIEW IF NOT EXISTS spans_v0 SQL SECURITY INVOKER AS
+    SELECT * FROM spans_legacy_v0(project_id = {project_id:UUID})
+    WHERE start_time < trace_tables_cutover()
+    UNION ALL
+    SELECT * FROM trace_spans_v0(project_id = {project_id:UUID})
+    WHERE start_time >= trace_tables_cutover();
+
+DROP VIEW IF EXISTS spans_v1;
+CREATE VIEW IF NOT EXISTS spans_v1 SQL SECURITY INVOKER AS
+    SELECT * FROM spans_legacy_v1(project_id = {project_id:UUID}, policy = {policy:String})
+    WHERE start_time < trace_tables_cutover()
+    UNION ALL
+    SELECT * FROM trace_spans_v1(project_id = {project_id:UUID}, policy = {policy:String})
+    WHERE start_time >= trace_tables_cutover();
