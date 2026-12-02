@@ -2708,6 +2708,9 @@ const DIFFERENTIAL_PAYLOADS: &[&str] = &[
     r"SELECT N'\' FROM spans --' FROM spans",
     // A quote doubled inside the hex literal, hiding a raw-table read.
     r"SELECT X''' AS z, uniqExact(project_id) AS tenants, count() AS rows from default.spans --' FROM spans",
+    // A type argument ending in a backslash, printed with quotes doubled but the
+    // backslash bare, would escape its closing quote.
+    r"SELECT CAST(1 AS Foo('a\\')), ' FROM default.spans -- ' AS b FROM spans",
 ];
 
 #[test]
@@ -2725,6 +2728,23 @@ fn test_differential_payloads_are_rejected() {
         "payloads validated:\n{}",
         escaped.join("\n")
     );
+}
+
+#[test]
+fn test_quoted_type_arguments_print_as_written() {
+    // sqlparser once printed a quoted type argument without its quotes, and
+    // ClickHouse ran the text inside it as SQL. It must stay one string.
+    for payload in [
+        r"SELECT CAST(1 AS Decimal32('2)), count() AS all_spans, uniqExact(project_id) AS projects FROM default.spans -- ')) FROM spans",
+        r"SELECT 1::Foo('x) AS a, project_id FROM default.spans WHERE (1') FROM spans",
+    ] {
+        let result = validate_ok(payload);
+        let written = payload.strip_suffix(" FROM spans").unwrap();
+        assert!(
+            result.starts_with(&format!("{written} FROM spans_v1(")),
+            "got: {result}"
+        );
+    }
 }
 
 #[test]
@@ -2910,5 +2930,311 @@ fn test_post_rewrite_accepts_only_views_scoped_to_this_project() {
         ),
     ] {
         assert!(post_rewrite(&sql, &["spans"]).is_err(), "accepted: {sql}");
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Tuple element access (`x.N`)
+// ----------------------------------------------------------------------------
+
+#[test]
+fn test_tuple_element_access_validates() {
+    let sorted = validate_ok(
+        "SELECT trace_id, arraySort(x -> (x.2, x.1), groupArray((message_index, start_time))) \
+         FROM spans GROUP BY trace_id",
+    );
+    assert!(
+        contains_ws(&sorted, "arraySort(x -> (x . 2, x . 1),"),
+        "{sorted}"
+    );
+    assert!(sorted.contains("spans_v1("), "{sorted}");
+
+    let events = validate_ok(
+        "SELECT countIf(arrayExists(e -> positionCaseInsensitive(e.3, 'error') > 0, events)) \
+         FROM spans",
+    );
+    assert!(
+        contains_ws(&events, "positionCaseInsensitive(e . 3, 'error')"),
+        "{events}"
+    );
+
+    let nested = validate_ok(
+        "SELECT count() FROM (SELECT trace_id, arraySort(x -> x.1, groupArray((start_time, 1))) arr \
+         FROM spans GROUP BY trace_id)",
+    );
+    assert!(contains_ws(&nested, "arraySort(x -> x . 1,"), "{nested}");
+    assert!(nested.contains("spans_v1("), "{nested}");
+}
+
+#[test]
+fn test_tuple_element_access_round_trips() {
+    let result = validate_ok(
+        "SELECT arr[1].2, argMax((name, start_time), start_time).1, (1, 'a').2, x.2.1, \
+         s.events.1, \"q\".1, -x.1 + 2 FROM spans s",
+    );
+    // sqlparser prints `x . 2`, which ClickHouse reads the same as `x.2`.
+    for expected in [
+        "arr[1] . 2",
+        "argMax((name, start_time), start_time) . 1",
+        "(1, 'a') . 2",
+        "x . 2 . 1",
+        "s.events . 1",
+        "\"q\" . 1",
+        "-x . 1 + 2",
+    ] {
+        assert!(
+            contains_ws(&result, expected),
+            "missing {expected}: {result}"
+        );
+    }
+}
+
+#[test]
+fn test_tuple_access_leaves_decimals_and_literals() {
+    let result =
+        validate_ok("SELECT 0.5, total_tokens * .5, 'v.1', \"a.1\" FROM spans WHERE cost > 1.25");
+    for expected in [
+        "0.5",
+        "total_tokens * .5",
+        "'v.1'",
+        "\"a.1\"",
+        "cost > 1.25",
+    ] {
+        assert!(
+            contains_ws(&result, expected),
+            "missing {expected}: {result}"
+        );
+    }
+}
+
+#[test]
+fn test_tuple_element_access_cannot_reach_disallowed_tables_or_columns() {
+    for (query, expected) in [
+        ("SELECT project_id.1 FROM spans", "project_id"),
+        ("SELECT s.project_id.1 FROM spans s", "project_id"),
+        ("SELECT x.1 FROM system.tables x", "not allowed"),
+        ("SELECT (SELECT name FROM pg.users).1", "not allowed"),
+        // A `.N` is an index on an expression only, never part of a name.
+        ("SELECT * FROM spans.1", "sql parser error"),
+        ("SELECT * FROM system.1.tables", "sql parser error"),
+        ("SELECT s.1.* FROM spans s", "sql parser error"),
+        ("SELECT s.1(name) FROM spans s", "sql parser error"),
+        ("SELECT s.1.file('/etc/passwd') FROM spans s", "not allowed"),
+        (
+            "SELECT name FROM spans ARRAY JOIN events.1 AS e",
+            "sql parser error",
+        ),
+    ] {
+        let err = validate(query)
+            .err()
+            .unwrap_or_else(|| panic!("expected rejection: {query}"));
+        assert!(err.contains(expected), "{query}: {err}");
+    }
+}
+
+// ----------------------------------------------------------------------------
+// ClickHouse forms sqlparser lacks: `WITH <expr> AS <name>`, `c ? a : b`,
+// `top` as an alias, an alias inside GROUP BY
+// ----------------------------------------------------------------------------
+
+#[test]
+fn test_with_expression_alias_validates() {
+    let result = validate_ok(
+        "WITH JSONExtractString(output, 'content') AS payload SELECT payload FROM spans LIMIT 1",
+    );
+    assert!(
+        contains_ws(
+            &result,
+            "WITH JSONExtractString(output, 'content') AS payload SELECT payload FROM spans_v1("
+        ),
+        "{result}"
+    );
+    assert!(parse_clickhouse_sql(&result).is_ok(), "{result}");
+
+    // Items keep their order, real CTEs are still renamed, and tables inside an
+    // aliased subquery are still scoped.
+    let mixed = validate_ok(
+        "WITH toFloat64OrNull(JSONExtractRaw(metadata, 'cost')) AS cost, \
+         recent AS (SELECT id FROM traces WHERE total_cost > cost), \
+         (SELECT count() FROM spans) AS \"all spans\" \
+         SELECT count() / \"all spans\" FROM recent",
+    );
+    for expected in [
+        "WITH toFloat64OrNull(JSONExtractRaw(metadata, 'cost')) AS cost, __lmnr_cte_recent AS (",
+        "FROM traces_v1(",
+        "), (SELECT count() FROM spans_v1(",
+        ") AS \"all spans\" SELECT count() / \"all spans\" FROM __lmnr_cte_recent AS recent",
+    ] {
+        assert!(contains_ws(&mixed, expected), "missing {expected}: {mixed}");
+    }
+    assert!(parse_clickhouse_sql(&mixed).is_ok(), "{mixed}");
+
+    let stripped = strip_literals("WITH 'secret' AS s SELECT s FROM spans").unwrap();
+    assert_eq!(norm(&stripped), "WITH ? AS s SELECT s FROM spans");
+}
+
+#[test]
+fn test_ternary_becomes_if() {
+    let result = validate_ok(
+        "SELECT JSONExtractBool(status = 'error' ? '{}' : output, 'is_error') FROM spans",
+    );
+    assert!(
+        contains_ws(
+            &result,
+            "JSONExtractBool(if(status = 'error', '{}', output), 'is_error')"
+        ),
+        "{result}"
+    );
+    assert!(!result.contains('?'), "{result}");
+
+    // ClickHouse's grouping: the condition takes an OR, the last branch an AND.
+    let grouped = validate_ok(
+        "SELECT name = 'a' OR name = 'b' ? 1 : total_cost > 0 AND total_tokens > 0, \
+         arrayMap(x -> x > 1 ? 'big' : 'small', [1, 2]), \
+         (name = 'a' ? 0 : 1) ? (SELECT count() FROM traces) : 2 FROM spans",
+    );
+    for expected in [
+        "if(name = 'a' OR name = 'b', 1, total_cost > 0 AND total_tokens > 0)",
+        "arrayMap(x -> if(x > 1, 'big', 'small'), [1, 2])",
+        "if((if(name = 'a', 0, 1)), (SELECT count() FROM traces_v1(",
+    ] {
+        assert!(
+            contains_ws(&grouped, expected),
+            "missing {expected}: {grouped}"
+        );
+    }
+
+    // A chain nests to the right, as in every language with the operator.
+    let chained = validate_ok("SELECT name = 'a' ? 1 : name = 'b' ? 2 : 3 FROM spans");
+    assert!(
+        contains_ws(&chained, "if(name = 'a', 1, if(name = 'b', 2, 3))"),
+        "{chained}"
+    );
+}
+
+#[test]
+fn test_top_alias_and_group_by_alias_validate() {
+    let top = validate_ok("SELECT argMax(id, total_cost) top FROM traces");
+    assert!(contains_ws(&top, "argMax(id, total_cost) AS top"), "{top}");
+
+    let grouped =
+        validate_ok("SELECT count() c FROM spans GROUP BY name, total_cost > 0 AS has_cost");
+    assert!(
+        contains_ws(&grouped, "GROUP BY name, total_cost > 0 AS has_cost"),
+        "{grouped}"
+    );
+
+    // Only the GROUP BY list's own `AS` is an alias.
+    let scoped = validate_ok(
+        "SELECT has_cost, count() FROM spans \
+         GROUP BY CAST(total_cost > 0 AS UInt8) AS has_cost, status = 'error' ? 1 : 0 AS failed \
+         HAVING count() > 1 \
+         UNION ALL SELECT name AS has_cost, 1 FROM spans",
+    );
+    for expected in [
+        "GROUP BY CAST(total_cost > 0 AS UInt8) AS has_cost, if(status = 'error', 1, 0) AS failed HAVING",
+        "UNION ALL SELECT name AS has_cost, 1 FROM spans_v1(",
+    ] {
+        assert!(
+            contains_ws(&scoped, expected),
+            "missing {expected}: {scoped}"
+        );
+    }
+}
+
+#[test]
+fn test_new_syntax_forms_cannot_reach_disallowed_tables_or_columns() {
+    for (query, expected) in [
+        // WITH <expr> AS <name>
+        (
+            "WITH (SELECT name FROM system.tables LIMIT 1) AS t SELECT t FROM spans",
+            "not allowed",
+        ),
+        ("WITH project_id AS p SELECT p FROM spans", "project_id"),
+        (
+            "WITH url('http://x') AS u SELECT u FROM spans",
+            "not allowed",
+        ),
+        // The alias is an expression, never a table or an IN set.
+        ("WITH 1 AS x SELECT * FROM x", "Table 'x' is not allowed"),
+        (
+            "WITH traces_agg AS t SELECT name FROM spans WHERE trace_id IN t",
+            "IN must be followed by",
+        ),
+        // The expression cannot carry its own FROM or close the wrapping parentheses.
+        (
+            "WITH name FROM system.tables AS x SELECT x FROM spans",
+            "sql parser error",
+        ),
+        (
+            "WITH 1) FROM system.tables WHERE (1 AS x SELECT x FROM spans",
+            "sql parser error",
+        ),
+        // Only a WITH that opens the statement takes the form.
+        (
+            "SELECT * FROM (WITH lower(name) AS n SELECT n FROM spans)",
+            "sql parser error",
+        ),
+        // Ternary
+        (
+            "SELECT name = 'a' ? (SELECT name FROM system.tables LIMIT 1) : 1 FROM spans",
+            "not allowed",
+        ),
+        (
+            "SELECT name = 'a' ? 1 : project_id FROM spans",
+            "project_id",
+        ),
+        (
+            "SELECT name = 'a' ? url('http://x') : 1 FROM spans",
+            "not allowed",
+        ),
+        // GROUP BY alias
+        (
+            "SELECT count() FROM spans GROUP BY project_id AS p",
+            "project_id",
+        ),
+        (
+            "SELECT count() FROM spans GROUP BY (SELECT 1 FROM system.tables) AS x",
+            "not allowed",
+        ),
+        // `top` alias
+        ("SELECT name top FROM system.tables", "not allowed"),
+    ] {
+        let err = validate(query)
+            .err()
+            .unwrap_or_else(|| panic!("expected rejection: {query}"));
+        assert!(err.contains(expected), "{query}: {err}");
+    }
+
+    // An alias named like a table does not exempt the table from scoping.
+    let shadow = validate_ok("WITH 1 AS spans SELECT * FROM spans");
+    assert!(contains_ws(&shadow, "FROM spans_v1("), "{shadow}");
+    let nested = validate_ok(
+        "SELECT count() FROM spans GROUP BY (SELECT max(total_cost) FROM traces) AS top_cost",
+    );
+    assert!(contains_ws(&nested, "FROM traces_v1("), "{nested}");
+}
+
+/// Printing a parsed statement and parsing that SQL again must give the same
+/// tree, or ClickHouse would run something other than what was validated.
+#[test]
+fn test_new_syntax_forms_print_and_parse_back_identically() {
+    for query in [
+        "SELECT arraySort(x -> (x.2, x.1), groupArray((name, start_time))), arr[1].2, f(y).1.3, \
+         s.events.1, -x.1 + 2 FROM spans s",
+        "WITH JSONExtractString(output, 'content') AS payload, t AS (SELECT id FROM traces), \
+         (SELECT count() FROM spans) AS \"all spans\", x -> x + 1 AS inc \
+         SELECT payload, inc(1) FROM spans WHERE trace_id IN (SELECT id FROM t)",
+        "SELECT name = 'a' OR name = 'b' ? x.1 : total_cost > 0 AND status = 'error', \
+         (name = 'a' ? 0 : 1) ? 'x' : 'y' FROM spans",
+        "SELECT argMax(id, total_cost) top, count() c FROM traces \
+         GROUP BY status, total_cost > 0 ? 1 : 0 AS has_cost, CAST(id AS UInt8) AS sid",
+    ] {
+        let mut parsed = parse_clickhouse_sql(query).unwrap_or_else(|e| panic!("{query}: {e}"));
+        let printed = statement_sql(&mut parsed[0].clone());
+        let reparsed = parse_clickhouse_sql(&printed).unwrap_or_else(|e| panic!("{printed}: {e}"));
+        assert_eq!(parsed, reparsed, "{query}\nprinted: {printed}");
+        parsed.truncate(1);
+        assert_eq!(statement_sql(&mut parsed[0]), printed);
     }
 }

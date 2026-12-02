@@ -185,7 +185,52 @@ pub async fn query(
 
 #[cfg(test)]
 mod tests {
-    use super::{PgEntityFailure, is_memory_limit_exception, postgres_entity_failure};
+    use std::{collections::HashMap, sync::Arc};
+
+    use uuid::Uuid;
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+
+    use super::{PgEntityFailure, is_memory_limit_exception, postgres_entity_failure, query};
+    use crate::query_engine::validator::QueryValidator;
+    use crate::sql::{ClickhouseReadonlyClient, SqlQuerySource};
+
+    #[tokio::test]
+    async fn executes_validated_query_with_question_marks_in_literals() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"data":[]}"#))
+            .mount(&server)
+            .await;
+        let client = ClickhouseReadonlyClient(
+            clickhouse::Client::default()
+                .with_url(server.uri())
+                .with_compression(clickhouse::Compression::None),
+        );
+        let sql = QueryValidator::new()
+            .validate_and_secure_query(
+                "SELECT extract(name, '^([a-z_]+?)_[0-9]+$'), \
+                 match(lower(name), 'non.?refundable|not (be )?refund'), \
+                 replaceRegexpAll(name, '[0-9]+(\\.[0-9]+)?', 'N') FROM spans",
+                &Uuid::nil().to_string(),
+                "{}",
+            )
+            .unwrap()
+            .query;
+
+        let data = query(
+            Arc::new(client),
+            Uuid::nil(),
+            sql.clone(),
+            HashMap::new(),
+            SqlQuerySource::Public,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("query failed: {e}"));
+
+        assert_eq!(&data[..], br#"{"data":[]}"#);
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(String::from_utf8_lossy(&requests[0].body), sql);
+    }
 
     #[test]
     fn detects_per_query_memory_limit() {
