@@ -906,15 +906,30 @@ pub fn schema_payload() -> SqlSchema {
     }
 }
 
-/// Render the full schema block (`<tables>…</tables><enums>…</enums>`). Compact, one line per column.
-/// Returned verbatim by the MCP `get_sql_schema` tool.
-pub fn build_schema_prompt() -> String {
+/// Text printed under one column of the schema block: what the static description cannot say
+/// because it differs per project.
+pub struct ColumnNote<'a> {
+    pub table: &'a str,
+    pub column: &'a str,
+    /// Empty text prints nothing.
+    pub text: &'a str,
+}
+
+/// Render the full schema block (`<tables>…</tables><enums>…</enums>`). Compact, one line per column,
+/// each followed by the lines of its `notes`. Returned by the MCP `get_sql_schema` tool.
+pub fn build_schema_prompt(notes: &[ColumnNote]) -> String {
     let mut out = String::new();
     out.push_str("<tables>\n");
     for table in TABLES {
         out.push_str(&format!("TABLE {} — {}\n", table.name, table.description));
         for c in table.columns {
             out.push_str(&format!("  {} {} — {}\n", c.name, c.ty, c.description));
+            let column_notes = notes
+                .iter()
+                .filter(|note| note.table == table.name && note.column == c.name);
+            for line in column_notes.flat_map(|note| note.text.lines()) {
+                out.push_str(&format!("    {line}\n"));
+            }
         }
         out.push('\n');
     }
@@ -937,7 +952,7 @@ mod tests {
 
     #[test]
     fn schema_prompt_lists_core_tables() {
-        let p = build_schema_prompt();
+        let p = build_schema_prompt(&[]);
         for table in [
             "spans",
             "traces",
@@ -967,7 +982,7 @@ mod tests {
 
     #[test]
     fn schema_prompt_surfaces_enum_values() {
-        let p = build_schema_prompt();
+        let p = build_schema_prompt(&[]);
         assert!(p.contains("span_type:"));
         assert!(p.contains("'LLM'"));
         assert!(p.contains("status:"));
@@ -978,7 +993,7 @@ mod tests {
     /// measured win came from, not from the tool doc alone.
     #[test]
     fn payload_columns_carry_the_large_warning() {
-        let p = build_schema_prompt();
+        let p = build_schema_prompt(&[]);
         for line_start in [
             "  input String —",
             "  output String —",
@@ -1037,7 +1052,7 @@ mod tests {
     #[test]
     fn schema_payload_matches_the_prompt_tables() {
         let payload = schema_payload();
-        let prompt = build_schema_prompt();
+        let prompt = build_schema_prompt(&[]);
 
         assert_eq!(payload.tables.len(), TABLES.len());
         assert_eq!(payload.enums.len(), ENUMS.len());
@@ -1049,6 +1064,40 @@ mod tests {
                 t.name
             );
         }
+    }
+
+    /// Several tables have a `metadata` column; a note belongs to one of them.
+    #[test]
+    fn a_column_note_is_printed_under_its_column_only() {
+        let prompt = build_schema_prompt(&[
+            ColumnNote {
+                table: "traces",
+                column: "metadata",
+                text: "Keys seen:\nenv String",
+            },
+            ColumnNote {
+                table: "spans",
+                column: "attributes",
+                text: "",
+            },
+        ]);
+        let lines: Vec<&str> = prompt.lines().collect();
+        let noted: Vec<usize> = (0..lines.len())
+            .filter(|&i| lines[i] == "    Keys seen:")
+            .collect();
+        assert_eq!(noted.len(), 1, "the note is printed once");
+        let at = noted[0];
+        assert!(lines[at - 1].starts_with("  metadata String —"));
+        assert_eq!(lines[at + 1], "    env String");
+        let table = lines[..at]
+            .iter()
+            .rfind(|line| line.starts_with("TABLE "))
+            .expect("a table header precedes the note");
+        assert!(table.starts_with("TABLE traces "), "{table}");
+        assert_eq!(
+            prompt.lines().count(),
+            build_schema_prompt(&[]).lines().count() + 2
+        );
     }
 
     #[test]
