@@ -3149,6 +3149,88 @@ fn test_case_sensitive_type_names_print_as_written() {
     );
 }
 
+/// Every case-sensitive ClickHouse type family (`SELECT name FROM
+/// system.data_type_families WHERE case_insensitive = 0`, ClickHouse 26.5), with
+/// arguments where the family needs them. Refresh when bumping ClickHouse.
+const CASE_SENSITIVE_CLICKHOUSE_TYPES: &[&str] = &[
+    "AggregateFunction(uniq, UInt64)",
+    "Array(UInt8)",
+    "BFloat16",
+    "Dynamic",
+    "FixedString(4)",
+    "Float32",
+    "Float64",
+    "GEOMETRY",
+    "Geometry",
+    "IPv4",
+    "IPv6",
+    "Int8",
+    "Int16",
+    "Int32",
+    "Int64",
+    "Int128",
+    "Int256",
+    "IntervalNanosecond",
+    "IntervalMicrosecond",
+    "IntervalMillisecond",
+    "IntervalSecond",
+    "IntervalMinute",
+    "IntervalHour",
+    "IntervalDay",
+    "IntervalWeek",
+    "IntervalMonth",
+    "IntervalQuarter",
+    "IntervalYear",
+    "LineString",
+    "LowCardinality(String)",
+    "Map(String, UInt8)",
+    "MultiLineString",
+    "MultiPolygon",
+    "Nested(a UInt8)",
+    "Nothing",
+    "Nullable(UInt8)",
+    "Point",
+    "Polygon",
+    "QBit(Float32, 4)",
+    "Ring",
+    "SimpleAggregateFunction(sum, UInt64)",
+    "String",
+    "Tuple(UInt8)",
+    "UInt8",
+    "UInt16",
+    "UInt32",
+    "UInt64",
+    "UInt128",
+    "UInt256",
+    "UUID",
+    "Variant(UInt8, String)",
+];
+
+#[test]
+fn test_every_case_sensitive_clickhouse_type_prints_as_written() {
+    // A sqlparser bump that starts printing one of these upper-case fails here;
+    // add its keyword to `CASE_SENSITIVE_TYPES`.
+    for ty in CASE_SENSITIVE_CLICKHOUSE_TYPES {
+        let result = validate_ok(&format!("SELECT CAST(name AS {ty}) FROM spans"));
+        assert!(
+            result.starts_with(&format!("SELECT CAST(name AS {ty}) FROM spans_v1(")),
+            "{ty}: {result}"
+        );
+    }
+
+    // sqlparser has an `Enum` node for these and prints them upper-case, which
+    // ClickHouse accepts: its enum parser ignores the case of the family name.
+    let result = validate_ok(
+        "SELECT CAST(name AS Enum8('a' = 1)), CAST(name AS Enum16('a' = 1)) FROM spans",
+    );
+    assert!(
+        result.starts_with(
+            "SELECT CAST(name AS ENUM8('a' = 1)), CAST(name AS ENUM16('a' = 1)) FROM spans_v1("
+        ),
+        "{result}"
+    );
+}
+
 #[test]
 fn test_ternary_becomes_if() {
     let result = validate_ok(

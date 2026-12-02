@@ -546,6 +546,8 @@ fn parse_tokens<T>(
 
 /// sqlparser prints these types upper-case (`STRING`), and ClickHouse type names are
 /// case-sensitive. As plain words they parse as `DataType::Custom`, printed as written.
+/// Every other case-sensitive family already prints in ClickHouse's case, which
+/// `test_every_case_sensitive_clickhouse_type_prints_as_written` checks.
 const CASE_SENSITIVE_TYPES: &[Keyword] = &[
     Keyword::STRING,
     Keyword::FLOAT64,
