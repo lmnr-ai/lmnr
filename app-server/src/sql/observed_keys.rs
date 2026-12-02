@@ -21,8 +21,8 @@ use crate::{
 };
 
 const CACHE_TTL_SECONDS: u64 = 60 * 60;
-/// An empty or failed sample is retried sooner, so a project that just got its first spans does
-/// not wait an hour for its keys.
+/// An empty sample, or one a query failed in, is retried sooner, so a project that just got its
+/// first spans does not wait an hour for its keys.
 const EMPTY_CACHE_TTL_SECONDS: u64 = 5 * 60;
 /// How long a caller waits for a sample. The sample itself runs on and fills the cache.
 const MAX_WAIT: Duration = Duration::from_secs(5);
@@ -213,20 +213,11 @@ impl KeySampler {
             // Whoever held the lock before sampled it.
             Ok(Some(keys)) => keys,
             Ok(None) | Err(_) => {
-                let keys = match self.sample().await {
-                    Ok(keys) => keys,
-                    Err(e) => {
-                        log::warn!(
-                            "Failed to sample attribute and metadata keys of project {}: {e}",
-                            self.project_id
-                        );
-                        ObservedKeys::default()
-                    }
-                };
-                let ttl = if keys.is_empty() {
-                    EMPTY_CACHE_TTL_SECONDS
-                } else {
+                let (keys, complete) = self.sample().await;
+                let ttl = if complete && !keys.is_empty() {
                     CACHE_TTL_SECONDS
+                } else {
+                    EMPTY_CACHE_TTL_SECONDS
                 };
                 if let Err(e) = self
                     .cache
@@ -244,31 +235,64 @@ impl KeySampler {
         keys
     }
 
-    async fn sample(&self) -> anyhow::Result<ObservedKeys> {
-        let span_rows = self.rows(SPAN_ATTRIBUTES_QUERY.to_string()).await?;
+    /// The sampled keys, and whether every query behind them ran. A failed query costs only
+    /// what it would have added: the span keys survive a failed trace query.
+    async fn sample(&self) -> (ObservedKeys, bool) {
+        let span_rows = match self.rows(SPAN_ATTRIBUTES_QUERY.to_string()).await {
+            Ok(rows) => rows,
+            Err(e) => {
+                self.warn_failed("span attribute", &e);
+                return (ObservedKeys::default(), false);
+            }
+        };
         // No spans means no traces either, and nothing to anchor the trace window on.
         let Some(latest) = span_rows.iter().map(|row| row.latest).max() else {
-            return Ok(ObservedKeys::default());
+            return (ObservedKeys::default(), true);
         };
-        let trace_rows = self.sample_trace_metadata(latest).await?;
-        Ok(ObservedKeys {
+        let (trace_rows, complete) = self.sample_trace_metadata(latest).await;
+        let keys = ObservedKeys {
             span_attributes: render_span_attributes(&span_rows),
             trace_metadata: render_trace_metadata(&trace_rows),
-        })
+        };
+        (keys, complete)
     }
 
     /// Widens the window until it holds enough traces: an hour is all a busy project can afford
-    /// to aggregate, and a quiet one has too few traces in it.
-    async fn sample_trace_metadata(&self, latest: i64) -> anyhow::Result<Vec<KeyRow>> {
-        let hour = self.rows(trace_metadata_query(latest, "1 HOUR")).await?;
-        if sampled_rows(&hour) >= MIN_SAMPLED_TRACES {
-            return Ok(hour);
+    /// to aggregate, and a quiet one has too few traces in it. Stops at the first window that
+    /// fails, since a wider one costs more, and keeps the rows of the one before it.
+    async fn sample_trace_metadata(&self, latest: i64) -> (Vec<KeyRow>, bool) {
+        let (hour, ran) = self.trace_window(latest, "1 HOUR", Vec::new()).await;
+        if !ran || sampled_rows(&hour) >= MIN_SAMPLED_TRACES {
+            return (hour, ran);
         }
-        let day = self.rows(trace_metadata_query(latest, "1 DAY")).await?;
-        if sampled_rows(&day) >= MIN_SAMPLED_TRACES {
-            return Ok(day);
+        let (day, ran) = self.trace_window(latest, "1 DAY", hour).await;
+        if !ran || sampled_rows(&day) >= MIN_SAMPLED_TRACES {
+            return (day, ran);
         }
-        self.rows(trace_metadata_query(latest, "30 DAY")).await
+        self.trace_window(latest, "30 DAY", day).await
+    }
+
+    /// The key rows of `window`, or `narrower` and `false` when its query fails.
+    async fn trace_window(
+        &self,
+        latest: i64,
+        window: &str,
+        narrower: Vec<KeyRow>,
+    ) -> (Vec<KeyRow>, bool) {
+        match self.rows(trace_metadata_query(latest, window)).await {
+            Ok(rows) => (rows, true),
+            Err(e) => {
+                self.warn_failed("trace metadata", &e);
+                (narrower, false)
+            }
+        }
+    }
+
+    fn warn_failed(&self, what: &str, e: &anyhow::Error) {
+        log::warn!(
+            "Failed to sample {what} keys of project {}: {e}",
+            self.project_id
+        );
     }
 
     async fn rows(&self, query: String) -> anyhow::Result<Vec<KeyRow>> {
