@@ -2711,6 +2711,7 @@ const DIFFERENTIAL_PAYLOADS: &[&str] = &[
     // A type argument ending in a backslash, printed with quotes doubled but the
     // backslash bare, would escape its closing quote.
     r"SELECT CAST(1 AS Foo('a\\')), ' FROM default.spans -- ' AS b FROM spans",
+    r"SELECT CAST(1 AS String('a\\')), ' FROM default.spans -- ' AS b FROM spans",
 ];
 
 #[test]
@@ -2737,6 +2738,8 @@ fn test_quoted_type_arguments_print_as_written() {
     for payload in [
         r"SELECT CAST(1 AS Decimal32('2)), count() AS all_spans, uniqExact(project_id) AS projects FROM default.spans -- ')) FROM spans",
         r"SELECT 1::Foo('x) AS a, project_id FROM default.spans WHERE (1') FROM spans",
+        r"SELECT CAST(1 AS String('2)), count() AS all_spans FROM default.spans -- ')) FROM spans",
+        r"SELECT 1::Int64('x) AS a, project_id FROM default.spans WHERE (1') FROM spans",
     ] {
         let result = validate_ok(payload);
         let written = payload.strip_suffix(" FROM spans").unwrap();
@@ -3034,7 +3037,7 @@ fn test_tuple_element_access_cannot_reach_disallowed_tables_or_columns() {
 
 // ----------------------------------------------------------------------------
 // ClickHouse forms sqlparser lacks: `WITH <expr> AS <name>`, `c ? a : b`,
-// `top` as an alias, an alias inside GROUP BY
+// `top` as an alias, an alias inside GROUP BY, case-sensitive type names
 // ----------------------------------------------------------------------------
 
 #[test]
@@ -3071,6 +3074,161 @@ fn test_with_expression_alias_validates() {
 
     let stripped = strip_literals("WITH 'secret' AS s SELECT s FROM spans").unwrap();
     assert_eq!(norm(&stripped), "WITH ? AS s SELECT s FROM spans");
+}
+
+#[test]
+fn test_with_expression_alias_in_subquery_validates() {
+    let result = validate_ok("SELECT count() FROM (WITH lower(name) AS n SELECT n FROM spans)");
+    assert!(
+        contains_ws(
+            &result,
+            "SELECT count() FROM (WITH lower(name) AS n SELECT n FROM spans_v1("
+        ),
+        "{result}"
+    );
+
+    // Every position a query opens with `(`: an IN set, a scalar subquery, a CTE
+    // body, an aliased expression, after a comment. Each alias stays in its own
+    // query, real CTEs are still renamed, and every table is still scoped.
+    let nested = validate_ok(
+        "WITH (WITH 1 AS a SELECT a + count() FROM traces) AS b, \
+         t AS (WITH 2 AS a SELECT a, id FROM traces) \
+         SELECT b, ( /* c */ WITH 3 AS a SELECT a) FROM spans \
+         WHERE trace_id IN (WITH lower(name) AS n SELECT id FROM t WHERE n = 'x')",
+    );
+    for expected in [
+        "WITH (WITH 1 AS a SELECT a + count() FROM traces_v1(",
+        ") AS b, __lmnr_cte_t AS (WITH 2 AS a SELECT a, id FROM traces_v1(",
+        "SELECT b, (WITH 3 AS a SELECT a) FROM spans_v1(",
+        "trace_id IN (WITH lower(name) AS n SELECT id FROM __lmnr_cte_t AS t WHERE n = 'x')",
+    ] {
+        assert!(
+            contains_ws(&nested, expected),
+            "missing {expected}: {nested}"
+        );
+    }
+    assert!(!nested.contains("__lmnr_expr_alias"), "{nested}");
+    assert_eq!(nested.matches("__lmnr_cte_").count(), 2, "{nested}");
+
+    let stripped =
+        strip_literals("SELECT * FROM (WITH 'secret' AS s SELECT s FROM spans)").unwrap();
+    assert_eq!(
+        norm(&stripped),
+        "SELECT * FROM (WITH ? AS s SELECT s FROM spans)"
+    );
+}
+
+#[test]
+fn test_case_sensitive_type_names_print_as_written() {
+    let result = validate_ok(
+        "SELECT CAST(name AS String), total_tokens::Float64, CAST(total_tokens AS Int64), \
+         CAST(1 AS Int8), CAST(name AS Nullable(String)), CAST([name] AS Array(String)), \
+         CAST(map(name, 1) AS Map(String, Int64)), CAST(name AS LowCardinality(String)) \
+         FROM spans",
+    );
+    assert!(
+        contains_ws(
+            &result,
+            "SELECT CAST(name AS String), total_tokens::Float64, CAST(total_tokens AS Int64), \
+             CAST(1 AS Int8), CAST(name AS Nullable(String)), CAST([name] AS Array(String)), \
+             CAST(map(name, 1) AS Map(String, Int64)), CAST(name AS LowCardinality(String)) \
+             FROM spans_v1("
+        ),
+        "{result}"
+    );
+
+    // Only the type keyword changed: columns and aliases with these names are untouched.
+    let names =
+        validate_ok("SELECT string, int8 FROM (SELECT name AS string, 1 AS INT8 FROM spans)");
+    assert!(
+        contains_ws(
+            &names,
+            "SELECT string, int8 FROM (SELECT name AS string, 1 AS INT8 FROM spans_v1("
+        ),
+        "{names}"
+    );
+}
+
+/// Every case-sensitive ClickHouse type family (`SELECT name FROM
+/// system.data_type_families WHERE case_insensitive = 0`, ClickHouse 26.5), with
+/// arguments where the family needs them. Refresh when bumping ClickHouse.
+const CASE_SENSITIVE_CLICKHOUSE_TYPES: &[&str] = &[
+    "AggregateFunction(uniq, UInt64)",
+    "Array(UInt8)",
+    "BFloat16",
+    "Dynamic",
+    "FixedString(4)",
+    "Float32",
+    "Float64",
+    "GEOMETRY",
+    "Geometry",
+    "IPv4",
+    "IPv6",
+    "Int8",
+    "Int16",
+    "Int32",
+    "Int64",
+    "Int128",
+    "Int256",
+    "IntervalNanosecond",
+    "IntervalMicrosecond",
+    "IntervalMillisecond",
+    "IntervalSecond",
+    "IntervalMinute",
+    "IntervalHour",
+    "IntervalDay",
+    "IntervalWeek",
+    "IntervalMonth",
+    "IntervalQuarter",
+    "IntervalYear",
+    "LineString",
+    "LowCardinality(String)",
+    "Map(String, UInt8)",
+    "MultiLineString",
+    "MultiPolygon",
+    "Nested(a UInt8)",
+    "Nothing",
+    "Nullable(UInt8)",
+    "Point",
+    "Polygon",
+    "QBit(Float32, 4)",
+    "Ring",
+    "SimpleAggregateFunction(sum, UInt64)",
+    "String",
+    "Tuple(UInt8)",
+    "UInt8",
+    "UInt16",
+    "UInt32",
+    "UInt64",
+    "UInt128",
+    "UInt256",
+    "UUID",
+    "Variant(UInt8, String)",
+];
+
+#[test]
+fn test_every_case_sensitive_clickhouse_type_prints_as_written() {
+    // A sqlparser bump that starts printing one of these upper-case fails here;
+    // add its keyword to `CASE_SENSITIVE_TYPES`.
+    for ty in CASE_SENSITIVE_CLICKHOUSE_TYPES {
+        let result = validate_ok(&format!("SELECT CAST(name AS {ty}) FROM spans"));
+        assert!(
+            result.starts_with(&format!("SELECT CAST(name AS {ty}) FROM spans_v1(")),
+            "{ty}: {result}"
+        );
+    }
+
+    // sqlparser has an `Enum` node for these and prints them upper-case, which
+    // ClickHouse accepts: its enum parser ignores the case of the family name.
+    let result = validate_ok(
+        "SELECT CAST(name AS Enum8('a' = 1)), CAST(name AS Enum16('a' = 1)) FROM spans",
+    );
+    assert!(
+        result.starts_with(
+            "SELECT CAST(name AS ENUM8('a' = 1)), CAST(name AS ENUM16('a' = 1)) FROM spans_v1("
+        ),
+        "{result}"
+    );
 }
 
 #[test]
@@ -3170,11 +3328,59 @@ fn test_new_syntax_forms_cannot_reach_disallowed_tables_or_columns() {
             "WITH 1) FROM system.tables WHERE (1 AS x SELECT x FROM spans",
             "sql parser error",
         ),
-        // Only a WITH that opens the statement takes the form.
+        // The same, in a subquery.
         (
-            "SELECT * FROM (WITH lower(name) AS n SELECT n FROM spans)",
+            "SELECT * FROM (WITH (SELECT name FROM system.tables LIMIT 1) AS t SELECT t FROM spans)",
+            "not allowed",
+        ),
+        (
+            "SELECT count() FROM (WITH project_id AS p SELECT p FROM spans)",
+            "project_id",
+        ),
+        (
+            "SELECT * FROM spans WHERE trace_id IN (WITH url('http://x') AS u SELECT u)",
+            "not allowed",
+        ),
+        (
+            "SELECT * FROM (WITH 1 AS x SELECT * FROM x)",
+            "Table 'x' is not allowed",
+        ),
+        (
+            "SELECT * FROM (WITH 1 AS x SELECT x FROM spans) AS s, x",
+            "Table 'x' is not allowed",
+        ),
+        (
+            "SELECT * FROM (WITH traces_agg AS t SELECT name, trace_id FROM spans) \
+             WHERE trace_id IN t",
+            "IN must be followed by",
+        ),
+        (
+            "SELECT * FROM (WITH traces_agg AS t SELECT name FROM spans WHERE trace_id IN (t))",
+            "IN must be followed by",
+        ),
+        (
+            "WITH traces_agg AS t SELECT * FROM (SELECT name FROM spans WHERE trace_id IN t)",
+            "IN must be followed by",
+        ),
+        (
+            "SELECT * FROM (WITH name FROM system.tables AS x SELECT x FROM spans)",
             "sql parser error",
         ),
+        (
+            "SELECT * FROM (WITH 1) FROM system.tables WHERE (1 AS x SELECT x FROM spans)",
+            "sql parser error",
+        ),
+        // CAST type names
+        ("SELECT CAST(project_id AS String) FROM spans", "project_id"),
+        (
+            "SELECT project_id::Nullable(String) FROM spans",
+            "project_id",
+        ),
+        (
+            "SELECT CAST((SELECT name FROM system.tables LIMIT 1) AS String) FROM spans",
+            "not allowed",
+        ),
+        ("SELECT url('http://x')::String FROM spans", "not allowed"),
         // Ternary
         (
             "SELECT name = 'a' ? (SELECT name FROM system.tables LIMIT 1) : 1 FROM spans",
@@ -3207,12 +3413,37 @@ fn test_new_syntax_forms_cannot_reach_disallowed_tables_or_columns() {
     }
 
     // An alias named like a table does not exempt the table from scoping.
-    let shadow = validate_ok("WITH 1 AS spans SELECT * FROM spans");
-    assert!(contains_ws(&shadow, "FROM spans_v1("), "{shadow}");
+    for query in [
+        "WITH 1 AS spans SELECT * FROM spans",
+        "SELECT * FROM (WITH 1 AS spans SELECT * FROM spans)",
+        "SELECT * FROM (WITH (WITH 1 AS spans SELECT 1) AS a SELECT a FROM spans)",
+    ] {
+        let shadow = validate_ok(query);
+        assert!(contains_ws(&shadow, "FROM spans_v1("), "{shadow}");
+    }
     let nested = validate_ok(
         "SELECT count() FROM spans GROUP BY (SELECT max(total_cost) FROM traces) AS top_cost",
     );
     assert!(contains_ws(&nested, "FROM traces_v1("), "{nested}");
+}
+
+#[test]
+fn test_with_expression_alias_rewrite_scales_linearly() {
+    // A request body may be megabytes, so the token rewrite must not be quadratic
+    // in the number of WITH lists: this one has 20k.
+    let items = vec!["(WITH 1 AS a, 2 AS b SELECT a + b)"; 20_000].join(", ");
+    let query = format!("SELECT {items}");
+    let mut parsed = parse_clickhouse_sql(&query).unwrap();
+    assert_eq!(statement_sql(&mut parsed[0]), query);
+
+    // Past the parser's depth limit nothing is rewritten, and the parser rejects it.
+    let deep = format!(
+        "SELECT {}1 AS a SELECT a{}",
+        "(WITH ".repeat(60),
+        ")".repeat(60)
+    );
+    let err = validate(&deep).unwrap_err();
+    assert!(err.contains("sql parser error"), "{err}");
 }
 
 /// Printing a parsed statement and parsing that SQL again must give the same
@@ -3229,6 +3460,13 @@ fn test_new_syntax_forms_print_and_parse_back_identically() {
          (name = 'a' ? 0 : 1) ? 'x' : 'y' FROM spans",
         "SELECT argMax(id, total_cost) top, count() c FROM traces \
          GROUP BY status, total_cost > 0 ? 1 : 0 AS has_cost, CAST(id AS UInt8) AS sid",
+        "WITH (WITH 1 AS a, (WITH 2 AS a SELECT a) AS b SELECT a + b) AS c, \
+         t AS (WITH 'x' AS a SELECT a FROM spans) \
+         SELECT c, (WITH 3 AS a SELECT a) FROM (WITH lower(name) AS n SELECT n FROM spans) \
+         WHERE n IN (WITH 4 AS a SELECT a FROM t)",
+        "SELECT CAST(name AS String), x::Float64, CAST(1 AS Int64), CAST(1 AS INT8), \
+         CAST(x AS Nullable(String)), CAST(x AS Array(String)), CAST(x AS Map(String, Int8)) \
+         FROM spans",
     ] {
         let mut parsed = parse_clickhouse_sql(query).unwrap_or_else(|e| panic!("{query}: {e}"));
         let printed = statement_sql(&mut parsed[0].clone());
