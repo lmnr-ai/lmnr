@@ -22,8 +22,8 @@ use super::{
 use crate::{
     agent_versioning,
     cache::Cache,
-    db::spans::Span,
     ch::trace_tables,
+    db::spans::Span,
     traces::sp_versioning::tool_text,
     utils::{estimate_json_size, sanitize_string},
 };
@@ -49,6 +49,9 @@ pub struct ToolDedup {
     /// An earlier trace of the session owns the `trace_content` row.
     #[serde(default)]
     pub foreign_owner: Option<Uuid>,
+    /// The producer ran the `co:` axis (see `MessageDedup::owners_checked`).
+    #[serde(default)]
+    pub owners_checked: bool,
     /// The tool set's [`tool_text::render`] form, the tool half of the agent
     /// versioning prompt document. Set only while agent versioning is on. Read
     /// on the ingest producer, so it never rides the wire.
@@ -175,6 +178,7 @@ pub async fn build_tool_dedup(span: &mut Span, cache: &Cache) -> Option<ToolDedu
             ContentOwner::Earlier(owner) => Some(owner),
             _ => None,
         },
+        owners_checked: track_owners,
         versioning_text,
     })
 }

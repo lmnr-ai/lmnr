@@ -416,6 +416,9 @@ pub async fn process_span_messages(
         &cache,
     );
     let ((), span_result) = tokio::join!(trace_branch, span_branch);
+    if span_result.is_err() {
+        trace_table_rows.first_inputs.release(&cache).await;
+    }
     span_result?;
 
     if let Err(e) = insert_agent_prompts(&clickhouse, &agent_prompts).await {
