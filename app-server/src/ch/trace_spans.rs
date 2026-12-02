@@ -26,7 +26,7 @@ use super::{
 pub const STATUS_ERROR: i8 = 1;
 pub const STATUS_SUCCESS: i8 = 0;
 
-/// One `trace_spans` row (`crate::trace_tables`). Inserted by field name, so
+/// One `trace_spans` row (`crate::ch::trace_tables`). Inserted by field name, so
 /// `model` (a DEFAULT expression over the two model columns) and `created_at`
 /// (the replacing version) are filled by ClickHouse.
 #[derive(Row, Serialize, Deserialize, Debug, Clone)]

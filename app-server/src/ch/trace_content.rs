@@ -8,7 +8,7 @@ use super::{
 };
 
 /// One `trace_content` row: a message (or tool-definitions blob) stored once
-/// under the trace that first wrote it. See `crate::trace_tables`. Inserted by
+/// under the trace that first wrote it. See `crate::ch::trace_tables`. Inserted by
 /// field name.
 #[derive(Row, Serialize, Deserialize, Debug, Clone)]
 pub struct CHTraceContent {

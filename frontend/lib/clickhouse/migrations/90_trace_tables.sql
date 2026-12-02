@@ -86,8 +86,8 @@ CREATE TABLE IF NOT EXISTS trace_spans
     -- Ingest time; also the replacing version.
     created_at DateTime64(9, 'UTC') DEFAULT now64(9),
 
-    INDEX idx_trace trace_id TYPE bloom_filter(0.01) GRANULARITY 1,
-    INDEX idx_session session_id TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX idx_trace trace_id TYPE bloom_filter GRANULARITY 1,
+    INDEX idx_session session_id TYPE bloom_filter GRANULARITY 4,
     -- Time-window analytics without payloads (customer SQL, billing usage,
     -- evaluation views).
     PROJECTION by_time
@@ -126,7 +126,7 @@ CREATE TABLE IF NOT EXISTS trace_content
     pii_checked Bool DEFAULT false,
     -- 0 = plain JSON of one message. Reserved for tool-payload and image dedup.
     encoding UInt8 DEFAULT 0,
-    INDEX idx_trace trace_id TYPE bloom_filter(0.01) GRANULARITY 1
+    INDEX idx_trace trace_id TYPE bloom_filter GRANULARITY 1
 )
 ENGINE = ReplacingMergeTree
 PARTITION BY toYYYYMM(start_time)
@@ -144,7 +144,7 @@ CREATE TABLE IF NOT EXISTS trace_first_inputs
     span_id UUID,
     start_time DateTime64(9, 'UTC'),
     ver UInt64,
-    INDEX idx_trace trace_id TYPE bloom_filter(0.01) GRANULARITY 1
+    INDEX idx_trace trace_id TYPE bloom_filter GRANULARITY 1
 )
 ENGINE = ReplacingMergeTree(ver)
 PARTITION BY toYYYYMM(start_time)
@@ -152,4 +152,4 @@ ORDER BY (project_id, trace_id, scope_key);
 
 -- One row per granule here, so without it a trace-scoped lookup reads one
 -- multi-KiB payload granule in every part. Applies to new parts only.
-ALTER TABLE spans_large_io ADD INDEX IF NOT EXISTS idx_trace trace_id TYPE bloom_filter(0.01) GRANULARITY 1;
+ALTER TABLE spans_large_io ADD INDEX IF NOT EXISTS idx_trace trace_id TYPE bloom_filter GRANULARITY 1;

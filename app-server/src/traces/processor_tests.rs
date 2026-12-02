@@ -24,7 +24,10 @@ use crate::{
         in_memory::InMemoryCache,
         keys::{DEDUP_STORAGE_SEEN_CACHE_KEY, DEDUP_TRACE_NEW_CACHE_KEY, PROJECT_CACHE_KEY},
     },
-    ch::{ClickhouseInsertable, ClickhouseTrait},
+    ch::{
+        ClickhouseInsertable, ClickhouseTrait,
+        trace_tables::{self, first_inputs},
+    },
     db::{
         DB,
         events::{Event, EventSource},
@@ -38,7 +41,6 @@ use crate::{
     },
     pubsub::{PubSub, PubSubTrait, in_memory::InMemoryPubSub},
     quickwit::{SPANS_INDEXER_EXCHANGE, SPANS_INDEXER_ROUTING_KEY},
-    trace_tables::{self, first_inputs},
     traces::{
         dedup::{
             content_hash,

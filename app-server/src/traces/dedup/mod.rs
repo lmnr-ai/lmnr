@@ -13,7 +13,7 @@
 //! - trace-new `tn:{project}:{trace}:{hash}` — first occurrence in the trace;
 //!   drives `*_new_message_indices` for search and Quickwit indexing.
 //!
-//! While the per-trace tables are written (`crate::trace_tables`), a third key
+//! While the per-trace tables are written (`crate::ch::trace_tables`), a third key
 //! `co:{project}:{group}:{hash} → owner trace` says which trace's
 //! `trace_content` rows hold the content: this trace (reference only), an
 //! earlier trace of the session (reference through `foreign_refs`), or none

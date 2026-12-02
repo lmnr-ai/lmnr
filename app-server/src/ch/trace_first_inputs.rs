@@ -8,7 +8,7 @@ use super::{
 };
 
 /// One `trace_first_inputs` row: the earliest LLM span of a conversation in a
-/// trace (`crate::trace_tables::first_inputs`). Inserted by field name.
+/// trace (`crate::ch::trace_tables::first_inputs`). Inserted by field name.
 #[derive(Row, Serialize, Deserialize, Debug, Clone)]
 pub struct CHTraceFirstInput {
     #[serde(with = "clickhouse::serde::uuid")]

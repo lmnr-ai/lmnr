@@ -8,7 +8,7 @@
 //! correct.
 //!
 //! The earliest span wins in three places: within a batch ([`earliest`]),
-//! across batches through a Redis compare-and-set that skips later writes
+//! across batches through a Redis claim that skips later writes
 //! ([`claim`]), and in ClickHouse through `ver` when both of those miss.
 
 use std::collections::{HashMap, hash_map::Entry};
@@ -17,7 +17,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::{
-    cache::{Cache, CacheTrait, keys::TRACE_FIRST_INPUT_CACHE_KEY},
+    cache::{Cache, CacheTrait, LockClaim, keys::TRACE_FIRST_INPUT_CACHE_KEY},
     ch::trace_first_inputs::CHTraceFirstInput,
     db::spans::Span,
     traces::{dedup::ContentHash, span_attributes::SPAN_PROMPT_HASH},
@@ -122,26 +122,41 @@ fn start_micros(start_time_ns: i64) -> i64 {
     start_time_ns.max(0) / 1000
 }
 
-/// Rows for the candidates no earlier span has claimed. A Redis error writes
-/// the row anyway: `ver` decides on merge and readers take the minimum.
+/// Rows for the candidates no earlier span has claimed. One `SET NX GET`
+/// per candidate; only a candidate earlier than the stored claim (batches
+/// arriving out of order) pays a second write to lower it. That overwrite is
+/// not atomic, but losing a race only costs a row `ver` discards. A Redis error
+/// writes the row anyway: `ver` decides on merge and readers take the minimum.
 pub async fn claim(cache: &Cache, candidates: Vec<FirstInputCandidate>) -> Vec<CHTraceFirstInput> {
     let mut rows = Vec::with_capacity(candidates.len());
     for candidate in candidates {
         let start_us = start_micros(candidate.start_time_ns);
-        let stored = cache
-            .store_if_not_above(&claim_key(&candidate), start_us, CLAIM_TTL_SECONDS)
-            .await
-            .unwrap_or(true);
-        if stored {
-            rows.push(CHTraceFirstInput {
-                project_id: candidate.project_id,
-                trace_id: candidate.trace_id,
-                scope_key: candidate.scope_key,
-                span_id: candidate.span_id,
-                start_time: candidate.start_time_ns,
-                ver: u64::MAX - start_us as u64,
-            });
+        let key = claim_key(&candidate);
+        let claimed = cache
+            .try_acquire_lock_with_owner(&key, &start_us.to_string(), CLAIM_TTL_SECONDS)
+            .await;
+        let held = match claimed {
+            Ok(LockClaim::Held(Some(owner))) => owner.parse::<i64>().ok(),
+            Ok(LockClaim::Acquired | LockClaim::Held(None)) | Err(_) => None,
+        };
+        match held {
+            // A retry of the claiming batch compares equal and writes again.
+            Some(held) if held < start_us => continue,
+            Some(held) if held > start_us => {
+                let _ = cache
+                    .insert_with_ttl(&key, start_us.to_string(), CLAIM_TTL_SECONDS)
+                    .await;
+            }
+            _ => {}
         }
+        rows.push(CHTraceFirstInput {
+            project_id: candidate.project_id,
+            trace_id: candidate.trace_id,
+            scope_key: candidate.scope_key,
+            span_id: candidate.span_id,
+            start_time: candidate.start_time_ns,
+            ver: u64::MAX - start_us as u64,
+        });
     }
     rows
 }
@@ -247,6 +262,23 @@ mod tests {
             claim(&cache, vec![early]).await.len(),
             1,
             "a retry writes again"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_earlier_span_in_a_later_batch_lowers_the_claim() {
+        let cache = Arc::new(Cache::InMemory(InMemoryCache::new(None)));
+        let trace_id = Uuid::new_v4();
+        let late = candidate(trace_id, Uuid::new_v4(), 20_000);
+        assert_eq!(claim(&cache, vec![late.clone()]).await.len(), 1);
+
+        let early = candidate(trace_id, Uuid::new_v4(), 10_000);
+        let rows = claim(&cache, vec![early]).await;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].ver, u64::MAX - 10);
+        assert!(
+            claim(&cache, vec![late]).await.is_empty(),
+            "the earlier span now holds the claim"
         );
     }
 }

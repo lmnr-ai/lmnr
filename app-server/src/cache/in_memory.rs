@@ -1,4 +1,3 @@
-use moka::ops::compute::{CompResult, Op};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::result::Result;
@@ -192,35 +191,6 @@ impl CacheTrait for InMemoryCache {
         Ok(in_cache || in_sorted_sets)
     }
 
-    async fn store_if_not_above(
-        &self,
-        key: &str,
-        value: i64,
-        ttl_seconds: u64,
-    ) -> Result<bool, CacheError> {
-        let bytes = serde_json::to_vec(&value).map_err(CacheError::SerDeError)?;
-        // `and_compute_with` runs one computation per key at a time, the
-        // analogue of the Redis script's atomicity.
-        let result = self
-            .cache
-            .entry(String::from(key))
-            .and_compute_with(|current| {
-                let current: Option<i64> =
-                    current.and_then(|entry| serde_json::from_slice(entry.value()).ok());
-                let op = match current {
-                    Some(current) if current < value => Op::Nop,
-                    _ => Op::Put(bytes),
-                };
-                std::future::ready(op)
-            })
-            .await;
-        let stored = !matches!(result, CompResult::Unchanged(_));
-        if stored {
-            self.set_ttl(key, ttl_seconds).await?;
-        }
-        Ok(stored)
-    }
-
     fn is_healthy(&self) -> bool {
         true
     }
@@ -392,18 +362,5 @@ mod tests {
             .await;
         assert!(waited.unwrap());
         release.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn store_if_not_above_keeps_the_smallest_value() {
-        let cache = InMemoryCache::new(None);
-        assert!(cache.store_if_not_above("k", 20, 60).await.unwrap());
-        assert!(!cache.store_if_not_above("k", 30, 60).await.unwrap());
-        assert!(
-            cache.store_if_not_above("k", 20, 60).await.unwrap(),
-            "a retry passes"
-        );
-        assert!(cache.store_if_not_above("k", 10, 60).await.unwrap());
-        assert_eq!(cache.get::<i64>("k").await.unwrap(), Some(10));
     }
 }

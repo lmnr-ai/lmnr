@@ -29,13 +29,13 @@ use crate::{
     agent_versioning::{identity::AgentResolver, ingest::agent_prompt},
     api::v1::traces::RabbitMqSpanMessage,
     cache::Cache,
+    ch::trace_tables::{self, first_inputs},
     data_plane::get_workspace_deployment,
     db::{DB, spans::Span, workspaces::DeploymentMode},
     mq::{MessageQueue, MessageQueueTrait, stream::StreamPublisher, utils::mq_max_payload},
     opentelemetry_proto::opentelemetry::proto::collector::trace::v1::{
         ExportTracePartialSuccess, ExportTraceServiceRequest, ExportTraceServiceResponse,
     },
-    trace_tables::{self, first_inputs},
     traces::{
         prompt_hash::{extract_system_message, prompt_hashes},
         sp_versioning::{
@@ -91,9 +91,6 @@ async fn preprocess_for_queue(
     agents: &AgentResolver<'_>,
 ) -> DedupVerdicts {
     let track_trace_tables = trace_tables::writes_enabled();
-    if track_trace_tables {
-        trace_tables::clamp_future_times(span, chrono::Utc::now());
-    }
     span.parse_and_enrich_attributes();
     convert_span_to_provider_format(span);
 

@@ -39,7 +39,7 @@ pub enum DataPlaneBatch {
     /// Never sent today: offloading is skipped for data-plane workspaces.
     SpansLargeIo(Vec<CHSpanLargeIo>),
     /// Never sent: the per-trace tables are not written for data-plane
-    /// workspaces (`crate::trace_tables`).
+    /// workspaces (`crate::ch::trace_tables`).
     TraceSpans(Vec<CHTraceSpan>),
     TraceContent(Vec<CHTraceContent>),
     TraceFirstInputs(Vec<CHTraceFirstInput>),

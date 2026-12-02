@@ -23,6 +23,7 @@ pub mod trace_tags;
 pub mod trace_content;
 pub mod trace_first_inputs;
 pub mod trace_spans;
+pub mod trace_tables;
 pub mod traces;
 pub mod traces_agg;
 pub mod traces_static;

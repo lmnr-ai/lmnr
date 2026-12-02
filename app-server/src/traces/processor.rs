@@ -16,6 +16,12 @@ use crate::{
         agent_prompts::{CHAgentPrompt, insert_agent_prompts},
         spans::CHSpan,
         spans_large_io::CHSpanLargeIo,
+        trace_tables::{
+            self,
+            writer::{
+                SpanVerdicts, TraceContentBatch, TraceTableRows, first_input_rows, trace_span_rows,
+            },
+        },
         traces::TraceAggregation,
         traces_agg::{CHTraceAgg, PATCH_START_TIME_OFFSET_NS},
         traces_static::CHTraceStatic,
@@ -35,12 +41,6 @@ use crate::{
     quickwit::{
         IndexerQueuePayload, QuickwitIndexedEvent, QuickwitIndexedSpan,
         producer::publish_for_indexing,
-    },
-    trace_tables::{
-        self,
-        writer::{
-            SpanVerdicts, TraceContentBatch, TraceTableRows, first_input_rows, trace_span_rows,
-        },
     },
     traces::{
         dedup::{

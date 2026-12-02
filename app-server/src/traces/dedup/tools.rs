@@ -23,7 +23,7 @@ use crate::{
     agent_versioning,
     cache::Cache,
     db::spans::Span,
-    trace_tables,
+    ch::trace_tables,
     traces::sp_versioning::tool_text,
     utils::{estimate_json_size, sanitize_string},
 };
@@ -43,7 +43,7 @@ pub struct ToolDedup {
     /// it carries content, as before the field existed.
     #[serde(default)]
     pub storage_hit: bool,
-    /// No `trace_content` row under the span's group (`crate::trace_tables`).
+    /// No `trace_content` row under the span's group (`crate::ch::trace_tables`).
     #[serde(default)]
     pub owner_miss: bool,
     /// An earlier trace of the session owns the `trace_content` row.

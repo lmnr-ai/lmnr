@@ -13,7 +13,7 @@ use super::{
 use crate::{
     cache::Cache,
     db::spans::Span,
-    trace_tables,
+    ch::trace_tables,
     utils::{estimate_json_size, sanitize_string},
 };
 
@@ -29,7 +29,7 @@ use crate::{
 /// `original_size_bytes`.
 ///
 /// The `owner_*` / `foreign_owners` / `scope_key` fields are filled only while
-/// the per-trace tables are written (`crate::trace_tables`); `contents` then
+/// the per-trace tables are written (`crate::ch::trace_tables`); `contents` then
 /// also covers every owner-miss position.
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 pub struct MessageDedup {
@@ -491,7 +491,7 @@ mod tests {
 
     #[tokio::test]
     async fn owner_miss_ships_content_even_on_a_storage_hit() {
-        crate::trace_tables::force_writes_in_this_thread(true);
+        crate::ch::trace_tables::force_writes_in_this_thread(true);
         let project_id = Uuid::new_v4();
         let trace_id = Uuid::new_v4();
         let cache = make_cache();
@@ -520,7 +520,7 @@ mod tests {
 
     #[tokio::test]
     async fn content_owned_by_this_trace_rides_as_a_hash() {
-        crate::trace_tables::force_writes_in_this_thread(true);
+        crate::ch::trace_tables::force_writes_in_this_thread(true);
         let project_id = Uuid::new_v4();
         let trace_id = Uuid::new_v4();
         let cache = make_cache();
@@ -544,7 +544,7 @@ mod tests {
 
     #[tokio::test]
     async fn content_owned_by_an_earlier_session_trace_is_a_foreign_ref() {
-        crate::trace_tables::force_writes_in_this_thread(true);
+        crate::ch::trace_tables::force_writes_in_this_thread(true);
         let project_id = Uuid::new_v4();
         let earlier = Uuid::new_v4();
         let cache = make_cache();
