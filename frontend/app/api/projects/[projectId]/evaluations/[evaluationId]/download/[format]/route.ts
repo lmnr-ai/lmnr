@@ -1,15 +1,12 @@
 import { and, eq } from "drizzle-orm";
-import { json2csv } from "json-2-csv";
 
 import { executeQuery } from "@/lib/actions/sql";
 import { handlerWithAudit } from "@/lib/audit";
+import { toSpreadsheetCsv } from "@/lib/csv";
 import { db } from "@/lib/db/drizzle";
 import { evaluations } from "@/lib/db/migrations/schema";
 import { DownloadFormat } from "@/lib/types";
 import { tryParseJson } from "@/lib/utils";
-
-// Same leading characters json-2-csv strips from values with preventCsvInjection.
-const FORMULA_PREFIX = /^[ \t\r]*[=+\-@\t\r]+/;
 
 export const GET = handlerWithAudit(
   { resource: "evaluation", action: "export", read: true },
@@ -88,16 +85,7 @@ export const GET = handlerWithAudit(
     }
 
     // if the format is csv, convert the results to csv
-    // preventCsvInjection only covers values; user-chosen score names become header cells.
-    const csvRows = trials.map(({ scores, ...rest }) => ({
-      ...rest,
-      ...Object.fromEntries(Object.entries(scores).map(([name, value]) => [name.replace(FORMULA_PREFIX, ""), value])),
-    }));
-    const csv = json2csv(csvRows, {
-      emptyFieldValue: "",
-      expandNestedObjects: false,
-      preventCsvInjection: true,
-    });
+    const csv = toSpreadsheetCsv(flattenedResults);
     const contentType = "text/csv";
     const filename = `${evaluation.name.replace(/[^a-zA-Z0-9-_.]/g, "_")}-${evaluationId}.csv`;
     const headers = new Headers();

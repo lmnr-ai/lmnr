@@ -41,8 +41,8 @@
 
 ## CSV exports (formula injection)
 
-- Every `json2csv` call that writes stored values sets `preventCsvInjection: true` (dataset and evaluation `download/[format]` routes). In json-2-csv 5.x this STRIPS leading `= + - @ \t \r` from string values (numeric strings like `"-5"` are kept), it does not prefix `'`; the JSON export stays exact.
-- The option never touches header cells. The evaluation export spreads user-chosen score names into columns, so it strips the same prefix from those keys itself. Any new export with dynamic column names needs the same. The audit-log CSV is hand-written and escapes via `csvField` in `lib/actions/audit-log/index.ts`.
+- Spreadsheet CSV downloads of stored data go through `toSpreadsheetCsv` (`lib/csv.ts`), not raw `json2csv`. It strips leading `= + - @ \t \r` (and whitespace between them, repeatedly) from string values AND keys; numeric strings like `"-5"` are kept, and the JSON export stays exact.
+- Don't swap it for json-2-csv's `preventCsvInjection`: that strips one run only (`= =1+1` → ` =1+1`) and never touches header cells, which the evaluation export fills with user-chosen score names. The audit-log CSV is hand-written and escapes via `csvField` in `lib/actions/audit-log/index.ts`.
 
 ## Saved views (`infinite-datatable/views/`)
 
