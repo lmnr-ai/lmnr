@@ -6,12 +6,11 @@ use std::collections::{BTreeMap, HashSet};
 use anyhow::Result;
 use uuid::Uuid;
 
-use super::first_inputs::{self, FirstInputCandidate};
+use super::first_inputs::{self, Claims, FirstInputCandidate};
 use crate::{
     cache::Cache,
     ch::{
-        ClickhouseTrait, spans::CHSpan, trace_content::CHTraceContent,
-        trace_first_inputs::CHTraceFirstInput, trace_spans::CHTraceSpan,
+        ClickhouseTrait, spans::CHSpan, trace_content::CHTraceContent, trace_spans::CHTraceSpan,
         unique_content::CHUniqueContent, utils::chrono_to_nanoseconds,
     },
     db::{projects::PiiMode, spans::Span},
@@ -28,6 +27,19 @@ pub struct SpanVerdicts<'a> {
     pub input: Option<&'a MessageDedup>,
     pub output: Option<&'a MessageDedup>,
     pub tools: Option<&'a ToolDedup>,
+}
+
+impl SpanVerdicts<'_> {
+    /// Every verdict went through the `co:` axis. A producer with the flag
+    /// still off leaves the owner fields empty, so the span's hashes would
+    /// reference `trace_content` rows nobody writes.
+    fn owners_checked(&self) -> bool {
+        [self.input, self.output]
+            .into_iter()
+            .flatten()
+            .all(|dedup| dedup.owners_checked)
+            && self.tools.is_none_or(|tools| tools.owners_checked)
+    }
 }
 
 #[derive(PartialEq, Eq, Hash)]
@@ -57,7 +69,7 @@ pub struct TraceContentBatch {
 impl TraceContentBatch {
     pub fn build(spans: &[SpanVerdicts<'_>], shared: &SharedContentBatch) -> Self {
         let mut batch = Self::default();
-        for verdicts in spans {
+        for verdicts in spans.iter().filter(|verdicts| verdicts.owners_checked()) {
             let span = verdicts.span;
             let group_id = span_group_id(span);
             let start_time = chrono_to_nanoseconds(span.start_time);
@@ -219,6 +231,7 @@ pub fn trace_span_rows(ch_spans: &[CHSpan], spans: &[SpanVerdicts<'_>]) -> Vec<C
     ch_spans
         .iter()
         .zip(spans)
+        .filter(|(_, verdicts)| verdicts.owners_checked())
         .map(|(ch_span, verdicts)| {
             CHTraceSpan::from_ch_span(ch_span, verdicts.span, foreign_refs(verdicts))
         })
@@ -227,9 +240,10 @@ pub fn trace_span_rows(ch_spans: &[CHSpan], spans: &[SpanVerdicts<'_>]) -> Vec<C
 
 /// `trace_first_inputs` rows for the batch's LLM spans that start a
 /// conversation, after the Redis claim.
-pub async fn first_input_rows(spans: &[SpanVerdicts<'_>], cache: &Cache) -> Vec<CHTraceFirstInput> {
+pub async fn first_input_rows(spans: &[SpanVerdicts<'_>], cache: &Cache) -> Claims {
     let candidates: Vec<FirstInputCandidate> = spans
         .iter()
+        .filter(|verdicts| verdicts.owners_checked())
         .filter_map(|verdicts| {
             let scope_key = verdicts.input?.scope_key?;
             Some(FirstInputCandidate {
@@ -242,7 +256,7 @@ pub async fn first_input_rows(spans: &[SpanVerdicts<'_>], cache: &Cache) -> Vec<
         })
         .collect();
     if candidates.is_empty() {
-        return Vec::new();
+        return Claims::default();
     }
     first_inputs::claim(cache, first_inputs::earliest(candidates)).await
 }
@@ -252,7 +266,7 @@ pub async fn first_input_rows(spans: &[SpanVerdicts<'_>], cache: &Cache) -> Vec<
 pub struct TraceTableRows {
     pub content: Vec<CHTraceContent>,
     pub spans: Vec<CHTraceSpan>,
-    pub first_inputs: Vec<CHTraceFirstInput>,
+    pub first_inputs: Claims,
 }
 
 impl TraceTableRows {
@@ -265,8 +279,8 @@ impl TraceTableRows {
         if !self.spans.is_empty() {
             ch.insert_batch(&self.spans, None).await?;
         }
-        if !self.first_inputs.is_empty() {
-            ch.insert_batch(&self.first_inputs, None).await?;
+        if !self.first_inputs.rows.is_empty() {
+            ch.insert_batch(&self.first_inputs.rows, None).await?;
         }
         Ok(())
     }
@@ -279,7 +293,10 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::{db::spans::SpanType, traces::dedup::content_hash};
+    use crate::{
+        db::spans::SpanType,
+        traces::{dedup::content_hash, spans::SpanUsage},
+    };
 
     fn llm_span(trace_id: Uuid) -> Span {
         Span {
@@ -298,6 +315,7 @@ mod tests {
                 .map(|&pos| (pos, messages[pos as usize].to_string()))
                 .collect(),
             owner_miss_indices: owner_miss.to_vec(),
+            owners_checked: true,
             ..Default::default()
         }
     }
@@ -323,6 +341,33 @@ mod tests {
         let mut marks = SeenMarks::default();
         batch.owner_marks(&mut marks);
         assert!(!marks.is_empty());
+    }
+
+    #[test]
+    fn spans_whose_producer_skipped_owners_stay_out() {
+        let span = llm_span(Uuid::new_v4());
+        let messages = [json!({"role": "user", "content": "hi"})];
+        let input = MessageDedup {
+            owners_checked: false,
+            ..verdict(&messages, &[])
+        };
+        let spans = [SpanVerdicts {
+            span: &span,
+            input: Some(&input),
+            output: None,
+            tools: None,
+        }];
+        let ch_spans = [CHSpan::from_db_span(
+            &span,
+            &SpanUsage::default(),
+            span.project_id,
+        )];
+        assert!(trace_span_rows(&ch_spans, &spans).is_empty());
+        assert!(
+            TraceContentBatch::build(&spans, &SharedContentBatch::default())
+                .rows()
+                .is_empty()
+        );
     }
 
     #[test]

@@ -194,8 +194,14 @@ async fn is_seen(cache: &Cache, key: &str) -> bool {
 #[derive(Default)]
 pub struct SeenMarks {
     keys: Vec<String>,
-    /// `co:` keys with their owner trace ids, backed by `trace_content`.
-    owners: Vec<(String, String)>,
+    /// Backed by `trace_content`.
+    owners: Vec<OwnerMark>,
+}
+
+/// A `co:` key and the owner trace id it is stamped with.
+struct OwnerMark {
+    key: String,
+    owner: String,
 }
 
 impl SeenMarks {
@@ -218,10 +224,10 @@ impl SeenMarks {
         hash: &ContentHash,
         owner: Uuid,
     ) {
-        self.owners.push((
-            content_owner_key(project_id, group_id, hash),
-            owner.to_string(),
-        ));
+        self.owners.push(OwnerMark {
+            key: content_owner_key(project_id, group_id, hash),
+            owner: owner.to_string(),
+        });
     }
 
     /// Best-effort: a failed chunk only costs its keys a redundant insert later.
@@ -235,7 +241,7 @@ impl SeenMarks {
         for chunk in self.owners.chunks(STAMP_BATCH_SIZE) {
             let entries: Vec<(&str, &str)> = chunk
                 .iter()
-                .map(|(k, owner)| (k.as_str(), owner.as_str()))
+                .map(|mark| (mark.key.as_str(), mark.owner.as_str()))
                 .collect();
             let _ = cache.batch_insert_with_ttl(&entries, owner_ttl).await;
         }

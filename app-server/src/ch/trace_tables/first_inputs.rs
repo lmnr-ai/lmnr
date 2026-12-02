@@ -122,19 +122,37 @@ fn start_micros(start_time_ns: i64) -> i64 {
     start_time_ns.max(0) / 1000
 }
 
+/// First-input rows to insert and the `tfi:` keys this batch holds for them.
+#[derive(Default)]
+pub struct Claims {
+    pub rows: Vec<CHTraceFirstInput>,
+    keys: Vec<String>,
+}
+
+impl Claims {
+    /// Drops the batch's claims when its rows did not land, so a later span of
+    /// the conversation is not skipped until the TTL. A retry claims again.
+    pub async fn release(&self, cache: &Cache) {
+        for key in &self.keys {
+            let _ = cache.remove(key).await;
+        }
+    }
+}
+
 /// Rows for the candidates no earlier span has claimed. One `SET NX GET`
 /// per candidate; only a candidate earlier than the stored claim (batches
 /// arriving out of order) pays a second write to lower it. That overwrite is
 /// not atomic, but losing a race only costs a row `ver` discards. A Redis error
 /// writes the row anyway: `ver` decides on merge and readers take the minimum.
-pub async fn claim(cache: &Cache, candidates: Vec<FirstInputCandidate>) -> Vec<CHTraceFirstInput> {
-    let mut rows = Vec::with_capacity(candidates.len());
+pub async fn claim(cache: &Cache, candidates: Vec<FirstInputCandidate>) -> Claims {
+    let mut claims = Claims::default();
     for candidate in candidates {
         let start_us = start_micros(candidate.start_time_ns);
         let key = claim_key(&candidate);
         let claimed = cache
             .try_acquire_lock_with_owner(&key, &start_us.to_string(), CLAIM_TTL_SECONDS)
             .await;
+        let acquired = matches!(claimed, Ok(LockClaim::Acquired));
         let held = match claimed {
             Ok(LockClaim::Held(Some(owner))) => owner.parse::<i64>().ok(),
             Ok(LockClaim::Acquired | LockClaim::Held(None)) | Err(_) => None,
@@ -149,7 +167,10 @@ pub async fn claim(cache: &Cache, candidates: Vec<FirstInputCandidate>) -> Vec<C
             }
             _ => {}
         }
-        rows.push(CHTraceFirstInput {
+        if acquired || held.is_some() {
+            claims.keys.push(key);
+        }
+        claims.rows.push(CHTraceFirstInput {
             project_id: candidate.project_id,
             trace_id: candidate.trace_id,
             scope_key: candidate.scope_key,
@@ -158,7 +179,7 @@ pub async fn claim(cache: &Cache, candidates: Vec<FirstInputCandidate>) -> Vec<C
             ver: u64::MAX - start_us as u64,
         });
     }
-    rows
+    claims
 }
 
 #[cfg(test)]
@@ -252,14 +273,14 @@ mod tests {
         let cache = Arc::new(Cache::InMemory(InMemoryCache::new(None)));
         let trace_id = Uuid::new_v4();
         let early = candidate(trace_id, Uuid::new_v4(), 10_000);
-        let rows = claim(&cache, vec![early.clone()]).await;
+        let rows = claim(&cache, vec![early.clone()]).await.rows;
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].ver, u64::MAX - 10);
 
         let late = candidate(trace_id, Uuid::new_v4(), 20_000);
-        assert!(claim(&cache, vec![late]).await.is_empty());
+        assert!(claim(&cache, vec![late]).await.rows.is_empty());
         assert_eq!(
-            claim(&cache, vec![early]).await.len(),
+            claim(&cache, vec![early]).await.rows.len(),
             1,
             "a retry writes again"
         );
@@ -270,15 +291,36 @@ mod tests {
         let cache = Arc::new(Cache::InMemory(InMemoryCache::new(None)));
         let trace_id = Uuid::new_v4();
         let late = candidate(trace_id, Uuid::new_v4(), 20_000);
-        assert_eq!(claim(&cache, vec![late.clone()]).await.len(), 1);
+        assert_eq!(claim(&cache, vec![late.clone()]).await.rows.len(), 1);
 
         let early = candidate(trace_id, Uuid::new_v4(), 10_000);
-        let rows = claim(&cache, vec![early]).await;
+        let rows = claim(&cache, vec![early]).await.rows;
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].ver, u64::MAX - 10);
         assert!(
-            claim(&cache, vec![late]).await.is_empty(),
+            claim(&cache, vec![late]).await.rows.is_empty(),
             "the earlier span now holds the claim"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_released_claim_lets_a_later_span_write() {
+        let cache = Arc::new(Cache::InMemory(InMemoryCache::new(None)));
+        let trace_id = Uuid::new_v4();
+        let early = candidate(trace_id, Uuid::new_v4(), 10_000);
+        claim(&cache, vec![early]).await.release(&cache).await;
+
+        let late = candidate(trace_id, Uuid::new_v4(), 20_000);
+        assert_eq!(claim(&cache, vec![late.clone()]).await.rows.len(), 1);
+
+        let skipped = claim(&cache, vec![candidate(trace_id, Uuid::new_v4(), 30_000)]).await;
+        skipped.release(&cache).await;
+        assert!(
+            claim(&cache, vec![candidate(trace_id, Uuid::new_v4(), 40_000)])
+                .await
+                .rows
+                .is_empty(),
+            "a batch that skipped never releases the holder's claim"
         );
     }
 }

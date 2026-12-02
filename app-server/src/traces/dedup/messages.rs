@@ -12,8 +12,8 @@ use super::{
 };
 use crate::{
     cache::Cache,
-    db::spans::Span,
     ch::trace_tables,
+    db::spans::Span,
     utils::{estimate_json_size, sanitize_string},
 };
 
@@ -52,6 +52,10 @@ pub struct MessageDedup {
     /// Conversation key of an input verdict (`trace_tables::first_inputs`).
     #[serde(default)]
     pub scope_key: Option<ContentHash>,
+    /// The producer ran the `co:` axis. Without it the owner fields are empty,
+    /// and the span stays out of the per-trace tables.
+    #[serde(default)]
+    pub owners_checked: bool,
 }
 
 /// Producer-side: hash each message and consult both Redis axes. `None` when
@@ -140,6 +144,7 @@ pub async fn build_message_dedup(
         owner_miss_indices,
         foreign_owners,
         scope_key: None,
+        owners_checked: track_owners,
     })
 }
 
