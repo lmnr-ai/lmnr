@@ -11,7 +11,12 @@ import {
   TRIAL_PAYMENT_SESSION_TYPE,
 } from "@/lib/actions/checkout/trial";
 import { type PaidTier, TIER_CONFIG } from "@/lib/actions/checkout/types";
-import { handleInvoiceFinalized, handleSubscriptionChange } from "@/lib/actions/checkout/webhook";
+import {
+  getIdFromStripeObject,
+  handleInvoiceFinalized,
+  handleSubscriptionChange,
+  isSubscriptionBoundToWorkspace,
+} from "@/lib/actions/checkout/webhook";
 import { handlerNoAudit } from "@/lib/audit";
 import { sendOnPaymentFailedEmail, sendOnPaymentReceivedEmail } from "@/lib/emails/utils";
 
@@ -212,6 +217,18 @@ export const POST = handlerNoAudit(
         const workspaceId = invoice.metadata?.workspaceId ?? invoice.parent.subscription_details?.metadata?.workspaceId;
         if (!workspaceId) {
           console.log("invoice.finalized: no workspaceId in subscription metadata");
+          break;
+        }
+        const subscriptionId = getIdFromStripeObject(invoice.parent.subscription_details?.subscription ?? null);
+        if (
+          !subscriptionId ||
+          !(await isSubscriptionBoundToWorkspace({
+            workspaceId,
+            subscriptionId,
+            stripeCustomerId: getIdFromStripeObject(invoice.customer),
+          }))
+        ) {
+          console.warn(`invoice.finalized: invoice ${invoice.id} is not bound to workspace ${workspaceId}`);
           break;
         }
 
