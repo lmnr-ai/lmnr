@@ -12,12 +12,12 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::ControlFlow;
 
 use sqlparser::ast::{
-    AccessExpr, BinaryOperator, Cte, CteAsMaterialized, Expr, Function, FunctionArg,
-    FunctionArgExpr, FunctionArgumentList, FunctionArguments, Ident, JoinOperator, ObjectName,
+    BinaryOperator, Cte, CteAsMaterialized, Expr, Function, FunctionArg, FunctionArgExpr,
+    FunctionArgumentList, FunctionArguments, Ident, InTarget, JoinOperator, ObjectName,
     ObjectNamePart, Query, Select, SelectItem, SetExpr, Statement, TableAlias, TableFactor,
     TableFunctionArgs, TableWithJoins, Value, ValueWithSpan, Visit, VisitMut, Visitor, VisitorMut,
 };
-use sqlparser::dialect::{ClickHouseDialect, Dialect, Precedence};
+use sqlparser::dialect::{ClickHouseDialect, Dialect};
 use sqlparser::keywords::Keyword;
 use sqlparser::parser::{Parser, ParserError};
 use sqlparser::tokenizer::{Span, Token, TokenWithSpan, Tokenizer, Whitespace};
@@ -256,8 +256,8 @@ pub fn find_blocked_function_in_expr(expr: &Expr) -> Option<String> {
     scan.blocked
 }
 
-/// `ClickHouseDialect` with two upstream `sqlparser` strictnesses relaxed back to
-/// what ClickHouse actually accepts:
+/// `ClickHouseDialect` with what upstream `sqlparser` still gets wrong about
+/// ClickHouse relaxed back to what ClickHouse accepts:
 ///
 /// 1. **Optional `INTERVAL` unit qualifier.** Upstream
 ///    `ClickHouseDialect::require_interval_qualifier()` returns `true`, making
@@ -270,24 +270,13 @@ pub fn find_blocked_function_in_expr(expr: &Expr) -> Option<String> {
 ///    (`INTERVAL '1 day' SECOND`) and corrupt the SQL sent to ClickHouse.
 ///    Upstream issue: https://github.com/apache/datafusion-sqlparser-rs/issues/2390
 ///
-/// 2. **Unparenthesized single-expression `IN` RHS.** Upstream `Parser::parse_in`
-///    hard-requires a `(` after `IN` and rejects a bare right operand, but
-///    ClickHouse accepts any single expression there (`col IN 5`, `col IN
-///    {ids:Array(UUID)}`, `col IN power(2,3)`, `x IN INTERVAL 1 day`) — it
-///    type-casts both sides to a supertype and wraps a singular value in a tuple
-///    (https://clickhouse.com/docs/sql-reference/operators/in). The `parse_infix`
-///    override below parses such a bare RHS with the real expression parser.
-///    Upstream issue: https://github.com/apache/datafusion-sqlparser-rs/issues/2384
-///
-/// 3. **ClickHouse forms sqlparser lacks**: tuple element access `x.N`, the ternary
-///    `c ? a : b`, `top` as an implicit column alias, and `expr AS alias` inside
-///    `GROUP BY` (on the `AS` tokens `mark_group_by_aliases` retagged).
+/// 2. **ClickHouse forms sqlparser lacks**: the ternary `c ? a : b`, `top` as an
+///    implicit column alias, and `expr AS alias` inside `GROUP BY` (on the `AS`
+///    tokens `mark_group_by_aliases` retagged).
 ///
 /// Every other `Dialect` method delegates to the wrapped `ClickHouseDialect`, so
-/// this is ClickHouse parsing in every respect except those relaxations.
-/// Workaround for upstream over-strict checks; drop this wrapper (parse with
-/// `ClickHouseDialect` directly) once both are fixed upstream. NOTE: the
-/// delegation list mirrors `ClickHouseDialect`'s overrides for the pinned
+/// this is ClickHouse parsing in every respect except those relaxations. NOTE:
+/// the delegation list mirrors `ClickHouseDialect`'s overrides for the pinned
 /// sqlparser version — re-check it when bumping the crate.
 #[derive(Debug, Default, Clone, Copy)]
 struct ClickHouseOptionalIntervalDialect(ClickHouseDialect);
@@ -307,12 +296,6 @@ impl Dialect for ClickHouseOptionalIntervalDialect {
         false
     }
 
-    // Accept a bare single-expression `IN` / `NOT IN` right operand (relaxation
-    // #2). `parse_infix` is consulted BEFORE the operator is consumed, so we peek
-    // for `NOT? IN <not-'('-and-not-UNNEST>`. A `(` or `UNNEST` after `IN` means
-    // a list / subquery / empty-list / `IN UNNEST(...)`, which stock `parse_in`
-    // already handles — return `None` so the parser takes its default path. Any
-    // other infix also returns `None`, leaving all other parsing untouched.
     fn parse_infix(
         &self,
         parser: &mut Parser,
@@ -320,51 +303,10 @@ impl Dialect for ClickHouseOptionalIntervalDialect {
         _precedence: u8,
     ) -> Option<Result<Expr, ParserError>> {
         match &parser.peek_token_ref().token {
-            Token::CustomBinaryOperator(_) => return Some(parse_group_by_alias(parser, expr)),
-            Token::Placeholder(mark) if mark == "?" => return Some(parse_ternary(parser, expr)),
-            token if tuple_index(token).is_some() => {
-                return Some(parse_tuple_access(parser, expr));
-            }
-            _ => {}
+            Token::CustomBinaryOperator(_) => Some(parse_group_by_alias(parser, expr)),
+            Token::Placeholder(mark) if mark == "?" => Some(parse_ternary(parser, expr)),
+            _ => None,
         }
-
-        let is_in = |t: &Token| matches!(t, Token::Word(w) if w.keyword == Keyword::IN);
-        let is_not = |t: &Token| matches!(t, Token::Word(w) if w.keyword == Keyword::NOT);
-
-        // Locate the `IN` keyword and the token immediately after it, honoring an
-        // optional leading `NOT`. (peek_* skip whitespace.)
-        let (negated, after_in) =
-            if is_not(&parser.peek_token().token) && is_in(&parser.peek_nth_token(1).token) {
-                (true, parser.peek_nth_token(2).token)
-            } else if is_in(&parser.peek_token().token) {
-                (false, parser.peek_nth_token(1).token)
-            } else {
-                return None;
-            };
-
-        // Parenthesized list / subquery / empty list / `IN UNNEST(...)` — let the
-        // stock `parse_in` handle these unchanged.
-        if matches!(after_in, Token::LParen)
-            || matches!(&after_in, Token::Word(w) if w.keyword == Keyword::UNNEST)
-        {
-            return None;
-        }
-
-        // Bare single-expression RHS: consume `NOT? IN`, then parse one expression
-        // at BETWEEN precedence (the same bound `parse_between` uses) so a trailing
-        // `AND` / `OR` / comma is NOT swallowed into the RHS.
-        Some((|| {
-            if negated {
-                parser.expect_keyword(Keyword::NOT)?;
-            }
-            parser.expect_keyword(Keyword::IN)?;
-            let rhs = parser.parse_subexpr(self.0.prec_value(Precedence::Between))?;
-            Ok(Expr::InList {
-                expr: Box::new(expr.clone()),
-                list: vec![rhs],
-                negated,
-            })
-        })())
     }
 
     fn get_next_precedence(&self, parser: &Parser) -> Option<Result<u8, ParserError>> {
@@ -373,7 +315,6 @@ impl Dialect for ClickHouseOptionalIntervalDialect {
             Token::Placeholder(mark) if mark == "?" => Some(Ok(TERNARY_PREC)),
             // ClickHouse has no `a:b` access, so a `:` only ends a ternary's first branch.
             Token::Colon => Some(Ok(self.prec_unknown())),
-            token if tuple_index(token).is_some() => Some(Ok(self.prec_value(Precedence::Period))),
             _ => None,
         }
     }
@@ -388,6 +329,18 @@ impl Dialect for ClickHouseOptionalIntervalDialect {
     }
     fn is_identifier_part(&self, ch: char) -> bool {
         self.0.is_identifier_part(ch)
+    }
+    fn identifier_quote_style(&self, identifier: &str) -> Option<char> {
+        self.0.identifier_quote_style(identifier)
+    }
+    fn is_table_factor(&self, kw: &Keyword, parser: &mut Parser) -> bool {
+        self.0.is_table_factor(kw, parser)
+    }
+    fn supports_string_literal_column_alias(&self, explicit: bool) -> bool {
+        self.0.supports_string_literal_column_alias(explicit)
+    }
+    fn supports_string_literal_table_alias(&self, explicit: bool) -> bool {
+        self.0.supports_string_literal_table_alias(explicit)
     }
     fn supports_string_literal_backslash_escape(&self) -> bool {
         self.0.supports_string_literal_backslash_escape()
@@ -416,8 +369,20 @@ impl Dialect for ClickHouseOptionalIntervalDialect {
     fn supports_array_join_syntax(&self) -> bool {
         self.0.supports_array_join_syntax()
     }
+    fn supports_array_typedef_with_parentheses(&self) -> bool {
+        self.0.supports_array_typedef_with_parentheses()
+    }
+    fn supports_map_typedef_with_parentheses(&self) -> bool {
+        self.0.supports_map_typedef_with_parentheses()
+    }
     fn supports_dictionary_syntax(&self) -> bool {
         self.0.supports_dictionary_syntax()
+    }
+    fn supports_in_unparenthesized_expr(&self) -> bool {
+        self.0.supports_in_unparenthesized_expr()
+    }
+    fn supports_global_in(&self) -> bool {
+        self.0.supports_global_in()
     }
     fn supports_lambda_functions(&self) -> bool {
         self.0.supports_lambda_functions()
@@ -436,6 +401,12 @@ impl Dialect for ClickHouseOptionalIntervalDialect {
     }
     fn supports_nested_comments(&self) -> bool {
         self.0.supports_nested_comments()
+    }
+    fn supports_hash_comment(&self) -> bool {
+        self.0.supports_hash_comment()
+    }
+    fn requires_hash_comment_space(&self) -> bool {
+        self.0.requires_hash_comment_space()
     }
     fn supports_optimize_table(&self) -> bool {
         self.0.supports_optimize_table()
@@ -464,36 +435,17 @@ impl Dialect for ClickHouseOptionalIntervalDialect {
     fn supports_comma_separated_trim(&self) -> bool {
         self.0.supports_comma_separated_trim()
     }
+    fn supports_alter_column_position(&self) -> bool {
+        self.0.supports_alter_column_position()
+    }
+    fn supports_tuple_element_access(&self) -> bool {
+        self.0.supports_tuple_element_access()
+    }
 }
 
 /// ClickHouse binds `c ? a : b` below `OR`; a GROUP BY alias binds below that.
 const TERNARY_PREC: u8 = 2;
 const ALIAS_PREC: u8 = 1;
-
-/// The digits of a `.N` token. ClickHouse reads `.N` after an expression as tuple
-/// element access; sqlparser lexes it as a decimal number.
-fn tuple_index(token: &Token) -> Option<&str> {
-    match token {
-        Token::Number(number, false) => number
-            .strip_prefix('.')
-            .filter(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())),
-        _ => None,
-    }
-}
-
-/// `expr.N`. A literal takes no index: `1 .5` would print back as the number `1.5`.
-fn parse_tuple_access(parser: &mut Parser, expr: &Expr) -> Result<Expr, ParserError> {
-    let token = parser.peek_token_ref();
-    let Some(index) = tuple_index(&token.token).filter(|_| !matches!(expr, Expr::Value(_))) else {
-        return parser.expected_ref("an operator", token);
-    };
-    let index = Value::Number(index.to_string(), false).with_span(token.span);
-    parser.advance_token();
-    Ok(Expr::CompoundFieldAccess {
-        root: Box::new(expr.clone()),
-        access_chain: vec![AccessExpr::Dot(Expr::Value(index))],
-    })
-}
 
 /// `c ? a : b` is `if(c, a, b)`, right-associative. ClickHouse wants parentheses
 /// around a nested one, so this accepts slightly more than it does.
@@ -572,22 +524,7 @@ fn parse_tokens<T>(
     mark_group_by_aliases(&mut tokens);
     let dialect = ClickHouseOptionalIntervalDialect::default();
     let mut parser = Parser::new(&dialect).with_tokens_with_locations(tokens);
-    parse(&mut parser).map_err(with_tuple_hint)
-}
-
-/// A `.N` the parser could not place was most likely meant as a tuple index.
-fn with_tuple_hint(e: ParserError) -> ParserError {
-    match e {
-        ParserError::ParserError(msg)
-            if msg
-                .split("found: .")
-                .skip(1)
-                .any(|rest| rest.starts_with(|c: char| c.is_ascii_digit())) =>
-        {
-            ParserError::ParserError(format!("{msg}; use tupleElement(x, N) for tuple elements"))
-        }
-        other => other,
-    }
+    parse(&mut parser)
 }
 
 /// `WITH <expr> AS <name>` is ClickHouse's expression alias, which sqlparser's CTE
@@ -1336,7 +1273,10 @@ fn is_in_function(name: &str) -> bool {
 /// scans it unscoped) unless a column in scope has that name.
 fn in_set_operand(expr: &Expr) -> Option<&Expr> {
     match expr {
-        Expr::InList { list, .. } if list.len() == 1 => Some(deparen(&list[0])),
+        Expr::In {
+            target: InTarget::List(list),
+            ..
+        } if list.len() == 1 => Some(deparen(&list[0])),
         Expr::Function(f) if is_in_function(&relation_table_name(&f.name)) => match &f.args {
             FunctionArguments::List(list) => match list.args.as_slice() {
                 [_, FunctionArg::Unnamed(FunctionArgExpr::Expr(set))] => Some(deparen(set)),
@@ -1350,7 +1290,10 @@ fn in_set_operand(expr: &Expr) -> Option<&Expr> {
 
 fn in_set_operand_mut(expr: &mut Expr) -> Option<&mut Expr> {
     match expr {
-        Expr::InList { list, .. } if list.len() == 1 => Some(deparen_mut(&mut list[0])),
+        Expr::In {
+            target: InTarget::List(list),
+            ..
+        } if list.len() == 1 => Some(deparen_mut(&mut list[0])),
         Expr::Function(f) if is_in_function(&relation_table_name(&f.name)) => match &mut f.args {
             FunctionArguments::List(list) => match list.args.as_mut_slice() {
                 [_, FunctionArg::Unnamed(FunctionArgExpr::Expr(set))] => Some(deparen_mut(set)),
@@ -1713,6 +1656,15 @@ impl Visitor for TableColumnChecker<'_> {
     }
 
     fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+        // ClickHouse parsing never yields this target, and the rewriter would not scope it.
+        if let Expr::In {
+            target: InTarget::Table { name, .. },
+            ..
+        } = expr
+        {
+            self.error = Some(format!("Table '{name}' is not allowed"));
+            return ControlFlow::Break(());
+        }
         if is_identifier_placeholder(expr) {
             self.error = Some("Identifier query parameters are not allowed".to_string());
             return ControlFlow::Break(());
@@ -2397,10 +2349,11 @@ fn extract_scalar_ids(expr: &Expr, alias: &str, column: &str) -> ScalarIds {
             }
             _ => None,
         },
-        Expr::InList {
+        Expr::In {
             expr: col,
-            list,
+            target: InTarget::List(list),
             negated,
+            ..
         } => {
             // `NOT IN` does not narrow.
             if *negated || list.is_empty() || !is_named_scalar_column(col, alias, column) {

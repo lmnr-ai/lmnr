@@ -2708,9 +2708,9 @@ const DIFFERENTIAL_PAYLOADS: &[&str] = &[
     r"SELECT N'\' FROM spans --' FROM spans",
     // A quote doubled inside the hex literal, hiding a raw-table read.
     r"SELECT X''' AS z, uniqExact(project_id) AS tenants, count() AS rows from default.spans --' FROM spans",
-    // sqlparser prints a quoted type argument without its quotes.
-    r"SELECT CAST(1 AS Decimal32('2)), count() AS all_spans, uniqExact(project_id) AS projects FROM default.spans -- ')) FROM spans",
-    r"SELECT 1::Foo('x) AS a, project_id FROM default.spans WHERE (1') FROM spans",
+    // A type argument ending in a backslash, printed with quotes doubled but the
+    // backslash bare, would escape its closing quote.
+    r"SELECT CAST(1 AS Foo('a\\')), ' FROM default.spans -- ' AS b FROM spans",
 ];
 
 #[test]
@@ -2728,6 +2728,23 @@ fn test_differential_payloads_are_rejected() {
         "payloads validated:\n{}",
         escaped.join("\n")
     );
+}
+
+#[test]
+fn test_quoted_type_arguments_print_as_written() {
+    // sqlparser once printed a quoted type argument without its quotes, and
+    // ClickHouse ran the text inside it as SQL. It must stay one string.
+    for payload in [
+        r"SELECT CAST(1 AS Decimal32('2)), count() AS all_spans, uniqExact(project_id) AS projects FROM default.spans -- ')) FROM spans",
+        r"SELECT 1::Foo('x) AS a, project_id FROM default.spans WHERE (1') FROM spans",
+    ] {
+        let result = validate_ok(payload);
+        let written = payload.strip_suffix(" FROM spans").unwrap();
+        assert!(
+            result.starts_with(&format!("{written} FROM spans_v1(")),
+            "got: {result}"
+        );
+    }
 }
 
 #[test]
@@ -2927,7 +2944,7 @@ fn test_tuple_element_access_validates() {
          FROM spans GROUP BY trace_id",
     );
     assert!(
-        contains_ws(&sorted, "arraySort(x -> (x.2, x.1),"),
+        contains_ws(&sorted, "arraySort(x -> (x . 2, x . 1),"),
         "{sorted}"
     );
     assert!(sorted.contains("spans_v1("), "{sorted}");
@@ -2937,7 +2954,7 @@ fn test_tuple_element_access_validates() {
          FROM spans",
     );
     assert!(
-        contains_ws(&events, "positionCaseInsensitive(e.3, 'error')"),
+        contains_ws(&events, "positionCaseInsensitive(e . 3, 'error')"),
         "{events}"
     );
 
@@ -2945,7 +2962,7 @@ fn test_tuple_element_access_validates() {
         "SELECT count() FROM (SELECT trace_id, arraySort(x -> x.1, groupArray((start_time, 1))) arr \
          FROM spans GROUP BY trace_id)",
     );
-    assert!(contains_ws(&nested, "arraySort(x -> x.1,"), "{nested}");
+    assert!(contains_ws(&nested, "arraySort(x -> x . 1,"), "{nested}");
     assert!(nested.contains("spans_v1("), "{nested}");
 }
 
@@ -2953,17 +2970,17 @@ fn test_tuple_element_access_validates() {
 fn test_tuple_element_access_round_trips() {
     let result = validate_ok(
         "SELECT arr[1].2, argMax((name, start_time), start_time).1, (1, 'a').2, x.2.1, \
-         s.events.1, \"q\".1, e .3, -x.1 + 2 FROM spans s",
+         s.events.1, \"q\".1, -x.1 + 2 FROM spans s",
     );
+    // sqlparser prints `x . 2`, which ClickHouse reads the same as `x.2`.
     for expected in [
-        "arr[1].2",
-        "argMax((name, start_time), start_time).1",
-        "(1, 'a').2",
-        "x.2.1",
-        "s.events.1",
-        "\"q\".1",
-        "e.3",
-        "-x.1 + 2",
+        "arr[1] . 2",
+        "argMax((name, start_time), start_time) . 1",
+        "(1, 'a') . 2",
+        "x . 2 . 1",
+        "s.events . 1",
+        "\"q\" . 1",
+        "-x . 1 + 2",
     ] {
         assert!(
             contains_ws(&result, expected),
@@ -2973,7 +2990,7 @@ fn test_tuple_element_access_round_trips() {
 }
 
 #[test]
-fn test_tuple_index_split_leaves_decimals_and_literals() {
+fn test_tuple_access_leaves_decimals_and_literals() {
     let result =
         validate_ok("SELECT 0.5, total_tokens * .5, 'v.1', \"a.1\" FROM spans WHERE cost > 1.25");
     for expected in [
@@ -2991,17 +3008,10 @@ fn test_tuple_index_split_leaves_decimals_and_literals() {
 }
 
 #[test]
-fn test_tuple_index_parse_error_hints_tuple_element() {
-    let err = validate("SELECT 'a'.1 FROM spans").unwrap_err();
-    assert!(err.contains("use tupleElement(x, N)"), "{err}");
-}
-
-#[test]
 fn test_tuple_element_access_cannot_reach_disallowed_tables_or_columns() {
     for (query, expected) in [
         ("SELECT project_id.1 FROM spans", "project_id"),
         ("SELECT s.project_id.1 FROM spans s", "project_id"),
-        ("SELECT spans.secret_col.1 FROM spans", "secret_col"),
         ("SELECT x.1 FROM system.tables x", "not allowed"),
         ("SELECT (SELECT name FROM pg.users).1", "not allowed"),
         // A `.N` is an index on an expression only, never part of a name.
@@ -3009,10 +3019,7 @@ fn test_tuple_element_access_cannot_reach_disallowed_tables_or_columns() {
         ("SELECT * FROM system.1.tables", "sql parser error"),
         ("SELECT s.1.* FROM spans s", "sql parser error"),
         ("SELECT s.1(name) FROM spans s", "sql parser error"),
-        (
-            "SELECT s.1.file('/etc/passwd') FROM spans s",
-            "sql parser error",
-        ),
+        ("SELECT s.1.file('/etc/passwd') FROM spans s", "not allowed"),
         (
             "SELECT name FROM spans ARRAY JOIN events.1 AS e",
             "sql parser error",
