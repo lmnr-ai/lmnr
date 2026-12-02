@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use chrono::Utc;
 use sqlx::PgPool;
@@ -10,11 +10,11 @@ use crate::{
         keys::{PROJECT_API_KEY_CACHE_KEY, PROJECT_API_KEY_LAST_USED_CACHE_KEY},
     },
     db::{self, project_api_keys::ProjectApiKey},
+    env,
 };
 
 const PROJECT_API_KEY_TTL: u64 = 86400; // seconds == 1 day
-/// Resolution of `project_api_keys.last_used_at`: at most one write per key per interval.
-const LAST_USED_INTERVAL_SECS: u64 = 60;
+static LAST_USED_INTERVAL_SECS: LazyLock<u64> = LazyLock::new(env::auth::last_used_interval_secs);
 
 pub async fn get_api_key_from_raw_value(
     pool: &PgPool,
@@ -60,7 +60,7 @@ fn record_last_used(pool: &PgPool, cache: Arc<Cache>, api_key: &ProjectApiKey) {
         let claim_key = format!("{PROJECT_API_KEY_LAST_USED_CACHE_KEY}:{key_id}");
         // Skipped on a cache error too: writing then would mean one UPDATE per request.
         let claimed = cache
-            .try_acquire_lock(&claim_key, LAST_USED_INTERVAL_SECS)
+            .try_acquire_lock(&claim_key, *LAST_USED_INTERVAL_SECS)
             .await;
         if !matches!(claimed, Ok(true)) {
             return;
