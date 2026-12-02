@@ -114,9 +114,17 @@ impl ClickhouseReadonlyClient {
         Self(client)
     }
 
+    /// Every user query reaches ClickHouse through here, as final SQL that
+    /// takes values only via server-side `{name:Type}` parameters.
     pub fn query(&self, sql: &str) -> clickhouse::query::Query {
-        self.0.query(sql)
+        self.0.query(&escape_bind_markers(sql))
     }
+}
+
+/// The `clickhouse` crate reads every bare `?`, even inside a string literal,
+/// as a client-side bind marker; `??` is its escape for a literal `?`.
+fn escape_bind_markers(sql: &str) -> String {
+    sql.replace('?', "??")
 }
 
 /// `policy` is the caller's read restrictions; it is baked into the
@@ -334,7 +342,16 @@ pub async fn route_and_run_query(
 
 #[cfg(test)]
 mod tests {
-    use super::SqlQueryError;
+    use super::{SqlQueryError, escape_bind_markers};
+
+    #[test]
+    fn escape_bind_markers_doubles_every_question_mark() {
+        assert_eq!(
+            escape_bind_markers("SELECT match(c, 'a.?b'), '?fields' WHERE x = '??'"),
+            "SELECT match(c, 'a.??b'), '??fields' WHERE x = '????'"
+        );
+        assert_eq!(escape_bind_markers("SELECT 1"), "SELECT 1");
+    }
 
     #[test]
     fn unavailable_message_is_shown_verbatim() {
