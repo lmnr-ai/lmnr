@@ -162,6 +162,16 @@ export async function register() {
           source: { table: "spans_large_io" },
           layout: "direct",
         },
+        // Per-trace content (migration 90), read by the `trace_spans` branch
+        // of the `_v0` / `_v1` views (migration 91). The key is the table's
+        // primary key, so DIRECT lookups read only the trace's granules.
+        {
+          name: "trace_content_dict",
+          keyColumns: ["project_id UUID", "trace_id UUID", "content_hash String"],
+          attrColumns: ["content String", "content_masks Array(Tuple(UInt32, UInt32, String))", "pii_checked Bool"],
+          source: { table: "trace_content" },
+          layout: "direct",
+        },
         // Trace scope for `spans_v1`'s `traceFilters` (migration 66): the
         // trace's `user_id` / `metadata`, `''` when unset. DIRECT so a fresh
         // trace is filterable as soon as `traces_static` has it; the view

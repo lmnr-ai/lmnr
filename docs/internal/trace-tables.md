@@ -26,7 +26,16 @@ Design and rollout plan: Linear document "Trace storage for Signals reads: desig
 - One resolver: `TraceReader` (window from `traces_agg`, padded 1 min; unbounded when the trace has no row) with query A `spans()` (no payloads, no `attributes`; `events` only when `has_exception`), B `payloads()`, C `content()` (owners' windows come from `traces_agg` too, since a referenced row's `start_time` is the owner span's), and `large_payloads()` for `spans_large_io`. `TraceContent::rebuild` is byte-identical to the `spans_v0` reconstruction (`'[' + join(',') + ']'`, `null` for a missing row).
 - Every query uses `FINAL` and sends `use_skip_indexes_if_final = 1` + `use_skip_indexes_if_final_exact_mode = 0` (gated by `SQL_QUERY_SKIP_INDEXES_IF_FINAL`). Cloud's compatibility level turns skip indexes off under `FINAL`; non-exact mode is sound because `trace_id` is identical across row versions.
 - No access policy is applied: rows come back as stored. Only system readers (signals evaluation) may use it until a masking reader exists.
-- `trace_content` is not in the SQL allowlist and no view reads these tables yet; `spans_v0` / `spans_v1` move onto `trace_spans` in a later phase.
+- `trace_content` is not in the SQL allowlist; the SQL views reach these tables only through migration 91 (below).
+
+## SQL views (`91_spans_views_trace_tables.sql`)
+
+- `spans_v0` / `spans_v1` are `legacy UNION ALL trace_spans`, split by span `start_time` at `trace_tables_cutover()` (a zero-arg SQL UDF reading the `trace_tables_cutover` table; latest `set_at` wins; empty = far future = today's views). Both branches must keep the same column list and types: the new side casts token counts to `Int64`, joins `path` with `.`, maps PIPELINE to `UNKNOWN`, `toString`s the enums.
+- The `trace_spans` branch resolves each hash with ONE `trace_content_dict` lookup (`COMPLEX_KEY_DIRECT`, `instrumentation.ts`) keyed `(project, owner, hash)`, owner = `foreign_refs[h]` when present, else the row's `trace_id`. No `dedup_group`, no `deduped_content_dict` fallback.
+- The cutover's scalar subquery is folded into a constant, so the unreachable branch prunes to 0 parts and the outer `trace_id` filter reaches `idx_trace` (verify with `EXPLAIN indexes=1` through the view).
+- Never set the cutover before every writer had `TRACE_TABLES_WRITE_ENABLED` on (plus queue lag): `trace_spans` has no rows before that, so those spans would vanish. Roll back by inserting a far-future row.
+- Checked locally: all 32 local spans read byte-identical through `spans_v0`, `spans_v1` and masked `spans_v1` (with masks applied to every content table) with the cutover before and after them.
+- Adding a `spans` column now also means adding it to `trace_spans` and to BOTH branches of each view.
 
 ## Deletes
 
