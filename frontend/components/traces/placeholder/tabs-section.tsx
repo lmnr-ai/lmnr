@@ -3,7 +3,7 @@
 import { useState } from "react";
 
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { PYTHON_INSTALL, TYPESCRIPT_INSTALL } from "@/lib/const";
+import { PYTHON_INSTALL, PYTHON_PIP_INSTALL, TYPESCRIPT_INSTALL } from "@/lib/const";
 
 import CodeHighlighter from "../../ui/code-highlighter";
 
@@ -23,6 +23,9 @@ export function InstallTabsSection() {
           code={PYTHON_INSTALL}
           language="bash"
         />
+        <p className="text-xs text-muted-foreground mt-2">
+          Not using uv? Run <code className="font-mono">{PYTHON_PIP_INSTALL}</code>
+        </p>
       </TabsContent>
       <TabsContent value="typescript">
         <CodeHighlighter
