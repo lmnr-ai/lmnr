@@ -53,6 +53,17 @@ pub async fn get_api_key(pool: &PgPool, hash: &String) -> Result<ProjectApiKey> 
     Ok(api_key)
 }
 
+pub async fn set_last_used_now(pool: &PgPool, project_id: Uuid, id: Uuid) -> Result<()> {
+    sqlx::query(
+        "UPDATE project_api_keys SET last_used_at = now() WHERE id = $1 AND project_id = $2",
+    )
+    .bind(id)
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 pub async fn delete_api_key_by_hash(pool: &PgPool, hash: &String) -> Result<()> {
     sqlx::query("DELETE FROM project_api_keys WHERE hash = $1")
         .bind(hash)

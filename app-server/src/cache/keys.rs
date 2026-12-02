@@ -4,6 +4,9 @@
 pub const CUSTOM_MODEL_COSTS_CACHE_KEY: &str = "custom_model_costs";
 pub const MODEL_COSTS_CACHE_KEY: &str = "model_costs";
 pub const PROJECT_API_KEY_CACHE_KEY: &str = "project_api_key";
+/// `project_api_key_last_used:{key_id}` → claimed by the instance that writes
+/// `project_api_keys.last_used_at` for the current interval.
+pub const PROJECT_API_KEY_LAST_USED_CACHE_KEY: &str = "project_api_key_last_used";
 pub const PROJECT_CACHE_KEY: &str = "project";
 /// `posthog_user_email:{user_id}` → the email PostHog knows the user by. Expires by TTL only.
 pub const POSTHOG_USER_EMAIL_CACHE_KEY: &str = "posthog_user_email";

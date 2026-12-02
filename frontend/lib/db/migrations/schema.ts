@@ -1413,6 +1413,7 @@ export const projectApiKeys = pgTable(
     isIngestOnly: boolean("is_ingest_only").default(false).notNull(),
     userId: uuid("user_id"),
     expiresAt: timestamp("expires_at", { withTimezone: true, mode: "string" }),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true, mode: "string" }),
   },
   (table) => [
     index("project_api_keys_hash_idx").using("hash", table.hash.asc().nullsLast().op("text_ops")),
