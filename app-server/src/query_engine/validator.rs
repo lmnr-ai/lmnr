@@ -21,6 +21,7 @@ use sqlparser::dialect::{ClickHouseDialect, Dialect};
 use sqlparser::keywords::Keyword;
 use sqlparser::parser::{Parser, ParserError};
 use sqlparser::tokenizer::{Span, Token, TokenWithSpan, Tokenizer, Whitespace};
+use uuid::Uuid;
 
 const VIEW_VERSION: &str = "v0";
 /// Views that take the role-derived `policy` JSON argument (migration 64,
@@ -491,16 +492,31 @@ fn function_call(name: &str, args: Vec<Expr>) -> Expr {
 pub(crate) fn parse_clickhouse_sql(sql: &str) -> Result<Vec<Statement>, ParserError> {
     let (tokens, expr_aliases) = rewrite_with_expr_aliases(tokenize(sql)?);
     let mut statements = parse_tokens(tokens, |parser| parser.parse_statements())?;
-    // ClickHouse CTEs never parse with `materialized` set, so it is free to carry the
-    // tag; printed by mistake, it is a syntax error.
-    if let Some(Statement::Query(query)) = statements.first_mut() {
-        for cte in query.with.iter_mut().flat_map(|with| &mut with.cte_tables) {
-            if expr_aliases.contains(&cte.alias.name.span) {
-                cte.materialized = Some(CteAsMaterialized::NotMaterialized);
-            }
+    if !expr_aliases.is_empty() {
+        let mut tagger = ExprAliasTagger(&expr_aliases);
+        for statement in &mut statements {
+            let _ = VisitMut::visit(statement, &mut tagger);
         }
     }
     Ok(statements)
+}
+
+/// Tags the CTEs `rewrite_with_expr_aliases` built, in every query. ClickHouse CTEs
+/// never parse with `materialized` set, so it is free to carry the tag; printed by
+/// mistake, it is a syntax error.
+struct ExprAliasTagger<'a>(&'a HashSet<Span>);
+
+impl VisitorMut for ExprAliasTagger<'_> {
+    type Break = ();
+
+    fn pre_visit_query(&mut self, query: &mut Query) -> ControlFlow<()> {
+        for cte in query.with.iter_mut().flat_map(|with| &mut with.cte_tables) {
+            if self.0.contains(&cte.alias.name.span) {
+                cte.materialized = Some(CteAsMaterialized::NotMaterialized);
+            }
+        }
+        ControlFlow::Continue(())
+    }
 }
 
 /// Parse a single scalar expression with the same ClickHouse dialect used for
@@ -521,74 +537,120 @@ fn parse_tokens<T>(
     mut tokens: Vec<TokenWithSpan>,
     parse: impl FnOnce(&mut Parser) -> Result<T, ParserError>,
 ) -> Result<T, ParserError> {
+    unmark_case_sensitive_types(&mut tokens);
     mark_group_by_aliases(&mut tokens);
     let dialect = ClickHouseOptionalIntervalDialect::default();
     let mut parser = Parser::new(&dialect).with_tokens_with_locations(tokens);
     parse(&mut parser)
 }
 
-/// `WITH <expr> AS <name>` is ClickHouse's expression alias, which sqlparser's CTE
-/// grammar cannot hold. Where a WITH opens the statement, each such item is
-/// re-tokened as `<name> AS (SELECT (<expr>))` so it parses as a CTE. Returns the
-/// name spans, by which those CTEs are tagged: the passes then leave their names
-/// alone, and `statement_sql` prints the original form back.
-fn rewrite_with_expr_aliases(tokens: Vec<TokenWithSpan>) -> (Vec<TokenWithSpan>, HashSet<Span>) {
-    let is_space = |token: &TokenWithSpan| matches!(token.token, Token::Whitespace(_));
-    let mut names = HashSet::new();
-    let Some(with) = tokens.iter().position(|token| !is_space(token)) else {
-        return (tokens, names);
-    };
-    if !is_keyword(&tokens[with], Keyword::WITH) {
-        return (tokens, names);
-    }
+/// sqlparser prints these types upper-case (`STRING`), and ClickHouse type names are
+/// case-sensitive. As plain words they parse as `DataType::Custom`, printed as written.
+const CASE_SENSITIVE_TYPES: &[Keyword] = &[
+    Keyword::STRING,
+    Keyword::FLOAT64,
+    Keyword::INT64,
+    Keyword::INT8,
+];
 
-    let mut out = tokens[..=with].to_vec();
-    let mut rest = tokens[with + 1..].iter();
-    // Items are separated by top-level commas and end at the SELECT.
-    let mut item: Vec<&TokenWithSpan> = Vec::new();
-    let mut depth = 0usize;
-    for token in rest.by_ref() {
-        match &token.token {
-            Token::LParen | Token::LBracket | Token::LBrace => depth += 1,
-            // Unbalanced: leave the rest as written, for the parser to reject.
-            Token::RParen | Token::RBracket | Token::RBrace if depth == 0 => {
-                item.push(token);
-                break;
-            }
-            Token::RParen | Token::RBracket | Token::RBrace => depth -= 1,
-            _ => {}
+fn unmark_case_sensitive_types(tokens: &mut [TokenWithSpan]) {
+    for token in tokens {
+        if let Token::Word(word) = &mut token.token
+            && CASE_SENSITIVE_TYPES.contains(&word.keyword)
+        {
+            word.keyword = Keyword::NoKeyword;
         }
-        let ends_list = is_keyword(token, Keyword::SELECT);
-        if depth > 0 || !(ends_list || token.token == Token::Comma) {
-            item.push(token);
+    }
+}
+
+fn is_space(token: &TokenWithSpan) -> bool {
+    matches!(token.token, Token::Whitespace(_))
+}
+
+/// sqlparser's recursion limit. Every bracket level costs the parser at least one
+/// level, so a WITH nested deeper is rejected anyway and is not rewritten.
+const MAX_WITH_DEPTH: usize = 50;
+
+/// `WITH <expr> AS <name>` is ClickHouse's expression alias, which sqlparser's CTE
+/// grammar cannot hold. Where a WITH opens the statement or a parenthesized query,
+/// each such item is re-tokened as `<name> AS (SELECT (<expr>))` so it parses as a
+/// CTE of that query. Returns the name spans, by which those CTEs are tagged: the
+/// passes then leave their names alone, and `statement_sql` prints the original
+/// form back.
+fn rewrite_with_expr_aliases(tokens: Vec<TokenWithSpan>) -> (Vec<TokenWithSpan>, HashSet<Span>) {
+    struct WithList {
+        /// Bracket depth of the list's WITH.
+        depth: usize,
+        /// Where the current item starts in `out`.
+        item: usize,
+    }
+    let mut names = HashSet::new();
+    let mut out = Vec::with_capacity(tokens.len());
+    // Lists still open, innermost last. Items are separated by commas at the
+    // list's depth and end at its SELECT.
+    let mut lists: Vec<WithList> = Vec::new();
+    let mut depth = 0usize;
+    let mut opens_query = true;
+    for token in tokens {
+        if is_space(&token) {
+            out.push(token);
             continue;
         }
-        let words: Vec<usize> = (0..item.len()).filter(|&i| !is_space(item[i])).collect();
-        match words[..] {
-            [_, .., as_keyword, name]
-                if is_keyword(item[as_keyword], Keyword::AS)
-                    && matches!(item[name].token, Token::Word(_)) =>
-            {
-                names.insert(item[name].span);
-                out.extend([item[name].clone(), item[as_keyword].clone()]);
-                out.extend(
-                    [Token::LParen, Token::make_keyword("SELECT"), Token::LParen]
-                        .map(TokenWithSpan::wrap),
-                );
-                out.extend(item[..as_keyword].iter().copied().cloned());
-                out.extend([Token::RParen, Token::RParen].map(TokenWithSpan::wrap));
+        match token.token {
+            Token::LParen | Token::LBracket | Token::LBrace => depth += 1,
+            Token::RParen | Token::RBracket | Token::RBrace => {
+                // Closed before its SELECT: leave the list as written, for the
+                // parser to reject.
+                if lists.last().is_some_and(|list| list.depth == depth) {
+                    lists.pop();
+                }
+                depth = depth.saturating_sub(1);
             }
-            _ => out.extend(item.iter().copied().cloned()),
+            _ => {}
         }
-        item.clear();
-        out.push(token.clone());
-        if ends_list {
-            break;
+        let next_opens_query = token.token == Token::LParen;
+        let ends_list = is_keyword(&token, Keyword::SELECT);
+        let starts_list = is_keyword(&token, Keyword::WITH) && opens_query;
+        match lists.last_mut() {
+            Some(list) if list.depth == depth && (ends_list || token.token == Token::Comma) => {
+                rewrite_with_item(&mut out, list.item, &mut names);
+                out.push(token);
+                list.item = out.len();
+                if ends_list {
+                    lists.pop();
+                }
+            }
+            _ => out.push(token),
         }
+        if starts_list && depth <= MAX_WITH_DEPTH {
+            lists.push(WithList {
+                depth,
+                item: out.len(),
+            });
+        }
+        opens_query = next_opens_query;
     }
-    out.extend(item.into_iter().cloned());
-    out.extend(rest.cloned());
     (out, names)
+}
+
+/// Rewrites `out[start..]`, one WITH item, if it is `<expr> AS <name>`.
+fn rewrite_with_item(out: &mut Vec<TokenWithSpan>, start: usize, names: &mut HashSet<Span>) {
+    let words: Vec<usize> = (start..out.len()).filter(|&i| !is_space(&out[i])).collect();
+    let [_, .., as_keyword, name] = words[..] else {
+        return;
+    };
+    if !is_keyword(&out[as_keyword], Keyword::AS) || !matches!(out[name].token, Token::Word(_)) {
+        return;
+    }
+    names.insert(out[name].span);
+    let mut item = out.split_off(start);
+    let alias = item.split_off(as_keyword - start);
+    out.extend([alias[name - as_keyword].clone(), alias[0].clone()]);
+    out.extend(
+        [Token::LParen, Token::make_keyword("SELECT"), Token::LParen].map(TokenWithSpan::wrap),
+    );
+    out.extend(item);
+    out.extend([Token::RParen, Token::RParen].map(TokenWithSpan::wrap));
 }
 
 fn is_keyword(token: &TokenWithSpan, keyword: Keyword) -> bool {
@@ -608,26 +670,79 @@ fn with_expr_alias(cte: &Cte) -> Option<&Expr> {
     }
 }
 
-/// The statement as SQL. A WITH holding expression aliases is printed by hand,
-/// because sqlparser prints every CTE as `name AS (query)`.
+/// The statement as SQL. sqlparser prints every CTE as `name AS (query)`, so each
+/// expression alias is printed as a marked, emptied CTE and then replaced by
+/// `<expr> AS <name>`.
 fn statement_sql(statement: &mut Statement) -> String {
-    let is_expr_alias = |cte: &Cte| with_expr_alias(cte).is_some();
-    if let Statement::Query(query) = statement
-        && let Some(with) = query
-            .with
-            .take_if(|with| with.cte_tables.iter().any(is_expr_alias))
-    {
-        let items: Vec<String> = with
-            .cte_tables
-            .iter()
-            .map(|cte| match with_expr_alias(cte) {
-                Some(expr) => format!("{expr} AS {}", cte.alias.name),
-                None => cte.to_string(),
-            })
-            .collect();
-        return format!("WITH {} {query}", items.join(", "));
+    let mut marker = ExprAliasMarker {
+        prefix: format!("__lmnr_expr_alias_{}_", Uuid::new_v4().simple()),
+        items: Vec::new(),
+    };
+    let _ = VisitMut::visit(statement, &mut marker);
+    let mut sql = String::new();
+    marker.expand(&statement.to_string(), &mut sql);
+    sql
+}
+
+/// Renames each expression alias to `<prefix><index>` and empties its query, so
+/// that it prints short and is found by one scan of the output.
+struct ExprAliasMarker {
+    /// Random, so no identifier or literal in the query contains it.
+    prefix: String,
+    /// (printed marked CTE, `<expr> AS <name>`) by index. An item's `<expr>`
+    /// holds the marked form of any alias nested in it.
+    items: Vec<(String, String)>,
+}
+
+impl ExprAliasMarker {
+    /// Appends `text` to `sql` with every marked CTE replaced by its item.
+    fn expand(&self, text: &str, sql: &mut String) {
+        let mut rest = text;
+        while let Some(at) = rest.find(&self.prefix) {
+            sql.push_str(&rest[..at]);
+            rest = &rest[at..];
+            let digits = &rest[self.prefix.len()..];
+            let end = digits
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(digits.len());
+            let item = digits[..end]
+                .parse::<usize>()
+                .ok()
+                .and_then(|index| self.items.get(index))
+                .filter(|(marked, _)| rest.starts_with(marked.as_str()));
+            match item {
+                Some((marked, item)) => {
+                    self.expand(item, sql);
+                    rest = &rest[marked.len()..];
+                }
+                None => {
+                    sql.push_str(&self.prefix);
+                    rest = &rest[self.prefix.len()..];
+                }
+            }
+        }
+        sql.push_str(rest);
     }
-    statement.to_string()
+}
+
+impl VisitorMut for ExprAliasMarker {
+    type Break = ();
+
+    // Post-order: an alias nested in another's expression is marked first.
+    fn post_visit_query(&mut self, query: &mut Query) -> ControlFlow<()> {
+        for cte in query.with.iter_mut().flat_map(|with| &mut with.cte_tables) {
+            let Some(expr) = with_expr_alias(cte) else {
+                continue;
+            };
+            let item = format!("{expr} AS {}", cte.alias.name);
+            cte.alias.name = Ident::new(format!("{}{}", self.prefix, self.items.len()));
+            if let SetExpr::Select(select) = cte.query.body.as_mut() {
+                select.projection.clear();
+            }
+            self.items.push((cte.to_string(), item));
+        }
+        ControlFlow::Continue(())
+    }
 }
 
 /// Clauses that end a GROUP BY list.
