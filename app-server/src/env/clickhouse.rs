@@ -48,3 +48,8 @@ pub const TRACE_TABLES_WRITE_ENABLED: BoolEnv = BoolEnv::new("TRACE_TABLES_WRITE
 /// again, at roughly 240 B of Redis per new content row per TTL window.
 pub const TRACE_CONTENT_OWNER_TTL_SECS: NumEnv<u64> =
     NumEnv::new("TRACE_CONTENT_OWNER_TTL_SECS", 3600);
+
+/// TTL of the `tn:` trace-new stamps behind `*_new_message_indices`. A span of
+/// the same trace arriving after expiry marks old messages new again, so this
+/// should outlast most agent runs; ~195 B of Redis per stamp per TTL window.
+pub const DEDUP_TRACE_NEW_TTL_SECS: NumEnv<u64> = NumEnv::new("DEDUP_TRACE_NEW_TTL_SECS", 21_600);
