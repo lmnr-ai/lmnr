@@ -115,10 +115,20 @@ impl ClickhouseReadonlyClient {
     }
 
     /// Every user query reaches ClickHouse through here, as final SQL that
-    /// takes values only via server-side `{name:Type}` parameters.
-    pub fn query(&self, sql: &str) -> clickhouse::query::Query {
-        self.0.query(&escape_bind_markers(sql))
+    /// takes values only via server-side `{name:Type}` parameters. The query id
+    /// carries the tenant for the row policies boot puts on the read-only user
+    /// (`frontend/lib/clickhouse/tenant-policies.ts`): unlike a setting, no SQL can change it.
+    pub fn query(&self, project_id: Uuid, sql: &str) -> clickhouse::query::Query {
+        self.0
+            .query(&escape_bind_markers(sql))
+            .with_setting("query_id", tenant_query_id(project_id))
     }
+}
+
+/// The row policies read the tenant back as the first 36 characters of
+/// `initialQueryID()`, which parallel replicas inherit from this query.
+fn tenant_query_id(project_id: Uuid) -> String {
+    format!("{project_id}-{}", Uuid::new_v4())
 }
 
 /// The `clickhouse` crate reads every bare `?`, even inside a string literal,

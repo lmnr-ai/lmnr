@@ -299,6 +299,7 @@ export async function register() {
           const { clickhouseClient } = await import("@/lib/clickhouse/client.ts");
           const { ensureClickhousePostgresDatabase, ensureClickhouseReadonlyGrants } =
             await import("@/lib/clickhouse/postgres-engine.ts");
+          const { ensureClickhouseTenantPolicies } = await import("@/lib/clickhouse/tenant-policies.ts");
 
           // Ordered before migration 73 so a healthy boot has `pg` and the entity
           // dicts ready for the views over them; warn-only, so a broken one still starts.
@@ -318,6 +319,8 @@ export async function register() {
           await ensureContentDicts();
           await ensureClustersDict();
           await ensureClickhouseReadonlyGrants(clickhouseClient);
+          // After migrations, so a table they just created gets its policy on the same boot.
+          await ensureClickhouseTenantPolicies(clickhouseClient);
         } catch (error) {
           console.error("Failed to apply ClickHouse migrations:", error);
           throw error;
