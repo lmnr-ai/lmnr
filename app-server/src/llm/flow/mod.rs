@@ -4,8 +4,8 @@
 //!
 //! - Callers: a `flow` profile resolves to a [`FlowClient`], called like any
 //!   other provider's client. It publishes each call with the profile, its
-//!   source's priority and deadline, and waits for the reply on direct
-//!   reply-to (`rpc`).
+//!   source's priority and deadline, and waits for the reply on RabbitMQ's
+//!   direct reply-to (`rpc`, `RabbitMQ::request`).
 //! - Workers: `NUM_FLOW_WORKERS` per pod (prefetch 1, so one call in flight
 //!   each). A worker loads the call's profile, calls its model server with the
 //!   profile's own URL, key and headers, and replies (`worker`).
@@ -19,7 +19,6 @@ mod worker;
 
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -32,8 +31,9 @@ use super::{
         conversions::{parse_openai_response, provider_request_to_openai_body},
     },
 };
+use crate::mq::MessageQueue;
 
-pub use queue::{FLOW_REQUESTS_QUEUE, start_workers, transport};
+pub use queue::{FLOW_REQUESTS_QUEUE, start_workers};
 
 /// Where a call comes from, which sets its priority.
 /// Only realtime calls are made outside `signals`-feature builds.
@@ -77,29 +77,16 @@ pub struct FlowProfile {
     pub profile_id: Uuid,
 }
 
-/// Carries a call to the model and back. A transport error is the call's
-/// error; an upstream error status comes back as a reply.
-#[async_trait]
-pub trait FlowTransport: Send + Sync {
-    async fn call(
-        &self,
-        profile: FlowProfile,
-        body: serde_json::Value,
-        affinity_key: Option<String>,
-        source: FlowSource,
-    ) -> ProviderResult<RawResponse>;
-}
-
 /// A profile's client when its calls go through the flow queue.
 #[derive(Clone)]
 pub struct FlowClient {
-    transport: Arc<dyn FlowTransport>,
+    queue: Arc<MessageQueue>,
     profile: FlowProfile,
 }
 
 impl FlowClient {
-    pub fn new(transport: Arc<dyn FlowTransport>, profile: FlowProfile) -> Self {
-        Self { transport, profile }
+    pub fn new(queue: Arc<MessageQueue>, profile: FlowProfile) -> Self {
+        Self { queue, profile }
     }
 
     /// Sends a caller-built Chat Completions body and returns the upstream
@@ -111,9 +98,7 @@ impl FlowClient {
         affinity_key: Option<String>,
         source: FlowSource,
     ) -> ProviderResult<RawResponse> {
-        self.transport
-            .call(self.profile, body, affinity_key, source)
-            .await
+        rpc::call(&self.queue, self.profile, body, affinity_key, source).await
     }
 }
 
@@ -124,108 +109,53 @@ impl LanguageModelClient for FlowClient {
         request: &ProviderRequest,
     ) -> ProviderResult<ProviderResponse> {
         let body = provider_request_to_openai_body(model, request);
-        let reply = self
-            .transport
-            .call(
-                self.profile,
-                body,
-                request.affinity_key.clone(),
-                current_source(),
-            )
-            .await?;
-        if !(200..300).contains(&reply.status) {
-            let text = String::from_utf8_lossy(&reply.body).into_owned();
-            return Err(OpenAIError::ApiError {
-                status_code: reply.status,
-                message: text,
-                code: None,
-            }
-            .into());
-        }
-        let value = serde_json::from_slice(&reply.body)
-            .map_err(|e| ProviderError::ParseError(e.to_string()))?;
-        parse_openai_response(value).map_err(Into::into)
+        let reply = rpc::call(
+            &self.queue,
+            self.profile,
+            body,
+            request.affinity_key.clone(),
+            current_source(),
+        )
+        .await?;
+        parse_reply(reply)
     }
+}
+
+/// The model server's reply as a provider response: a non-2xx status is an
+/// `ApiError` with that status, so it keeps its retryability.
+fn parse_reply(reply: RawResponse) -> ProviderResult<ProviderResponse> {
+    if !(200..300).contains(&reply.status) {
+        let text = String::from_utf8_lossy(&reply.body).into_owned();
+        return Err(OpenAIError::ApiError {
+            status_code: reply.status,
+            message: text,
+            code: None,
+        }
+        .into());
+    }
+    let value = serde_json::from_slice(&reply.body)
+        .map_err(|e| ProviderError::ParseError(e.to_string()))?;
+    parse_openai_response(value).map_err(Into::into)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
-
     use super::*;
-    use crate::llm::{
-        LlmRoute,
-        models::{ProviderContent, ProviderPart},
-    };
 
-    /// Answers every call with a fixed reply and records what it was sent.
-    struct FixedReply {
-        status: u16,
-        body: &'static str,
-        seen: Mutex<Vec<(Option<String>, FlowSource)>>,
-    }
-
-    #[async_trait]
-    impl FlowTransport for FixedReply {
-        async fn call(
-            &self,
-            profile: FlowProfile,
-            body: serde_json::Value,
-            affinity_key: Option<String>,
-            source: FlowSource,
-        ) -> ProviderResult<RawResponse> {
-            assert_eq!(profile, PROFILE);
-            assert_eq!(body["model"], "flow-1.5");
-            self.seen.lock().unwrap().push((affinity_key, source));
-            Ok(RawResponse {
-                status: self.status,
-                body: self.body.into(),
-            })
-        }
-    }
-
-    const PROFILE: FlowProfile = FlowProfile {
-        workspace_id: Uuid::from_u128(1),
-        profile_id: Uuid::from_u128(2),
-    };
-
-    fn flow_client(status: u16, body: &'static str) -> (FlowClient, Arc<FixedReply>) {
-        let transport = Arc::new(FixedReply {
+    fn reply(status: u16, body: &'static str) -> RawResponse {
+        RawResponse {
             status,
-            body,
-            seen: Mutex::new(Vec::new()),
-        });
-        (FlowClient::new(transport.clone(), PROFILE), transport)
-    }
-
-    fn request() -> ProviderRequest {
-        ProviderRequest {
-            contents: vec![ProviderContent {
-                role: Some("user".to_string()),
-                parts: Some(vec![ProviderPart {
-                    text: Some("ping".to_string()),
-                    ..Default::default()
-                }]),
-            }],
-            system_instruction: None,
-            tools: None,
-            generation_config: None,
-            service_tier: None,
-            affinity_key: Some("run-1".to_string()),
-            route: LlmRoute::default(),
+            body: body.into(),
         }
     }
 
-    #[tokio::test]
-    async fn a_success_reply_is_parsed_and_the_source_defaults_to_realtime() {
-        let (client, transport) = flow_client(
+    #[test]
+    fn a_success_reply_is_parsed() {
+        let response = parse_reply(reply(
             200,
             r#"{"choices":[{"message":{"role":"assistant","content":"pong"}}]}"#,
-        );
-        let response = client
-            .generate_content("flow-1.5", &request())
-            .await
-            .unwrap();
+        ))
+        .unwrap();
         let text = response.candidates.unwrap()[0]
             .content
             .as_ref()
@@ -236,30 +166,15 @@ mod tests {
             .text
             .clone();
         assert_eq!(text.as_deref(), Some("pong"));
-
-        FLOW_SOURCE
-            .scope(
-                FlowSource::Backfill,
-                client.generate_content("flow-1.5", &request()),
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            *transport.seen.lock().unwrap(),
-            [
-                (Some("run-1".to_string()), FlowSource::Realtime),
-                (Some("run-1".to_string()), FlowSource::Backfill),
-            ]
-        );
     }
 
-    #[tokio::test]
-    async fn an_error_reply_keeps_the_upstream_status_and_retryability() {
-        let (client, _) = flow_client(429, r#"{"error":{"message":"busy","code":"rate_limit"}}"#);
-        let error = client
-            .generate_content("flow-1.5", &request())
-            .await
-            .unwrap_err();
+    #[test]
+    fn an_error_reply_keeps_the_upstream_status_and_retryability() {
+        let error = parse_reply(reply(
+            429,
+            r#"{"error":{"message":"busy","code":"rate_limit"}}"#,
+        ))
+        .unwrap_err();
         assert!(matches!(
             error,
             ProviderError::ApiError {
@@ -268,15 +183,20 @@ mod tests {
             }
         ));
         assert!(error.is_retryable());
-
-        let (client, _) = flow_client(400, "bad request");
         assert!(
-            !client
-                .generate_content("flow-1.5", &request())
-                .await
+            !parse_reply(reply(400, "bad request"))
                 .unwrap_err()
                 .is_retryable()
         );
+    }
+
+    #[tokio::test]
+    async fn the_source_defaults_to_realtime() {
+        assert_eq!(current_source(), FlowSource::Realtime);
+        let scoped = FLOW_SOURCE
+            .scope(FlowSource::Backfill, async { current_source() })
+            .await;
+        assert_eq!(scoped, FlowSource::Backfill);
     }
 
     #[test]

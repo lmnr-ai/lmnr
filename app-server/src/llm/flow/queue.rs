@@ -1,11 +1,11 @@
-//! The queue's wire format, and wiring the transport and workers at boot.
+//! The queue's wire format, and starting the workers at boot.
 
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
-use super::{FlowProfile, FlowTransport, rpc, worker};
+use super::{FlowProfile, worker};
 use crate::{cache::Cache, db::DB, env, llm::profiles::LlmProfileStore, mq::MessageQueue};
 
 /// Published to through the default exchange.
@@ -32,22 +32,11 @@ pub(super) fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-/// The transport `flow` profiles' calls take: RabbitMQ's direct reply-to on
-/// this process's publisher connection. `None` without RabbitMQ.
-pub fn transport(queue: &MessageQueue) -> Option<Arc<dyn FlowTransport>> {
-    let MessageQueue::Rabbit(rabbit) = queue else {
-        return None;
-    };
-    Some(Arc::new(rpc::FlowRpc::new(
-        rabbit.publisher_connection().clone(),
-    )))
-}
-
 /// Starts `NUM_FLOW_WORKERS` workers on this pod. They stop on `shutdown` and
 /// are tracked by `tasks`, so a call in progress finishes before the process
 /// exits.
 pub fn start_workers(
-    queue: &MessageQueue,
+    queue: &Arc<MessageQueue>,
     db: Arc<DB>,
     cache: Arc<Cache>,
     shutdown: CancellationToken,
@@ -57,7 +46,7 @@ pub fn start_workers(
     if count == 0 {
         return;
     }
-    let MessageQueue::Rabbit(rabbit) = queue else {
+    let MessageQueue::Rabbit(rabbit) = queue.as_ref() else {
         log::error!("NUM_FLOW_WORKERS is set but RabbitMQ is not in use; no flow workers");
         return;
     };
@@ -67,7 +56,7 @@ pub fn start_workers(
         );
         return;
     };
-    let profiles = Arc::new(LlmProfileStore::new(db, cache));
+    let profiles = Arc::new(LlmProfileStore::new(db, cache, queue.clone()));
     for _ in 0..count {
         tasks.spawn(worker::run(
             connection.clone(),

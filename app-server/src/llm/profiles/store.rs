@@ -14,9 +14,9 @@ use crate::db::{
     llm_profiles,
 };
 use crate::llm::{
-    FlowClient, LlmFeature, ProviderClient, ProviderError, ProviderResult,
-    flow::{FlowProfile, FlowTransport},
+    FlowClient, LlmFeature, ProviderClient, ProviderError, ProviderResult, flow::FlowProfile,
 };
+use crate::mq::MessageQueue;
 use crate::utils::limits::get_workspace_info_for_project_id;
 
 use super::{LlmProfile, LlmProfileProvider, LlmProfileRoute, build::build_client};
@@ -143,27 +143,19 @@ pub struct ResolvedProfile {
 pub struct LlmProfileStore {
     db: Arc<DB>,
     cache: Arc<Cache>,
+    /// `flow` profiles' calls go through it.
+    queue: Arc<MessageQueue>,
     clients: DashMap<Uuid, CachedClient>,
-    /// The flow queue, which `flow` profiles' calls go through; its workers
-    /// call the profile's model server (`direct_client`). `None` without
-    /// RabbitMQ, where `flow` profiles fail with a `ConfigError`.
-    flow: Option<Arc<dyn FlowTransport>>,
 }
 
 impl LlmProfileStore {
-    pub fn new(db: Arc<DB>, cache: Arc<Cache>) -> Self {
+    pub fn new(db: Arc<DB>, cache: Arc<Cache>, queue: Arc<MessageQueue>) -> Self {
         Self {
             db,
             cache,
+            queue,
             clients: DashMap::new(),
-            flow: None,
         }
-    }
-
-    /// The flow queue that `flow` profiles' calls go through.
-    pub fn with_flow(mut self, flow: Arc<dyn FlowTransport>) -> Self {
-        self.flow = Some(flow);
-        self
     }
 
     /// The profile's own client, never the flow queue's: what a flow worker
@@ -392,18 +384,18 @@ impl LlmProfileStore {
         if profile.provider != LlmProfileProvider::Flow {
             return self.built_client(profile);
         }
-        let Some(flow) = &self.flow else {
+        if !matches!(self.queue.as_ref(), MessageQueue::Rabbit(_)) {
             return Err(ProviderError::ConfigError(format!(
                 "LLM profile '{}' uses the flow provider, which needs RabbitMQ",
                 profile.name
             )));
-        };
+        }
         let target = FlowProfile {
             workspace_id: profile.workspace_id,
             profile_id: profile.id,
         };
         Ok(Arc::new(ProviderClient::Flow(FlowClient::new(
-            flow.clone(),
+            self.queue.clone(),
             target,
         ))))
     }
@@ -443,32 +435,12 @@ impl LlmProfileStore {
 
 #[cfg(test)]
 mod tests {
-    use async_trait::async_trait;
-
     use super::*;
     use crate::{
         cache::in_memory::InMemoryCache,
-        llm::{
-            flow::FlowSource,
-            openai::client::RawResponse,
-            profiles::{EncryptedSecrets, ProfileConfig},
-        },
+        llm::profiles::{EncryptedSecrets, ProfileConfig},
+        mq::tokio_mpsc::TokioMpscQueue,
     };
-
-    struct NoQueue;
-
-    #[async_trait]
-    impl FlowTransport for NoQueue {
-        async fn call(
-            &self,
-            _profile: FlowProfile,
-            _body: serde_json::Value,
-            _affinity_key: Option<String>,
-            _source: FlowSource,
-        ) -> ProviderResult<RawResponse> {
-            unreachable!("client_for never calls the transport")
-        }
-    }
 
     fn flow_profile(workspace_id: Uuid) -> LlmProfile {
         LlmProfile {
@@ -490,25 +462,18 @@ mod tests {
         }
     }
 
+    /// The queue's path with RabbitMQ is covered end to end against a broker.
     #[tokio::test]
-    async fn flow_profiles_take_the_queue_when_there_is_one() {
-        let store = || {
-            LlmProfileStore::new(
-                Arc::new(DB {
-                    pool: sqlx::PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none").unwrap(),
-                }),
-                Arc::new(Cache::InMemory(InMemoryCache::new(None))),
-            )
-        };
-        let profile = flow_profile(Uuid::new_v4());
-
-        let client = store()
-            .with_flow(Arc::new(NoQueue))
-            .client_for(&profile)
-            .unwrap();
-        assert!(matches!(client.as_ref(), ProviderClient::Flow(_)));
+    async fn flow_profiles_need_rabbitmq() {
+        let store = LlmProfileStore::new(
+            Arc::new(DB {
+                pool: sqlx::PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none").unwrap(),
+            }),
+            Arc::new(Cache::InMemory(InMemoryCache::new(None))),
+            Arc::new(MessageQueue::TokioMpsc(TokioMpscQueue::new())),
+        );
         assert!(matches!(
-            store().client_for(&profile),
+            store.client_for(&flow_profile(Uuid::new_v4())),
             Err(ProviderError::ConfigError(_))
         ));
     }

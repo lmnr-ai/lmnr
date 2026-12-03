@@ -16,11 +16,13 @@ use super::{
 use crate::utils::retry;
 use connection::Binding;
 use properties::{properties, retry_attempt_of, retry_properties};
+use reply_to::DirectReplyTo;
 
 mod connection;
 #[cfg(test)]
 mod live_tests;
 mod properties;
+mod reply_to;
 mod topology;
 
 pub use connection::{Generation, ResilientRabbitConnection};
@@ -136,6 +138,7 @@ pub struct RabbitMQ {
     publisher_connection: Arc<ResilientRabbitConnection>,
     consumer_connection: Option<Arc<ResilientRabbitConnection>>,
     publisher_channel_pool: Pool<RabbitChannelManager>,
+    replies: DirectReplyTo,
 }
 
 pub struct RabbitMQReceiver {
@@ -223,16 +226,26 @@ impl RabbitMQ {
             .unwrap();
 
         Self {
+            replies: DirectReplyTo::new(Arc::clone(&publisher_connection)),
             publisher_connection,
             consumer_connection,
             publisher_channel_pool: pool,
         }
     }
 
-    /// The connection every pod role has. For callers that need a channel of
-    /// their own (the flow queue's direct reply-to).
-    pub fn publisher_connection(&self) -> &Arc<ResilientRabbitConnection> {
-        &self.publisher_connection
+    /// Publishes `payload` to `queue` and waits for its consumer's reply, over
+    /// direct reply-to (`reply_to.rs`). The message expires at `deadline`; the
+    /// caller bounds the wait.
+    pub async fn request(
+        &self,
+        queue: &str,
+        payload: &[u8],
+        priority: u8,
+        deadline: tokio::time::Instant,
+    ) -> anyhow::Result<Vec<u8>> {
+        self.replies
+            .request(queue, payload, priority, deadline)
+            .await
     }
 
     /// `None` on producer-only pods.
