@@ -17,7 +17,7 @@ mod queue;
 mod rpc;
 mod worker;
 
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -32,11 +32,10 @@ use super::{
         conversions::{parse_openai_response, provider_request_to_openai_body},
     },
 };
-use crate::env;
 
 pub use queue::{FLOW_REQUESTS_QUEUE, start_workers, transport};
 
-/// Where a call comes from. The source alone sets its priority and deadline.
+/// Where a call comes from, which sets its priority.
 /// Only realtime calls are made outside `signals`-feature builds.
 #[cfg_attr(not(feature = "signals"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,16 +53,6 @@ impl FlowSource {
             FlowSource::Gateway => 6,
             FlowSource::Realtime => 4,
             FlowSource::Backfill => 1,
-        }
-    }
-
-    /// Queue wait plus the call. The existing LLM timeouts, so callers keep the
-    /// budgets they had when they called the model directly.
-    pub fn deadline(self) -> Duration {
-        match self {
-            FlowSource::Gateway => Duration::from_secs(120),
-            FlowSource::Realtime => Duration::from_secs(env::llm::HTTP_TIMEOUT_SECS.get()),
-            FlowSource::Backfill => Duration::from_secs(env::llm::FLEX_LLM_TIMEOUT_SECS.get()),
         }
     }
 }

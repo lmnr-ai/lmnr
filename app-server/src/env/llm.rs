@@ -43,19 +43,13 @@ pub const MODEL_SMALL: &str = "LLM_MODEL_SMALL";
 pub const MODEL_MEDIUM: &str = "LLM_MODEL_MEDIUM";
 pub const MODEL_LARGE: &str = "LLM_MODEL_LARGE";
 
-/// Per-request HTTP timeout (seconds) applied only to flex-tier Gemini requests.
-/// Flex responses can take minutes, so this is far higher than the shared client
-/// timeout. Lives here (not under signals) because the gemini client applies it
-/// whenever a request carries the flex service tier, regardless of feature flags.
-pub const FLEX_LLM_TIMEOUT_SECS: NumEnv<u64> = NumEnv::new("SIGNALS_FLEX_LLM_TIMEOUT_SECS", 900);
-
 /// Shared per-request HTTP timeout (seconds) for all LLM providers — the reqwest
 /// clients (openai/gemini) apply it as the request timeout, and the bedrock AWS
 /// SDK client as its per-attempt operation timeout. Large-input agent calls (e.g.
-/// system-extraction over 100k+ token example families) can run past the old 120s
-/// default, so it's raised and made configurable. Gemini flex-tier requests
-/// override this per-request with `FLEX_LLM_TIMEOUT_SECS`.
-pub const HTTP_TIMEOUT_SECS: NumEnv<u64> = NumEnv::new("LLM_HTTP_TIMEOUT_SECS", 300);
+/// system-extraction over 100k+ token example families) and Gemini flex-tier
+/// requests run for minutes. It is also a flow call's deadline (queue wait plus
+/// the call).
+pub const HTTP_TIMEOUT_SECS: NumEnv<u64> = NumEnv::new("LLM_HTTP_TIMEOUT_SECS", 600);
 
 pub const OPENAI_ALLOW_REASONING_WITH_TOOLS: BoolEnv =
     BoolEnv::new("OPENAI_ALLOW_REASONING_WITH_TOOLS", false);

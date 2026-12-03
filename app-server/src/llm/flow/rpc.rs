@@ -27,6 +27,7 @@ use uuid::Uuid;
 
 use super::queue::{FLOW_REQUESTS_QUEUE, FlowRequest, FlowResponse, now_ms};
 use crate::{
+    env,
     llm::{
         ProviderError, ProviderResult,
         flow::{FlowProfile, FlowSource, FlowTransport},
@@ -173,7 +174,8 @@ impl FlowTransport for FlowRpc {
         affinity_key: Option<String>,
         source: FlowSource,
     ) -> ProviderResult<RawResponse> {
-        let deadline = source.deadline();
+        // Queue wait plus the call, the same budget as a direct LLM call.
+        let deadline = Duration::from_secs(env::llm::HTTP_TIMEOUT_SECS.get());
         let deadline_at = Instant::now() + deadline;
         let payload = serde_json::to_vec(&FlowRequest {
             profile,
