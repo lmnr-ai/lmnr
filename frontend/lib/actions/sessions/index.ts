@@ -191,16 +191,14 @@ export async function deleteSessions(input: z.infer<typeof DeleteSessionsSchema>
   });
   const traceIds = (await traceRows.json<{ trace_id: string }>()).map((row) => row.trace_id);
   if (traceIds.length > 0) {
-    for (const table of ["trace_content", "trace_first_inputs"]) {
-      await clickhouseClient.command({
-        query: `
-          DELETE FROM ${table}
-          WHERE project_id = {projectId: UUID}
-              AND trace_id in ({traceIds: Array(UUID)})
-        `,
-        query_params: { traceIds, projectId },
-      });
-    }
+    await clickhouseClient.command({
+      query: `
+        DELETE FROM trace_content
+        WHERE project_id = {projectId: UUID}
+            AND trace_id in ({traceIds: Array(UUID)})
+      `,
+      query_params: { traceIds, projectId },
+    });
   }
 
   for (const table of ["spans", "trace_spans"]) {

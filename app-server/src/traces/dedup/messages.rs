@@ -28,7 +28,7 @@ use crate::{
 /// field off the span, so this is all the consumer has for
 /// `original_size_bytes`.
 ///
-/// The `owner_*` / `foreign_owners` / `scope_key` fields are filled only while
+/// The `owner_*` / `foreign_owners` fields are filled only while
 /// the per-trace tables are written (`crate::ch::trace_tables`); `contents` then
 /// also covers every owner-miss position.
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
@@ -49,9 +49,6 @@ pub struct MessageDedup {
     /// Positions whose row an earlier trace of the session owns.
     #[serde(default)]
     pub foreign_owners: BTreeMap<u16, Uuid>,
-    /// Conversation key of an input verdict (`trace_tables::first_inputs`).
-    #[serde(default)]
-    pub scope_key: Option<ContentHash>,
     /// The producer ran the `co:` axis. Without it the owner fields are empty,
     /// and the span stays out of the per-trace tables.
     #[serde(default)]
@@ -143,7 +140,6 @@ pub async fn build_message_dedup(
         size_bytes: items.iter().map(estimate_json_size).sum(),
         owner_miss_indices,
         foreign_owners,
-        scope_key: None,
         owners_checked: track_owners,
     })
 }

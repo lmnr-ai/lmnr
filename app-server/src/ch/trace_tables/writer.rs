@@ -6,9 +6,7 @@ use std::collections::{BTreeMap, HashSet};
 use anyhow::Result;
 use uuid::Uuid;
 
-use super::first_inputs::{self, Claims, FirstInputCandidate};
 use crate::{
-    cache::Cache,
     ch::{
         ClickhouseTrait, spans::CHSpan, trace_content::CHTraceContent, trace_spans::CHTraceSpan,
         unique_content::CHUniqueContent, utils::chrono_to_nanoseconds,
@@ -238,39 +236,15 @@ pub fn trace_span_rows(ch_spans: &[CHSpan], spans: &[SpanVerdicts<'_>]) -> Vec<C
         .collect()
 }
 
-/// `trace_first_inputs` rows for the batch's LLM spans that start a
-/// conversation, after the Redis claim.
-pub async fn first_input_rows(spans: &[SpanVerdicts<'_>], cache: &Cache) -> Claims {
-    let candidates: Vec<FirstInputCandidate> = spans
-        .iter()
-        .filter(|verdicts| verdicts.owners_checked())
-        .filter_map(|verdicts| {
-            let scope_key = verdicts.input?.scope_key?;
-            Some(FirstInputCandidate {
-                project_id: verdicts.span.project_id,
-                trace_id: verdicts.span.trace_id,
-                scope_key,
-                span_id: verdicts.span.span_id,
-                start_time_ns: chrono_to_nanoseconds(verdicts.span.start_time),
-            })
-        })
-        .collect();
-    if candidates.is_empty() {
-        return Claims::default();
-    }
-    first_inputs::claim(cache, first_inputs::earliest(candidates)).await
-}
-
 /// Everything one flush writes to the per-trace tables.
 #[derive(Default)]
 pub struct TraceTableRows {
     pub content: Vec<CHTraceContent>,
     pub spans: Vec<CHTraceSpan>,
-    pub first_inputs: Claims,
 }
 
 impl TraceTableRows {
-    /// Content before the spans that reference it, first inputs last. Each
+    /// Content before the spans that reference it. Each
     /// table deduplicates by key, so a redelivered batch is harmless.
     pub async fn insert(&self, ch: &impl ClickhouseTrait) -> Result<()> {
         if !self.content.is_empty() {
@@ -278,9 +252,6 @@ impl TraceTableRows {
         }
         if !self.spans.is_empty() {
             ch.insert_batch(&self.spans, None).await?;
-        }
-        if !self.first_inputs.rows.is_empty() {
-            ch.insert_batch(&self.first_inputs.rows, None).await?;
         }
         Ok(())
     }

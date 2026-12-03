@@ -24,10 +24,7 @@ use crate::{
         in_memory::InMemoryCache,
         keys::{DEDUP_STORAGE_SEEN_CACHE_KEY, DEDUP_TRACE_NEW_CACHE_KEY, PROJECT_CACHE_KEY},
     },
-    ch::{
-        ClickhouseInsertable, ClickhouseTrait,
-        trace_tables::{self, first_inputs},
-    },
+    ch::{ClickhouseInsertable, ClickhouseTrait, trace_tables},
     db::{
         DB,
         events::{Event, EventSource},
@@ -185,13 +182,8 @@ impl Harness {
         convert_span_to_provider_format(&mut span);
         resolve_session(&mut span, &self.cache).await;
         let tool_dedup = build_tool_dedup(&mut span, &self.cache).await;
-        let mut input_dedup = build_message_dedup(&span, span.input.as_ref(), &self.cache).await;
+        let input_dedup = build_message_dedup(&span, span.input.as_ref(), &self.cache).await;
         let output_dedup = build_message_dedup(&span, span.output.as_ref(), &self.cache).await;
-        if trace_tables::writes_enabled()
-            && let Some(input) = input_dedup.as_mut()
-        {
-            input.scope_key = first_inputs::input_scope_key(&span, &input.hashes);
-        }
         if input_dedup.is_some() {
             span.input = None;
         }
@@ -1411,14 +1403,6 @@ async fn per_trace_tables_are_written_beside_the_legacy_tables() {
     assert_eq!(root["has_exception"], true);
     assert_eq!(root["session_id"], "sess");
 
-    let first_inputs = f1.rows("trace_first_inputs");
-    assert_eq!(
-        first_inputs.len(),
-        1,
-        "S2 and S4 are one conversation: {first_inputs:?}"
-    );
-    assert_eq!(uuid_of(&first_inputs[0]["span_id"]), id(S2));
-
     // Flush 2: T2 stores only its new messages and references T1 for the rest.
     let content = f2.rows("trace_content");
     let stored: Vec<&str> = content
@@ -1439,7 +1423,6 @@ async fn per_trace_tables_are_written_beside_the_legacy_tables() {
         "five history messages and the tools: {refs:?}"
     );
     assert!(refs.iter().all(|r| uuid_of(&r[1]) == id(T1)));
-    assert_eq!(f2.rows("trace_first_inputs").len(), 1);
 
     let span = session_flushes().0.remove(1);
     let owner_key = format!(

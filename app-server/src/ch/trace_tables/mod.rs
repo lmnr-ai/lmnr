@@ -1,5 +1,5 @@
-//! Per-trace storage (LAM-2620): `trace_spans`, `trace_content`,
-//! `trace_first_inputs` (CH migration 90), plus the existing `spans_large_io`.
+//! Per-trace storage (LAM-2620): `trace_spans`, `trace_content` (CH migration
+//! 90), plus the existing `spans_large_io`.
 //!
 //! Every table is keyed `(project_id, trace_id, …)`, partitioned by month on
 //! `start_time`, and has a bloom filter on `trace_id`, so a read bounded by the
@@ -13,11 +13,10 @@
 //! resolver of these tables; nothing else parses `trace_content`.
 //!
 //! Redis is never the source of truth here: the `co:` owner stamps only save
-//! storage, and the `tfi:` first-input stamps only skip writes. Any Redis
-//! failure costs extra rows that ReplacingMergeTree collapses (within a trace)
-//! or that stay as harmless duplicates (across traces).
+//! storage. Any Redis failure costs extra rows that ReplacingMergeTree
+//! collapses (within a trace) or that stay as harmless duplicates (across
+//! traces).
 
-pub mod first_inputs;
 // First caller: the signals span source (`lmnr-private`).
 #[cfg_attr(not(feature = "signals"), allow(dead_code))]
 pub mod reader;

@@ -133,23 +133,6 @@ PARTITION BY toYYYYMM(start_time)
 ORDER BY (project_id, trace_id, content_hash)
 SETTINGS index_granularity_bytes = 2097152;
 
--- The earliest LLM span of each conversation (`scope_key`) in a trace, whose
--- input is the conversation's full history. `ver` = max - start in
--- microseconds, so the earliest start wins a merge whatever the write order.
-CREATE TABLE IF NOT EXISTS trace_first_inputs
-(
-    project_id UUID,
-    trace_id UUID,
-    scope_key FixedString(32),
-    span_id UUID,
-    start_time DateTime64(9, 'UTC'),
-    ver UInt64,
-    INDEX idx_trace trace_id TYPE bloom_filter GRANULARITY 1
-)
-ENGINE = ReplacingMergeTree(ver)
-PARTITION BY toYYYYMM(start_time)
-ORDER BY (project_id, trace_id, scope_key);
-
 -- One row per granule here, so without it a trace-scoped lookup reads one
 -- multi-KiB payload granule in every part. Applies to new parts only.
 ALTER TABLE spans_large_io ADD INDEX IF NOT EXISTS idx_trace trace_id TYPE bloom_filter GRANULARITY 1;

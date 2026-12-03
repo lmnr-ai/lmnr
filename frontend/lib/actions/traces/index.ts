@@ -191,7 +191,7 @@ export async function deleteTraces(input: z.infer<typeof DeleteTracesSchema>) {
 
   // `trace_content` rows stay: later traces of the same session may reference
   // them. They go with the session, the project, or retention.
-  for (const table of ["spans", "trace_spans", "trace_first_inputs"]) {
+  for (const table of ["spans", "trace_spans"]) {
     await clickhouseClient.command({
       query: `
         DELETE FROM ${table}
