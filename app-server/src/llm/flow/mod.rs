@@ -1,14 +1,15 @@
 //! The flow queue: calls for `flow` LLM profiles go through one RabbitMQ
 //! queue, `flow_requests`, served by priority, and a fixed number of workers
-//! call the profile's model server.
+//! call the model server.
 //!
-//! - Callers: a `flow` profile resolves to a [`FlowClient`], called like any
-//!   other provider's client. It publishes each call with the profile, its
+//! - Callers: a feature routed to a `flow` profile gets a [`FlowClient`],
+//!   called like any other provider's client. It publishes each call with its
 //!   source's priority and deadline, and waits for the reply on RabbitMQ's
 //!   direct reply-to (`rpc`, `RabbitMQ::request`).
 //! - Workers: `NUM_FLOW_WORKERS` per pod (prefetch 1, so one call in flight
-//!   each). A worker loads the call's profile, calls its model server with the
-//!   profile's own URL, key and headers, and replies (`worker`).
+//!   each). A worker's call is the `flow` feature: it resolves that route
+//!   (global rows only) to a Chat Completions profile, sends the body with the
+//!   route's model, and replies (`worker`).
 //! - The model server's own autoscaler sizes the replicas. The workers across
 //!   pods cap the calls in flight; the backlog waits in the queue, in priority
 //!   order.
@@ -20,7 +21,6 @@ mod worker;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use super::{
     LanguageModelClient, ProviderError, ProviderResult,
@@ -69,24 +69,15 @@ fn current_source() -> FlowSource {
         .unwrap_or(FlowSource::Realtime)
 }
 
-/// The LLM profile a call is for: the worker that takes it calls that
-/// profile's model server, with the profile's own URL, key and headers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FlowProfile {
-    pub workspace_id: Uuid,
-    pub profile_id: Uuid,
-}
-
-/// A profile's client when its calls go through the flow queue.
+/// A `flow` profile's client: its calls go through the flow queue.
 #[derive(Clone)]
 pub struct FlowClient {
     queue: Arc<MessageQueue>,
-    profile: FlowProfile,
 }
 
 impl FlowClient {
-    pub fn new(queue: Arc<MessageQueue>, profile: FlowProfile) -> Self {
-        Self { queue, profile }
+    pub fn new(queue: Arc<MessageQueue>) -> Self {
+        Self { queue }
     }
 
     /// Sends a caller-built Chat Completions body and returns the upstream
@@ -98,7 +89,7 @@ impl FlowClient {
         affinity_key: Option<String>,
         source: FlowSource,
     ) -> ProviderResult<RawResponse> {
-        rpc::call(&self.queue, self.profile, body, affinity_key, source).await
+        rpc::call(&self.queue, body, affinity_key, source).await
     }
 }
 
@@ -111,7 +102,6 @@ impl LanguageModelClient for FlowClient {
         let body = provider_request_to_openai_body(model, request);
         let reply = rpc::call(
             &self.queue,
-            self.profile,
             body,
             request.affinity_key.clone(),
             current_source(),

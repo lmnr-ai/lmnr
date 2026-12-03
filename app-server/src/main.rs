@@ -770,8 +770,7 @@ fn main() -> anyhow::Result<()> {
         let _runtime = runtime_handle.enter();
         llm::flow::start_workers(
             &queue,
-            db.clone(),
-            cache.clone(),
+            llm_provider_client.clone(),
             shutdown.clone(),
             &worker_tasks,
         );

@@ -1,5 +1,5 @@
 //! A flow worker: one channel, one consumer, prefetch 1, so one call in
-//! flight to a profile's model server. Built on lapin directly rather than
+//! flight to the model server the `flow` feature route points at. Built on lapin directly rather than
 //! `worker::QueueWorker` because it needs each delivery's `reply_to` and
 //! `correlation_id`.
 
@@ -23,9 +23,8 @@ use super::queue::{FLOW_REQUESTS_QUEUE, FlowRequest, FlowResponse, now_ms};
 use crate::{
     env,
     llm::{
-        ProviderClient, ProviderError,
+        LlmClient, LlmFeature, LlmRoute, ProviderClient, ProviderError,
         openai::{OpenAIClient, client::RawResponse},
-        profiles::LlmProfileStore,
     },
     mq::rabbitmq::{Generation, ResilientRabbitConnection},
 };
@@ -36,11 +35,11 @@ const RETRY_DELAY: Duration = Duration::from_secs(1);
 /// Runs until `stop`. A call in progress always finishes and is acked.
 pub(super) async fn run(
     connection: Arc<ResilientRabbitConnection>,
-    profiles: Arc<LlmProfileStore>,
+    llm: Arc<LlmClient>,
     stop: CancellationToken,
 ) {
     while !stop.is_cancelled() {
-        if let Err(e) = consume(&connection, &profiles, &stop).await {
+        if let Err(e) = consume(&connection, &llm, &stop).await {
             log::warn!("[FLOW] Worker reconnecting: {e:#}");
             tokio::select! {
                 biased;
@@ -53,7 +52,7 @@ pub(super) async fn run(
 
 async fn consume(
     connection: &ResilientRabbitConnection,
-    profiles: &LlmProfileStore,
+    llm: &LlmClient,
     stop: &CancellationToken,
 ) -> anyhow::Result<()> {
     let (generation, channel, mut consumer) = {
@@ -81,7 +80,7 @@ async fn consume(
         let delivery = tokio::select! {
             biased;
             _ = stop.cancelled() => {
-                return drain(&channel, consumer, profiles).await;
+                return drain(&channel, consumer, llm).await;
             }
             _ = generation.retired() => {
                 anyhow::bail!("connection generation {} was replaced", generation.id);
@@ -91,7 +90,7 @@ async fn consume(
         let Some(delivery) = delivery else {
             anyhow::bail!("the consumer ended");
         };
-        handle(&channel, delivery?, profiles).await?;
+        handle(&channel, delivery?, llm).await?;
     }
 }
 
@@ -116,29 +115,21 @@ async fn subscribe(generation: &Generation) -> anyhow::Result<(Channel, Consumer
 
 /// Stops taking calls: cancels the consumer, runs the one call the broker may
 /// have pushed before the cancel took effect, then closes the channel.
-async fn drain(
-    channel: &Channel,
-    mut consumer: Consumer,
-    profiles: &LlmProfileStore,
-) -> anyhow::Result<()> {
+async fn drain(channel: &Channel, mut consumer: Consumer, llm: &LlmClient) -> anyhow::Result<()> {
     channel
         .basic_cancel(consumer.tag(), BasicCancelOptions::default())
         .await?;
     while let Ok(Some(Ok(delivery))) =
         tokio::time::timeout(Duration::from_millis(200), consumer.next()).await
     {
-        handle(channel, delivery, profiles).await?;
+        handle(channel, delivery, llm).await?;
     }
     channel.close(200, "OK".into()).await?;
     Ok(())
 }
 
-async fn handle(
-    channel: &Channel,
-    delivery: Delivery,
-    profiles: &LlmProfileStore,
-) -> anyhow::Result<()> {
-    let reply = serve(&delivery, profiles).await;
+async fn handle(channel: &Channel, delivery: Delivery, llm: &LlmClient) -> anyhow::Result<()> {
+    let reply = serve(&delivery, llm).await;
     if let Some((reply_to, reply)) = reply {
         let mut properties = BasicProperties::default();
         if let Some(correlation_id) = delivery.properties.correlation_id() {
@@ -163,12 +154,9 @@ async fn handle(
 }
 
 /// The reply to send, or `None` when no caller is waiting any more.
-async fn serve(
-    delivery: &Delivery,
-    profiles: &LlmProfileStore,
-) -> Option<(ShortString, FlowResponse)> {
+async fn serve(delivery: &Delivery, llm: &LlmClient) -> Option<(ShortString, FlowResponse)> {
     let reply_to = delivery.properties.reply_to().clone()?;
-    let request = match serde_json::from_slice::<FlowRequest>(&delivery.data) {
+    let mut request = match serde_json::from_slice::<FlowRequest>(&delivery.data) {
         Ok(request) => request,
         Err(e) => {
             log::error!("[FLOW] Undecodable call dropped: {e}");
@@ -180,33 +168,40 @@ async fn serve(
         return None;
     }
     let deadline = Instant::now() + Duration::from_millis(remaining as u64);
-    let profile = request.profile;
-    // Bounded by the deadline, so a hung cache or database can't hold this
-    // worker past it. The caller answers itself a 504 at that point.
-    let loaded = tokio::time::timeout_at(
-        deadline,
-        profiles.direct_client(profile.workspace_id, profile.profile_id),
-    )
-    .await;
-    let client = match loaded {
-        Ok(Ok(client)) => client,
+    // Global rows only, like the signals gateway. Bounded by the deadline, so a
+    // hung cache or database can't hold this worker past it; the caller
+    // answers itself a 504 at that point.
+    let route = LlmRoute::feature(LlmFeature::Flow, None);
+    let resolved = tokio::time::timeout_at(deadline, llm.resolve_route_client(&route)).await;
+    let (client, labels) = match resolved {
+        Ok(Ok(resolved)) => resolved,
         Ok(Err(e)) => return Some((reply_to, error_reply(&e))),
         Err(_) => {
-            log::warn!(
-                "[FLOW] LLM profile {} did not load before the call's deadline",
-                profile.profile_id
-            );
+            log::warn!("[FLOW] The flow route did not resolve before the call's deadline");
             return None;
         }
     };
     // The body is a Chat Completions request, so only that client can send it.
-    let ProviderClient::OpenAI(upstream) = client.as_ref() else {
-        let e = ProviderError::ConfigError(format!(
-            "LLM profile {} is not a Chat Completions profile, so its calls can't go through the flow queue",
-            profile.profile_id
-        ));
-        return Some((reply_to, error_reply(&e)));
+    let upstream = match client.as_ref() {
+        ProviderClient::OpenAI(upstream) => upstream,
+        // Sending it would put the call back into this queue.
+        ProviderClient::Flow(_) => {
+            let e = ProviderError::ConfigError(format!(
+                "the '{}' route points at a flow profile; it must point at the model server's own profile",
+                LlmFeature::Flow
+            ));
+            return Some((reply_to, error_reply(&e)));
+        }
+        _ => {
+            let e = ProviderError::ConfigError(format!(
+                "the '{}' route resolved to {}, not a Chat Completions profile",
+                LlmFeature::Flow,
+                labels.provider
+            ));
+            return Some((reply_to, error_reply(&e)));
+        }
     };
+    request.body["model"] = serde_json::Value::String(labels.model);
     let response = call_upstream(upstream, &request, deadline).await?;
     Some((
         reply_to,
@@ -246,14 +241,14 @@ async fn call_upstream(
     }
 }
 
-/// The reply for a call whose profile can't be used: 503 when it may work on
-/// a retry (the profile didn't load), 400 when it won't.
+/// The reply for a call the worker can't send: 503 when it may work on a retry
+/// (the route didn't resolve), 400 when it won't.
 fn error_reply(e: &ProviderError) -> FlowResponse {
     log::error!("[FLOW] Call not sent: {e}");
     let status = if e.is_retryable() { 503 } else { 400 };
     FlowResponse {
         status,
-        body: json!({"error": {"message": e.to_string(), "code": "flow_profile"}}).to_string(),
+        body: json!({"error": {"message": e.to_string(), "code": "flow_route"}}).to_string(),
     }
 }
 

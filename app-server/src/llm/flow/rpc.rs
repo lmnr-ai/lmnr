@@ -7,7 +7,7 @@ use serde_json::json;
 use tokio::time::Instant;
 
 use super::{
-    FlowProfile, FlowSource,
+    FlowSource,
     queue::{FLOW_REQUESTS_QUEUE, FlowRequest, FlowResponse, now_ms},
 };
 use crate::{
@@ -21,7 +21,6 @@ use crate::{
 /// was lost, is an error.
 pub(super) async fn call(
     queue: &MessageQueue,
-    profile: FlowProfile,
     body: serde_json::Value,
     affinity_key: Option<String>,
     source: FlowSource,
@@ -35,7 +34,6 @@ pub(super) async fn call(
     let deadline = Duration::from_secs(env::llm::HTTP_TIMEOUT_SECS.get());
     let deadline_at = Instant::now() + deadline;
     let payload = serde_json::to_vec(&FlowRequest {
-        profile,
         body,
         affinity_key,
         deadline_ms: now_ms() + deadline.as_millis() as i64,

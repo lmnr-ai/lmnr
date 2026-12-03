@@ -13,9 +13,7 @@ use crate::db::{
     llm_feature_routes::{self, FeatureRouteRow, FeatureRouteTarget},
     llm_profiles,
 };
-use crate::llm::{
-    FlowClient, LlmFeature, ProviderClient, ProviderError, ProviderResult, flow::FlowProfile,
-};
+use crate::llm::{FlowClient, LlmFeature, ProviderClient, ProviderError, ProviderResult};
 use crate::mq::MessageQueue;
 use crate::utils::limits::get_workspace_info_for_project_id;
 
@@ -156,27 +154,6 @@ impl LlmProfileStore {
             queue,
             clients: DashMap::new(),
         }
-    }
-
-    /// The profile's own client, never the flow queue's: what a flow worker
-    /// calls. Errors like `load_profile`.
-    pub async fn direct_client(
-        &self,
-        workspace_id: Uuid,
-        profile_id: Uuid,
-    ) -> ProviderResult<Arc<ProviderClient>> {
-        let profile = self
-            .get_profile_cached(workspace_id, profile_id)
-            .await
-            .map_err(|e| {
-                ProviderError::RequestError(format!("failed to load LLM profile {profile_id}: {e}"))
-            })?
-            .ok_or_else(|| {
-                ProviderError::ConfigError(format!(
-                    "LLM profile {profile_id} is not in workspace {workspace_id} or no longer exists"
-                ))
-            })?;
-        self.built_client(&profile)
     }
 
     /// Loads the profile within the route's project workspace, checks it lists
@@ -381,27 +358,17 @@ impl LlmProfileStore {
     }
 
     fn client_for(&self, profile: &LlmProfile) -> ProviderResult<Arc<ProviderClient>> {
-        if profile.provider != LlmProfileProvider::Flow {
-            return self.built_client(profile);
+        if profile.provider == LlmProfileProvider::Flow {
+            if !matches!(self.queue.as_ref(), MessageQueue::Rabbit(_)) {
+                return Err(ProviderError::ConfigError(format!(
+                    "LLM profile '{}' uses the flow provider, which needs RabbitMQ",
+                    profile.name
+                )));
+            }
+            return Ok(Arc::new(ProviderClient::Flow(FlowClient::new(
+                self.queue.clone(),
+            ))));
         }
-        if !matches!(self.queue.as_ref(), MessageQueue::Rabbit(_)) {
-            return Err(ProviderError::ConfigError(format!(
-                "LLM profile '{}' uses the flow provider, which needs RabbitMQ",
-                profile.name
-            )));
-        }
-        let target = FlowProfile {
-            workspace_id: profile.workspace_id,
-            profile_id: profile.id,
-        };
-        Ok(Arc::new(ProviderClient::Flow(FlowClient::new(
-            self.queue.clone(),
-            target,
-        ))))
-    }
-
-    /// The client built from the profile row, kept while the row is unchanged.
-    fn built_client(&self, profile: &LlmProfile) -> ProviderResult<Arc<ProviderClient>> {
         // The read guard is released at the end of this statement, before the insert below.
         if let Some(client) = self
             .clients
