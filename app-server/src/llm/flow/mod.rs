@@ -48,10 +48,10 @@ pub enum FlowSource {
 
 impl FlowSource {
     /// AMQP priority on the flow queue (quorum queues serve it strictly).
+    /// Gateway and realtime calls share one band, in arrival order.
     pub fn priority(self) -> u8 {
         match self {
-            FlowSource::Gateway => 6,
-            FlowSource::Realtime => 4,
+            FlowSource::Gateway | FlowSource::Realtime => 4,
             FlowSource::Backfill => 1,
         }
     }
@@ -190,8 +190,11 @@ mod tests {
     }
 
     #[test]
-    fn gateway_outranks_realtime_outranks_backfill() {
-        assert!(FlowSource::Gateway.priority() > FlowSource::Realtime.priority());
+    fn gateway_and_realtime_outrank_backfill() {
+        assert_eq!(
+            FlowSource::Gateway.priority(),
+            FlowSource::Realtime.priority()
+        );
         assert!(FlowSource::Realtime.priority() > FlowSource::Backfill.priority());
     }
 }
