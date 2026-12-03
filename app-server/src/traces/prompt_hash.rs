@@ -160,6 +160,69 @@ pub fn extract_system_text(msg: &Value) -> Option<String> {
     (!sys_text.is_empty()).then_some(sys_text)
 }
 
+/// Normalized message role, folding provider aliases together. The
+/// discriminants are the `input_message_roles` `Enum8` values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(i8)]
+pub enum Role {
+    /// No role / unrecognized.
+    Other = 0,
+    System = 1,
+    User = 2,
+    Assistant = 3,
+    Tool = 4,
+}
+
+/// Map a message's `role` onto [`Role`], case-insensitively (Cohere v1 sends
+/// `CHATBOT` / `USER`), folding provider aliases.
+pub fn normalize_role(msg: &Value) -> Role {
+    match msg.get("role").and_then(Value::as_str) {
+        None => Role::Other,
+        Some(s) => match s.to_lowercase().as_str() {
+            "user" | "human" => Role::User,
+            "assistant" | "ai" | "model" | "chatbot" | "agent" | "bot" => Role::Assistant,
+            "system" | "developer" => Role::System,
+            "tool" | "function" | "ipython" => Role::Tool,
+            _ => Role::Other,
+        },
+    }
+}
+
+/// [`normalize_role`], falling back to an OpenAI Responses item's `type` when
+/// it has no `role`: a Responses agent turn is often only `reasoning` +
+/// `function_call` items. Mirrors the frontend's `responsesItemRole`. User-task
+/// extraction keeps the role-only form, since its "last turn" starts after the
+/// latest assistant message.
+pub fn message_role(msg: &Value) -> Role {
+    if msg.get("role").is_some() {
+        return normalize_role(msg);
+    }
+    match msg.get("type").and_then(Value::as_str) {
+        Some(
+            "reasoning"
+            | "function_call"
+            | "custom_tool_call"
+            | "web_search_call"
+            | "file_search_call"
+            | "computer_call"
+            | "image_generation_call"
+            | "code_interpreter_call"
+            | "local_shell_call"
+            | "mcp_call"
+            | "mcp_list_tools"
+            | "mcp_approval_request",
+        ) => Role::Assistant,
+        Some(
+            "function_call_output"
+            | "custom_tool_call_output"
+            | "computer_call_output"
+            | "local_shell_call_output"
+            | "mcp_approval_response",
+        ) => Role::Tool,
+        _ => Role::Other,
+    }
+}
+
 /// The messages array inside an LLM span's input, across the shapes we ingest.
 ///
 /// A bare array is the common case, but plenty of instrumentations record the
@@ -209,6 +272,8 @@ pub fn extract_system_message(parsed: &Value) -> Option<(String, Value)> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     // ===================================================================
@@ -670,5 +735,63 @@ Do not fabricate data.
         assert!(find_messages_array(&json!({"messages": "nope"})).is_none());
         assert!(find_messages_array(&json!({"foo": "bar"})).is_none());
         assert!(find_messages_array(&json!("plain")).is_none());
+    }
+
+    #[test]
+    fn message_role_classifies_each_provider_shape() {
+        let cases = [
+            (json!({"role": "system", "content": "s"}), Role::System),
+            (json!({"role": "developer", "content": "s"}), Role::System),
+            (json!({"role": "user", "content": "u"}), Role::User),
+            // Anthropic tool results ride in a user message.
+            (
+                json!({"role": "user", "content": [{"type": "tool_result"}]}),
+                Role::User,
+            ),
+            (
+                json!({"role": "assistant", "tool_calls": []}),
+                Role::Assistant,
+            ),
+            (
+                json!({"role": "model", "parts": [{"text": "g"}]}),
+                Role::Assistant,
+            ),
+            (json!({"role": "ai", "content": "lc"}), Role::Assistant),
+            (json!({"role": "CHATBOT", "message": "c"}), Role::Assistant),
+            (json!({"role": "USER", "message": "c"}), Role::User),
+            (json!({"role": "tool", "content": "r"}), Role::Tool),
+            (json!({"role": "function", "content": "r"}), Role::Tool),
+            (json!({"role": "ipython", "content": "r"}), Role::Tool),
+            (
+                json!({"role": "user", "parts": [{"type": "text"}]}),
+                Role::User,
+            ),
+            (json!({"type": "reasoning", "summary": []}), Role::Assistant),
+            (
+                json!({"type": "function_call", "name": "f"}),
+                Role::Assistant,
+            ),
+            (
+                json!({"type": "function_call_output", "output": "o"}),
+                Role::Tool,
+            ),
+            (
+                json!({"type": "message", "role": "assistant"}),
+                Role::Assistant,
+            ),
+            (json!({"content": "no role"}), Role::Other),
+            (json!("bare string"), Role::Other),
+        ];
+        for (message, role) in cases {
+            assert_eq!(message_role(&message), role, "{message}");
+        }
+    }
+
+    #[test]
+    fn normalize_role_ignores_responses_item_types() {
+        assert_eq!(
+            normalize_role(&json!({"type": "function_call"})),
+            Role::Other
+        );
     }
 }

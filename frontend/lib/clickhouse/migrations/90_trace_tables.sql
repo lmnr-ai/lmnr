@@ -64,6 +64,8 @@ CREATE TABLE IF NOT EXISTS trace_spans
 
     -- LLM content: full ordered hash lists into `trace_content`.
     input_message_hashes Array(FixedString(32)) CODEC(ZSTD(3)),
+    -- Role per input hash (`prompt_hash::Role`); empty = unknown, read the whole input.
+    input_message_roles Array(Enum8('other' = 0, 'system' = 1, 'user' = 2, 'assistant' = 3, 'tool' = 4)) CODEC(ZSTD(3)),
     output_message_hashes Array(FixedString(32)) CODEC(ZSTD(3)),
     input_new_message_indices Array(UInt16) CODEC(ZSTD(3)),
     output_new_message_indices Array(UInt16) CODEC(ZSTD(3)),
@@ -132,6 +134,14 @@ ENGINE = ReplacingMergeTree
 PARTITION BY toYYYYMM(start_time)
 ORDER BY (project_id, trace_id, content_hash)
 SETTINGS index_granularity_bytes = 2097152;
+
+-- Role per entry of `input_message_hashes`, so readers can slice an LLM input
+-- (system prompt, the step since the last assistant message) without reading
+-- content. Empty for rows written before it, and for inputs that aren't a
+-- deduplicated message array: readers then use the whole input.
+ALTER TABLE spans ADD COLUMN IF NOT EXISTS input_message_roles
+    Array(Enum8('other' = 0, 'system' = 1, 'user' = 2, 'assistant' = 3, 'tool' = 4)) CODEC(ZSTD(3))
+    AFTER input_message_hashes;
 
 -- One row per granule here, so without it a trace-scoped lookup reads one
 -- multi-KiB payload granule in every part. Applies to new parts only.

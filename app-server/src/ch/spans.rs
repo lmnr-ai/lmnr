@@ -136,6 +136,11 @@ pub struct CHSpan {
     /// `deduped_content_dict` for rows written before migration 64.
     #[serde(default)]
     pub input_message_hashes: Vec<[u8; 32]>,
+    /// `Enum8` role per entry of `input_message_hashes`
+    /// (`crate::traces::prompt_hash::Role`); empty when unknown, and readers
+    /// then use the whole input.
+    #[serde(default)]
+    pub input_message_roles: Vec<i8>,
     /// 0-based positions into `input_message_hashes` for messages this span
     /// was first to introduce in its trace. Used by the search snippet query
     /// to scope input matching to the new-messages subset only. Trace-scoped
@@ -263,6 +268,7 @@ impl CHSpan {
                 })
                 .collect(),
             input_message_hashes: Vec::new(),
+            input_message_roles: Vec::new(),
             input_new_message_indices: Vec::new(),
             output_message_hashes: Vec::new(),
             output_new_message_indices: Vec::new(),

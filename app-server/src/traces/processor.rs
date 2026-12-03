@@ -849,6 +849,12 @@ fn build_ch_span(
         ch_span.input = String::new();
         ch_span.input_masks = Vec::new();
         ch_span.input_message_hashes = input_hashes;
+        ch_span.input_message_roles = dedup
+            .input
+            .span_roles
+            .get(dedup_idx)
+            .cloned()
+            .unwrap_or_default();
         ch_span.input_new_message_indices = dedup
             .input
             .span_new_indices
