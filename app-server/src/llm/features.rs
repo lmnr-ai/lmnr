@@ -35,6 +35,10 @@ pub enum LlmFeature {
     /// Upstream of the hosted signals gateway (`/v1/chat/completions`). Resolved
     /// with global rows only; must land on a Chat Completions client.
     SignalsGateway,
+    /// The model server behind the flow queue: what a flow worker calls for a
+    /// `flow` profile's call. Resolved with global rows only; must land on a
+    /// Chat Completions client that isn't itself a `flow` profile.
+    Flow,
 }
 
 impl LlmFeature {
@@ -58,6 +62,7 @@ impl LlmFeature {
             LlmFeature::AgentVersionSource => "agent_version_source",
             LlmFeature::Reports => "reports",
             LlmFeature::SignalsGateway => "signals_gateway",
+            LlmFeature::Flow => "flow",
         }
     }
 
@@ -78,7 +83,8 @@ impl LlmFeature {
             | LlmFeature::AgentDetection
             | LlmFeature::AgentVersionSource
             | LlmFeature::Reports
-            | LlmFeature::SignalsGateway => ModelSize::Medium,
+            | LlmFeature::SignalsGateway
+            | LlmFeature::Flow => ModelSize::Medium,
         }
     }
 }
@@ -127,7 +133,7 @@ impl Default for LlmRoute {
 mod tests {
     use super::*;
 
-    const ALL: [LlmFeature; 15] = [
+    const ALL: [LlmFeature; 16] = [
         LlmFeature::Default,
         LlmFeature::Signals,
         LlmFeature::SignalsPromptSummarization,
@@ -143,6 +149,7 @@ mod tests {
         LlmFeature::AgentVersionSource,
         LlmFeature::Reports,
         LlmFeature::SignalsGateway,
+        LlmFeature::Flow,
     ];
 
     /// The DB key (`as_str`) and the wire form (serde) must be the same string.

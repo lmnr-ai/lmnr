@@ -13,10 +13,11 @@ use crate::db::{
     llm_feature_routes::{self, FeatureRouteRow, FeatureRouteTarget},
     llm_profiles,
 };
-use crate::llm::{LlmFeature, ProviderClient, ProviderError, ProviderResult};
+use crate::llm::{FlowClient, LlmFeature, ProviderClient, ProviderError, ProviderResult};
+use crate::mq::MessageQueue;
 use crate::utils::limits::get_workspace_info_for_project_id;
 
-use super::{LlmProfile, LlmProfileRoute, build::build_client};
+use super::{LlmProfile, LlmProfileProvider, LlmProfileRoute, build::build_client};
 
 /// `service` removes the key on every write, so a long TTL is safe.
 const LLM_PROFILE_CACHE_TTL_SECONDS: u64 = 60 * 60 * 24 * 7;
@@ -140,14 +141,17 @@ pub struct ResolvedProfile {
 pub struct LlmProfileStore {
     db: Arc<DB>,
     cache: Arc<Cache>,
+    /// `flow` profiles' calls go through it.
+    queue: Arc<MessageQueue>,
     clients: DashMap<Uuid, CachedClient>,
 }
 
 impl LlmProfileStore {
-    pub fn new(db: Arc<DB>, cache: Arc<Cache>) -> Self {
+    pub fn new(db: Arc<DB>, cache: Arc<Cache>, queue: Arc<MessageQueue>) -> Self {
         Self {
             db,
             cache,
+            queue,
             clients: DashMap::new(),
         }
     }
@@ -354,6 +358,17 @@ impl LlmProfileStore {
     }
 
     fn client_for(&self, profile: &LlmProfile) -> ProviderResult<Arc<ProviderClient>> {
+        if profile.provider == LlmProfileProvider::Flow {
+            if !matches!(self.queue.as_ref(), MessageQueue::Rabbit(_)) {
+                return Err(ProviderError::ConfigError(format!(
+                    "LLM profile '{}' uses the flow provider, which needs RabbitMQ",
+                    profile.name
+                )));
+            }
+            return Ok(Arc::new(ProviderClient::Flow(FlowClient::new(
+                self.queue.clone(),
+            ))));
+        }
         // The read guard is released at the end of this statement, before the insert below.
         if let Some(client) = self
             .clients
@@ -388,6 +403,47 @@ impl LlmProfileStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        cache::in_memory::InMemoryCache,
+        llm::profiles::{EncryptedSecrets, ProfileConfig},
+        mq::tokio_mpsc::TokioMpscQueue,
+    };
+
+    fn flow_profile(workspace_id: Uuid) -> LlmProfile {
+        LlmProfile {
+            id: Uuid::new_v4(),
+            workspace_id,
+            name: "flow".to_string(),
+            provider: LlmProfileProvider::Flow,
+            config: ProfileConfig {
+                base_url: Some("https://flow.example.com/v1".to_string()),
+                ..Default::default()
+            },
+            secrets: EncryptedSecrets {
+                nonce: String::new(),
+                value: String::new(),
+            },
+            models: vec!["flow-1.5".to_string()],
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        }
+    }
+
+    /// The queue's path with RabbitMQ is covered end to end against a broker.
+    #[tokio::test]
+    async fn flow_profiles_need_rabbitmq() {
+        let store = LlmProfileStore::new(
+            Arc::new(DB {
+                pool: sqlx::PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none").unwrap(),
+            }),
+            Arc::new(Cache::InMemory(InMemoryCache::new(None))),
+            Arc::new(MessageQueue::TokioMpsc(TokioMpscQueue::new())),
+        );
+        assert!(matches!(
+            store.client_for(&flow_profile(Uuid::new_v4())),
+            Err(ProviderError::ConfigError(_))
+        ));
+    }
 
     fn row(feature: LlmFeature, model: &str) -> FeatureRouteRow {
         FeatureRouteRow {

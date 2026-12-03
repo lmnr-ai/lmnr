@@ -16,6 +16,7 @@ use lapin::{
 use crate::{
     api::v1::browser_sessions::{BROWSER_SESSIONS_EXCHANGE, BROWSER_SESSIONS_QUEUE},
     audit::{AUDIT_EXCHANGE, AUDIT_QUEUE},
+    llm::flow::FLOW_REQUESTS_QUEUE,
     logs::{LOGS_EXCHANGE, LOGS_QUEUE},
     notifications::{
         NOTIFICATIONS_EXCHANGE, NOTIFICATIONS_QUEUE,
@@ -239,6 +240,12 @@ fn plan() -> Vec<Op> {
             add_main_queue(&mut ops, main);
         }
     }
+
+    // Published to through the default exchange, so it has none of its own.
+    ops.push(Op::Queue {
+        name: FLOW_REQUESTS_QUEUE,
+        args: quorum_args(),
+    });
 
     for (exchange, queue) in [
         (LOGS_EXCHANGE, LOGS_QUEUE),

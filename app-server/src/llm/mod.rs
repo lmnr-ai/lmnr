@@ -2,6 +2,7 @@ pub(crate) mod azure;
 pub mod azure_anthropic;
 pub mod bedrock;
 pub mod features;
+pub mod flow;
 pub mod gemini;
 pub mod mock;
 pub mod models;
@@ -12,6 +13,7 @@ pub mod profiles;
 pub use azure_anthropic::AzureAnthropicClient;
 pub use bedrock::BedrockClient;
 pub use features::{LlmFeature, LlmRoute};
+pub use flow::FlowClient;
 pub use gemini::GeminiClient;
 pub use mock::MockProviderClient;
 pub use models::*;
@@ -121,6 +123,7 @@ pub(crate) enum ProviderClient {
     AzureAnthropic(AzureAnthropicClient),
     OpenAI(OpenAIClient),
     OpenAIResponses(OpenAIResponsesClient),
+    Flow(FlowClient),
     Mock(MockProviderClient),
 }
 

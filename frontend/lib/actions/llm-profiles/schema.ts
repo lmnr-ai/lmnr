@@ -87,12 +87,20 @@ const CustomConfigSchema = z.object({
  * secret fields the encrypted blob must carry. Branches are grouped by shared
  * config, matching the form's provider select.
  */
-export const LlmProfileConfigSchema = z.discriminatedUnion("provider", [
-  z.object({ provider: z.literal(API_KEY_PROVIDERS), config: ApiKeyConfigSchema }),
-  z.object({ provider: z.literal(AZURE_PROVIDERS), config: AzureConfigSchema }),
-  z.object({ provider: z.literal("bedrock"), config: BedrockConfigSchema }),
-  z.object({ provider: z.literal(CUSTOM_PROVIDERS), config: CustomConfigSchema }),
-]);
+export const LlmProfileConfigSchema = z.preprocess(
+  // `flow` is the app-server's flow queue over a Chat Completions gateway, set in Postgres only (every app-server write
+  // rejects it). It has `custom`'s config, so it reads as `custom` here and such a row lists and calls like one.
+  (value) =>
+    value && typeof value === "object" && (value as { provider?: unknown }).provider === "flow"
+      ? { ...value, provider: "custom" }
+      : value,
+  z.discriminatedUnion("provider", [
+    z.object({ provider: z.literal(API_KEY_PROVIDERS), config: ApiKeyConfigSchema }),
+    z.object({ provider: z.literal(AZURE_PROVIDERS), config: AzureConfigSchema }),
+    z.object({ provider: z.literal("bedrock"), config: BedrockConfigSchema }),
+    z.object({ provider: z.literal(CUSTOM_PROVIDERS), config: CustomConfigSchema }),
+  ])
+);
 
 export type LlmProfileConfig = z.infer<typeof LlmProfileConfigSchema>;
 

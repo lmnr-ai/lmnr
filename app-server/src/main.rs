@@ -742,6 +742,7 @@ fn main() -> anyhow::Result<()> {
         let llm_profile_store = Arc::new(llm::profiles::LlmProfileStore::new(
             db.clone(),
             cache.clone(),
+            queue.clone(),
         ));
         match runtime_handle.block_on(llm::LlmClient::new(llm_profile_store)) {
             Ok(client) => Some(Arc::new(client)),
@@ -763,6 +764,17 @@ fn main() -> anyhow::Result<()> {
     // would never spawn and the messages would sit on the queue unconsumed.
     llm::set_llm_client_available(llm_provider_client.is_some());
     let llm_provider_client_for_http = llm_provider_client.clone();
+
+    // `NUM_FLOW_WORKERS` flow workers on this pod.
+    {
+        let _runtime = runtime_handle.enter();
+        llm::flow::start_workers(
+            &queue,
+            llm_provider_client.clone(),
+            shutdown.clone(),
+            &worker_tasks,
+        );
+    }
 
     if enable_consumer() {
         log::info!("Enabling consumer mode, spinning up queue workers");

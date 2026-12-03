@@ -54,8 +54,9 @@ pub const FLEX_LLM_TIMEOUT_SECS: NumEnv<u64> = NumEnv::new("SIGNALS_FLEX_LLM_TIM
 /// SDK client as its per-attempt operation timeout. Large-input agent calls (e.g.
 /// system-extraction over 100k+ token example families) can run past the old 120s
 /// default, so it's raised and made configurable. Gemini flex-tier requests
-/// override this per-request with `FLEX_LLM_TIMEOUT_SECS`.
-pub const HTTP_TIMEOUT_SECS: NumEnv<u64> = NumEnv::new("LLM_HTTP_TIMEOUT_SECS", 300);
+/// override this per-request with `FLEX_LLM_TIMEOUT_SECS`. Also a flow call's
+/// deadline (queue wait plus the call).
+pub const HTTP_TIMEOUT_SECS: NumEnv<u64> = NumEnv::new("LLM_HTTP_TIMEOUT_SECS", 600);
 
 pub const OPENAI_ALLOW_REASONING_WITH_TOOLS: BoolEnv =
     BoolEnv::new("OPENAI_ALLOW_REASONING_WITH_TOOLS", false);
