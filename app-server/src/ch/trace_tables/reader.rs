@@ -145,6 +145,8 @@ pub struct TraceSpanRow {
     pub finish_reason: String,
     pub events: Vec<(i64, String, String)>,
     pub input_message_hashes: Vec<ContentHash>,
+    /// Role per input hash (`prompt_hash::Role`), empty when unknown.
+    pub input_message_roles: Vec<i8>,
     pub output_message_hashes: Vec<ContentHash>,
     pub tool_definitions_hash: ContentHash,
     #[serde(with = "hash_uuid_map")]
@@ -174,8 +176,8 @@ const SPAN_ROW_COLUMNS: &str = "
     path, ids_path, tags, prompt_hash, agent_hash, has_browser_session,
     tool_name, tool_call_id, has_exception, finish_reason,
     if(has_exception, events, CAST([], 'Array(Tuple(timestamp Int64, name String, attributes String))')) AS events,
-    input_message_hashes, output_message_hashes, tool_definitions_hash, foreign_refs,
-    input_offloaded, output_offloaded";
+    input_message_hashes, input_message_roles, output_message_hashes, tool_definitions_hash,
+    foreign_refs, input_offloaded, output_offloaded";
 
 /// Which stored payloads [`TraceReader::payloads`] returns; the other comes
 /// back empty.
@@ -490,6 +492,7 @@ mod tests {
             finish_reason: String::new(),
             events: Vec::new(),
             input_message_hashes: Vec::new(),
+            input_message_roles: Vec::new(),
             output_message_hashes: Vec::new(),
             tool_definitions_hash: [0; 32],
             foreign_refs,
