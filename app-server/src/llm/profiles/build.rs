@@ -112,7 +112,11 @@ pub(super) fn build_client(profile: &LlmProfile) -> ProviderResult<ProviderClien
                 &root,
             )?)
         }
-        LlmProfileProvider::Custom | LlmProfileProvider::CustomResponses => {
+        // `Flow` is the profile's direct client: what a flow worker calls. Callers
+        // get the queue's client instead (`LlmProfileStore::client_for`).
+        LlmProfileProvider::Custom
+        | LlmProfileProvider::CustomResponses
+        | LlmProfileProvider::Flow => {
             let base_url = config
                 .base_url
                 .as_deref()
@@ -127,10 +131,10 @@ pub(super) fn build_client(profile: &LlmProfile) -> ProviderResult<ProviderClien
                     .map_err(|e| ctx(&e))?,
                 azure: false,
             };
-            if profile.provider == LlmProfileProvider::Custom {
-                ProviderClient::OpenAI(OpenAIClient::from_config(explicit)?)
-            } else {
+            if profile.provider == LlmProfileProvider::CustomResponses {
                 ProviderClient::OpenAIResponses(OpenAIResponsesClient::from_config(explicit)?)
+            } else {
+                ProviderClient::OpenAI(OpenAIClient::from_config(explicit)?)
             }
         }
     };

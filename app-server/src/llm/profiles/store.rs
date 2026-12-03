@@ -13,10 +13,13 @@ use crate::db::{
     llm_feature_routes::{self, FeatureRouteRow, FeatureRouteTarget},
     llm_profiles,
 };
-use crate::llm::{LlmFeature, ProviderClient, ProviderError, ProviderResult};
+use crate::llm::{
+    FlowClient, LlmFeature, ProviderClient, ProviderError, ProviderResult,
+    flow::{FlowProfile, FlowTransport},
+};
 use crate::utils::limits::get_workspace_info_for_project_id;
 
-use super::{LlmProfile, LlmProfileRoute, build::build_client};
+use super::{LlmProfile, LlmProfileProvider, LlmProfileRoute, build::build_client};
 
 /// `service` removes the key on every write, so a long TTL is safe.
 const LLM_PROFILE_CACHE_TTL_SECONDS: u64 = 60 * 60 * 24 * 7;
@@ -141,6 +144,10 @@ pub struct LlmProfileStore {
     db: Arc<DB>,
     cache: Arc<Cache>,
     clients: DashMap<Uuid, CachedClient>,
+    /// The flow queue, which `flow` profiles' calls go through; its workers
+    /// call the profile's model server (`direct_client`). `None` without
+    /// RabbitMQ, where `flow` profiles fail with a `ConfigError`.
+    flow: Option<Arc<dyn FlowTransport>>,
 }
 
 impl LlmProfileStore {
@@ -149,7 +156,37 @@ impl LlmProfileStore {
             db,
             cache,
             clients: DashMap::new(),
+            flow: None,
         }
+    }
+
+    /// The flow queue that `flow` profiles' calls go through.
+    #[cfg_attr(not(feature = "signals"), allow(dead_code))]
+    pub fn with_flow(mut self, flow: Arc<dyn FlowTransport>) -> Self {
+        self.flow = Some(flow);
+        self
+    }
+
+    /// The profile's own client, never the flow queue's: what a flow worker
+    /// calls. Errors like `load_profile`.
+    #[cfg_attr(not(feature = "signals"), allow(dead_code))]
+    pub async fn direct_client(
+        &self,
+        workspace_id: Uuid,
+        profile_id: Uuid,
+    ) -> ProviderResult<Arc<ProviderClient>> {
+        let profile = self
+            .get_profile_cached(workspace_id, profile_id)
+            .await
+            .map_err(|e| {
+                ProviderError::RequestError(format!("failed to load LLM profile {profile_id}: {e}"))
+            })?
+            .ok_or_else(|| {
+                ProviderError::ConfigError(format!(
+                    "LLM profile {profile_id} is not in workspace {workspace_id} or no longer exists"
+                ))
+            })?;
+        self.built_client(&profile)
     }
 
     /// Loads the profile within the route's project workspace, checks it lists
@@ -354,6 +391,27 @@ impl LlmProfileStore {
     }
 
     fn client_for(&self, profile: &LlmProfile) -> ProviderResult<Arc<ProviderClient>> {
+        if profile.provider != LlmProfileProvider::Flow {
+            return self.built_client(profile);
+        }
+        let Some(flow) = &self.flow else {
+            return Err(ProviderError::ConfigError(format!(
+                "LLM profile '{}' uses the flow provider, which needs RabbitMQ",
+                profile.name
+            )));
+        };
+        let target = FlowProfile {
+            workspace_id: profile.workspace_id,
+            profile_id: profile.id,
+        };
+        Ok(Arc::new(ProviderClient::Flow(FlowClient::new(
+            flow.clone(),
+            target,
+        ))))
+    }
+
+    /// The client built from the profile row, kept while the row is unchanged.
+    fn built_client(&self, profile: &LlmProfile) -> ProviderResult<Arc<ProviderClient>> {
         // The read guard is released at the end of this statement, before the insert below.
         if let Some(client) = self
             .clients
@@ -387,7 +445,75 @@ impl LlmProfileStore {
 
 #[cfg(test)]
 mod tests {
+    use async_trait::async_trait;
+
     use super::*;
+    use crate::{
+        cache::in_memory::InMemoryCache,
+        llm::{
+            flow::FlowSource,
+            openai::client::RawResponse,
+            profiles::{EncryptedSecrets, ProfileConfig},
+        },
+    };
+
+    struct NoQueue;
+
+    #[async_trait]
+    impl FlowTransport for NoQueue {
+        async fn call(
+            &self,
+            _profile: FlowProfile,
+            _body: serde_json::Value,
+            _affinity_key: Option<String>,
+            _source: FlowSource,
+        ) -> ProviderResult<RawResponse> {
+            unreachable!("client_for never calls the transport")
+        }
+    }
+
+    fn flow_profile(workspace_id: Uuid) -> LlmProfile {
+        LlmProfile {
+            id: Uuid::new_v4(),
+            workspace_id,
+            name: "flow".to_string(),
+            provider: LlmProfileProvider::Flow,
+            config: ProfileConfig {
+                base_url: Some("https://flow.example.com/v1".to_string()),
+                ..Default::default()
+            },
+            secrets: EncryptedSecrets {
+                nonce: String::new(),
+                value: String::new(),
+            },
+            models: vec!["flow-1.5".to_string()],
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        }
+    }
+
+    #[tokio::test]
+    async fn flow_profiles_take_the_queue_when_there_is_one() {
+        let store = || {
+            LlmProfileStore::new(
+                Arc::new(DB {
+                    pool: sqlx::PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none").unwrap(),
+                }),
+                Arc::new(Cache::InMemory(InMemoryCache::new(None))),
+            )
+        };
+        let profile = flow_profile(Uuid::new_v4());
+
+        let client = store()
+            .with_flow(Arc::new(NoQueue))
+            .client_for(&profile)
+            .unwrap();
+        assert!(matches!(client.as_ref(), ProviderClient::Flow(_)));
+        assert!(matches!(
+            store().client_for(&profile),
+            Err(ProviderError::ConfigError(_))
+        ));
+    }
 
     fn row(feature: LlmFeature, model: &str) -> FeatureRouteRow {
         FeatureRouteRow {

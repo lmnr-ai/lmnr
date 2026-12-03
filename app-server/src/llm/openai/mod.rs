@@ -232,35 +232,42 @@ pub(super) async fn send_openai_request(
     body: &Value,
     affinity: Option<(&HeaderName, &str)>,
 ) -> OpenAIResult<reqwest::Response> {
-    let response = post_openai_request(client, flavor, api_key, url, body, affinity).await?;
+    let response = post_openai_request(client, flavor, api_key, url, body, affinity, None).await?;
 
     let status = response.status();
     if !status.is_success() {
         let error_text = response.text().await.unwrap_or_default();
-        let error = serde_json::from_str::<Value>(&error_text)
-            .ok()
-            .and_then(|mut v| v.get_mut("error").map(Value::take));
-        let field = |name: &str| {
-            error
-                .as_ref()
-                .and_then(|e| e.get(name))
-                .and_then(|v| v.as_str())
-                .map(str::to_string)
-        };
-        let code = field("code").or_else(|| field("type"));
-        let message = field("message").unwrap_or(error_text);
-        return Err(OpenAIError::ApiError {
-            status_code: status.as_u16(),
-            message,
-            code,
-        });
+        return Err(api_error(status.as_u16(), error_text));
     }
 
     Ok(response)
 }
 
+/// The `ApiError` for a non-success response, with the provider's
+/// `error.message` and `error.code` when the body carries them.
+pub(crate) fn api_error(status_code: u16, error_text: String) -> OpenAIError {
+    let error = serde_json::from_str::<Value>(&error_text)
+        .ok()
+        .and_then(|mut v| v.get_mut("error").map(Value::take));
+    let field = |name: &str| {
+        error
+            .as_ref()
+            .and_then(|e| e.get(name))
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+    };
+    let code = field("code").or_else(|| field("type"));
+    let message = field("message").unwrap_or(error_text);
+    OpenAIError::ApiError {
+        status_code,
+        message,
+        code,
+    }
+}
+
 /// Sends the request with the flavor's auth and returns the response whatever
-/// its status.
+/// its status. `timeout` replaces the client's `LLM_HTTP_TIMEOUT_SECS` for this
+/// request.
 pub(super) async fn post_openai_request(
     client: &reqwest::Client,
     flavor: OpenAIFlavor,
@@ -268,6 +275,7 @@ pub(super) async fn post_openai_request(
     url: &str,
     body: &Value,
     affinity: Option<(&HeaderName, &str)>,
+    timeout: Option<Duration>,
 ) -> Result<reqwest::Response, reqwest::Error> {
     let mut request = match flavor {
         OpenAIFlavor::OpenAI => client
@@ -277,6 +285,9 @@ pub(super) async fn post_openai_request(
     };
     if let Some((name, key)) = affinity {
         request = request.header(name, key);
+    }
+    if let Some(timeout) = timeout {
+        request = request.timeout(timeout);
     }
     request
         .header("Content-Type", "application/json")

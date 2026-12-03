@@ -739,11 +739,13 @@ fn main() -> anyhow::Result<()> {
         || is_feature_enabled(Feature::AgentVersioning);
     let llm_provider_client: Option<Arc<llm::LlmClient>> = if llm_client_needed {
         log::info!("Initializing LLM client");
-        let llm_profile_store = Arc::new(llm::profiles::LlmProfileStore::new(
-            db.clone(),
-            cache.clone(),
-        ));
-        match runtime_handle.block_on(llm::LlmClient::new(llm_profile_store)) {
+        let llm_profile_store = llm::profiles::LlmProfileStore::new(db.clone(), cache.clone());
+        // == Flow queue == `flow` profiles' calls go through it.
+        let llm_profile_store = match llm::flow::transport(&queue) {
+            Some(flow) => llm_profile_store.with_flow(flow),
+            None => llm_profile_store,
+        };
+        match runtime_handle.block_on(llm::LlmClient::new(Arc::new(llm_profile_store))) {
             Ok(client) => Some(Arc::new(client)),
             Err(e) => {
                 log::warn!(
@@ -763,6 +765,18 @@ fn main() -> anyhow::Result<()> {
     // would never spawn and the messages would sit on the queue unconsumed.
     llm::set_llm_client_available(llm_provider_client.is_some());
     let llm_provider_client_for_http = llm_provider_client.clone();
+
+    // `NUM_FLOW_WORKERS` flow workers on this pod.
+    {
+        let _runtime = runtime_handle.enter();
+        llm::flow::start_workers(
+            &queue,
+            db.clone(),
+            cache.clone(),
+            shutdown.clone(),
+            &worker_tasks,
+        );
+    }
 
     if enable_consumer() {
         log::info!("Enabling consumer mode, spinning up queue workers");

@@ -14,7 +14,7 @@ use super::{
     MessageQueueReceiverTrait, MessageQueueTrait,
 };
 use crate::utils::retry;
-use connection::{Binding, Generation};
+use connection::Binding;
 use properties::{properties, retry_attempt_of, retry_properties};
 
 mod connection;
@@ -23,7 +23,7 @@ mod live_tests;
 mod properties;
 mod topology;
 
-pub use connection::ResilientRabbitConnection;
+pub use connection::{Generation, ResilientRabbitConnection};
 pub use topology::declare_topology;
 
 /// `backon` decides retryability from the error value alone, so the publish
@@ -227,6 +227,19 @@ impl RabbitMQ {
             consumer_connection,
             publisher_channel_pool: pool,
         }
+    }
+
+    /// The connection every pod role has. For callers that need a channel of
+    /// their own (the flow queue's direct reply-to).
+    #[cfg_attr(not(feature = "signals"), allow(dead_code))]
+    pub fn publisher_connection(&self) -> &Arc<ResilientRabbitConnection> {
+        &self.publisher_connection
+    }
+
+    /// `None` on producer-only pods.
+    #[cfg_attr(not(feature = "signals"), allow(dead_code))]
+    pub fn consumer_connection(&self) -> Option<&Arc<ResilientRabbitConnection>> {
+        self.consumer_connection.as_ref()
     }
 
     /// Publish with pre-built properties, using a channel from the pool to avoid

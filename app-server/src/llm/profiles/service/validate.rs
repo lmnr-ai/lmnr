@@ -22,6 +22,18 @@ const SECRET_MAX: usize = 8192;
 static HEADER_NAME_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z0-9!#$%&'*+.^_`|~-]+$").expect("static regex"));
 
+/// `flow` profiles send calls through Laminar's shared flow queue, so they
+/// are set in Postgres only: no API creates one, edits one or turns a profile
+/// into one, and no probe takes the provider.
+pub(super) fn reject_flow(provider: LlmProfileProvider) -> Result<(), CrudError> {
+    if provider == LlmProfileProvider::Flow {
+        return Err(CrudError::Validation(
+            "flow profiles can't be created or edited through the API".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn validate_name(name: &str) -> Result<String, CrudError> {
     let name = name.trim();
     if name.is_empty() {
@@ -127,7 +139,7 @@ pub(super) fn normalize_config(
                 ..ProfileConfig::default()
             })
         }
-        Custom | CustomResponses => {
+        Custom | CustomResponses | Flow => {
             require_api_key_auth(&config.auth)?;
             let base_url = trimmed(config.base_url)
                 .ok_or_else(|| invalid("Base URL is required"))
@@ -264,6 +276,19 @@ mod tests {
             header_names: header_names.iter().map(|s| s.to_string()).collect(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn flow_profiles_are_not_written_through_the_api() {
+        assert!(matches!(
+            reject_flow(LlmProfileProvider::Flow),
+            Err(CrudError::Validation(_))
+        ));
+        assert!(reject_flow(LlmProfileProvider::Custom).is_ok());
+        // A flow profile takes the same config as a Chat Completions gateway.
+        let flow = normalize_config(LlmProfileProvider::Flow, custom(&["X-Tenant"])).unwrap();
+        assert_eq!(flow.base_url.as_deref(), Some("https://gw.example.com"));
+        assert_eq!(flow.header_names, ["X-Tenant"]);
     }
 
     #[test]

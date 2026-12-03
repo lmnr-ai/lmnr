@@ -40,6 +40,9 @@ pub enum LlmProfileProvider {
     Custom,
     /// OpenAI-compatible gateway over the Responses API.
     CustomResponses,
+    /// OpenAI-compatible gateway over Chat Completions whose calls go through
+    /// Laminar's flow queue. Set in Postgres only; the API and UI never write it.
+    Flow,
 }
 
 impl LlmProfileProvider {
@@ -58,12 +61,13 @@ impl LlmProfileProvider {
             Self::AzureAnthropic => "azure_anthropic",
             Self::Custom => "custom",
             Self::CustomResponses => "custom_responses",
+            Self::Flow => "flow",
         }
     }
 
     /// A user-supplied base URL plus optional custom headers, whichever API shape it speaks.
     pub fn is_custom_gateway(self) -> bool {
-        matches!(self, Self::Custom | Self::CustomResponses)
+        matches!(self, Self::Custom | Self::CustomResponses | Self::Flow)
     }
 
     /// Provider name reported on spans and used for cost keying: the `model_costs`
@@ -74,7 +78,8 @@ impl LlmProfileProvider {
             Self::OpenaiCompletions
             | Self::OpenaiResponses
             | Self::Custom
-            | Self::CustomResponses => "openai",
+            | Self::CustomResponses
+            | Self::Flow => "openai",
             Self::Anthropic => "anthropic",
             Self::Gemini => "gemini",
             Self::Groq => "groq",
@@ -228,6 +233,10 @@ mod tests {
             ),
             (
                 "custom_responses",
+                r#"{"baseUrl":"https://gw.example.com/v1","headerNames":["X-Tenant"],"auth":{"type":"api_key"}}"#,
+            ),
+            (
+                "flow",
                 r#"{"baseUrl":"https://gw.example.com/v1","headerNames":["X-Tenant"],"auth":{"type":"api_key"}}"#,
             ),
         ];
