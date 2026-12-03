@@ -137,8 +137,23 @@ test("drops everything again, deny first, when the admin user loses its rows", a
   ]);
 });
 
-test("drops the policies, deny first, unless enabled", async () => {
-  process.env.CLICKHOUSE_TENANT_ROW_POLICIES = "1";
+test("leaves existing policies alone unless the flag says true or false", async () => {
+  for (const mode of [undefined, "", "1"]) {
+    if (mode === undefined) {
+      delete process.env.CLICKHOUSE_TENANT_ROW_POLICIES;
+    } else {
+      process.env.CLICKHOUSE_TENANT_ROW_POLICIES = mode;
+    }
+    const { client, statements } = clickhouseMock();
+
+    await ensureClickhouseTenantPolicies(client);
+
+    assert.deepEqual(statements(), []);
+  }
+});
+
+test("drops the policies, deny first, when set to false", async () => {
+  process.env.CLICKHOUSE_TENANT_ROW_POLICIES = "false";
   const { client, statements } = clickhouseMock({
     policies: [
       {

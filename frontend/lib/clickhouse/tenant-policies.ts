@@ -12,8 +12,8 @@ import { getDedicatedReadonlyUser } from "@/lib/clickhouse/postgres-engine";
  * See `docs/internal/sql-query-engine.md`.
  *
  * Opt-in (`CLICKHOUSE_TENANT_ROW_POLICIES=true`): app-server must send the query
- * id before these exist, or every read-only query returns no rows. Any other
- * value drops them again.
+ * id before these exist, or every read-only query returns no rows. `false` drops
+ * them again; unset leaves whatever exists, so policies applied by hand survive deploys.
  */
 
 const TENANT_FILTER = "project_id = toUUIDOrZero(substring(initialQueryID(), 1, 36))";
@@ -119,11 +119,15 @@ const createTenantPolicies = async (client: ClickHouseClient, user: string): Pro
 };
 
 export const ensureClickhouseTenantPolicies = async (client: ClickHouseClient): Promise<void> => {
+  const mode = process.env.CLICKHOUSE_TENANT_ROW_POLICIES?.trim();
+  if (mode !== "true" && mode !== "false") {
+    return;
+  }
   const user = getDedicatedReadonlyUser("tenant row policies");
   if (!user) {
     return;
   }
-  const enabled = process.env.CLICKHOUSE_TENANT_ROW_POLICIES?.trim() === "true";
+  const enabled = mode === "true";
   try {
     if (enabled) {
       await createTenantPolicies(client, user);
