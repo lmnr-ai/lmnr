@@ -18,9 +18,7 @@ use crate::{
         spans_large_io::CHSpanLargeIo,
         trace_tables::{
             self,
-            writer::{
-                SpanVerdicts, TraceContentBatch, TraceTableRows, first_input_rows, trace_span_rows,
-            },
+            writer::{SpanVerdicts, TraceContentBatch, TraceTableRows, trace_span_rows},
         },
         traces::TraceAggregation,
         traces_agg::{CHTraceAgg, PATCH_START_TIME_OFFSET_NS},
@@ -380,7 +378,6 @@ pub async fn process_span_messages(
             TraceTableRows {
                 content: trace_content.into_rows(),
                 spans: trace_span_rows(&ch_spans, &verdicts),
-                first_inputs: first_input_rows(&verdicts, &cache).await,
             }
         }
         None => TraceTableRows::default(),
@@ -416,9 +413,6 @@ pub async fn process_span_messages(
         &cache,
     );
     let ((), span_result) = tokio::join!(trace_branch, span_branch);
-    if span_result.is_err() {
-        trace_table_rows.first_inputs.release(&cache).await;
-    }
     span_result?;
 
     if let Err(e) = insert_agent_prompts(&clickhouse, &agent_prompts).await {

@@ -1,10 +1,10 @@
-# Per-trace tables (`trace_spans`, `trace_content`, `trace_first_inputs`)
+# Per-trace tables (`trace_spans`, `trace_content`)
 
 <!-- Detailed working notes for coding agents and developers. -->
 <!-- Referenced from the index in the repo-root CLAUDE.md; read when working in this area. -->
 <!-- Sibling files in docs/internal/ may be cross-referenced by section name. -->
 
-Design and rollout plan: Linear document "Trace storage for Signals reads: design and rollout plan" (LAM-2614 / LAM-2620). Code: `app-server/src/ch/trace_tables/` (writer, reader, first inputs), row types `ch/trace_spans.rs`, `ch/trace_content.rs`, `ch/trace_first_inputs.rs`, CH migration `90_trace_tables.sql`.
+Design and rollout plan: Linear document "Trace storage for Signals reads: design and rollout plan" (LAM-2614 / LAM-2620). Code: `app-server/src/ch/trace_tables/` (writer, reader), row types `ch/trace_spans.rs`, `ch/trace_content.rs`, CH migration `90_trace_tables.sql`.
 
 ## Why
 
@@ -15,11 +15,10 @@ Design and rollout plan: Linear document "Trace storage for Signals reads: desig
 
 - **Producer**: a third Redis axis `co:{project}:{group}:{hash} → owner trace id` (`dedup::content_owner`), checked per message next to `s2:` / `tn:`. Unknown (miss, Redis error, unparsable) → ship the content, this trace owns it (`MessageDedup.owner_miss_indices`, `ToolDedup.owner_miss`); owner = this trace → hash only; owner = another trace → `foreign_owners` / `foreign_owner`. `MessageDedup.contents` then also covers owner-miss positions that are `s2:` hits, and `ToolDedup.content` can be `Some` with `storage_hit = true`.
 - **Billing must not see that extra content**: `legacy_shipped_bytes` only counts trace-new + storage-miss positions, `tool_bytes` ignores `storage_hit` content, and `resolve_tool_dedup` only inserts into `unique_content` on a storage miss. The pipeline test `per_trace_tables_are_written_beside_the_legacy_tables` runs the same flushes with the flag off and on and asserts every legacy row (sizes included) is identical; keep it that way while both writes run.
-- The producer also stamps the input verdict's conversation key (`first_inputs::input_scope_key`) while the flag is on. Span times are stored as sent, never clamped: a span stamped in the future lands in a future partition, and readers still find it because the window comes from `traces_agg`.
+- Span times are stored as sent, never clamped: a span stamped in the future lands in a future partition, and readers still find it because the window comes from `traces_agg`.
 - **Flag flips**: verdicts carry `owners_checked` (`MessageDedup` / `ToolDedup`), set when the producer ran the `co:` axis. The consumer writes none of the per-trace tables for a span whose verdicts lack it (in-flight messages or producers that have not picked up the flag yet): its hashes would reference `trace_content` rows nobody writes. Those spans exist only in `spans`, one more reason the read cutover must trail full write coverage.
-- **Consumer order**: `unique_content` → `spans_large_io` → `trace_content` → `trace_spans` → `trace_first_inputs` → `spans` → Redis stamps. The new tables deduplicate by key (ReplacingMergeTree), so a failure in them fails the batch before the plain-MergeTree `spans` insert. `co:` stamps are written with the other seen-marks, only after every insert succeeds, with TTL `TRACE_CONTENT_OWNER_TTL_SECS` (default 3600; a storage knob, never correctness).
+- **Consumer order**: `unique_content` → `spans_large_io` → `trace_content` → `trace_spans` → `spans` → Redis stamps. The new tables deduplicate by key (ReplacingMergeTree), so a failure in them fails the batch before the plain-MergeTree `spans` insert. `co:` stamps are written with the other seen-marks, only after every insert succeeds, with TTL `TRACE_CONTENT_OWNER_TTL_SECS` (default 3600; a storage knob, never correctness).
 - **PII**: `trace_content` rows copy the redacted bytes/masks of the `unique_content` row for the same `(project, group, hash)` when the flush has one (`SharedContentBatch::position`), and the remaining rows go through one extra `redact_spans_in_place` call with only shared rows. A failed redaction leaves the row unchecked and unstamped, like `unique_content`.
-- **First inputs**: per batch the earliest LLM span per `(project, trace, scope_key)`, then `try_acquire_lock_with_owner` (`tfi:` key, one `SET NX GET`, owner = start µs) skips spans later than the stored claim. Equal (a retry) writes again; an earlier span (batches out of order) writes and lowers the claim with a second, non-atomic `insert_with_ttl`. The claim is taken before the inserts, so a failed flush releases the keys it holds (`first_inputs::Claims::release`); otherwise a batch that never lands would make later spans of the conversation skip until the 6h TTL. A retry claims again. No Lua: a lost race or a Redis error only costs a row that `ver = u64::MAX - start_µs` discards on merge.
 - Data-plane workspaces write none of these tables (known gap; the `DataPlaneBatch` variants exist only to satisfy `ClickhouseInsertable`). Within one consumer batch, two traces of a session both own their copies: the producer checked Redis before either was stamped.
 
 ## Read path (`trace_tables::reader`)
@@ -27,11 +26,12 @@ Design and rollout plan: Linear document "Trace storage for Signals reads: desig
 - One resolver: `TraceReader` (window from `traces_agg`, padded 1 min; unbounded when the trace has no row) with query A `spans()` (no payloads, no `attributes`; `events` only when `has_exception`), B `payloads()`, C `content()` (owners' windows come from `traces_agg` too, since a referenced row's `start_time` is the owner span's), and `large_payloads()` for `spans_large_io`. `TraceContent::rebuild` is byte-identical to the `spans_v0` reconstruction (`'[' + join(',') + ']'`, `null` for a missing row).
 - Every query uses `FINAL` and sends `use_skip_indexes_if_final = 1` + `use_skip_indexes_if_final_exact_mode = 0` (gated by `SQL_QUERY_SKIP_INDEXES_IF_FINAL`). Cloud's compatibility level turns skip indexes off under `FINAL`; non-exact mode is sound because `trace_id` is identical across row versions.
 - No access policy is applied: rows come back as stored. Only system readers (signals evaluation) may use it until a masking reader exists.
+- **No first-input table.** The design doc's `trace_first_inputs` was dropped: query A already returns every span's hash lists and `prompt_hash`, so a reader finds each conversation's first LLM span in memory (a call continues a conversation when an earlier call's input is a prefix of its input), and the opening prompt across many traces comes from ingestion-time trace input extraction (`traces_static.input`, `ingestion.md`). Don't reintroduce a write-time "earliest span" table: it needs a Redis claim to be right under out-of-order batches, and read time is right by construction.
 - `trace_content` is not in the SQL allowlist and no view reads these tables yet; `spans_v0` / `spans_v1` move onto `trace_spans` in a later phase.
 
 ## Deletes
 
-- Project deletion lists all three tables. Trace and span deletes also delete from `trace_spans` (and `trace_first_inputs` for traces) but leave `trace_content`: later traces of the session may reference it. Session deletes resolve the session's trace ids from `trace_spans` first, then delete their `trace_content` / `trace_first_inputs` rows (no subquery mutation).
+- Project deletion lists both tables. Trace and span deletes also delete from `trace_spans` but leave `trace_content`: later traces of the session may reference it. Session deletes resolve the session's trace ids from `trace_spans` first, then delete their `trace_content` rows (no subquery mutation).
 
 ## Testing
 

@@ -29,7 +29,6 @@ use crate::{
     agent_versioning::{identity::AgentResolver, ingest::agent_prompt},
     api::v1::traces::RabbitMqSpanMessage,
     cache::Cache,
-    ch::trace_tables::{self, first_inputs},
     data_plane::get_workspace_deployment,
     db::{DB, spans::Span, workspaces::DeploymentMode},
     mq::{MessageQueue, MessageQueueTrait, stream::StreamPublisher, utils::mq_max_payload},
@@ -90,7 +89,6 @@ async fn preprocess_for_queue(
     cache: Arc<Cache>,
     agents: &AgentResolver<'_>,
 ) -> DedupVerdicts {
-    let track_trace_tables = trace_tables::writes_enabled();
     span.parse_and_enrich_attributes();
     convert_span_to_provider_format(span);
 
@@ -135,10 +133,7 @@ async fn preprocess_for_queue(
     // Tool dedup runs next so its source attributes are stripped before
     // anything else looks at `raw_attributes`.
     let tools = build_tool_dedup(span, &cache).await;
-    let mut input = build_message_dedup(span, span.input.as_ref(), &cache).await;
-    if track_trace_tables && let Some(input) = input.as_mut() {
-        input.scope_key = first_inputs::input_scope_key(span, &input.hashes);
-    }
+    let input = build_message_dedup(span, span.input.as_ref(), &cache).await;
     let output = build_message_dedup(span, span.output.as_ref(), &cache).await;
 
     // Output-candidate capture runs AFTER the output dedup verdict exists —

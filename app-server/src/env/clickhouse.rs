@@ -38,7 +38,7 @@ pub const LARGE_PAYLOAD_PREVIEW_BYTES: NumEnv<usize> =
     NumEnv::new("LARGE_PAYLOAD_PREVIEW_BYTES", 16_384);
 
 /// Write every span batch to the per-trace tables (`trace_spans`,
-/// `trace_content`, `trace_first_inputs`) alongside `spans` / `unique_content`
+/// `trace_content`) alongside `spans` / `unique_content`
 /// (`trace_tables`, LAM-2620). Off: the producer skips the owner lookups and
 /// the consumer writes only the legacy tables.
 pub const TRACE_TABLES_WRITE_ENABLED: BoolEnv = BoolEnv::new("TRACE_TABLES_WRITE_ENABLED", false);

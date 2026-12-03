@@ -21,7 +21,6 @@ pub mod spans_large_io;
 pub mod system_prompt_versions;
 pub mod trace_tags;
 pub mod trace_content;
-pub mod trace_first_inputs;
 pub mod trace_spans;
 pub mod trace_tables;
 pub mod traces;
@@ -77,7 +76,6 @@ pub enum Table {
     SpansLargeIo,
     TraceSpans,
     TraceContent,
-    TraceFirstInputs,
 }
 
 impl Table {
@@ -92,7 +90,6 @@ impl Table {
             Table::SpansLargeIo => "spans_large_io",
             Table::TraceSpans => "trace_spans",
             Table::TraceContent => "trace_content",
-            Table::TraceFirstInputs => "trace_first_inputs",
         }
     }
 }
