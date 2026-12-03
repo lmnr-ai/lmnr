@@ -8,7 +8,8 @@ import { getDedicatedReadonlyUser } from "@/lib/clickhouse/postgres-engine";
  * the app-server bound the query to. The app-server sends every read-only query
  * with `query_id = {project_id}-{uuid}` (`ClickhouseReadonlyClient::query`); no SQL
  * can change a query id, and parallel replicas inherit it as `initialQueryID()`.
- * A missing or foreign query id parses to the zero UUID, so reads fail closed.
+ * Any other query id (ClickHouse generates a random UUID when none is sent)
+ * parses to no project or a random one, so reads fail closed.
  * See `docs/internal/sql-query-engine.md`.
  *
  * Opt-in (`CLICKHOUSE_TENANT_ROW_POLICIES=true`): app-server must send the query
