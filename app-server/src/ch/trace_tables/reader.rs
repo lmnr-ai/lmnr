@@ -165,7 +165,7 @@ impl TraceSpanRow {
 }
 
 /// Column list of [`TraceSpanRow`], in its field order (RowBinary is positional).
-const SPAN_ROW_COLUMNS: &str = "
+pub(super) const SPAN_ROW_COLUMNS: &str = "
     span_id, parent_span_id, name, span_type, status, start_time, end_time, session_id,
     request_model, response_model, model, provider,
     input_tokens, output_tokens, total_tokens,

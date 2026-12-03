@@ -20,6 +20,8 @@
 // First caller: the signals span source (`lmnr-private`).
 #[cfg_attr(not(feature = "signals"), allow(dead_code))]
 pub mod reader;
+#[cfg_attr(not(feature = "signals"), allow(dead_code))]
+pub mod trajectory;
 pub mod writer;
 
 use crate::features::{Feature, is_feature_enabled};

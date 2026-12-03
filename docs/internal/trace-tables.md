@@ -39,6 +39,16 @@ Design and rollout plan: Linear document "Trace storage for Signals reads: desig
 - Checked locally: all 32 local spans read byte-identical through `spans_v0`, `spans_v1` and masked `spans_v1` (with masks applied to every content table) with the cutover before and after them.
 - Adding a `spans` column now also means adding it to `trace_spans` and to all four inner views (the outer ones are `SELECT *`).
 
+## Signal trajectory view (`92_signal_trajectory.sql`, `trace_tables::trajectory`)
+
+- `signal_trajectory_v0(project_id, trace_id)` returns, in one query, a trace's LLM / CACHED / TOOL spans (the Signals skim) with every LLM `output` resolved and `input` resolved only where Signals reads it: the earliest span of each conversation and the first span of each `prompt_hash`. `input_included` marks those rows; TOOL rows keep their inline payload (the preview when offloaded). DEFAULT-class spans stay a separate read (keep rules).
+- **Conversation key** = `(prompt_hash, trace_input_opening(hashes, roles))`: the non-system hashes before the first assistant message. Every call of an agent loop shares it, each subagent invocation with its own task gets its own, a continuation trace's first call is the earliest of its key (its full history resolves through `foreign_refs`). It is a pure function of `input_message_roles`, never `*_new_message_indices` (Redis- and arrival-order-dependent). A row without roles opens its own conversation (correct, reads more).
+- **Gotchas found building it:** `indexOf(roles, 'assistant')` returns 0 on an `Array(Enum8)`; use `arrayFirstIndex(r -> r = 'assistant', roles)`. `if(…, length(x), idx - 1)` mixes UInt64 / Int64 into a `Variant` that `arraySlice` rejects: cast both to Int64. Inside the view, `input` / `output` must be read as `spans.input` (the subquery alias), or the output alias shadows the column. `window` is a keyword; the window tuple is `trace_window`.
+- **No FINAL**: `ORDER BY span_id, created_at DESC LIMIT 1 BY span_id` collapses a redelivered span before the window ranks, so a stale duplicate can't take rank 1.
+- **Content** resolves through `trace_content_dict` (DIRECT). Its source query is `(project_id, trace_id, content_hash) IN (tuples)`, which the `trace_id` bloom filter prunes (synthetic 6-part test: primary key alone 6/6 parts, with `idx_trace` 1/6). Locally one call is ~20 ms: the `trace_spans` rows plus two batched dictionary lookups.
+- `TrajectoryRow` nests `TraceSpanRow`: the client runs without schema validation, RowBinary is positional, so the nested struct decodes from the leading `SPAN_ROW_COLUMNS`. Keep the view's leading columns in that order.
+- The private signals provider reads the skim and the planner's inputs from it, falling back to the query-A path for an input the view didn't carry (logged). Its ignored shadow test asserts the planner's pick is always covered on local traces.
+
 ## Deletes
 
 - Project deletion lists both tables. Trace and span deletes also delete from `trace_spans` but leave `trace_content`: later traces of the session may reference it. Session deletes resolve the session's trace ids from `trace_spans` first, then delete their `trace_content` rows (no subquery mutation).
