@@ -1394,6 +1394,9 @@ async fn per_trace_tables_are_written_beside_the_legacy_tables() {
     );
     assert_eq!(s2["size_bytes"], legacy_s2["size_bytes"]);
     assert_eq!(s2["foreign_refs"], json!([]));
+    assert_eq!(s2["input_message_roles"], json!([1, 2]), "system, user");
+    assert_eq!(legacy_s2["input_message_roles"], json!([1, 2]));
+    assert_eq!(row(&f1, S4)["input_message_roles"], json!([1, 2, 3, 2]));
     let s3 = row(&f1, S3);
     assert_eq!(s3["span_type"], 6);
     assert_eq!(s3["tool_name"], "search");

@@ -14,6 +14,7 @@ use crate::{
     cache::Cache,
     ch::trace_tables,
     db::spans::Span,
+    traces::prompt_hash::message_role,
     utils::{estimate_json_size, sanitize_string},
 };
 
@@ -49,6 +50,10 @@ pub struct MessageDedup {
     /// Positions whose row an earlier trace of the session owns.
     #[serde(default)]
     pub foreign_owners: BTreeMap<u16, Uuid>,
+    /// `crate::traces::prompt_hash::Role` of each message, aligned 1:1 with
+    /// `hashes`. Empty from producers that predate it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roles: Vec<i8>,
     /// The producer ran the `co:` axis. Without it the owner fields are empty,
     /// and the span stays out of the per-trace tables.
     #[serde(default)]
@@ -75,6 +80,7 @@ pub async fn build_message_dedup(
     let group_id = span_group_id(span);
 
     let mut hashes: Vec<ContentHash> = Vec::with_capacity(items.len());
+    let mut roles: Vec<i8> = Vec::with_capacity(items.len());
     let mut trace_new_indices: Vec<u16> = Vec::new();
     let mut storage_miss_indices: Vec<u16> = Vec::new();
     let mut contents: BTreeMap<u16, String> = BTreeMap::new();
@@ -85,6 +91,8 @@ pub async fn build_message_dedup(
     for (idx, item) in items.iter().enumerate() {
         let hash = content_hash(item);
         hashes.push(hash);
+        // Before the `continue`s below, which still keep the hash.
+        roles.push(message_role(item) as i8);
         let Ok(pos) = u16::try_from(idx) else {
             continue;
         };
@@ -140,6 +148,7 @@ pub async fn build_message_dedup(
         size_bytes: items.iter().map(estimate_json_size).sum(),
         owner_miss_indices,
         foreign_owners,
+        roles,
         owners_checked: track_owners,
     })
 }
@@ -152,6 +161,8 @@ pub async fn build_message_dedup(
 /// storage-miss duplicate the shared row — the PII redactor rewrites both.
 pub struct MessageBatch {
     pub span_hashes: Vec<Vec<ContentHash>>,
+    /// Empty unless the verdict's roles align with its hashes.
+    pub span_roles: Vec<Vec<i8>>,
     pub span_content_bytes: Vec<usize>,
     pub span_new_indices: Vec<Vec<u16>>,
     pub span_trace_new_contents: Vec<Vec<String>>,
@@ -168,6 +179,7 @@ impl MessageBatch {
         debug_assert_eq!(spans.len(), dedups.len());
         let mut batch = MessageBatch {
             span_hashes: Vec::with_capacity(spans.len()),
+            span_roles: Vec::with_capacity(spans.len()),
             span_content_bytes: Vec::with_capacity(spans.len()),
             span_new_indices: Vec::with_capacity(spans.len()),
             span_trace_new_contents: Vec::with_capacity(spans.len()),
@@ -203,6 +215,13 @@ impl MessageBatch {
             }
 
             batch.span_hashes.push(dedup.hashes.clone());
+            batch
+                .span_roles
+                .push(if dedup.roles.len() == dedup.hashes.len() {
+                    dedup.roles.clone()
+                } else {
+                    Vec::new()
+                });
             batch.span_content_bytes.push(content_bytes);
             batch.span_new_indices.push(new_indices);
             batch.span_trace_new_contents.push(trace_new_contents);
@@ -212,6 +231,7 @@ impl MessageBatch {
 
     fn push_empty(&mut self) {
         self.span_hashes.push(Vec::new());
+        self.span_roles.push(Vec::new());
         self.span_content_bytes.push(0);
         self.span_new_indices.push(Vec::new());
         self.span_trace_new_contents.push(Vec::new());
@@ -317,6 +337,55 @@ mod tests {
                 .await
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn roles_stay_aligned_with_hashes_when_a_message_repeats() {
+        let tool_result = json!({"role": "tool", "content": "same"});
+        let span = llm_span(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            json!([
+                {"role": "system", "content": "s"},
+                {"role": "user", "content": "u"},
+                {"type": "function_call", "name": "f"},
+                tool_result,
+                {"type": "function_call", "name": "f"},
+                tool_result,
+            ]),
+        );
+        let dedup = build_message_dedup(&span, span.input.as_ref(), &make_cache())
+            .await
+            .unwrap();
+        assert_eq!(dedup.hashes.len(), 6);
+        assert_eq!(dedup.roles, vec![1, 2, 3, 4, 3, 4]);
+    }
+
+    #[tokio::test]
+    async fn unaligned_or_missing_roles_are_written_empty() {
+        let span = llm_span(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            json!([{"role": "system", "content": "s"}, {"role": "user", "content": "u"}]),
+        );
+        let dedup = build_message_dedup(&span, span.input.as_ref(), &make_cache())
+            .await
+            .unwrap();
+        let older_producer = MessageDedup {
+            roles: Vec::new(),
+            ..dedup.clone()
+        };
+        let unaligned = MessageDedup {
+            roles: vec![1],
+            ..dedup.clone()
+        };
+        let mut shared = SharedContentBatch::default();
+        let batch = MessageBatch::build(
+            &[&span, &span, &span],
+            &[Some(dedup), Some(older_producer), Some(unaligned)],
+            &mut shared,
+        );
+        assert_eq!(batch.span_roles, vec![vec![1, 2], vec![], vec![]]);
     }
 
     #[tokio::test]
