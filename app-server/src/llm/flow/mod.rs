@@ -27,7 +27,7 @@ use super::{
     LanguageModelClient, ProviderError, ProviderResult,
     models::{ProviderRequest, ProviderResponse},
     openai::{
-        api_error,
+        OpenAIError,
         client::RawResponse,
         conversions::{parse_openai_response, provider_request_to_openai_body},
     },
@@ -135,7 +135,12 @@ impl LanguageModelClient for FlowClient {
             .await?;
         if !(200..300).contains(&reply.status) {
             let text = String::from_utf8_lossy(&reply.body).into_owned();
-            return Err(api_error(reply.status, text).into());
+            return Err(OpenAIError::ApiError {
+                status_code: reply.status,
+                message: text,
+                code: None,
+            }
+            .into());
         }
         let value = serde_json::from_slice(&reply.body)
             .map_err(|e| ProviderError::ParseError(e.to_string()))?;

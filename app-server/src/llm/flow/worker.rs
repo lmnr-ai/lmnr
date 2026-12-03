@@ -219,9 +219,7 @@ async fn serve(
 
 /// Calls the model server, retrying 429s, 5xx and transport errors until the
 /// deadline. Returns the last error status when the deadline cuts the retries
-/// short, and `None` when there is nothing to report. Each attempt may run
-/// until the deadline: the client's own `LLM_HTTP_TIMEOUT_SECS` would cut a
-/// long backfill call short and send it again while the first still runs.
+/// short, and `None` when there is nothing to report.
 async fn call_upstream(
     upstream: &OpenAIClient,
     request: &FlowRequest,
@@ -229,14 +227,9 @@ async fn call_upstream(
 ) -> Option<RawResponse> {
     let mut last = None;
     loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
         let attempt = tokio::time::timeout_at(
             deadline,
-            upstream.post_raw(
-                &request.body,
-                request.affinity_key.as_deref(),
-                Some(remaining),
-            ),
+            upstream.post_raw(&request.body, request.affinity_key.as_deref()),
         )
         .await;
         match attempt {

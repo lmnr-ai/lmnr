@@ -1,7 +1,5 @@
 #![cfg_attr(not(feature = "signals"), allow(dead_code))]
 
-use std::time::Duration;
-
 use super::conversions::{parse_openai_response, provider_request_to_openai_body};
 use super::{
     OpenAIExplicitConfig, OpenAIFlavor, OpenAIHttpConfig, OpenAIResult, affinity_for,
@@ -79,12 +77,10 @@ impl OpenAIClient {
     /// POSTs a caller-built Chat Completions body as-is and returns the upstream
     /// status and body unparsed, error statuses included. For proxying.
     /// `affinity_key` goes out in the client's affinity header, when it has one.
-    /// `timeout` replaces the client's `LLM_HTTP_TIMEOUT_SECS` for this call.
     pub async fn post_raw(
         &self,
         body: &serde_json::Value,
         affinity_key: Option<&str>,
-        timeout: Option<Duration>,
     ) -> Result<RawResponse, reqwest::Error> {
         let response = post_openai_request(
             &self.client,
@@ -93,7 +89,6 @@ impl OpenAIClient {
             &self.url(),
             body,
             self.affinity_header.as_ref().zip(affinity_key),
-            timeout,
         )
         .await?;
         let status = response.status().as_u16();
@@ -295,11 +290,8 @@ mod tests {
             || OpenAIClient::new().unwrap(),
         );
         let body = serde_json::json!({"messages": []});
-        client
-            .post_raw(&body, Some("run-hash"), None)
-            .await
-            .unwrap();
-        client.post_raw(&body, None, None).await.unwrap();
+        client.post_raw(&body, Some("run-hash")).await.unwrap();
+        client.post_raw(&body, None).await.unwrap();
 
         let sent: Vec<_> = server
             .received_requests()
