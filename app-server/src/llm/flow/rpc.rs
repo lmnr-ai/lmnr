@@ -18,7 +18,10 @@ use lapin::{
     types::{FieldTable, ShortString},
 };
 use serde_json::json;
-use tokio::sync::{Mutex, oneshot};
+use tokio::{
+    sync::{Mutex, oneshot},
+    time::Instant,
+};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -100,12 +103,13 @@ impl FlowRpc {
         Ok(reply_channel)
     }
 
-    /// Publishes the call and registers for its reply.
+    /// Publishes the call and registers for its reply. The message expires at
+    /// the call's deadline.
     async fn publish(
         &self,
         payload: &[u8],
         source: FlowSource,
-        ttl: Duration,
+        deadline: Instant,
     ) -> anyhow::Result<(PendingReply, oneshot::Receiver<FlowResponse>)> {
         let mut last_error = anyhow::anyhow!("no publish attempted");
         for _ in 0..PUBLISH_ATTEMPTS {
@@ -127,6 +131,9 @@ impl FlowRpc {
                 last_error = anyhow::anyhow!("the flow reply channel closed");
                 continue;
             }
+            let ttl = deadline
+                .saturating_duration_since(Instant::now())
+                .max(Duration::from_millis(1));
             let properties = BasicProperties::default()
                 .with_delivery_mode(2)
                 .with_priority(source.priority())
@@ -167,7 +174,7 @@ impl FlowTransport for FlowRpc {
         source: FlowSource,
     ) -> ProviderResult<RawResponse> {
         let deadline = source.deadline();
-        let started = tokio::time::Instant::now();
+        let deadline_at = Instant::now() + deadline;
         let payload = serde_json::to_vec(&FlowRequest {
             profile,
             body,
@@ -176,18 +183,25 @@ impl FlowTransport for FlowRpc {
         })
         .map_err(|e| ProviderError::RequestError(format!("flow call did not encode: {e}")))?;
 
-        let (_pending, reply) = self
-            .publish(&payload, source, deadline)
-            .await
-            .map_err(|e| ProviderError::RequestError(format!("flow call not queued: {e}")))?;
-        match tokio::time::timeout_at(started + deadline, reply).await {
-            Ok(Ok(reply)) => Ok(RawResponse {
+        // One deadline over publishing and the wait: opening the reply channel
+        // (behind its lock) and the broker's confirm can stall after a reconnect.
+        let round_trip = async {
+            let (_pending, reply) = self
+                .publish(&payload, source, deadline_at)
+                .await
+                .map_err(|e| ProviderError::RequestError(format!("flow call not queued: {e}")))?;
+            let reply = reply.await.map_err(|_| {
+                ProviderError::RequestError(
+                    "the flow reply channel closed before the reply arrived".to_string(),
+                )
+            })?;
+            Ok(RawResponse {
                 status: reply.status,
                 body: reply.body.into(),
-            }),
-            Ok(Err(_)) => Err(ProviderError::RequestError(
-                "the flow reply channel closed before the reply arrived".to_string(),
-            )),
+            })
+        };
+        match tokio::time::timeout_at(deadline_at, round_trip).await {
+            Ok(result) => result,
             Err(_) => Ok(deadline_exceeded(source, deadline)),
         }
     }
