@@ -8,8 +8,8 @@ default = []
 signals = ["dep:half", "dep:ndarray", "dep:ort", "dep:tokenizers"]
 
 [dependencies]
-actix-limitation = {version = "0.6.0", default-features = false, features = ["redis-rustls"]}
-actix-web = "4.14.1"
+actix-limitation = {version = "0.7.1", default-features = false, features = ["redis-rustls"]}
+actix-web = "4.20"
 actix-web-httpauth = "0.8.3"
 anyhow = "1.0"
 arc-swap = "1.9"
