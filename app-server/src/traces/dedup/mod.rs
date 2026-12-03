@@ -47,7 +47,7 @@ use crate::{
 
 pub type ContentHash = [u8; 32];
 
-const SEEN_TTL_SECONDS: u64 = 3600;
+const STORAGE_SEEN_TTL_SECONDS: u64 = 3600;
 const STAMP_BATCH_SIZE: usize = 1000;
 
 /// Locality group of a span's deduped content. Mirrors the view-side
@@ -193,7 +193,8 @@ async fn is_seen(cache: &Cache, key: &str) -> bool {
 /// spans skip content that never landed.
 #[derive(Default)]
 pub struct SeenMarks {
-    keys: Vec<String>,
+    storage: Vec<String>,
+    trace_new: Vec<String>,
     /// Backed by `trace_content`.
     owners: Vec<OwnerMark>,
 }
@@ -206,15 +207,17 @@ struct OwnerMark {
 
 impl SeenMarks {
     pub fn is_empty(&self) -> bool {
-        self.keys.is_empty() && self.owners.is_empty()
+        self.storage.is_empty() && self.trace_new.is_empty() && self.owners.is_empty()
     }
 
     pub fn storage(&mut self, project_id: Uuid, group_id: &str, hash: &ContentHash) {
-        self.keys.push(storage_seen_key(project_id, group_id, hash));
+        self.storage
+            .push(storage_seen_key(project_id, group_id, hash));
     }
 
     pub fn trace_new(&mut self, project_id: Uuid, trace_id: Uuid, hash: &ContentHash) {
-        self.keys.push(trace_new_key(project_id, trace_id, hash));
+        self.trace_new
+            .push(trace_new_key(project_id, trace_id, hash));
     }
 
     pub fn content_owner(
@@ -231,11 +234,20 @@ impl SeenMarks {
     }
 
     /// Best-effort: a failed chunk only costs its keys a redundant insert later.
-    #[tracing::instrument(skip_all, fields(keys_count = self.keys.len() + self.owners.len()))]
+    #[tracing::instrument(
+        skip_all,
+        fields(keys_count = self.storage.len() + self.trace_new.len() + self.owners.len())
+    )]
     pub async fn stamp(&self, cache: &Cache) {
-        for chunk in self.keys.chunks(STAMP_BATCH_SIZE) {
-            let entries: Vec<(&str, &str)> = chunk.iter().map(|k| (k.as_str(), "1")).collect();
-            let _ = cache.batch_insert_with_ttl(&entries, SEEN_TTL_SECONDS).await;
+        let trace_new_ttl = env::clickhouse::DEDUP_TRACE_NEW_TTL_SECS.get();
+        for (keys, ttl) in [
+            (&self.storage, STORAGE_SEEN_TTL_SECONDS),
+            (&self.trace_new, trace_new_ttl),
+        ] {
+            for chunk in keys.chunks(STAMP_BATCH_SIZE) {
+                let entries: Vec<(&str, &str)> = chunk.iter().map(|k| (k.as_str(), "1")).collect();
+                let _ = cache.batch_insert_with_ttl(&entries, ttl).await;
+            }
         }
         let owner_ttl = env::clickhouse::TRACE_CONTENT_OWNER_TTL_SECS.get();
         for chunk in self.owners.chunks(STAMP_BATCH_SIZE) {
@@ -379,11 +391,11 @@ mod tests {
 
         let mut marks = SeenMarks::default();
         batch.storage_marks(&mut marks, |_| false);
-        assert_eq!(marks.keys.len(), 2);
-        assert!(marks.keys[0].starts_with("s2:"));
+        assert_eq!(marks.storage.len(), 2);
+        assert!(marks.storage[0].starts_with("s2:"));
 
         let mut marks = SeenMarks::default();
         batch.storage_marks(&mut marks, |i| i == 0);
-        assert_eq!(marks.keys.len(), 1);
+        assert_eq!(marks.storage.len(), 1);
     }
 }
