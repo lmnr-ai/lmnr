@@ -13,3 +13,10 @@ test("template renderer iframe gets an opaque origin", () => {
   assert.deepEqual(sandboxes, ["allow-scripts"]);
   assert.doesNotMatch(source, /contentDocument/, "the frame is cross-origin; talk to it through postMessage");
 });
+
+// A template can navigate its own frame to any frame-src host and keep receiving the viewer's data there,
+// so no listed host may serve user-uploaded pages (unpkg, jsdelivr and esm.sh serve any npm package's files).
+test("CSP frame-src lists no host that serves user-uploaded pages", () => {
+  const config = readFileSync(join(__dirname, "../next.config.ts"), "utf8");
+  assert.equal(config.match(/frame-src ([^;]*);/)?.[1], "'self' https://www.youtube-nocookie.com");
+});
