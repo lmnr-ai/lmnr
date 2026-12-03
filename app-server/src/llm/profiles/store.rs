@@ -161,7 +161,6 @@ impl LlmProfileStore {
     }
 
     /// The flow queue that `flow` profiles' calls go through.
-    #[cfg_attr(not(feature = "signals"), allow(dead_code))]
     pub fn with_flow(mut self, flow: Arc<dyn FlowTransport>) -> Self {
         self.flow = Some(flow);
         self
@@ -169,7 +168,6 @@ impl LlmProfileStore {
 
     /// The profile's own client, never the flow queue's: what a flow worker
     /// calls. Errors like `load_profile`.
-    #[cfg_attr(not(feature = "signals"), allow(dead_code))]
     pub async fn direct_client(
         &self,
         workspace_id: Uuid,

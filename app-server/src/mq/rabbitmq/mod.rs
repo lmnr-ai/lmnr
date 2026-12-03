@@ -231,13 +231,11 @@ impl RabbitMQ {
 
     /// The connection every pod role has. For callers that need a channel of
     /// their own (the flow queue's direct reply-to).
-    #[cfg_attr(not(feature = "signals"), allow(dead_code))]
     pub fn publisher_connection(&self) -> &Arc<ResilientRabbitConnection> {
         &self.publisher_connection
     }
 
     /// `None` on producer-only pods.
-    #[cfg_attr(not(feature = "signals"), allow(dead_code))]
     pub fn consumer_connection(&self) -> Option<&Arc<ResilientRabbitConnection>> {
         self.consumer_connection.as_ref()
     }
