@@ -191,7 +191,8 @@ pub fn normalize_role(msg: &Value) -> Role {
 
 /// The role a message plays in the conversation, for storage. On top of
 /// [`normalize_role`]: a user message carrying only tool results (Anthropic
-/// `tool_result`, Gemini `functionResponse`) is a [`Role::Tool`], and an OpenAI
+/// `tool_result`, OTel GenAI `tool_call_response`, Gemini `functionResponse`)
+/// is a [`Role::Tool`], and an OpenAI
 /// Responses item with no `role` is classified by its `type`. User-task
 /// extraction keeps the role-only form, since its "last turn" starts after the
 /// latest assistant message.
@@ -244,8 +245,10 @@ fn is_tool_result_only(msg: &Value) -> bool {
 fn all_tool_results(parts: &[Value]) -> bool {
     !parts.is_empty()
         && parts.iter().all(|part| {
-            part.get("type").and_then(Value::as_str) == Some("tool_result")
-                || part.get("functionResponse").is_some()
+            matches!(
+                part.get("type").and_then(Value::as_str),
+                Some("tool_result" | "tool_call_response")
+            ) || part.get("functionResponse").is_some()
         })
 }
 
@@ -780,6 +783,11 @@ Do not fabricate data.
             ),
             (
                 json!({"role": "user", "parts": [{"functionResponse": {"name": "f"}}]}),
+                Role::Tool,
+            ),
+            // OTel GenAI semconv, e.g. Pydantic AI.
+            (
+                json!({"role": "user", "parts": [{"type": "tool_call_response", "id": "c", "response": "r"}]}),
                 Role::Tool,
             ),
             (
