@@ -1,3 +1,4 @@
+import { makeSignature } from "better-auth/crypto";
 import { toNextJsHandler } from "better-auth/next-js";
 import { eq } from "drizzle-orm";
 import { type NextRequest, NextResponse } from "next/server";
@@ -30,8 +31,14 @@ export const PUT = handlerNoAudit("Better Auth endpoints; sign-ins are out of sc
 export const PATCH = handlerNoAudit("Better Auth endpoints; sign-ins are out of scope for v1", handlers.PATCH);
 export const DELETE = handlerNoAudit("Better Auth endpoints; sign-ins are out of scope for v1", handlers.DELETE);
 
-// CLI device-flow metadata delivery. BetterAuth's /device/token response is fixed
-// to {access_token, scope} and DELETES the device row before responding, and a
+// The bearer plugin requires `<token>.<hmac>` (requireSignature), the same value a
+// session cookie carries; build it the way the plugin signs unsigned tokens.
+const signSessionToken = async (token: string): Promise<string> =>
+  `${token}.${await makeSignature(token, (await auth.$context).secret)}`;
+
+// CLI device flow. BetterAuth's /device/token returns the raw session token as
+// `access_token`, which the bearer plugin rejects, so the response carries the
+// signed form instead. It also DELETES the device row before responding, and a
 // before-hook's setHeader does not survive to the response. So we read the row's
 // `metadata` here — before BetterAuth deletes it — and attach it to the response
 // as the x-lmnr-metadata header for the polling CLI. `scope` stays the real OAuth
@@ -66,16 +73,20 @@ export const POST = handlerNoAudit(
     }
 
     const res = await handlers.POST(req);
-    if (res.ok && metadata) {
-      // Response headers from the handler are immutable; rebuild to attach ours.
-      const out = new NextResponse(res.body, {
-        status: res.status,
-        statusText: res.statusText,
-        headers: res.headers,
-      });
-      out.headers.set("x-lmnr-metadata", metadata);
-      return out;
+    // Errors (authorization_pending, slow_down, ...) carry no token; pass them through.
+    if (!res.ok) {
+      return res;
     }
-    return res;
+
+    const body = (await res.json()) as { access_token?: string };
+    if (body.access_token) {
+      body.access_token = await signSessionToken(body.access_token);
+    }
+    const headers = new Headers(res.headers);
+    headers.delete("content-length");
+    if (metadata) {
+      headers.set("x-lmnr-metadata", metadata);
+    }
+    return NextResponse.json(body, { status: res.status, statusText: res.statusText, headers });
   }
 );
