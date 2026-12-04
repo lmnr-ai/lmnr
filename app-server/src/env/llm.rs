@@ -24,6 +24,9 @@ pub const DEFAULT_HEADERS_JSON: &str = "LLM_DEFAULT_HEADERS_JSON";
 /// replicated backend keeps every turn of a run on the replica that already
 /// cached its prefix. Unset = no header.
 pub const AFFINITY_HEADER: &str = "LLM_AFFINITY_HEADER";
+/// Whether flow workers send a call's trace hash as its affinity key. Off by
+/// default: the model server's router then spreads calls by load alone.
+pub const FLOW_AFFINITY_ENABLED: BoolEnv = BoolEnv::new("FLOW_AFFINITY_ENABLED", false);
 
 /// Azure AI Foundry resource name — the `<name>` in
 /// `https://<name>.services.ai.azure.com`. One host serves every API shape, so all
