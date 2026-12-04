@@ -3,12 +3,14 @@
 import { CardExpandIndicator } from "@/components/ui/card-expand-indicator";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { type AgentVersionItem } from "@/lib/actions/agents";
-import { cn, formatRelativeTime } from "@/lib/utils";
+import { cn } from "@/lib/utils";
 
 import ChangeSummary from "./change-summary";
+import { type VersionSignalRate } from "./use-version-signal-rates";
 import { versionColor, versionTitle } from "./utils";
 import VersionActionsMenu from "./version-actions-menu";
 import VersionDetails from "./version-details";
+import VersionMeta from "./version-meta";
 import VersionSource from "./version-source";
 
 interface VersionCardProps {
@@ -22,6 +24,7 @@ interface VersionCardProps {
   onOpenChange: (open: boolean) => void;
   /** Unset for v1, which can't be deleted. */
   onDeleted?: () => void;
+  signalRate?: VersionSignalRate;
 }
 
 export default function VersionCard({
@@ -34,6 +37,7 @@ export default function VersionCard({
   open,
   onOpenChange,
   onDeleted,
+  signalRate,
 }: VersionCardProps) {
   const promptChanged = previous ? version.systemPrompt !== previous.systemPrompt : false;
   const toolsChanged = previous ? version.toolDefinitions !== previous.toolDefinitions : false;
@@ -49,11 +53,8 @@ export default function VersionCard({
             isLatest ? "bg-emphasis-3 text-foreground" : "bg-emphasis-1 text-secondary-foreground"
           )}
         >
-          <span
-            className="size-1.5 rounded-full"
-            style={{ backgroundColor: versionColor(agentId, version.versionNumber) }}
-          />
-          v{version.versionNumber}
+          <span className="size-1.5 rounded-full" style={{ backgroundColor: versionColor(version.versionNumber) }} />v
+          {version.versionNumber}
         </span>
         {!isLast && <div className="w-px flex-1 bg-border" />}
       </div>
@@ -68,7 +69,7 @@ export default function VersionCard({
             >
               <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <ChangeSummary segments={versionTitle(version, previous)} className={cn(!open && "truncate")} />
-                <span className="text-xs text-muted-foreground">{formatRelativeTime(version.createdAt)}</span>
+                <VersionMeta version={version} signalRate={signalRate} />
               </div>
               <CardExpandIndicator expanded={open} />
             </div>
