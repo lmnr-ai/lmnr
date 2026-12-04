@@ -9,11 +9,13 @@
 //! - Workers: `NUM_FLOW_WORKERS` per pod (prefetch 1, so one call in flight
 //!   each). A worker's call is the `flow` feature: it resolves that route
 //!   (global rows only) to a Chat Completions profile, sends the body with the
-//!   route's model, and replies (`worker`).
+//!   route's model and a routing key read from the body's trace (`affinity`),
+//!   and replies (`worker`).
 //! - The model server's own autoscaler sizes the replicas. The workers across
 //!   pods cap the calls in flight; the backlog waits in the queue, in priority
 //!   order.
 
+mod affinity;
 mod queue;
 mod rpc;
 mod worker;
@@ -33,6 +35,9 @@ use super::{
 };
 use crate::mq::MessageQueue;
 
+/// Signals' internal tracing records the key as `trace_hash`.
+#[cfg_attr(not(feature = "signals"), allow(unused_imports))]
+pub use affinity::{trace_hash, trace_hash_of_request};
 pub use queue::{FLOW_REQUESTS_QUEUE, start_workers};
 
 /// Where a call comes from, which sets its priority.
@@ -86,10 +91,9 @@ impl FlowClient {
     pub async fn call_raw(
         &self,
         body: serde_json::Value,
-        affinity_key: Option<String>,
         source: FlowSource,
     ) -> ProviderResult<RawResponse> {
-        rpc::call(&self.queue, body, affinity_key, source).await
+        rpc::call(&self.queue, body, source).await
     }
 }
 
@@ -100,13 +104,7 @@ impl LanguageModelClient for FlowClient {
         request: &ProviderRequest,
     ) -> ProviderResult<ProviderResponse> {
         let body = provider_request_to_openai_body(model, request);
-        let reply = rpc::call(
-            &self.queue,
-            body,
-            request.affinity_key.clone(),
-            current_source(),
-        )
-        .await?;
+        let reply = rpc::call(&self.queue, body, current_source()).await?;
         parse_reply(reply)
     }
 }

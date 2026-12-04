@@ -19,7 +19,10 @@ use serde_json::json;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use super::queue::{FLOW_REQUESTS_QUEUE, FlowRequest, FlowResponse, now_ms};
+use super::{
+    affinity,
+    queue::{FLOW_REQUESTS_QUEUE, FlowRequest, FlowResponse, now_ms},
+};
 use crate::{
     env,
     llm::{
@@ -202,7 +205,9 @@ async fn serve(delivery: &Delivery, llm: &LlmClient) -> Option<(ShortString, Flo
         }
     };
     request.body["model"] = serde_json::Value::String(labels.model);
-    let response = call_upstream(upstream, &request, deadline).await?;
+    let affinity_key = affinity::trace_hash(&request.body);
+    let response =
+        call_upstream(upstream, &request.body, affinity_key.as_deref(), deadline).await?;
     Some((
         reply_to,
         FlowResponse {
@@ -217,16 +222,14 @@ async fn serve(delivery: &Delivery, llm: &LlmClient) -> Option<(ShortString, Flo
 /// short, and `None` when there is nothing to report.
 async fn call_upstream(
     upstream: &OpenAIClient,
-    request: &FlowRequest,
+    body: &serde_json::Value,
+    affinity_key: Option<&str>,
     deadline: Instant,
 ) -> Option<RawResponse> {
     let mut last = None;
     loop {
-        let attempt = tokio::time::timeout_at(
-            deadline,
-            upstream.post_raw(&request.body, request.affinity_key.as_deref()),
-        )
-        .await;
+        let attempt =
+            tokio::time::timeout_at(deadline, upstream.post_raw(body, affinity_key)).await;
         match attempt {
             Err(_) => return last,
             Ok(Ok(response)) if !is_retryable(response.status) => return Some(response),

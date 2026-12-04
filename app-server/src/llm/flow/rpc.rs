@@ -22,7 +22,6 @@ use crate::{
 pub(super) async fn call(
     queue: &MessageQueue,
     body: serde_json::Value,
-    affinity_key: Option<String>,
     source: FlowSource,
 ) -> ProviderResult<RawResponse> {
     let MessageQueue::Rabbit(rabbit) = queue else {
@@ -35,7 +34,6 @@ pub(super) async fn call(
     let deadline_at = Instant::now() + deadline;
     let payload = serde_json::to_vec(&FlowRequest {
         body,
-        affinity_key,
         deadline_ms: now_ms() + deadline.as_millis() as i64,
     })
     .map_err(|e| ProviderError::RequestError(format!("flow call did not encode: {e}")))?;
