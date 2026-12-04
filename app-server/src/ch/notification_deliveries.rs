@@ -35,7 +35,7 @@ impl ClickhouseInsertable for CHNotificationDelivery {
         insert.with_setting("wait_for_async_insert", "0")
     }
 
-    fn to_data_plane_batch(items: Vec<Self>) -> DataPlaneBatch {
+    fn to_data_plane_batch(items: &[Self]) -> DataPlaneBatch<'_> {
         DataPlaneBatch::NotificationDeliveries(items)
     }
 }

@@ -306,7 +306,7 @@ impl ClickhouseInsertable for CHTraceAgg {
         )
     }
 
-    fn to_data_plane_batch(items: Vec<Self>) -> DataPlaneBatch {
+    fn to_data_plane_batch(items: &[Self]) -> DataPlaneBatch<'_> {
         DataPlaneBatch::TracesAgg(items)
     }
 }
