@@ -11,7 +11,7 @@ use std::borrow::Cow;
 use serde_json::Value;
 use sha3::{Digest, Sha3_256};
 
-use crate::llm::models::ProviderRequest;
+use crate::llm::{models::ProviderRequest, openai::conversions::first_user_message_text};
 
 const TRACE_OPEN: &str = "<trace>";
 const TRACE_CLOSE: &str = "</trace>";
@@ -27,20 +27,10 @@ pub fn trace_hash(body: &Value) -> Option<String> {
 }
 
 /// The same key for a request before it becomes a body: the first user
-/// content's text parts, joined the way the Chat Completions body carries them.
+/// message's text as the Chat Completions conversion builds it.
 #[cfg_attr(not(feature = "signals"), allow(dead_code))]
 pub fn trace_hash_of_request(request: &ProviderRequest) -> Option<String> {
-    let first_user = request
-        .contents
-        .iter()
-        .find(|c| c.role.as_deref() == Some("user"))?;
-    let text: String = first_user
-        .parts
-        .iter()
-        .flatten()
-        .filter_map(|part| part.text.as_deref())
-        .collect();
-    trace_hash_of_text(&text)
+    trace_hash_of_text(&first_user_message_text(request)?)
 }
 
 /// Hex of the first 16 digest bytes of the trace in `text`, up to the first
@@ -76,7 +66,7 @@ mod tests {
     use super::*;
     use crate::llm::{
         LlmRoute,
-        models::{ProviderContent, ProviderPart},
+        models::{ProviderContent, ProviderFunctionResponse, ProviderPart},
         openai::conversions::provider_request_to_openai_body,
     };
 
@@ -153,6 +143,55 @@ mod tests {
         let body = provider_request_to_openai_body("m", &request);
         assert!(trace_hash_of_request(&request).is_some());
         assert_eq!(trace_hash_of_request(&request), trace_hash(&body));
+    }
+
+    /// The body drops thoughts, reads a role-less content as `user`, and a
+    /// `user` content of only tool results becomes `tool` messages; the request
+    /// hash follows all three.
+    #[test]
+    fn a_request_hashes_like_its_body_after_the_conversion() {
+        let text = |t: &str| ProviderPart {
+            text: Some(t.to_string()),
+            ..Default::default()
+        };
+        let request = ProviderRequest {
+            contents: vec![
+                ProviderContent {
+                    role: Some("user".to_string()),
+                    parts: Some(vec![ProviderPart {
+                        function_response: Some(ProviderFunctionResponse {
+                            id: Some("call_1".to_string()),
+                            name: "read_spans".to_string(),
+                            response: json!({"spans": []}),
+                        }),
+                        ..Default::default()
+                    }]),
+                },
+                ProviderContent {
+                    role: None,
+                    parts: Some(vec![
+                        text("Below is the full trace data:\n<trace>\nspan "),
+                        ProviderPart {
+                            thought: Some(true),
+                            ..text("a thought")
+                        },
+                        text("1\n</trace>\nDid the agent loop?"),
+                    ]),
+                },
+            ],
+            system_instruction: None,
+            tools: None,
+            generation_config: None,
+            service_tier: None,
+            affinity_key: None,
+            route: LlmRoute::default(),
+        };
+        let body = provider_request_to_openai_body("m", &request);
+        assert_eq!(trace_hash_of_request(&request), trace_hash(&body));
+        assert_eq!(
+            trace_hash_of_request(&request),
+            trace_hash(&run("span 1", "Did the agent loop?"))
+        );
     }
 
     #[test]

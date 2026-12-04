@@ -124,6 +124,21 @@ fn concat_text_parts(content: &ProviderContent) -> String {
     out
 }
 
+/// The text of the first `user` message [`provider_request_to_openai_body`]
+/// would send, built by the same conversion (thoughts dropped, roles mapped).
+#[cfg_attr(not(feature = "signals"), allow(dead_code))]
+pub(crate) fn first_user_message_text(request: &ProviderRequest) -> Option<String> {
+    let mut messages = Vec::new();
+    for content in &request.contents {
+        // Reasoning replay only touches assistant turns, never the user's text.
+        append_content_as_messages(content, &mut messages, false);
+        if let Some(message) = messages.iter().find(|m| m["role"] == "user") {
+            return message["content"].as_str().map(str::to_string);
+        }
+    }
+    None
+}
+
 /// Expand one internal `ProviderContent` into one (or more) OpenAI messages.
 ///
 /// Assistant turns may contain a mix of text + `function_call` parts, and we
