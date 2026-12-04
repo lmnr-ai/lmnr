@@ -10,7 +10,7 @@ use actix_web::{
     middleware::Next,
     web,
 };
-use rmcp::model::ClientRequest;
+use rmcp::model::{ClientRequest, GetMeta};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
@@ -73,11 +73,16 @@ fn insert_user_agent(properties: &mut Map<String, Value>, req: &HttpRequest) {
     }
 }
 
+/// Names the protocol version on calls from clients on the 2025 protocols.
+const MCP_PROTOCOL_VERSION_HEADER: &str = "MCP-Protocol-Version";
+
 /// An MCP request worth counting, read before the request is handed to rmcp.
 pub struct McpCall {
     name: &'static str,
     /// The `projectId` a tool call names; OAuth callers pick their project per call.
     requested_project: Option<Uuid>,
+    /// From the request's `_meta` (2026-07-28 protocol).
+    protocol_version: Option<String>,
     properties: Map<String, Value>,
 }
 
@@ -102,6 +107,10 @@ impl McpCall {
                     .and_then(|args| args.get("projectId"))
                     .and_then(Value::as_str)
                     .and_then(|id| Uuid::parse_str(id).ok());
+                // Key names only, to learn what each client sends; values can identify users.
+                let mut meta_keys: Vec<&String> = request.get_meta().keys().collect();
+                meta_keys.sort();
+                properties.insert("meta_keys".to_string(), json!(meta_keys));
                 "mcp:tool_called"
             }
             _ => return None,
@@ -110,6 +119,10 @@ impl McpCall {
         Some(Self {
             name,
             requested_project,
+            protocol_version: request
+                .get_meta()
+                .protocol_version()
+                .map(|version| version.to_string()),
             properties,
         })
     }
@@ -125,12 +138,16 @@ impl McpCall {
         let Self {
             name,
             requested_project,
+            protocol_version,
             mut properties,
         } = self;
         let success = succeeded(response);
         let (actor, project_id, auth) = mcp_scope(&caller, requested_project, success);
         properties.insert("success".to_string(), json!(success));
         properties.insert("auth".to_string(), json!(auth));
+        if let Some(version) = negotiated_protocol_version(req, response, protocol_version) {
+            properties.insert("protocol_version".to_string(), json!(version));
+        }
         insert_user_agent(&mut properties, req);
         posthog.capture(UsageEvent {
             name,
@@ -156,6 +173,25 @@ fn mcp_scope(
             "oauth",
         ),
     }
+}
+
+/// The version `initialize` agreed on, else the one the request names in `_meta` or its header.
+fn negotiated_protocol_version(
+    req: &HttpRequest,
+    response: &Value,
+    from_meta: Option<String>,
+) -> Option<String> {
+    response
+        .pointer("/result/protocolVersion")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or(from_meta)
+        .or_else(|| {
+            req.headers()
+                .get(MCP_PROTOCOL_VERSION_HEADER)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string)
+        })
 }
 
 /// A tool can fail with a JSON-RPC error or with a result flagged `isError`.
@@ -192,6 +228,40 @@ mod tests {
         assert_eq!(call.properties["source"], json!("mcp"));
         // Arguments can hold queries and prompts; they never leave the server.
         assert!(!call.properties.contains_key("arguments"));
+        assert_eq!(call.properties["meta_keys"], json!([]));
+    }
+
+    #[test]
+    fn tool_calls_name_meta_keys_without_values() {
+        let call = call(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "list_signals",
+                "arguments": {},
+                "_meta": {
+                    "vscode.requestId": "r-1",
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "threadId": "t-1",
+                },
+            },
+        }))
+        .unwrap();
+        assert_eq!(
+            call.properties["meta_keys"],
+            json!([
+                "io.modelcontextprotocol/protocolVersion",
+                "threadId",
+                "vscode.requestId"
+            ])
+        );
+        assert!(
+            !Value::Object(call.properties.clone())
+                .to_string()
+                .contains("r-1")
+        );
+        assert_eq!(call.protocol_version.as_deref(), Some("2026-07-28"));
     }
 
     #[test]
@@ -215,7 +285,10 @@ mod tests {
     fn oauth_project_counts_only_when_the_tool_accepted_it() {
         let user_id = Uuid::new_v4();
         let project_id = Uuid::new_v4();
-        let caller = McpCaller::User(McpUser { user_id });
+        let caller = McpCaller::User(McpUser {
+            user_id,
+            client_id: "client".to_string(),
+        });
 
         let (actor, project, auth) = mcp_scope(&caller, Some(project_id), true);
         assert!(matches!(actor, UsageActor::User(id) if id == user_id));
