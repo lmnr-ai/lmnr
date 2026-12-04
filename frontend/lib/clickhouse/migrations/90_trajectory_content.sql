@@ -9,26 +9,37 @@
 -- `SELECT *` and not exposed in the `spans_v*` views or the SQL editor yet.
 -- `input_message_roles` is the exception: the app-server fills it, aligned
 -- with `input_message_hashes`, and spans written before it are empty.
+--
+-- `simpleJSON*` skips parsing the whole object, which matters because old
+-- parts evaluate these on every read. It relies on `attributes` being compact
+-- serde_json output (no whitespace outside strings, keys not \u-escaped), and
+-- it matches the first `"key":` at any depth, so a nested object carrying one
+-- of these keys before the top-level one would be read instead. Arrays have no
+-- `simpleJSON` extractor: `simpleJSONExtractRaw` cuts out the value and
+-- `JSONExtract` parses only that.
 ALTER TABLE spans
     ADD COLUMN IF NOT EXISTS span_path Array(String)
-        MATERIALIZED JSONExtract(attributes, 'lmnr.span.path', 'Array(String)'),
+        MATERIALIZED JSONExtract(simpleJSONExtractRaw(attributes, 'lmnr.span.path'), 'Array(String)'),
     ADD COLUMN IF NOT EXISTS span_ids_path Array(UUID)
-        MATERIALIZED arrayMap(x -> toUUIDOrZero(x), JSONExtract(attributes, 'lmnr.span.ids_path', 'Array(String)')),
+        MATERIALIZED arrayMap(
+            x -> toUUIDOrZero(x),
+            JSONExtract(simpleJSONExtractRaw(attributes, 'lmnr.span.ids_path'), 'Array(String)')
+        ),
     ADD COLUMN IF NOT EXISTS prompt_hash String
-        MATERIALIZED JSONExtractString(attributes, 'lmnr.span.prompt_hash'),
+        MATERIALIZED simpleJSONExtractString(attributes, 'lmnr.span.prompt_hash'),
     ADD COLUMN IF NOT EXISTS agent_hash String
-        MATERIALIZED JSONExtractString(attributes, 'lmnr.span.agent_hash'),
+        MATERIALIZED simpleJSONExtractString(attributes, 'lmnr.span.agent_hash'),
     -- The agent a span runs in: its prompt plus the name path of its parent.
     ADD COLUMN IF NOT EXISTS agent_scope UInt64
         MATERIALIZED cityHash64(
-            JSONExtractString(attributes, 'lmnr.span.prompt_hash'),
-            arrayPopBack(JSONExtract(attributes, 'lmnr.span.path', 'Array(String)'))
+            simpleJSONExtractString(attributes, 'lmnr.span.prompt_hash'),
+            arrayPopBack(JSONExtract(simpleJSONExtractRaw(attributes, 'lmnr.span.path'), 'Array(String)'))
         ),
     ADD COLUMN IF NOT EXISTS finish_reason LowCardinality(String)
         MATERIALIZED coalesce(
-            nullIf(JSONExtractString(attributes, 'ai.response.finishReason'), ''),
-            nullIf(JSONExtractString(attributes, 'gen_ai.response.finish_reason'), ''),
-            JSONExtract(attributes, 'gen_ai.response.finish_reasons', 'Array(String)')[1]
+            nullIf(simpleJSONExtractString(attributes, 'ai.response.finishReason'), ''),
+            nullIf(simpleJSONExtractString(attributes, 'gen_ai.response.finish_reason'), ''),
+            JSONExtract(simpleJSONExtractRaw(attributes, 'gen_ai.response.finish_reasons'), 'Array(String)')[1]
         ),
     ADD COLUMN IF NOT EXISTS has_exception Bool
         MATERIALIZED arrayExists(e -> e.name = 'exception', events),
@@ -37,8 +48,8 @@ ALTER TABLE spans
         MATERIALIZED if(
             span_type = 6,
             if(
-                JSONExtractString(attributes, 'gen_ai.tool.name') != '',
-                JSONExtractString(attributes, 'gen_ai.tool.name'),
+                simpleJSONExtractString(attributes, 'gen_ai.tool.name') != '',
+                simpleJSONExtractString(attributes, 'gen_ai.tool.name'),
                 name
             ),
             ''
@@ -47,9 +58,9 @@ ALTER TABLE spans
         MATERIALIZED if(
             span_type = 6,
             if(
-                JSONExtractString(attributes, 'gen_ai.tool.call.id') != '',
-                JSONExtractString(attributes, 'gen_ai.tool.call.id'),
-                JSONExtractString(attributes, 'ai.toolCall.id')
+                simpleJSONExtractString(attributes, 'gen_ai.tool.call.id') != '',
+                simpleJSONExtractString(attributes, 'gen_ai.tool.call.id'),
+                simpleJSONExtractString(attributes, 'ai.toolCall.id')
             ),
             ''
         ),
@@ -81,7 +92,7 @@ CREATE TABLE IF NOT EXISTS trajectory_content
     start_time DateTime64(9, 'UTC'),
     trace_id UUID,
     span_id UUID,
-    position UInt16,
+    position UInt32,
     is_output Bool,
     role Enum8('other' = 0, 'system' = 1, 'user' = 2, 'assistant' = 3, 'tool' = 4, 'tool_definitions' = 5),
     ver UInt64 MATERIALIZED 18446744073709551615 - toUInt64(toUnixTimestamp64Nano(start_time)),

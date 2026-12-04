@@ -34,6 +34,7 @@ pub mod clickhouse;
 pub mod connections;
 pub mod database;
 pub mod debugger;
+pub mod dedup;
 pub mod hosted_evals;
 pub mod llm;
 pub mod mock;

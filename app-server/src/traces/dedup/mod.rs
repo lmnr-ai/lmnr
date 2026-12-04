@@ -22,7 +22,7 @@ pub mod session;
 pub mod tool_normalize;
 pub mod tools;
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::LazyLock};
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -38,14 +38,15 @@ use crate::{
         utils::chrono_to_nanoseconds,
     },
     db::spans::Span,
+    env,
 };
 
 pub type ContentHash = [u8; 32];
 
-/// `s2:` outlives `tn:` because a session spans many traces: every expiry
-/// re-inserts the session's repeated history into both content tables.
-const STORAGE_SEEN_TTL_SECONDS: u64 = 6 * 3600;
-const TRACE_NEW_TTL_SECONDS: u64 = 3 * 3600;
+static STORAGE_SEEN_TTL_SECONDS: LazyLock<u64> =
+    LazyLock::new(|| env::dedup::STORAGE_SEEN_TTL_SECONDS.get());
+static TRACE_NEW_TTL_SECONDS: LazyLock<u64> =
+    LazyLock::new(|| env::dedup::TRACE_NEW_TTL_SECONDS.get());
 const STAMP_BATCH_SIZE: usize = 1000;
 
 /// Locality group of a span's deduped content. Mirrors the view-side
@@ -178,8 +179,8 @@ impl SeenMarks {
         fields(keys_count = self.storage_keys.len() + self.trace_new_keys.len())
     )]
     pub async fn stamp(&self, cache: &Cache) {
-        stamp_keys(cache, &self.storage_keys, STORAGE_SEEN_TTL_SECONDS).await;
-        stamp_keys(cache, &self.trace_new_keys, TRACE_NEW_TTL_SECONDS).await;
+        stamp_keys(cache, &self.storage_keys, *STORAGE_SEEN_TTL_SECONDS).await;
+        stamp_keys(cache, &self.trace_new_keys, *TRACE_NEW_TTL_SECONDS).await;
     }
 }
 
@@ -197,14 +198,14 @@ pub struct ContentOrigin {
     pub start_time: DateTime<Utc>,
     pub trace_id: Uuid,
     pub span_id: Uuid,
-    pub position: u16,
+    pub position: u32,
     pub is_output: bool,
     /// A `prompt_hash::Role` or `trajectory_content::TOOL_DEFINITIONS_ROLE`.
     pub role: i8,
 }
 
 impl ContentOrigin {
-    pub fn new(span: &Span, position: u16, is_output: bool, role: i8) -> Self {
+    pub fn new(span: &Span, position: u32, is_output: bool, role: i8) -> Self {
         Self {
             start_time: span.start_time,
             trace_id: span.trace_id,

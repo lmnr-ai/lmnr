@@ -301,10 +301,10 @@ pub const SYSTEM_PROMPT_REGEX_EXTRACTION_COOLDOWN_CACHE_KEY: &str =
 // prefix was project-scoped and backed the legacy `deduped_content` table, so
 // its leftover keys must not suppress `unique_content` inserts.
 /// `s2:{project}:{group}:{hash}` — content row is durable in `unique_content`
-/// (and `trajectory_content` when enabled). TTL 6h.
+/// (and `trajectory_content` when enabled).
 pub const DEDUP_STORAGE_SEEN_CACHE_KEY: &str = "s2";
 /// `tn:{project}:{trace}:{hash}` — hash already recorded as a first occurrence
-/// in the trace (`spans.*_new_message_indices`). TTL 3h.
+/// in the trace (`spans.*_new_message_indices`).
 pub const DEDUP_TRACE_NEW_CACHE_KEY: &str = "tn";
 /// `trace_session:{project}:{trace} → session_id` — lets an LLM span without
 /// its own session join the trace's session group, and lets realtime route a

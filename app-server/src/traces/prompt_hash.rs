@@ -232,15 +232,16 @@ pub fn message_role(msg: &Value) -> Role {
 /// Ingest keeps content parts it can't parse as their JSON string
 /// (`traces/spans.rs`), so a string holding an array is read as one.
 fn is_tool_result_only(msg: &Value) -> bool {
-    let parsed;
-    let parts = match msg.get("content").or_else(|| msg.get("parts")) {
-        Some(Value::Array(parts)) => parts,
+    match msg.get("content").or_else(|| msg.get("parts")) {
+        Some(Value::Array(parts)) => all_tool_results(parts),
         Some(Value::String(s)) if s.trim_start().starts_with('[') => {
-            parsed = serde_json::from_str::<Vec<Value>>(s).unwrap_or_default();
-            &parsed
+            serde_json::from_str::<Vec<Value>>(s).is_ok_and(|parts| all_tool_results(&parts))
         }
-        _ => return false,
-    };
+        _ => false,
+    }
+}
+
+fn all_tool_results(parts: &[Value]) -> bool {
     !parts.is_empty()
         && parts.iter().all(|part| {
             part.get("type").and_then(Value::as_str) == Some("tool_result")

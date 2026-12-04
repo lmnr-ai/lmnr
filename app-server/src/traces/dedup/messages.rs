@@ -167,7 +167,7 @@ impl MessageBatch {
                     .get(pos as usize)
                     .copied()
                     .unwrap_or(Role::Other as i8);
-                let origin = ContentOrigin::new(span, pos, is_output, role);
+                let origin = ContentOrigin::new(span, pos.into(), is_output, role);
                 content_bytes += shared.insert(span.project_id, &group_id, hash, content, origin);
             }
 
