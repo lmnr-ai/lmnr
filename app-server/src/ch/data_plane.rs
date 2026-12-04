@@ -19,6 +19,7 @@ use super::spans::CHSpan;
 use super::spans_large_io::CHSpanLargeIo;
 use super::traces_agg::CHTraceAgg;
 use super::traces_static::CHTraceStatic;
+use super::trajectory_content::CHTrajectoryContent;
 use super::unique_content::CHUniqueContent;
 use super::{ClickhouseInsertable, ClickhouseTrait};
 
@@ -35,6 +36,8 @@ pub enum DataPlaneBatch {
     UniqueContent(Vec<CHUniqueContent>),
     /// Never sent today: offloading is skipped for data-plane workspaces.
     SpansLargeIo(Vec<CHSpanLargeIo>),
+    /// Never sent today: trajectory writes are skipped for data-plane workspaces.
+    TrajectoryContent(Vec<CHTrajectoryContent>),
 }
 
 /// Data plane ClickHouse client that sends data to a remote data plane server.

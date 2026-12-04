@@ -190,6 +190,10 @@ pub struct CHSpan {
     pub input_offloaded: bool,
     #[serde(default)]
     pub output_offloaded: bool,
+    /// `crate::traces::prompt_hash::Role` of each input message, aligned with
+    /// `input_message_hashes`; empty when the producer sent no roles.
+    #[serde(default)]
+    pub input_message_roles: Vec<i8>,
 }
 
 impl CHSpan {
@@ -273,6 +277,7 @@ impl CHSpan {
             original_size_bytes: 0,
             input_offloaded: false,
             output_offloaded: false,
+            input_message_roles: Vec::new(),
         }
     }
 }

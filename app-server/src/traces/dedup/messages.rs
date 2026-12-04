@@ -6,12 +6,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    ContentHash, SeenMarks, SharedContentBatch, content_hash, is_seen, span_group_id,
-    storage_seen_key, trace_new_key,
+    ContentHash, ContentOrigin, SeenMarks, SharedContentBatch, content_hash, is_seen,
+    span_group_id, storage_seen_key, trace_new_key,
 };
 use crate::{
     cache::Cache,
     db::spans::Span,
+    traces::prompt_hash::{self, Role},
     utils::{estimate_json_size, sanitize_string},
 };
 
@@ -24,10 +25,13 @@ use crate::{
 /// for every position in either list; everything else rides as hashes only.
 /// `size_bytes` is the whole array's raw JSON size: the producer strips the
 /// field off the span, so this is all the consumer has for
-/// `original_size_bytes`.
+/// `original_size_bytes`. `roles` is aligned with `hashes` (`Role` values);
+/// a legacy producer sends none.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct MessageDedup {
     pub hashes: Vec<ContentHash>,
+    #[serde(default)]
+    pub roles: Vec<i8>,
     #[serde(default)]
     pub trace_new_indices: Vec<u16>,
     #[serde(default)]
@@ -56,6 +60,10 @@ pub async fn build_message_dedup(
     let group_id = span_group_id(span);
 
     let mut hashes: Vec<ContentHash> = Vec::with_capacity(items.len());
+    let roles: Vec<i8> = items
+        .iter()
+        .map(|item| prompt_hash::message_role(item) as i8)
+        .collect();
     let mut trace_new_indices: Vec<u16> = Vec::new();
     let mut storage_miss_indices: Vec<u16> = Vec::new();
     let mut contents: BTreeMap<u16, String> = BTreeMap::new();
@@ -92,6 +100,7 @@ pub async fn build_message_dedup(
 
     Some(MessageDedup {
         hashes,
+        roles,
         trace_new_indices,
         storage_miss_indices,
         contents,
@@ -105,8 +114,11 @@ pub async fn build_message_dedup(
 /// flush bills its first referrer only). `span_trace_new_contents` is aligned
 /// with `span_new_indices` and feeds Quickwit; positions that are also
 /// storage-miss duplicate the shared row — the PII redactor rewrites both.
+/// `span_roles` is aligned with `span_hashes`, or empty when the producer sent
+/// no roles for that span.
 pub struct MessageBatch {
     pub span_hashes: Vec<Vec<ContentHash>>,
+    pub span_roles: Vec<Vec<i8>>,
     pub span_content_bytes: Vec<usize>,
     pub span_new_indices: Vec<Vec<u16>>,
     pub span_trace_new_contents: Vec<Vec<String>>,
@@ -118,11 +130,13 @@ impl MessageBatch {
     pub fn build(
         spans: &[&Span],
         dedups: &[Option<MessageDedup>],
+        is_output: bool,
         shared: &mut SharedContentBatch,
     ) -> Self {
         debug_assert_eq!(spans.len(), dedups.len());
         let mut batch = MessageBatch {
             span_hashes: Vec::with_capacity(spans.len()),
+            span_roles: Vec::with_capacity(spans.len()),
             span_content_bytes: Vec::with_capacity(spans.len()),
             span_new_indices: Vec::with_capacity(spans.len()),
             span_trace_new_contents: Vec::with_capacity(spans.len()),
@@ -134,6 +148,11 @@ impl MessageBatch {
                 continue;
             };
             let group_id = span_group_id(span);
+            let roles = if dedup.roles.len() == dedup.hashes.len() {
+                dedup.roles.clone()
+            } else {
+                Vec::new()
+            };
 
             // Bounds-checked: a malformed wire verdict skips its bad entries
             // instead of panicking and requeueing the whole flush forever.
@@ -144,7 +163,12 @@ impl MessageBatch {
                 else {
                     continue;
                 };
-                content_bytes += shared.insert(span.project_id, &group_id, hash, content);
+                let role = roles
+                    .get(pos as usize)
+                    .copied()
+                    .unwrap_or(Role::Other as i8);
+                let origin = ContentOrigin::new(span, pos, is_output, role);
+                content_bytes += shared.insert(span.project_id, &group_id, hash, content, origin);
             }
 
             let mut new_indices = Vec::with_capacity(dedup.trace_new_indices.len());
@@ -158,6 +182,7 @@ impl MessageBatch {
             }
 
             batch.span_hashes.push(dedup.hashes.clone());
+            batch.span_roles.push(roles);
             batch.span_content_bytes.push(content_bytes);
             batch.span_new_indices.push(new_indices);
             batch.span_trace_new_contents.push(trace_new_contents);
@@ -167,6 +192,7 @@ impl MessageBatch {
 
     fn push_empty(&mut self) {
         self.span_hashes.push(Vec::new());
+        self.span_roles.push(Vec::new());
         self.span_content_bytes.push(0);
         self.span_new_indices.push(Vec::new());
         self.span_trace_new_contents.push(Vec::new());
@@ -244,6 +270,7 @@ mod tests {
     fn wire_shape_roundtrips_and_missing_fields_default() {
         let dedup = MessageDedup {
             hashes: vec![[0u8; 32]],
+            roles: vec![Role::User as i8],
             trace_new_indices: vec![0],
             storage_miss_indices: vec![],
             contents: BTreeMap::from([(0, "{}".to_string())]),
@@ -254,6 +281,7 @@ mod tests {
         assert_eq!(back.trace_new_indices, vec![0]);
         assert_eq!(back.storage_miss_indices, Vec::<u16>::new());
         assert_eq!(back.contents.get(&0).map(String::as_str), Some("{}"));
+        assert_eq!(back.roles, vec![Role::User as i8]);
 
         let zero_hash = format!("[{}]", vec!["0"; 32].join(","));
         let minimal: MessageDedup =
@@ -261,6 +289,7 @@ mod tests {
         assert!(minimal.trace_new_indices.is_empty());
         assert!(minimal.storage_miss_indices.is_empty());
         assert!(minimal.contents.is_empty());
+        assert!(minimal.roles.is_empty(), "legacy producers send no roles");
     }
 
     #[tokio::test]
@@ -376,7 +405,7 @@ mod tests {
         assert!(dedup.contents[&0].contains("\"hi\""));
 
         let mut shared = SharedContentBatch::default();
-        let batch = MessageBatch::build(&[&span], &[Some(dedup)], &mut shared);
+        let batch = MessageBatch::build(&[&span], &[Some(dedup)], false, &mut shared);
         assert_eq!(shared.len(), 1);
         assert_eq!(shared.rows()[0].group_id, "sess");
         assert!(batch.span_content_bytes[0] > 0);
@@ -406,7 +435,7 @@ mod tests {
             .unwrap();
 
         let mut shared = SharedContentBatch::default();
-        let batch = MessageBatch::build(&[&span], &[Some(dedup)], &mut shared);
+        let batch = MessageBatch::build(&[&span], &[Some(dedup)], false, &mut shared);
         assert!(shared.is_empty(), "storage hit — nothing to insert");
         assert_eq!(batch.span_content_bytes, vec![0]);
         assert_eq!(batch.span_new_indices[0], vec![0]);
@@ -428,6 +457,7 @@ mod tests {
         let msg = json!({"role": "user", "content": "hi"});
         let dedup = MessageDedup {
             hashes: vec![content_hash(&msg)],
+            roles: vec![Role::User as i8],
             trace_new_indices: vec![0],
             storage_miss_indices: vec![0],
             contents: BTreeMap::from([(0, msg.to_string())]),
@@ -437,8 +467,12 @@ mod tests {
         let b = a.clone();
 
         let mut shared = SharedContentBatch::default();
-        let batch =
-            MessageBatch::build(&[&a, &b], &[Some(dedup.clone()), Some(dedup)], &mut shared);
+        let batch = MessageBatch::build(
+            &[&a, &b],
+            &[Some(dedup.clone()), Some(dedup)],
+            false,
+            &mut shared,
+        );
         assert_eq!(shared.len(), 1);
         assert_eq!(shared.rows()[0].group_id, trace_id.to_string());
         assert!(batch.span_content_bytes[0] > 0);
@@ -452,6 +486,7 @@ mod tests {
         let msg = json!({"role": "user", "content": "hi"});
         let dedup = MessageDedup {
             hashes: vec![content_hash(&msg)],
+            roles: vec![Role::User as i8],
             trace_new_indices: vec![0],
             storage_miss_indices: vec![0],
             contents: BTreeMap::new(),
@@ -460,10 +495,124 @@ mod tests {
         let span = llm_span(Uuid::new_v4(), Uuid::new_v4(), json!([msg]));
 
         let mut shared = SharedContentBatch::default();
-        let batch = MessageBatch::build(&[&span], &[Some(dedup)], &mut shared);
+        let batch = MessageBatch::build(&[&span], &[Some(dedup)], false, &mut shared);
         assert!(shared.is_empty());
         assert_eq!(batch.span_hashes[0].len(), 1);
         assert!(batch.span_new_indices[0].is_empty());
         assert!(batch.span_trace_new_contents[0].is_empty());
+    }
+
+    #[tokio::test]
+    async fn roles_are_aligned_with_hashes() {
+        let span = llm_span(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            json!([
+                {"role": "system", "content": "s"},
+                {"role": "user", "content": "u"},
+                {"role": "assistant", "content": [{"type": "tool_use", "id": "t"}]},
+                {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t"}]},
+                {"role": "user", "content": "u"},
+            ]),
+        );
+        let dedup = build_message_dedup(&span, span.input.as_ref(), &make_cache())
+            .await
+            .unwrap();
+        assert_eq!(
+            dedup.roles,
+            [
+                Role::System,
+                Role::User,
+                Role::Assistant,
+                Role::Tool,
+                Role::User
+            ]
+            .map(|r| r as i8)
+        );
+        // The repeated user message is one hash, stored once, from position 1.
+        assert_eq!(dedup.storage_miss_indices, vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn batch_records_where_each_row_first_appeared() {
+        let project_id = Uuid::new_v4();
+        let trace_id = Uuid::new_v4();
+        let user = json!({"role": "user", "content": "hi"});
+        let answer = json!({"role": "assistant", "content": "hello"});
+        let mut first = llm_span(project_id, trace_id, json!([user]));
+        first.span_id = Uuid::new_v4();
+        let mut second = llm_span(project_id, trace_id, json!([user, answer]));
+        second.span_id = Uuid::new_v4();
+        second.start_time = first.start_time + chrono::Duration::seconds(1);
+
+        let verdict = |items: &[&Value], roles: Vec<i8>| MessageDedup {
+            hashes: items.iter().map(|m| content_hash(m)).collect(),
+            roles,
+            trace_new_indices: Vec::new(),
+            storage_miss_indices: (0..items.len() as u16).collect(),
+            contents: items
+                .iter()
+                .enumerate()
+                .map(|(i, m)| (i as u16, m.to_string()))
+                .collect(),
+            size_bytes: 0,
+        };
+        let user_role = Role::User as i8;
+        let assistant_role = Role::Assistant as i8;
+
+        // The later span comes first in the batch; the earlier one still wins.
+        let mut shared = SharedContentBatch::default();
+        let input = MessageBatch::build(
+            &[&second, &first],
+            &[
+                Some(verdict(&[&user, &answer], vec![user_role, assistant_role])),
+                Some(verdict(&[&user], vec![user_role])),
+            ],
+            false,
+            &mut shared,
+        );
+        assert_eq!(
+            input.span_roles,
+            vec![vec![user_role, assistant_role], vec![user_role]]
+        );
+
+        let rows = shared.trajectory_rows(|_| false);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].content_hash, content_hash(&user));
+        assert_eq!(rows[0].span_id, first.span_id);
+        assert_eq!(rows[0].role, user_role);
+        assert_eq!(rows[0].session_id, trace_id.to_string());
+        assert_eq!(rows[1].span_id, second.span_id);
+        assert_eq!(rows[1].position, 1);
+        assert_eq!(rows[1].role, assistant_role);
+        assert!(!rows[1].is_output);
+
+        let mut shared = SharedContentBatch::default();
+        MessageBatch::build(
+            &[&first],
+            &[Some(verdict(&[&answer], vec![assistant_role]))],
+            true,
+            &mut shared,
+        );
+        assert!(shared.trajectory_rows(|_| false)[0].is_output);
+    }
+
+    #[test]
+    fn misaligned_roles_are_dropped() {
+        let msg = json!({"role": "user", "content": "hi"});
+        let span = llm_span(Uuid::new_v4(), Uuid::new_v4(), json!([msg]));
+        let dedup = MessageDedup {
+            hashes: vec![content_hash(&msg)],
+            roles: vec![Role::User as i8, Role::User as i8],
+            trace_new_indices: vec![],
+            storage_miss_indices: vec![0],
+            contents: BTreeMap::from([(0, msg.to_string())]),
+            size_bytes: 0,
+        };
+
+        let mut shared = SharedContentBatch::default();
+        let batch = MessageBatch::build(&[&span], &[Some(dedup)], false, &mut shared);
+        assert!(batch.span_roles[0].is_empty());
+        assert_eq!(shared.trajectory_rows(|_| false)[0].role, Role::Other as i8);
     }
 }

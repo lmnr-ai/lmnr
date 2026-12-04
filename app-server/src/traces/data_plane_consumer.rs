@@ -164,6 +164,8 @@ impl DataPlaneSpanHandler {
             Some(&config),
             self.indexer_stream_publisher.clone(),
             self.quickwit_indexing_enabled,
+            // Data planes have no `trajectory_content` table.
+            false,
         )
         .await
     }
