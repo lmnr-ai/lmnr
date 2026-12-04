@@ -205,7 +205,7 @@ async fn serve(delivery: &Delivery, llm: &LlmClient) -> Option<(ShortString, Flo
         }
     };
     request.body["model"] = serde_json::Value::String(labels.model);
-    let affinity_key = affinity::trace_key(&request.body);
+    let affinity_key = affinity::trace_hash(&request.body);
     let response =
         call_upstream(upstream, &request.body, affinity_key.as_deref(), deadline).await?;
     Some((

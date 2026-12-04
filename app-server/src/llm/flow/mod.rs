@@ -35,6 +35,9 @@ use super::{
 };
 use crate::mq::MessageQueue;
 
+/// Signals' internal tracing records the key as `trace_hash`.
+#[cfg_attr(not(feature = "signals"), allow(unused_imports))]
+pub use affinity::{trace_hash, trace_hash_of_request};
 pub use queue::{FLOW_REQUESTS_QUEUE, start_workers};
 
 /// Where a call comes from, which sets its priority.

@@ -11,18 +11,41 @@ use std::borrow::Cow;
 use serde_json::Value;
 use sha3::{Digest, Sha3_256};
 
+use crate::llm::models::ProviderRequest;
+
 const TRACE_OPEN: &str = "<trace>";
 const TRACE_CLOSE: &str = "</trace>";
 
-/// Hex of the first 16 digest bytes of the first user message's trace, up to
-/// the first `</trace>` after it. `None` without a trace or with an empty one.
-pub(super) fn trace_key(body: &Value) -> Option<String> {
+/// The key for a Chat Completions body: see `trace_hash_of_text`.
+pub fn trace_hash(body: &Value) -> Option<String> {
     let first_user = body
         .get("messages")?
         .as_array()?
         .iter()
         .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))?;
-    let text = message_text(first_user)?;
+    trace_hash_of_text(&message_text(first_user)?)
+}
+
+/// The same key for a request before it becomes a body: the first user
+/// content's text parts, joined the way the Chat Completions body carries them.
+#[cfg_attr(not(feature = "signals"), allow(dead_code))]
+pub fn trace_hash_of_request(request: &ProviderRequest) -> Option<String> {
+    let first_user = request
+        .contents
+        .iter()
+        .find(|c| c.role.as_deref() == Some("user"))?;
+    let text: String = first_user
+        .parts
+        .iter()
+        .flatten()
+        .filter_map(|part| part.text.as_deref())
+        .collect();
+    trace_hash_of_text(&text)
+}
+
+/// Hex of the first 16 digest bytes of the trace in `text`, up to the first
+/// `</trace>` after `<trace>`. `None` without a trace or with an empty one.
+fn trace_hash_of_text(text: &str) -> Option<String> {
     let start = text.find(TRACE_OPEN)? + TRACE_OPEN.len();
     let end = start + text[start..].find(TRACE_CLOSE)?;
     let trace = text[start..end].trim();
@@ -51,6 +74,11 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::llm::{
+        LlmRoute,
+        models::{ProviderContent, ProviderPart},
+        openai::conversions::provider_request_to_openai_body,
+    };
 
     fn run(trace: &str, prompt: &str) -> Value {
         json!({"messages": [
@@ -68,19 +96,19 @@ mod tests {
             json!({"role": "tool", "content": "<trace>other</trace>"}),
             json!({"role": "user", "content": "<trace>another</trace>"}),
         ]);
-        assert!(trace_key(&first).is_some());
-        assert_eq!(trace_key(&first), trace_key(&later));
+        assert!(trace_hash(&first).is_some());
+        assert_eq!(trace_hash(&first), trace_hash(&later));
     }
 
     #[test]
     fn the_trace_decides_the_key_not_the_prompt() {
         assert_ne!(
-            trace_key(&run("span 1", "p")),
-            trace_key(&run("span 2", "p"))
+            trace_hash(&run("span 1", "p")),
+            trace_hash(&run("span 2", "p"))
         );
         assert_eq!(
-            trace_key(&run("span 1", "Did the agent loop?")),
-            trace_key(&run("span 1", "Was the user upset?"))
+            trace_hash(&run("span 1", "Did the agent loop?")),
+            trace_hash(&run("span 1", "Was the user upset?"))
         );
     }
 
@@ -91,20 +119,51 @@ mod tests {
             {"type": "text", "text": "\n</trace>\nDid the agent loop?"},
         ]}]});
         assert_eq!(
-            trace_key(&parts),
-            trace_key(&run("span 1", "Did the agent loop?"))
+            trace_hash(&parts),
+            trace_hash(&run("span 1", "Did the agent loop?"))
         );
+    }
+
+    #[test]
+    fn a_request_hashes_like_its_body() {
+        let request = ProviderRequest {
+            contents: vec![ProviderContent {
+                role: Some("user".to_string()),
+                parts: Some(vec![
+                    ProviderPart {
+                        text: Some(
+                            "Below is the full trace data:\n<trace>\nspan 1\n</trace>\n"
+                                .to_string(),
+                        ),
+                        ..Default::default()
+                    },
+                    ProviderPart {
+                        text: Some("Did the agent loop?".to_string()),
+                        ..Default::default()
+                    },
+                ]),
+            }],
+            system_instruction: None,
+            tools: None,
+            generation_config: None,
+            service_tier: None,
+            affinity_key: None,
+            route: LlmRoute::default(),
+        };
+        let body = provider_request_to_openai_body("m", &request);
+        assert!(trace_hash_of_request(&request).is_some());
+        assert_eq!(trace_hash_of_request(&request), trace_hash(&body));
     }
 
     #[test]
     fn calls_without_a_trace_get_no_key() {
         let keep_rules = json!({"messages": [{"role": "user", "content": "Write keep rules."}]});
-        assert_eq!(trace_key(&keep_rules), None);
-        assert_eq!(trace_key(&run("  \n", "p")), None);
+        assert_eq!(trace_hash(&keep_rules), None);
+        assert_eq!(trace_hash(&run("  \n", "p")), None);
         assert_eq!(
-            trace_key(&json!({"messages": [{"role": "user", "content": "<trace> unclosed"}]})),
+            trace_hash(&json!({"messages": [{"role": "user", "content": "<trace> unclosed"}]})),
             None
         );
-        assert_eq!(trace_key(&json!({"prompt": "no messages"})), None);
+        assert_eq!(trace_hash(&json!({"prompt": "no messages"})), None);
     }
 }
