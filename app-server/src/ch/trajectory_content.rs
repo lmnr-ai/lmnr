@@ -38,7 +38,7 @@ pub struct CHTrajectoryContent {
     #[serde(with = "clickhouse::serde::uuid")]
     pub span_id: Uuid,
     /// Index into the span's input or output array; 0 for tool definitions.
-    pub position: u16,
+    pub position: u32,
     pub is_output: bool,
     pub role: i8,
 }
