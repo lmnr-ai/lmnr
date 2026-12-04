@@ -11,6 +11,7 @@ import { swrFetcher } from "@/lib/api/fetch-api";
 
 import AgentDefinition from "./agent-definition";
 import RenameAgentDialog from "./rename-agent-dialog";
+import { useVersionSignalRates } from "./use-version-signal-rates";
 import { agentDisplayName } from "./utils";
 import VersionCard from "./version-card";
 import VersionTraces from "./version-traces";
@@ -42,6 +43,7 @@ export default function AgentVersionsList({
   const [expandedId, setExpandedId] = useState<string | null>(null);
 
   const versions = data?.versions ?? [];
+  const signalRates = useVersionSignalRates(projectId, agentId);
 
   // A deleted version's traces move to another one in the chart too.
   const onVersionDeleted = () => {
@@ -106,6 +108,7 @@ export default function AgentVersionsList({
                 open={version.id === expandedId}
                 onOpenChange={(open) => setExpandedId(open ? version.id : null)}
                 onDeleted={version.versionNumber > 1 ? onVersionDeleted : undefined}
+                signalRate={signalRates.get(version.id)}
               />
             ))}
           </div>
