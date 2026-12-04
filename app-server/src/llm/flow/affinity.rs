@@ -1,11 +1,12 @@
-//! The model server's routing key for a flow call, read from the call's body.
+//! The model server's routing key for a flow call: a hash of the call's trace.
 //!
-//! Signals runs put the trace, inside `<trace>…</trace>`, in the first part of
-//! their first user message, and every step of a run re-sends that message.
-//! Keying on the trace keeps a run on the replica that cached its prefix, and
-//! spreads different traces over replicas, whoever built the body. Calls
-//! without a trace get no key: a key shared by unrelated calls pins them to one
-//! replica.
+//! Signals renders the trace, inside `<trace>…</trace>`, as the first part of
+//! the run's first content (the opening user turn), and every step re-sends it.
+//! In the Chat Completions body the parts are joined, so the first user message
+//! starts with that block. Keying on it keeps a run on the replica that cached
+//! its prefix and spreads different traces over replicas, whoever built the
+//! body. Calls without a trace get no key: a key shared by unrelated calls pins
+//! them to one replica.
 
 use std::sync::LazyLock;
 
@@ -18,36 +19,21 @@ use crate::llm::models::ProviderRequest;
 static TRACE_REGEX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?s)<trace>(.*?)</trace>").unwrap());
 
-/// The key for a Chat Completions body. The conversion joins a message's text
-/// parts, so a string content starts with what was the first part.
+/// The key for a Chat Completions body: the trace opening its first user message.
 pub fn trace_hash(body: &Value) -> Option<String> {
     let first_user = body
         .get("messages")?
         .as_array()?
         .iter()
         .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))?;
-    let first_part = match first_user.get("content")? {
-        Value::String(text) => text.as_str(),
-        Value::Array(parts) => parts
-            .iter()
-            .find_map(|part| part.get("text").and_then(Value::as_str))?,
-        _ => return None,
-    };
-    trace_hash_of_text(first_part)
+    trace_hash_of_text(first_user.get("content")?.as_str()?)
 }
 
-/// The same key for a request before it becomes a body.
+/// The same key for a request: the trace in the first part of its first content.
 #[cfg_attr(not(feature = "signals"), allow(dead_code))]
 pub fn trace_hash_of_request(request: &ProviderRequest) -> Option<String> {
-    let first_part = request
-        .contents
-        .iter()
-        .find(|c| c.role.as_deref() == Some("user"))?
-        .parts
-        .iter()
-        .flatten()
-        .find_map(|part| part.text.as_deref())?;
-    trace_hash_of_text(first_part)
+    let first_part = request.contents.first()?.parts.as_ref()?.first()?;
+    trace_hash_of_text(first_part.text.as_deref()?)
 }
 
 /// Hex of the first 16 digest bytes of the first `<trace>…</trace>` in `text`.
@@ -104,23 +90,6 @@ mod tests {
     }
 
     #[test]
-    fn the_trace_is_read_from_the_first_part() {
-        let parts = json!({"messages": [{"role": "user", "content": [
-            {"type": "text", "text": "Below is the full trace data:\n<trace>\nspan 1\n</trace>\n"},
-            {"type": "text", "text": "Did the agent loop?"},
-        ]}]});
-        assert_eq!(
-            trace_hash(&parts),
-            trace_hash(&run("span 1", "Did the agent loop?"))
-        );
-        let later_part = json!({"messages": [{"role": "user", "content": [
-            {"type": "text", "text": "Did the agent loop?"},
-            {"type": "text", "text": "<trace>span 1</trace>"},
-        ]}]});
-        assert_eq!(trace_hash(&later_part), None);
-    }
-
-    #[test]
     fn a_request_hashes_like_its_body() {
         let request = ProviderRequest {
             contents: vec![ProviderContent {
@@ -149,6 +118,32 @@ mod tests {
         let body = provider_request_to_openai_body("m", &request);
         assert!(trace_hash_of_request(&request).is_some());
         assert_eq!(trace_hash_of_request(&request), trace_hash(&body));
+    }
+
+    #[test]
+    fn a_request_reads_only_its_first_part() {
+        let request = ProviderRequest {
+            contents: vec![ProviderContent {
+                role: Some("user".to_string()),
+                parts: Some(vec![
+                    ProviderPart {
+                        text: Some("Did the agent loop?".to_string()),
+                        ..Default::default()
+                    },
+                    ProviderPart {
+                        text: Some("<trace>span 1</trace>".to_string()),
+                        ..Default::default()
+                    },
+                ]),
+            }],
+            system_instruction: None,
+            tools: None,
+            generation_config: None,
+            service_tier: None,
+            affinity_key: None,
+            route: LlmRoute::default(),
+        };
+        assert_eq!(trace_hash_of_request(&request), None);
     }
 
     #[test]
