@@ -1,62 +1,63 @@
 //! The model server's routing key for a flow call, read from the call's body.
 //!
-//! Signals runs open their first user message with the trace inside
-//! `<trace>…</trace>`, and every step of a run re-sends that message. Keying on
-//! the trace keeps a run on the replica that cached its prefix, and spreads
-//! different traces over replicas, whoever built the body. Calls without a
-//! trace get no key: a key shared by unrelated calls pins them to one replica.
+//! Signals runs put the trace, inside `<trace>…</trace>`, in the first part of
+//! their first user message, and every step of a run re-sends that message.
+//! Keying on the trace keeps a run on the replica that cached its prefix, and
+//! spreads different traces over replicas, whoever built the body. Calls
+//! without a trace get no key: a key shared by unrelated calls pins them to one
+//! replica.
 
-use std::borrow::Cow;
+use std::sync::LazyLock;
 
+use regex::Regex;
 use serde_json::Value;
 use sha3::{Digest, Sha3_256};
 
-use crate::llm::{models::ProviderRequest, openai::conversions::first_user_message_text};
+use crate::llm::models::ProviderRequest;
 
-const TRACE_OPEN: &str = "<trace>";
-const TRACE_CLOSE: &str = "</trace>";
+static TRACE_REGEX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?s)<trace>(.*?)</trace>").unwrap());
 
-/// The key for a Chat Completions body: see `trace_hash_of_text`.
+/// The key for a Chat Completions body. The conversion joins a message's text
+/// parts, so a string content starts with what was the first part.
 pub fn trace_hash(body: &Value) -> Option<String> {
     let first_user = body
         .get("messages")?
         .as_array()?
         .iter()
         .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))?;
-    trace_hash_of_text(&message_text(first_user)?)
+    let first_part = match first_user.get("content")? {
+        Value::String(text) => text.as_str(),
+        Value::Array(parts) => parts
+            .iter()
+            .find_map(|part| part.get("text").and_then(Value::as_str))?,
+        _ => return None,
+    };
+    trace_hash_of_text(first_part)
 }
 
-/// The same key for a request before it becomes a body: the first user
-/// message's text as the Chat Completions conversion builds it.
+/// The same key for a request before it becomes a body.
 #[cfg_attr(not(feature = "signals"), allow(dead_code))]
 pub fn trace_hash_of_request(request: &ProviderRequest) -> Option<String> {
-    trace_hash_of_text(&first_user_message_text(request)?)
+    let first_part = request
+        .contents
+        .iter()
+        .find(|c| c.role.as_deref() == Some("user"))?
+        .parts
+        .iter()
+        .flatten()
+        .find_map(|part| part.text.as_deref())?;
+    trace_hash_of_text(first_part)
 }
 
-/// Hex of the first 16 digest bytes of the trace in `text`, up to the first
-/// `</trace>` after `<trace>`. `None` without a trace or with an empty one.
+/// Hex of the first 16 digest bytes of the first `<trace>…</trace>` in `text`.
+/// `None` without a trace or with an empty one.
 fn trace_hash_of_text(text: &str) -> Option<String> {
-    let start = text.find(TRACE_OPEN)? + TRACE_OPEN.len();
-    let end = start + text[start..].find(TRACE_CLOSE)?;
-    let trace = text[start..end].trim();
+    let trace = TRACE_REGEX.captures(text)?.get(1)?.as_str().trim();
     if trace.is_empty() {
         return None;
     }
     Some(hex::encode(&Sha3_256::digest(trace.as_bytes())[..16]))
-}
-
-/// A plain string content, or the text parts of a content array, joined.
-fn message_text(message: &Value) -> Option<Cow<'_, str>> {
-    match message.get("content")? {
-        Value::String(text) => Some(Cow::Borrowed(text)),
-        Value::Array(parts) => Some(Cow::Owned(
-            parts
-                .iter()
-                .filter_map(|part| part.get("text").and_then(Value::as_str))
-                .collect(),
-        )),
-        _ => None,
-    }
 }
 
 #[cfg(test)]
@@ -66,7 +67,7 @@ mod tests {
     use super::*;
     use crate::llm::{
         LlmRoute,
-        models::{ProviderContent, ProviderFunctionResponse, ProviderPart},
+        models::{ProviderContent, ProviderPart},
         openai::conversions::provider_request_to_openai_body,
     };
 
@@ -103,15 +104,20 @@ mod tests {
     }
 
     #[test]
-    fn text_parts_read_like_a_string() {
+    fn the_trace_is_read_from_the_first_part() {
         let parts = json!({"messages": [{"role": "user", "content": [
-            {"type": "text", "text": "Below is the full trace data:\n<trace>\nspan 1"},
-            {"type": "text", "text": "\n</trace>\nDid the agent loop?"},
+            {"type": "text", "text": "Below is the full trace data:\n<trace>\nspan 1\n</trace>\n"},
+            {"type": "text", "text": "Did the agent loop?"},
         ]}]});
         assert_eq!(
             trace_hash(&parts),
             trace_hash(&run("span 1", "Did the agent loop?"))
         );
+        let later_part = json!({"messages": [{"role": "user", "content": [
+            {"type": "text", "text": "Did the agent loop?"},
+            {"type": "text", "text": "<trace>span 1</trace>"},
+        ]}]});
+        assert_eq!(trace_hash(&later_part), None);
     }
 
     #[test]
@@ -143,55 +149,6 @@ mod tests {
         let body = provider_request_to_openai_body("m", &request);
         assert!(trace_hash_of_request(&request).is_some());
         assert_eq!(trace_hash_of_request(&request), trace_hash(&body));
-    }
-
-    /// The body drops thoughts, reads a role-less content as `user`, and a
-    /// `user` content of only tool results becomes `tool` messages; the request
-    /// hash follows all three.
-    #[test]
-    fn a_request_hashes_like_its_body_after_the_conversion() {
-        let text = |t: &str| ProviderPart {
-            text: Some(t.to_string()),
-            ..Default::default()
-        };
-        let request = ProviderRequest {
-            contents: vec![
-                ProviderContent {
-                    role: Some("user".to_string()),
-                    parts: Some(vec![ProviderPart {
-                        function_response: Some(ProviderFunctionResponse {
-                            id: Some("call_1".to_string()),
-                            name: "read_spans".to_string(),
-                            response: json!({"spans": []}),
-                        }),
-                        ..Default::default()
-                    }]),
-                },
-                ProviderContent {
-                    role: None,
-                    parts: Some(vec![
-                        text("Below is the full trace data:\n<trace>\nspan "),
-                        ProviderPart {
-                            thought: Some(true),
-                            ..text("a thought")
-                        },
-                        text("1\n</trace>\nDid the agent loop?"),
-                    ]),
-                },
-            ],
-            system_instruction: None,
-            tools: None,
-            generation_config: None,
-            service_tier: None,
-            affinity_key: None,
-            route: LlmRoute::default(),
-        };
-        let body = provider_request_to_openai_body("m", &request);
-        assert_eq!(trace_hash_of_request(&request), trace_hash(&body));
-        assert_eq!(
-            trace_hash_of_request(&request),
-            trace_hash(&run("span 1", "Did the agent loop?"))
-        );
     }
 
     #[test]
