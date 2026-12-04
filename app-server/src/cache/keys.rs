@@ -15,6 +15,10 @@ pub const POSTHOG_WORKSPACE_NAME_CACHE_KEY: &str = "posthog_workspace_name";
 /// `hosted_evals_sandbox:{project_id}:{sandbox_id}` → the sandbox's Daytona toolbox
 /// URL. Present only once the sandbox was confirmed to carry the project's label.
 pub const HOSTED_EVALS_SANDBOX_CACHE_KEY: &str = "hosted_evals_sandbox";
+/// `flow_affinity_moves:{trace_hash}` → how many times the trace's flow calls
+/// moved off a full model-server container (`llm/flow/worker.rs`). Unscoped:
+/// the worker has no project id, and the value only routes calls.
+pub const FLOW_AFFINITY_MOVES_CACHE_KEY: &str = "flow_affinity_moves";
 /// `hosted_evals_capacity_lock:{project_id}`: held across a project's sandbox
 /// count and create, so concurrent creates can't all pass the same count.
 pub const HOSTED_EVALS_CAPACITY_LOCK_CACHE_KEY: &str = "hosted_evals_capacity_lock";

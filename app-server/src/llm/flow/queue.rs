@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use super::worker;
-use crate::{env, llm::LlmClient, mq::MessageQueue};
+use crate::{cache::Cache, env, llm::LlmClient, mq::MessageQueue};
 
 /// Published to through the default exchange.
 pub const FLOW_REQUESTS_QUEUE: &str = "flow_requests";
@@ -32,11 +32,13 @@ pub(super) fn now_ms() -> i64 {
 }
 
 /// Starts `NUM_FLOW_WORKERS` workers on this pod. They call the model server
-/// through `llm` (the `flow` feature route). They stop on `shutdown` and are
-/// tracked by `tasks`, so a call in progress finishes before the process exits.
+/// through `llm` (the `flow` feature route) and keep the traces' routing moves
+/// in `cache`. They stop on `shutdown` and are tracked by `tasks`, so a call in
+/// progress finishes before the process exits.
 pub fn start_workers(
     queue: &MessageQueue,
     llm: Option<Arc<LlmClient>>,
+    cache: Arc<Cache>,
     shutdown: CancellationToken,
     tasks: &TaskTracker,
 ) {
@@ -62,6 +64,7 @@ pub fn start_workers(
         tasks.spawn(worker::run(
             connection.clone(),
             llm.clone(),
+            cache.clone(),
             shutdown.clone(),
         ));
     }

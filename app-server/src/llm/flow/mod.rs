@@ -10,7 +10,9 @@
 //!   each). A worker's call is the `flow` feature: it resolves that route
 //!   (global rows only) to a Chat Completions profile, sends the body with the
 //!   route's model (plus, with `FLOW_AFFINITY_ENABLED`, a routing key read
-//!   from the body's trace, `affinity`), and replies (`worker`).
+//!   from the body's trace, `affinity`), and replies (`worker`). A full
+//!   container's 429 moves the trace to a new key, kept in the cache so the
+//!   run's next steps follow it; a 429 never reaches the caller.
 //! - The model server's own autoscaler sizes the replicas. The workers across
 //!   pods cap the calls in flight; the backlog waits in the queue, in priority
 //!   order.

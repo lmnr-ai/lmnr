@@ -771,6 +771,7 @@ fn main() -> anyhow::Result<()> {
         llm::flow::start_workers(
             &queue,
             llm_provider_client.clone(),
+            cache.clone(),
             shutdown.clone(),
             &worker_tasks,
         );
