@@ -92,6 +92,12 @@ pub trait CacheTrait {
     where
         T: Serialize + Send;
 
+    /// Sets `key` to `value` unless it already holds a larger number, and resets
+    /// its TTL either way; returns what it holds after. For a counter that only
+    /// moves forward while concurrent writers each hold an older copy, which a
+    /// plain insert would let move back. Atomic on Redis.
+    async fn raise_with_ttl(&self, key: &str, value: i64, seconds: u64) -> Result<i64, CacheError>;
+
     /// Try to acquire a lock. Returns true if lock was acquired, false if already locked.
     /// Lock expires after TTL seconds if not manually released.
     async fn try_acquire_lock(&self, key: &str, ttl_seconds: u64) -> Result<bool, CacheError>;
