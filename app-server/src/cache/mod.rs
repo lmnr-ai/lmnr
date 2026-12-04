@@ -75,9 +75,22 @@ pub trait CacheTrait {
     /// [`Self::increment`] on a key that just expired would recreate it without a
     /// TTL, so it would never be re-seeded. On Redis, increments of one key are
     /// serialized by a short-lived lock, and a caller that finds it held gives up
-    /// (`None`) instead of waiting; the next seed covers the skipped amount.
+    /// (`None`) instead of waiting; the next seed covers the skipped amount. A key
+    /// found without a TTL is not a seeded counter: Redis returns `None` and drops it.
     #[cfg_attr(not(feature = "signals"), allow(dead_code))]
     async fn increment_if_exists(&self, key: &str, amount: i64) -> Result<Option<i64>, CacheError>;
+
+    /// [`Self::insert_with_ttl`] only if `key` is absent. Returns whether it wrote,
+    /// so a seed racing another seed or live increments never overwrites them.
+    #[cfg_attr(not(feature = "signals"), allow(dead_code))]
+    async fn insert_with_ttl_if_absent<T>(
+        &self,
+        key: &str,
+        value: T,
+        seconds: u64,
+    ) -> Result<bool, CacheError>
+    where
+        T: Serialize + Send;
 
     /// Try to acquire a lock. Returns true if lock was acquired, false if already locked.
     /// Lock expires after TTL seconds if not manually released.

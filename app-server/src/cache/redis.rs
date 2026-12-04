@@ -8,6 +8,8 @@ use super::{CacheError, CacheTrait, LockClaim, connection::ResilientRedisConnect
 /// TTL of the per-key lock behind `increment_if_exists`. Held for a few round
 /// trips only; short so a holder that dies mid-call doesn't keep writers off the key.
 const INCREMENT_IF_EXISTS_LOCK_TTL_SECONDS: u64 = 1;
+/// Expiry `increment_if_exists` gives a key it finds without a TTL.
+const UNEXPIRING_KEY_BACKSTOP_TTL_SECONDS: u64 = 1;
 
 pub struct RedisCache {
     connection: Arc<ResilientRedisConnection>,
@@ -34,17 +36,28 @@ impl RedisCache {
             return Ok(None);
         }
 
+        // EXPIRE NX only touches a key without a TTL, so a seeded counter keeps
+        // its own, while one INCRBY just recreated can't outlive the backstop
+        // even if the DEL below never runs.
         let (value, ttl_after): (i64, i64) = redis::pipe()
             .atomic()
             .incr(key, amount)
             .pttl(key)
+            .cmd("EXPIRE")
+            .arg(key)
+            .arg(UNEXPIRING_KEY_BACKSTOP_TTL_SECONDS)
+            .arg("NX")
+            .ignore()
             .query_async(&mut connection)
             .await?;
 
-        // The key expired between the check and INCRBY, which then recreated it
-        // without a TTL. Drop it so the next reader seeds a fresh one.
-        if ttl_before >= 0 && ttl_after == -1 {
-            connection.del::<_, ()>(key).await?;
+        // No TTL after INCRBY: either it expired between the check and INCRBY
+        // and was recreated holding only `amount`, or it never had one. Neither
+        // is a seeded total, so drop it and let the next reader seed a fresh one.
+        if ttl_after == -1 {
+            if let Err(e) = connection.del::<_, ()>(key).await {
+                log::warn!("Failed to drop unexpiring key [{}]: {}", key, e);
+            }
             return Ok(None);
         }
 
@@ -189,6 +202,38 @@ impl CacheTrait for RedisCache {
             Ok(new_value) => Ok(new_value),
             Err(e) => {
                 self.on_error("increment", &e);
+                Err(CacheError::InternalError(anyhow::Error::from(e)))
+            }
+        }
+    }
+
+    async fn insert_with_ttl_if_absent<T>(
+        &self,
+        key: &str,
+        value: T,
+        seconds: u64,
+    ) -> Result<bool, CacheError>
+    where
+        T: Serialize + Send,
+    {
+        let bytes = serde_json::to_vec(&value).map_err(|e| {
+            log::error!("Serialization error: {}", e);
+            CacheError::SerDeError(e)
+        })?;
+
+        let result: RedisResult<Option<String>> = redis::cmd("SET")
+            .arg(key)
+            .arg(bytes)
+            .arg("NX")
+            .arg("EX")
+            .arg(seconds)
+            .query_async(&mut self.connection.current_clone())
+            .await;
+
+        match result {
+            Ok(written) => Ok(written.is_some()),
+            Err(e) => {
+                self.on_error("insert_with_ttl_if_absent", &e);
                 Err(CacheError::InternalError(anyhow::Error::from(e)))
             }
         }
@@ -444,6 +489,48 @@ mod live_tests {
         ))
         .await;
         assert_eq!(cache.increment_if_exists(&key, 5).await.unwrap(), Some(15));
+
+        cache.remove(&key).await.unwrap();
+    }
+
+    /// A key without a TTL is never a seeded counter (e.g. one INCRBY recreated
+    /// after an expiry): it is dropped, not incremented forever.
+    #[tokio::test]
+    #[ignore]
+    async fn increment_if_exists_drops_a_key_without_a_ttl() {
+        let cache = cache().await;
+        let key = test_key("unexpiring");
+        cache.insert(&key, 10i64).await.unwrap();
+
+        assert_eq!(cache.increment_if_exists(&key, 5).await.unwrap(), None);
+        assert!(!cache.exists(&key).await.unwrap());
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn insert_with_ttl_if_absent_never_overwrites() {
+        let cache = cache().await;
+        let key = test_key("seed");
+
+        assert!(
+            cache
+                .insert_with_ttl_if_absent(&key, 10i64, 60)
+                .await
+                .unwrap()
+        );
+        assert_eq!(cache.increment_if_exists(&key, 5).await.unwrap(), Some(15));
+        assert!(
+            !cache
+                .insert_with_ttl_if_absent(&key, 99i64, 600)
+                .await
+                .unwrap()
+        );
+        assert_eq!(cache.get::<i64>(&key).await.unwrap(), Some(15));
+        let ttl: i64 = cache.connection.current_clone().ttl(&key).await.unwrap();
+        assert!(
+            (1..=60).contains(&ttl),
+            "the first TTL must stay, got {ttl}"
+        );
 
         cache.remove(&key).await.unwrap();
     }

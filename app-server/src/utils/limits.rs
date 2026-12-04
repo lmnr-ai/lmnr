@@ -375,22 +375,33 @@ async fn get_workspace_signal_cost(
         crate::utils::signal_token_cost_micro_usd(input_tokens, cache_read_tokens, output_tokens)
             as i64;
 
-    if let Err(e) = cache
-        .insert_with_ttl::<i64>(
+    // NX: a concurrent seed (or a key a failed `get` hid) may already be taking
+    // increments, and overwriting it with this older snapshot would drop them
+    // for a whole fresh TTL. Defer to the live value instead.
+    match cache
+        .insert_with_ttl_if_absent::<i64>(
             &cache_key,
             cost,
             usage_limits::WORKSPACE_SIGNAL_COST_TTL_SECONDS.get(),
         )
         .await
     {
-        log::error!(
-            "Failed to cache signal cost for workspace [{}]: {:?}",
-            project_info.workspace_id,
-            e
-        );
+        Ok(true) => Ok(cost),
+        Ok(false) => Ok(cache
+            .get::<i64>(&cache_key)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(cost)),
+        Err(e) => {
+            log::error!(
+                "Failed to cache signal cost for workspace [{}]: {:?}",
+                project_info.workspace_id,
+                e
+            );
+            Ok(cost)
+        }
     }
-
-    Ok(cost)
 }
 
 /// Add a write's billable Signals cost to the workspace counter, then fire any

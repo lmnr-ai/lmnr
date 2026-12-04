@@ -113,6 +113,29 @@ impl CacheTrait for InMemoryCache {
         Ok(Some(new_value))
     }
 
+    async fn insert_with_ttl_if_absent<T>(
+        &self,
+        key: &str,
+        value: T,
+        seconds: u64,
+    ) -> Result<bool, CacheError>
+    where
+        T: Serialize + Send,
+    {
+        let bytes = serde_json::to_vec(&value).map_err(|e| CacheError::SerDeError(e))?;
+        // moka runs at most one initializer per key, the analogue of SET NX.
+        let entry = self
+            .cache
+            .entry(String::from(key))
+            .or_insert_with(async move { bytes })
+            .await;
+        if !entry.is_fresh() {
+            return Ok(false);
+        }
+        self.set_ttl(key, seconds).await?;
+        Ok(true)
+    }
+
     async fn try_acquire_lock(&self, key: &str, ttl_seconds: u64) -> Result<bool, CacheError> {
         let mut locks = self.locks.write().await;
         let now = tokio::time::Instant::now();
@@ -380,6 +403,31 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
         assert_eq!(cache.get::<i64>("k").await.unwrap(), None);
         assert_eq!(cache.increment_if_exists("k", 5).await.unwrap(), None);
+    }
+
+    /// A second seed must not overwrite a counter that may already hold increments.
+    #[tokio::test]
+    async fn insert_with_ttl_if_absent_never_overwrites() {
+        let cache = InMemoryCache::new(None);
+
+        assert!(
+            cache
+                .insert_with_ttl_if_absent("k", 10i64, 1)
+                .await
+                .unwrap()
+        );
+        cache.increment_if_exists("k", 5).await.unwrap();
+        assert!(
+            !cache
+                .insert_with_ttl_if_absent("k", 99i64, 60)
+                .await
+                .unwrap()
+        );
+        assert_eq!(cache.get::<i64>("k").await.unwrap(), Some(15));
+
+        // The first write's TTL still applies.
+        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+        assert_eq!(cache.get::<i64>("k").await.unwrap(), None);
     }
 
     /// `acquire_lock_waiting` gives up with `Ok(false)` once `wait` passes, and

@@ -97,8 +97,9 @@ pub const WORKSPACE_BYTES_USAGE_CACHE_KEY: &str = "workspace_bytes_usage";
 /// `workspace_signal_cost:{workspace_id}:{billing_start_unix_secs}` → `i64`
 /// micro-USD of billable signal spend (completed, uncredited runs) since the
 /// billing period start, so a new period or `reset_time` starts a fresh key.
-/// Seeded from ClickHouse with a TTL (`WORKSPACE_SIGNAL_COST_TTL_SECONDS`,
-/// default 1h) that increments never refresh, so drift heals on the next seed.
+/// Seeded from ClickHouse with SET NX (never over a live counter) and a TTL
+/// (`WORKSPACE_SIGNAL_COST_TTL_SECONDS`, default 1h) that increments never
+/// refresh, so drift heals on the next seed.
 /// Only ever incremented with `increment_if_exists`: a bare INCRBY on an
 /// expired key would leave a key with no TTL that is never re-seeded.
 #[cfg_attr(not(feature = "signals"), allow(dead_code))]
