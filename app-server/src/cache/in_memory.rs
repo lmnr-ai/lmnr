@@ -113,6 +113,14 @@ impl CacheTrait for InMemoryCache {
         Ok(Some(new_value))
     }
 
+    async fn raise_with_ttl(&self, key: &str, value: i64, seconds: u64) -> Result<i64, CacheError> {
+        // Not atomic, like `increment`. A value that isn't a number is replaced.
+        let current = self.get::<i64>(key).await.ok().flatten();
+        let new_value = current.map_or(value, |current| current.max(value));
+        self.insert_with_ttl(key, new_value, seconds).await?;
+        Ok(new_value)
+    }
+
     async fn insert_with_ttl_if_absent<T>(
         &self,
         key: &str,
@@ -375,6 +383,15 @@ mod tests {
 
     /// An absent key stays absent: an increment must not create a counter that
     /// was never seeded (it would carry no TTL and never be re-seeded).
+    #[tokio::test]
+    async fn raise_with_ttl_never_lowers() {
+        let cache = InMemoryCache::new(None);
+        assert_eq!(cache.raise_with_ttl("k", 2, 60).await.unwrap(), 2);
+        assert_eq!(cache.raise_with_ttl("k", 1, 60).await.unwrap(), 2);
+        assert_eq!(cache.raise_with_ttl("k", 3, 60).await.unwrap(), 3);
+        assert_eq!(cache.get::<u32>("k").await.unwrap(), Some(3));
+    }
+
     #[tokio::test]
     async fn increment_if_exists_skips_an_absent_key() {
         let cache = InMemoryCache::new(None);

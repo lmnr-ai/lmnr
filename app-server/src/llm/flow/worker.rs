@@ -291,12 +291,15 @@ async fn stored_moves(cache: &Cache, trace: &str, deadline: Instant) -> u32 {
     }
 }
 
-/// Keeps a moved trace on its new key; every call refreshes the TTL.
+/// Keeps a moved trace on its new key; every call refreshes the TTL. Only ever
+/// raises the stored moves: overlapping calls on one trace each hold an older
+/// count, and a failed read counts as 0, so a plain write could send the run's
+/// next steps back to a container that already answered 429.
 async fn store_moves(cache: Arc<Cache>, route: TraceRoute) {
     let key = moves_cache_key(&route.trace);
-    let store = cache.insert_with_ttl(&key, route.moves, MOVES_TTL_SECS);
+    let store = cache.raise_with_ttl(&key, i64::from(route.moves), MOVES_TTL_SECS);
     match tokio::time::timeout(Duration::from_secs(5), store).await {
-        Ok(Ok(())) => {}
+        Ok(Ok(_)) => {}
         Ok(Err(e)) => log::debug!("[FLOW] Affinity moves not stored: {e}"),
         Err(_) => log::debug!("[FLOW] Affinity moves not stored in time"),
     }
@@ -502,5 +505,15 @@ mod tests {
         store_moves(cache.clone(), route(2)).await;
         assert_eq!(stored_moves(&cache, "h", soon()).await, 2);
         assert_eq!(stored_moves(&cache, "other", soon()).await, 0);
+    }
+
+    #[tokio::test]
+    async fn an_older_count_never_moves_a_trace_back() {
+        let cache = Arc::new(Cache::InMemory(InMemoryCache::new(None)));
+        store_moves(cache.clone(), route(3)).await;
+        // An overlapping call that read 2, or a failed read moved once from home.
+        store_moves(cache.clone(), route(2)).await;
+        store_moves(cache.clone(), route(1)).await;
+        assert_eq!(stored_moves(&cache, "h", soon()).await, 3);
     }
 }

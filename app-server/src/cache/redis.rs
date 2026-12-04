@@ -10,6 +10,18 @@ use super::{CacheError, CacheTrait, LockClaim, connection::ResilientRedisConnect
 const INCREMENT_IF_EXISTS_LOCK_TTL_SECONDS: u64 = 1;
 /// Expiry `increment_if_exists` gives a key it finds without a TTL.
 const UNEXPIRING_KEY_BACKSTOP_TTL_SECONDS: u64 = 1;
+/// `raise_with_ttl`: writes the value when the key is absent, not a number, or
+/// lower; only refreshes the TTL otherwise.
+const RAISE_WITH_TTL_SCRIPT: &str = r#"
+local current = tonumber(redis.call('GET', KEYS[1]))
+local value = tonumber(ARGV[1])
+if current == nil or value > current then
+  redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2])
+  return value
+end
+redis.call('EXPIRE', KEYS[1], ARGV[2])
+return current
+"#;
 
 pub struct RedisCache {
     connection: Arc<ResilientRedisConnection>,
@@ -260,6 +272,19 @@ impl CacheTrait for RedisCache {
         })
     }
 
+    async fn raise_with_ttl(&self, key: &str, value: i64, seconds: u64) -> Result<i64, CacheError> {
+        let result: RedisResult<i64> = redis::Script::new(RAISE_WITH_TTL_SCRIPT)
+            .key(key)
+            .arg(value)
+            .arg(seconds)
+            .invoke_async(&mut self.connection.current_clone())
+            .await;
+        result.map_err(|e| {
+            self.on_error("raise_with_ttl", &e);
+            CacheError::InternalError(anyhow::Error::from(e))
+        })
+    }
+
     async fn try_acquire_lock(&self, key: &str, ttl_seconds: u64) -> Result<bool, CacheError> {
         let result: RedisResult<Option<String>> = redis::cmd("SET")
             .arg(key)
@@ -416,6 +441,20 @@ mod live_tests {
 
     fn test_key(name: &str) -> String {
         format!("increment_if_exists_test:{name}:{}", uuid::Uuid::new_v4())
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn raise_with_ttl_never_lowers_and_refreshes_the_ttl() {
+        let cache = cache().await;
+        let key = test_key("raise");
+
+        assert_eq!(cache.raise_with_ttl(&key, 2, 60).await.unwrap(), 2);
+        assert_eq!(cache.raise_with_ttl(&key, 3, 60).await.unwrap(), 3);
+        assert_eq!(cache.raise_with_ttl(&key, 1, 120).await.unwrap(), 3);
+        assert_eq!(cache.get::<u32>(&key).await.unwrap(), Some(3));
+        let ttl: i64 = cache.connection.current_clone().ttl(&key).await.unwrap();
+        assert!(ttl > 60, "the lower write still refreshes the TTL: {ttl}");
     }
 
     #[tokio::test]
