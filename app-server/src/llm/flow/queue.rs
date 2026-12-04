@@ -12,11 +12,11 @@ use crate::{env, llm::LlmClient, mq::MessageQueue};
 pub const FLOW_REQUESTS_QUEUE: &str = "flow_requests";
 
 /// A call on the queue. The deadline is absolute so a worker can drop a call
-/// whose caller has already given up.
+/// whose caller has already given up. The worker derives the routing key from
+/// the body (`affinity`).
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct FlowRequest {
     pub(super) body: serde_json::Value,
-    pub(super) affinity_key: Option<String>,
     pub(super) deadline_ms: i64,
 }
 
