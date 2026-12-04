@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 
 use super::{CacheError, CacheTrait, LockClaim, connection::ResilientRedisConnection};
 
+/// TTL of the per-key lock behind `increment_if_exists`. Held for a few round
+/// trips only; short so a holder that dies mid-call doesn't keep writers off the key.
+const INCREMENT_IF_EXISTS_LOCK_TTL_SECONDS: u64 = 1;
+
 pub struct RedisCache {
     connection: Arc<ResilientRedisConnection>,
 }
@@ -17,6 +21,33 @@ impl RedisCache {
     fn on_error(&self, op: &str, err: &redis::RedisError) {
         log::error!("Redis {} error: {}", op, err);
         self.connection.notify_error();
+    }
+
+    /// Body of `increment_if_exists`, run under its lock.
+    async fn increment_existing(&self, key: &str, amount: i64) -> RedisResult<Option<i64>> {
+        let mut connection = self.connection.current_clone();
+
+        // -2: absent. -1: present without a TTL. Otherwise milliseconds left.
+        let ttl_before: i64 = connection.pttl(key).await?;
+        if ttl_before == -2 {
+            return Ok(None);
+        }
+
+        let (value, ttl_after): (i64, i64) = redis::pipe()
+            .atomic()
+            .incr(key, amount)
+            .pttl(key)
+            .query_async(&mut connection)
+            .await?;
+
+        // The key expired between the check and INCRBY, which then recreated it
+        // without a TTL. Drop it so the next reader seeds a fresh one.
+        if ttl_before > 0 && ttl_after == -1 {
+            connection.del::<_, ()>(key).await?;
+            return Ok(None);
+        }
+
+        Ok(Some(value))
     }
 }
 
@@ -162,6 +193,27 @@ impl CacheTrait for RedisCache {
         }
     }
 
+    async fn increment_if_exists(&self, key: &str, amount: i64) -> Result<Option<i64>, CacheError> {
+        let lock_key = format!("{key}:increment_lock");
+        if !self
+            .try_acquire_lock(&lock_key, INCREMENT_IF_EXISTS_LOCK_TTL_SECONDS)
+            .await?
+        {
+            return Ok(None);
+        }
+
+        let result = self.increment_existing(key, amount).await;
+
+        if let Err(e) = self.release_lock(&lock_key).await {
+            log::warn!("Failed to release increment lock [{}]: {:?}", lock_key, e);
+        }
+
+        result.map_err(|e| {
+            self.on_error("increment_if_exists", &e);
+            CacheError::InternalError(anyhow::Error::from(e))
+        })
+    }
+
     async fn try_acquire_lock(&self, key: &str, ttl_seconds: u64) -> Result<bool, CacheError> {
         let result: RedisResult<Option<String>> = redis::cmd("SET")
             .arg(key)
@@ -297,5 +349,101 @@ impl CacheTrait for RedisCache {
 
     fn is_healthy(&self) -> bool {
         self.connection.is_connected()
+    }
+}
+
+/// Against a live Redis: `REDIS_TEST_URL` (default `redis://localhost:6379`),
+/// run with `-- --ignored`.
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+
+    async fn cache() -> RedisCache {
+        let url = std::env::var("REDIS_TEST_URL").unwrap_or("redis://localhost:6379".to_string());
+        let client = redis::Client::open(url).unwrap();
+        RedisCache::new(
+            ResilientRedisConnection::connect(client, "test")
+                .await
+                .unwrap(),
+        )
+    }
+
+    fn test_key(name: &str) -> String {
+        format!("increment_if_exists_test:{name}:{}", uuid::Uuid::new_v4())
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn increment_if_exists_skips_an_absent_key() {
+        let cache = cache().await;
+        let key = test_key("absent");
+
+        assert_eq!(cache.increment_if_exists(&key, 5).await.unwrap(), None);
+        assert!(!cache.exists(&key).await.unwrap());
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn increment_if_exists_adds_and_keeps_the_ttl() {
+        let cache = cache().await;
+        let key = test_key("present");
+        cache.insert_with_ttl(&key, 10i64, 60).await.unwrap();
+
+        assert_eq!(cache.increment_if_exists(&key, 5).await.unwrap(), Some(15));
+        assert_eq!(cache.get::<i64>(&key).await.unwrap(), Some(15));
+        let ttl: i64 = cache.connection.current_clone().ttl(&key).await.unwrap();
+        assert!((1..=60).contains(&ttl), "TTL must survive, got {ttl}");
+        assert!(
+            !cache
+                .exists(&format!("{key}:increment_lock"))
+                .await
+                .unwrap(),
+            "the lock must be released"
+        );
+
+        cache.remove(&key).await.unwrap();
+    }
+
+    /// A caller that finds the lock held gives up instead of waiting.
+    #[tokio::test]
+    #[ignore]
+    async fn increment_if_exists_gives_up_on_a_held_lock() {
+        let cache = cache().await;
+        let key = test_key("locked");
+        let lock_key = format!("{key}:increment_lock");
+        cache.insert_with_ttl(&key, 10i64, 60).await.unwrap();
+        assert!(cache.try_acquire_lock(&lock_key, 60).await.unwrap());
+
+        assert_eq!(cache.increment_if_exists(&key, 5).await.unwrap(), None);
+        assert_eq!(cache.get::<i64>(&key).await.unwrap(), Some(10));
+
+        cache.release_lock(&lock_key).await.unwrap();
+        cache.remove(&key).await.unwrap();
+    }
+
+    /// The lock expires on its own, so a holder that died doesn't block for long.
+    #[tokio::test]
+    #[ignore]
+    async fn increment_if_exists_recovers_after_an_abandoned_lock() {
+        let cache = cache().await;
+        let key = test_key("abandoned");
+        cache.insert_with_ttl(&key, 10i64, 60).await.unwrap();
+        assert!(
+            cache
+                .try_acquire_lock(
+                    &format!("{key}:increment_lock"),
+                    INCREMENT_IF_EXISTS_LOCK_TTL_SECONDS
+                )
+                .await
+                .unwrap()
+        );
+
+        tokio::time::sleep(std::time::Duration::from_millis(
+            INCREMENT_IF_EXISTS_LOCK_TTL_SECONDS * 1000 + 200,
+        ))
+        .await;
+        assert_eq!(cache.increment_if_exists(&key, 5).await.unwrap(), Some(15));
+
+        cache.remove(&key).await.unwrap();
     }
 }

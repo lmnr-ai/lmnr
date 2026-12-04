@@ -68,6 +68,17 @@ pub trait CacheTrait {
     /// and existing keys (to trigger recomputation logic, for example).
     async fn increment(&self, key: &str, amount: i64) -> Result<i64, CacheError>;
 
+    /// Increment a numeric value by `amount` only if `key` already exists, keeping
+    /// its TTL. Returns `None` and writes nothing when the key is absent.
+    ///
+    /// For counters seeded with a TTL from a source of truth: a plain
+    /// [`Self::increment`] on a key that just expired would recreate it without a
+    /// TTL, so it would never be re-seeded. On Redis, increments of one key are
+    /// serialized by a short-lived lock, and a caller that finds it held gives up
+    /// (`None`) instead of waiting; the next seed covers the skipped amount.
+    #[cfg_attr(not(feature = "signals"), allow(dead_code))]
+    async fn increment_if_exists(&self, key: &str, amount: i64) -> Result<Option<i64>, CacheError>;
+
     /// Try to acquire a lock. Returns true if lock was acquired, false if already locked.
     /// Lock expires after TTL seconds if not manually released.
     async fn try_acquire_lock(&self, key: &str, ttl_seconds: u64) -> Result<bool, CacheError>;

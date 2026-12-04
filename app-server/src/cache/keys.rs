@@ -94,6 +94,15 @@ pub const SIGNAL_BACKFILL_DISPATCH_CURSOR_CACHE_KEY: &str = "signal_backfill_dis
 #[cfg_attr(not(feature = "signals"), allow(dead_code))]
 pub const ALERT_FILTERS_CACHE_KEY: &str = "alert_filters";
 pub const WORKSPACE_BYTES_USAGE_CACHE_KEY: &str = "workspace_bytes_usage";
+/// `workspace_signal_cost:{workspace_id}:{billing_start_unix_secs}` → `i64`
+/// micro-USD of billable signal spend (completed, uncredited runs) since the
+/// billing period start, so a new period or `reset_time` starts a fresh key.
+/// Seeded from ClickHouse with a TTL (`WORKSPACE_SIGNAL_COST_TTL_SECONDS`,
+/// default 1h) that increments never refresh, so drift heals on the next seed.
+/// Only ever incremented with `increment_if_exists`: a bare INCRBY on an
+/// expired key would leave a key with no TTL that is never re-seeded.
+#[cfg_attr(not(feature = "signals"), allow(dead_code))]
+pub const WORKSPACE_SIGNAL_COST_CACHE_KEY: &str = "workspace_signal_cost";
 #[cfg_attr(not(feature = "signals"), allow(dead_code))]
 pub const CLUSTERING_LOCK_CACHE_KEY: &str = "clustering_lock";
 /// `agent_versioning_lock:{project_id}:{agent_hash}`: one versioning run per
