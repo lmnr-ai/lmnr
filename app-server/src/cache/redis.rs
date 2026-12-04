@@ -27,7 +27,8 @@ impl RedisCache {
     async fn increment_existing(&self, key: &str, amount: i64) -> RedisResult<Option<i64>> {
         let mut connection = self.connection.current_clone();
 
-        // -2: absent. -1: present without a TTL. Otherwise milliseconds left.
+        // -2: absent. -1: present without a TTL. Otherwise milliseconds left,
+        // which is 0 in the key's last millisecond.
         let ttl_before: i64 = connection.pttl(key).await?;
         if ttl_before == -2 {
             return Ok(None);
@@ -42,7 +43,7 @@ impl RedisCache {
 
         // The key expired between the check and INCRBY, which then recreated it
         // without a TTL. Drop it so the next reader seeds a fresh one.
-        if ttl_before > 0 && ttl_after == -1 {
+        if ttl_before >= 0 && ttl_after == -1 {
             connection.del::<_, ()>(key).await?;
             return Ok(None);
         }
