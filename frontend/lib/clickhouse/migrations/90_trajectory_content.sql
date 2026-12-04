@@ -29,11 +29,18 @@ ALTER TABLE spans
         MATERIALIZED simpleJSONExtractString(attributes, 'lmnr.span.prompt_hash'),
     ADD COLUMN IF NOT EXISTS agent_hash String
         MATERIALIZED simpleJSONExtractString(attributes, 'lmnr.span.agent_hash'),
-    -- The agent a span runs in: its prompt plus the name path of its parent.
-    ADD COLUMN IF NOT EXISTS agent_scope UInt64
-        MATERIALIZED cityHash64(
-            simpleJSONExtractString(attributes, 'lmnr.span.prompt_hash'),
-            arrayPopBack(JSONExtract(simpleJSONExtractRaw(attributes, 'lmnr.span.path'), 'Array(String)'))
+    -- The agent a span runs in: its prompt plus the name path of its parent,
+    -- as the last 6 hex digits of their hash, like span short ids. 24 bits is
+    -- plenty within a trace or session but collides across a whole project's
+    -- agents. Empty for spans without a prompt hash.
+    ADD COLUMN IF NOT EXISTS agent_scope String
+        MATERIALIZED if(
+            simpleJSONExtractString(attributes, 'lmnr.span.prompt_hash') = '',
+            '',
+            right(lower(hex(cityHash64(
+                simpleJSONExtractString(attributes, 'lmnr.span.prompt_hash'),
+                arrayPopBack(JSONExtract(simpleJSONExtractRaw(attributes, 'lmnr.span.path'), 'Array(String)'))
+            ))), 6)
         ),
     ADD COLUMN IF NOT EXISTS finish_reason LowCardinality(String)
         MATERIALIZED coalesce(
@@ -41,8 +48,11 @@ ALTER TABLE spans
             nullIf(simpleJSONExtractString(attributes, 'gen_ai.response.finish_reason'), ''),
             JSONExtract(simpleJSONExtractRaw(attributes, 'gen_ai.response.finish_reasons'), 'Array(String)')[1]
         ),
+    -- Not `arrayExists(e -> e.name = ...)`: merges and mutations evaluate
+    -- this for parts written before the column, and they cannot resolve a
+    -- lambda's tuple field, so every merge of an old part would fail.
     ADD COLUMN IF NOT EXISTS has_exception Bool
-        MATERIALIZED arrayExists(e -> e.name = 'exception', events),
+        MATERIALIZED has(events.name, 'exception'),
     -- Vercel's `ai.toolCall.name` becomes the span name at ingest.
     ADD COLUMN IF NOT EXISTS tool_name String
         MATERIALIZED if(
