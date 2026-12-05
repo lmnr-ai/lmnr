@@ -313,6 +313,7 @@ export default function WorkspaceUsers({ invitations, workspace, isOwner, curren
         open={dialogState.type === "removeUser"}
         onOpenChange={(open) => (open ? openDialog("removeUser", dialogState.targetUser) : closeDialog())}
         user={dialogState.targetUser}
+        onRemoved={() => mutate()}
       />
     </>
   );

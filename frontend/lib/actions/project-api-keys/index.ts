@@ -1,10 +1,12 @@
-import { and, eq, isNull, notLike, or } from "drizzle-orm";
+import { and, desc, eq, isNull, notLike, or, sql } from "drizzle-orm";
 import { z } from "zod/v4";
 
+import { checkUserWorkspaceRole } from "@/lib/actions/workspace/utils";
 import { createProjectApiKey } from "@/lib/api-keys";
+import { type WorkspaceUserApiKey } from "@/lib/api-keys/types";
 import { cache, PROJECT_API_KEY_CACHE_KEY } from "@/lib/cache";
 import { db } from "@/lib/db/drizzle";
-import { projectApiKeys } from "@/lib/db/migrations/schema";
+import { projectApiKeys, projects } from "@/lib/db/migrations/schema";
 
 // Keys Laminar mints for its own use, hidden from the API keys page: hosted eval run keys
 // (`lmnr-internal-evals-`, `RUN_KEY_NAME_PREFIX` in app-server/src/hosted_evals/mod.rs) and agent sandbox keys.
@@ -24,6 +26,11 @@ const CreateProjectApiKeySchema = z.object({
 
 const GetProjectApiKeysSchema = z.object({
   projectId: z.guid(),
+});
+
+const GetUserApiKeysInWorkspaceSchema = z.object({
+  workspaceId: z.guid(),
+  userId: z.guid(),
 });
 
 const DeleteProjectApiKeySchema = z.object({
@@ -125,6 +132,41 @@ export async function getApiKeys(input: z.infer<typeof GetProjectApiKeysSchema>)
     name: key.name ?? undefined,
     shorthand: key.shorthand ?? "",
   }));
+}
+
+// Keys a (possibly already removed) member created in any of the workspace's projects,
+// so an admin can revoke them after the removal.
+export async function getUserApiKeysInWorkspace(
+  input: z.infer<typeof GetUserApiKeysInWorkspaceSchema>
+): Promise<WorkspaceUserApiKey[]> {
+  const { workspaceId, userId } = GetUserApiKeysInWorkspaceSchema.parse(input);
+
+  await checkUserWorkspaceRole({ workspaceId, roles: ["owner", "admin"] });
+
+  const keys = await db
+    .select({
+      id: projectApiKeys.id,
+      projectId: projectApiKeys.projectId,
+      projectName: projects.name,
+      name: projectApiKeys.name,
+      shorthand: projectApiKeys.shorthand,
+      isIngestOnly: projectApiKeys.isIngestOnly,
+      expiresAt: projectApiKeys.expiresAt,
+      createdAt: projectApiKeys.createdAt,
+      lastUsedAt: projectApiKeys.lastUsedAt,
+    })
+    .from(projectApiKeys)
+    .innerJoin(projects, eq(projectApiKeys.projectId, projects.id))
+    .where(
+      and(
+        eq(projects.workspaceId, workspaceId),
+        eq(projectApiKeys.userId, userId),
+        or(isNull(projectApiKeys.name), notLike(projectApiKeys.name, `${INTERNAL_KEY_PREFIX}%`))
+      )
+    )
+    .orderBy(sql`${projectApiKeys.lastUsedAt} desc nulls last`, desc(projectApiKeys.createdAt));
+
+  return keys.map((key) => ({ ...key, name: key.name ?? undefined }));
 }
 
 export async function deleteApiKey(
