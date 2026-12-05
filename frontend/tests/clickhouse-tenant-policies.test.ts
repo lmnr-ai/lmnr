@@ -41,6 +41,7 @@ function clickhouseMock({
   policies = [] as Policy[],
   adminSeesRows = true,
   failOn = undefined as string | undefined,
+  failQueryOn = undefined as string | undefined,
 } = {}) {
   const command = mock.fn(async ({ query }: { query: string }) => {
     if (failOn && query.includes(failOn)) {
@@ -49,6 +50,9 @@ function clickhouseMock({
     return {};
   });
   const query = mock.fn(async ({ query }: { query: string }) => {
+    if (failQueryOn && query.includes(failQueryOn)) {
+      throw new Error("TIMEOUT");
+    }
     const rows = query.includes("system.row_policies")
       ? policies
       : query.includes("system.tables")
@@ -60,16 +64,16 @@ function clickhouseMock({
   return { client: { command, query } as unknown as ClickHouseClient, statements };
 }
 
-test("creates a tenant policy per project table, an allow per view, then the deny and the cache constraint", async () => {
+test("creates the cache constraint, a tenant policy per project table, an allow per view, then the deny", async () => {
   const { client, statements } = clickhouseMock();
 
   await ensureClickhouseTenantPolicies(client);
 
   assert.deepEqual(statements(), [
+    "CREATE SETTINGS PROFILE OR REPLACE lmnr_tenant_reader SETTINGS use_query_cache = 0 CONST TO ch_ro",
     `CREATE ROW POLICY OR REPLACE lmnr_tenant ON default.spans USING ${FILTER} TO ch_ro`,
     "CREATE ROW POLICY OR REPLACE lmnr_tenant_view ON default.traces_v1 USING 1 TO ch_ro",
     "CREATE ROW POLICY OR REPLACE lmnr_tenant_deny ON default.* USING 0 TO ch_ro",
-    "CREATE SETTINGS PROFILE OR REPLACE lmnr_tenant_reader SETTINGS use_query_cache = 0 CONST TO ch_ro",
   ]);
 });
 
@@ -97,8 +101,8 @@ test("leaves policies that already match alone", async () => {
   await ensureClickhouseTenantPolicies(client);
 
   assert.deepEqual(statements(), [
-    "CREATE ROW POLICY OR REPLACE lmnr_tenant_view ON default.traces_v1 USING 1 TO ch_ro",
     "CREATE SETTINGS PROFILE OR REPLACE lmnr_tenant_reader SETTINGS use_query_cache = 0 CONST TO ch_ro",
+    "CREATE ROW POLICY OR REPLACE lmnr_tenant_view ON default.traces_v1 USING 1 TO ch_ro",
   ]);
 });
 
@@ -154,24 +158,25 @@ test("drops everything again, deny first, when the admin user loses its rows", a
   ]);
 });
 
-test("checks the admin user right after the deny, so a failing profile cannot skip the rollback", async () => {
-  const deny = {
-    short_name: "lmnr_tenant_deny",
-    database: "default",
-    table: "",
-    select_filter: "0",
-    apply_to_list: ["ch_ro"],
-  };
-  const { client, statements } = clickhouseMock({
-    policies: [deny],
-    adminSeesRows: false,
-    failOn: "CREATE SETTINGS PROFILE",
-  });
+test("creates no policy when the cache constraint fails", async () => {
+  const { client, statements } = clickhouseMock({ failOn: "CREATE SETTINGS PROFILE" });
 
   await ensureClickhouseTenantPolicies(client);
 
-  assert.ok(statements().includes("DROP ROW POLICY IF EXISTS lmnr_tenant_deny ON `default`.*"));
-  assert.ok(statements().every((query) => !query.startsWith("CREATE SETTINGS PROFILE")));
+  assert.ok(statements().every((query) => !query.includes("ROW POLICY")));
+});
+
+test("keeps the cache constraint when the admin check fails", async () => {
+  const { client, statements } = clickhouseMock({ failQueryOn: "_migrations" });
+
+  await ensureClickhouseTenantPolicies(client);
+
+  assert.equal(
+    statements()[0],
+    "CREATE SETTINGS PROFILE OR REPLACE lmnr_tenant_reader SETTINGS use_query_cache = 0 CONST TO ch_ro"
+  );
+  assert.ok(statements().includes("CREATE ROW POLICY OR REPLACE lmnr_tenant_deny ON default.* USING 0 TO ch_ro"));
+  assert.ok(statements().every((query) => !query.startsWith("DROP")));
 });
 
 test("leaves existing policies alone unless the flag says true or false", async () => {
