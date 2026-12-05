@@ -632,6 +632,21 @@ fn test_reject_unknown_table() {
     assert!(err.contains("not allowed"), "got: {err}");
 }
 
+/// Raw trajectory storage applies no access policy (no PII masking), so the
+/// editor must never reach it.
+#[test]
+fn test_reject_trajectory_tables() {
+    for query in [
+        "SELECT * FROM signal_trajectory_v0",
+        "SELECT * FROM signal_trajectory_v0(project_id = '00000000-0000-0000-0000-000000000000', trace_id = '00000000-0000-0000-0000-000000000000')",
+        "SELECT * FROM default.signal_trajectory_v0",
+        "SELECT * FROM trajectory_content",
+    ] {
+        let err = validate(query).expect_err(query);
+        assert!(err.contains("not allowed"), "{query}: {err}");
+    }
+}
+
 #[test]
 fn test_reject_non_select() {
     let err = validate("SHOW TABLES").expect_err("should reject SHOW TABLES");
