@@ -29,6 +29,7 @@ interface RemoveUserDialogProps {
 
 const RemoveUserDialog = ({ open, onOpenChange, workspace, user, onRemoved }: RemoveUserDialogProps) => {
   const [isLoading, setIsLoading] = useState(false);
+  const [isRevoking, setIsRevoking] = useState(false);
   // Set after a successful removal when the user created keys that still work.
   const [leftoverKeys, setLeftoverKeys] = useState<{ user: WorkspaceUser; apiKeys: WorkspaceUserApiKey[] } | null>(
     null
@@ -80,13 +81,15 @@ const RemoveUserDialog = ({ open, onOpenChange, workspace, user, onRemoved }: Re
   };
 
   return (
-    <Dialog open={open} onOpenChange={handleOpenChange}>
+    // No dismissing mid-request: the in-flight result would land on a closed (or reopened) dialog.
+    <Dialog open={open} onOpenChange={(open) => !isLoading && !isRevoking && handleOpenChange(open)}>
       <DialogContent className={leftoverKeys ? "sm:max-w-2xl" : undefined}>
         {leftoverKeys ? (
           <UserApiKeysStep
             user={leftoverKeys.user}
             apiKeys={leftoverKeys.apiKeys}
             onDone={() => handleOpenChange(false)}
+            onRevokingChange={setIsRevoking}
           />
         ) : (
           <>
@@ -97,7 +100,7 @@ const RemoveUserDialog = ({ open, onOpenChange, workspace, user, onRemoved }: Re
               </DialogDescription>
             </DialogHeader>
             <DialogFooter>
-              <Button variant="outline" onClick={() => handleOpenChange(false)}>
+              <Button variant="outline" disabled={isLoading} onClick={() => handleOpenChange(false)}>
                 Cancel
               </Button>
               <Button disabled={isLoading} variant="destructive" onClick={handleRemoveUser}>

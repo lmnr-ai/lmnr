@@ -14,6 +14,7 @@ interface UserApiKeysStepProps {
   user: WorkspaceUser;
   apiKeys: WorkspaceUserApiKey[];
   onDone: () => void;
+  onRevokingChange: (revoking: boolean) => void;
 }
 
 // The DELETE route answers with an empty body, so fetchApi (which parses JSON) doesn't fit.
@@ -29,7 +30,7 @@ const revokeKey = async (key: WorkspaceUserApiKey) => {
   }
 };
 
-const UserApiKeysStep = ({ user, apiKeys: initialApiKeys, onDone }: UserApiKeysStepProps) => {
+const UserApiKeysStep = ({ user, apiKeys: initialApiKeys, onDone, onRevokingChange }: UserApiKeysStepProps) => {
   const [apiKeys, setApiKeys] = useState(initialApiKeys);
   // One revoke at a time, so `apiKeys` below is never stale.
   const [revokingIds, setRevokingIds] = useState<string[]>([]);
@@ -37,8 +38,10 @@ const UserApiKeysStep = ({ user, apiKeys: initialApiKeys, onDone }: UserApiKeysS
 
   const revoke = async (keys: WorkspaceUserApiKey[]) => {
     setRevokingIds(keys.map((k) => k.id));
+    onRevokingChange(true);
     const results = await Promise.all(keys.map(revokeKey));
     setRevokingIds([]);
+    onRevokingChange(false);
 
     const revokedIds = new Set(keys.filter((_, i) => results[i]).map((k) => k.id));
     const failed = keys.length - revokedIds.size;
