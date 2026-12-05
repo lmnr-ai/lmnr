@@ -26,15 +26,15 @@ use super::{ClickhouseInsertable, ClickhouseTrait};
 /// Each variant represents a batch of items to insert into a specific table.
 #[derive(Serialize, Clone, Debug)]
 #[serde(tag = "table", content = "data", rename_all = "snake_case")]
-pub enum DataPlaneBatch {
-    Spans(Vec<CHSpan>),
-    TracesAgg(Vec<CHTraceAgg>),
-    TracesStatic(Vec<CHTraceStatic>),
-    NotificationDeliveries(Vec<CHNotificationDelivery>),
-    Notifications(Vec<CHNotification>),
-    UniqueContent(Vec<CHUniqueContent>),
+pub enum DataPlaneBatch<'a> {
+    Spans(&'a [CHSpan]),
+    TracesAgg(&'a [CHTraceAgg]),
+    TracesStatic(&'a [CHTraceStatic]),
+    NotificationDeliveries(&'a [CHNotificationDelivery]),
+    Notifications(&'a [CHNotification]),
+    UniqueContent(&'a [CHUniqueContent]),
     /// Never sent today: offloading is skipped for data-plane workspaces.
-    SpansLargeIo(Vec<CHSpanLargeIo>),
+    SpansLargeIo(&'a [CHSpanLargeIo]),
 }
 
 /// Data plane ClickHouse client that sends data to a remote data plane server.
@@ -69,7 +69,7 @@ impl ClickhouseTrait for DataPlaneClickhouse {
             anyhow!("WorkspaceDeployment config is required for data plane inserts")
         })?;
 
-        let batch = T::to_data_plane_batch(items.to_vec());
+        let batch = T::to_data_plane_batch(items);
 
         let data_plane_client =
             DataPlaneClient::new(self.cache.clone(), self.http_client.clone(), config.clone());
@@ -85,5 +85,31 @@ impl ClickhouseTrait for DataPlaneClickhouse {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    #[test]
+    fn insert_envelope_borrows_rows_and_preserves_wire_format() {
+        let rows = [CHUniqueContent::new(
+            Uuid::nil(),
+            "group".to_string(),
+            [1; 32],
+            "content".to_string(),
+        )];
+
+        let batch = CHUniqueContent::to_data_plane_batch(&rows);
+        let DataPlaneBatch::UniqueContent(borrowed) = &batch else {
+            panic!("unexpected insert table");
+        };
+        assert!(std::ptr::eq(*borrowed, rows.as_slice()));
+        assert_eq!(
+            serde_json::to_value(batch).unwrap(),
+            serde_json::json!({ "table": "unique_content", "data": rows })
+        );
     }
 }

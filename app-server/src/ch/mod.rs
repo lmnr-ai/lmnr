@@ -99,7 +99,7 @@ pub trait ClickhouseInsertable: RowOwned + RowWrite + Clone + Sized + Send + Syn
     }
 
     /// Convert items to DataPlaneBatch for data plane requests
-    fn to_data_plane_batch(items: Vec<Self>) -> DataPlaneBatch;
+    fn to_data_plane_batch(items: &[Self]) -> DataPlaneBatch<'_>;
 }
 
 /// Trait for ClickHouse operations.

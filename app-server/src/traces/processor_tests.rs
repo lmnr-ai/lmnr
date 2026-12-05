@@ -81,7 +81,7 @@ impl ClickhouseTrait for RecordingClickhouse {
     ) -> anyhow::Result<()> {
         // `DataPlaneBatch` is the one `Serialize` view every insertable row
         // type shares; the wire tag names the table.
-        let batch = serde_json::to_value(T::to_data_plane_batch(items.to_vec()))?;
+        let batch = serde_json::to_value(T::to_data_plane_batch(items))?;
         let table = batch["table"].as_str().unwrap().to_string();
         let rows = batch["data"].as_array().cloned().unwrap_or_default();
         self.inserts.lock().unwrap().push((table, rows));
