@@ -69,6 +69,11 @@ const dropTenantPolicies = async (client: ClickHouseClient): Promise<void> => {
 };
 
 const createTenantPolicies = async (client: ClickHouseClient, user: string): Promise<void> => {
+  // Before any policy: the policies must never be active without the cache lock.
+  await client.command({
+    query: `CREATE SETTINGS PROFILE OR REPLACE ${SETTINGS_PROFILE} SETTINGS use_query_cache = 0 CONST TO ${user}`,
+  });
+
   const existing = new Map(
     (await listPolicies(client)).map((p) => [`${p.short_name} ${p.table}`, `${p.select_filter} ${p.apply_to_list}`])
   );
@@ -97,17 +102,8 @@ const createTenantPolicies = async (client: ClickHouseClient, user: string): Pro
     }
   }
 
-  await client.command({
-    query: `CREATE SETTINGS PROFILE OR REPLACE ${SETTINGS_PROFILE} SETTINGS use_query_cache = 0 CONST TO ${user}`,
-  });
-
-  // Without a policy of its own, the deny would empty a view or tenant table for the query API.
-  if (uncovered.length > 0) {
-    console.error(
-      `ClickHouse tenant row policies: skipped the default deny, ${uncovered.length} object(s) have no policy: ${uncovered.join("; ")}`
-    );
-    return;
-  }
+  // Even when some objects failed: without the deny, a tenant table left with no
+  // policy would be readable across tenants. They read empty until a boot covers them.
   await ensurePolicy(DENY_POLICY, "", "0");
 
   // A server with `users_without_row_policies_can_read_rows = false` would hide
@@ -116,26 +112,32 @@ const createTenantPolicies = async (client: ClickHouseClient, user: string): Pro
   if (!ok) {
     await dropTenantPolicies(client);
     console.error("ClickHouse tenant row policies hid rows from the admin user; dropped them again.");
+    return;
+  }
+
+  if (uncovered.length > 0) {
+    console.error(
+      `ClickHouse tenant row policies: ${uncovered.length} object(s) have no policy and return no rows to the SQL API: ${uncovered.join("; ")}`
+    );
   }
 };
 
 export const ensureClickhouseTenantPolicies = async (client: ClickHouseClient): Promise<void> => {
   const mode = process.env.CLICKHOUSE_TENANT_ROW_POLICIES?.trim();
-  if (mode !== "true" && mode !== "false") {
-    return;
-  }
-  const user = getDedicatedReadonlyUser("tenant row policies");
-  if (!user) {
-    return;
-  }
-  const enabled = mode === "true";
   try {
-    if (enabled) {
-      await createTenantPolicies(client, user);
-    } else {
+    if (mode === "false") {
+      // Found by name, so removal works whatever CLICKHOUSE_RO_USER is now.
       await dropTenantPolicies(client);
+    } else if (mode === "true") {
+      const user = getDedicatedReadonlyUser("tenant row policies");
+      if (user) {
+        await createTenantPolicies(client, user);
+      }
     }
   } catch (error) {
-    console.error(`ClickHouse tenant row policies: ${enabled ? "setup" : "removal"} failed:`, errorMessage(error));
+    console.error(
+      `ClickHouse tenant row policies: ${mode === "true" ? "setup" : "removal"} failed:`,
+      errorMessage(error)
+    );
   }
 };
