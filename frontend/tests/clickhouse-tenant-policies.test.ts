@@ -154,6 +154,26 @@ test("drops everything again, deny first, when the admin user loses its rows", a
   ]);
 });
 
+test("checks the admin user right after the deny, so a failing profile cannot skip the rollback", async () => {
+  const deny = {
+    short_name: "lmnr_tenant_deny",
+    database: "default",
+    table: "",
+    select_filter: "0",
+    apply_to_list: ["ch_ro"],
+  };
+  const { client, statements } = clickhouseMock({
+    policies: [deny],
+    adminSeesRows: false,
+    failOn: "CREATE SETTINGS PROFILE",
+  });
+
+  await ensureClickhouseTenantPolicies(client);
+
+  assert.ok(statements().includes("DROP ROW POLICY IF EXISTS lmnr_tenant_deny ON `default`.*"));
+  assert.ok(statements().every((query) => !query.startsWith("CREATE SETTINGS PROFILE")));
+});
+
 test("leaves existing policies alone unless the flag says true or false", async () => {
   for (const mode of [undefined, "", "1"]) {
     if (mode === undefined) {

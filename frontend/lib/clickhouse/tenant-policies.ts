@@ -100,6 +100,17 @@ const createTenantPolicies = async (client: ClickHouseClient, user: string): Pro
   // Even when some objects failed: without the deny, a tenant table left with no
   // policy would be readable across tenants. They read empty until a boot covers them.
   await ensurePolicy(DENY_POLICY, "", "0");
+
+  // Right after the deny, before anything else can throw: a server with
+  // `users_without_row_policies_can_read_rows = false` would hide every row from
+  // the users that have no policy, ingestion and this one included.
+  const [{ ok }] = await queryRows<{ ok: number }>(client, "SELECT count() > 0 AS ok FROM _migrations");
+  if (!ok) {
+    await dropTenantPolicies(client);
+    console.error("ClickHouse tenant row policies hid rows from the admin user; dropped them again.");
+    return;
+  }
+
   if (uncovered.length > 0) {
     console.error(
       `ClickHouse tenant row policies: ${uncovered.length} object(s) have no policy and return no rows to the SQL API: ${uncovered.join("; ")}`
@@ -109,14 +120,6 @@ const createTenantPolicies = async (client: ClickHouseClient, user: string): Pro
   await client.command({
     query: `CREATE SETTINGS PROFILE OR REPLACE ${SETTINGS_PROFILE} SETTINGS use_query_cache = 0 CONST TO ${user}`,
   });
-
-  // A server with `users_without_row_policies_can_read_rows = false` would hide
-  // every row from the users that have no policy, ingestion and this one included.
-  const [{ ok }] = await queryRows<{ ok: number }>(client, "SELECT count() > 0 AS ok FROM _migrations");
-  if (!ok) {
-    await dropTenantPolicies(client);
-    console.error("ClickHouse tenant row policies hid rows from the admin user; dropped them again.");
-  }
 };
 
 export const ensureClickhouseTenantPolicies = async (client: ClickHouseClient): Promise<void> => {
