@@ -7,6 +7,14 @@ export type ProjectApiKey = {
   expiresAt: string | null;
 };
 
+// A key some workspace member created, listed across the workspace's projects.
+export type WorkspaceUserApiKey = ProjectApiKey & {
+  projectName: string;
+  createdAt: string;
+  // Null when the key predates last-used tracking or was never used.
+  lastUsedAt: string | null;
+};
+
 export type GenerateProjectApiKeyResponse = {
   value: string;
   name?: string;
