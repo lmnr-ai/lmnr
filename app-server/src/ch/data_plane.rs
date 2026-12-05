@@ -20,7 +20,7 @@ use super::spans_large_io::CHSpanLargeIo;
 use super::traces_agg::CHTraceAgg;
 use super::traces_static::CHTraceStatic;
 use super::unique_content::CHUniqueContent;
-use super::{ClickhouseInsertable, ClickhouseTrait};
+use super::{ClickhouseInsertable, ClickhouseTrait, Table};
 
 /// Batched data for data plane write requests.
 /// Each variant represents a batch of items to insert into a specific table.
@@ -69,7 +69,16 @@ impl ClickhouseTrait for DataPlaneClickhouse {
             anyhow!("WorkspaceDeployment config is required for data plane inserts")
         })?;
 
-        let batch = T::to_data_plane_batch(items.to_vec());
+        #[derive(Serialize)]
+        struct DataPlaneBatchRef<'a, U: Serialize> {
+            table: Table,
+            data: &'a [U],
+        }
+
+        let batch = DataPlaneBatchRef {
+            table: T::TABLE,
+            data: items,
+        };
 
         let data_plane_client =
             DataPlaneClient::new(self.cache.clone(), self.http_client.clone(), config.clone());
