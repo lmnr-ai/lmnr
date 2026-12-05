@@ -60,7 +60,7 @@ function clickhouseMock({
   return { client: { command, query } as unknown as ClickHouseClient, statements };
 }
 
-test("creates a tenant policy per project table, an allow per view, the cache constraint, and the deny last", async () => {
+test("creates a tenant policy per project table, an allow per view, then the deny and the cache constraint", async () => {
   const { client, statements } = clickhouseMock();
 
   await ensureClickhouseTenantPolicies(client);
@@ -68,8 +68,8 @@ test("creates a tenant policy per project table, an allow per view, the cache co
   assert.deepEqual(statements(), [
     `CREATE ROW POLICY OR REPLACE lmnr_tenant ON default.spans USING ${FILTER} TO ch_ro`,
     "CREATE ROW POLICY OR REPLACE lmnr_tenant_view ON default.traces_v1 USING 1 TO ch_ro",
-    "CREATE SETTINGS PROFILE OR REPLACE lmnr_tenant_reader SETTINGS use_query_cache = 0 CONST TO ch_ro",
     "CREATE ROW POLICY OR REPLACE lmnr_tenant_deny ON default.* USING 0 TO ch_ro",
+    "CREATE SETTINGS PROFILE OR REPLACE lmnr_tenant_reader SETTINGS use_query_cache = 0 CONST TO ch_ro",
   ]);
 });
 
@@ -102,13 +102,30 @@ test("leaves policies that already match alone", async () => {
   ]);
 });
 
-test("skips the deny when an object could not get its own policy", async () => {
+test("installs the deny even when an object could not get its own policy, and names the object", async () => {
   const { client, statements } = clickhouseMock({ failOn: "ON default.traces_v1" });
 
   await ensureClickhouseTenantPolicies(client);
 
-  assert.ok(statements().every((query) => !query.includes("lmnr_tenant_deny")));
-  assert.equal((console.error as unknown as ReturnType<typeof mock.fn>).mock.callCount(), 1);
+  assert.ok(statements().includes("CREATE ROW POLICY OR REPLACE lmnr_tenant_deny ON default.* USING 0 TO ch_ro"));
+  const errors = (console.error as unknown as ReturnType<typeof mock.fn>).mock.calls;
+  assert.equal(errors.length, 1);
+  assert.match(String(errors[0].arguments[0]), /traces_v1 \(ACCESS_DENIED\)/);
+});
+
+test("keeps a deny from an earlier boot when an object fails", async () => {
+  const deny = {
+    short_name: "lmnr_tenant_deny",
+    database: "default",
+    table: "",
+    select_filter: "0",
+    apply_to_list: ["ch_ro"],
+  };
+  const { client, statements } = clickhouseMock({ policies: [deny], failOn: "ON default.traces_v1" });
+
+  await ensureClickhouseTenantPolicies(client);
+
+  assert.ok(statements().every((query) => !query.startsWith("DROP")));
 });
 
 test("drops everything again, deny first, when the admin user loses its rows", async () => {
