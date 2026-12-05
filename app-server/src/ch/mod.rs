@@ -88,7 +88,7 @@ impl Table {
 }
 
 /// Trait for ClickHouse row types that can be inserted directly or via data plane.
-pub trait ClickhouseInsertable: RowOwned + RowWrite + Clone + Sized + Send + Sync {
+pub trait ClickhouseInsertable: RowOwned + RowWrite + Serialize + Clone + Sized + Send + Sync {
     /// The table type for this row
     const TABLE: Table;
 
