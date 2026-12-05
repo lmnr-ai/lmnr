@@ -213,17 +213,43 @@ test("drops the policies, deny first, when set to false", async () => {
   ]);
 });
 
-test("does nothing without a dedicated read-only user", async () => {
+const setRoUser = (roUser: string | undefined) => {
+  if (roUser === undefined) {
+    delete process.env.CLICKHOUSE_RO_USER;
+  } else {
+    process.env.CLICKHOUSE_RO_USER = roUser;
+  }
+};
+
+test("creates nothing without a dedicated read-only user", async () => {
   for (const roUser of [undefined, "ch_admin", "not an identifier"]) {
-    if (roUser === undefined) {
-      delete process.env.CLICKHOUSE_RO_USER;
-    } else {
-      process.env.CLICKHOUSE_RO_USER = roUser;
-    }
+    setRoUser(roUser);
     const { client, statements } = clickhouseMock();
 
     await ensureClickhouseTenantPolicies(client);
 
     assert.deepEqual(statements(), []);
+  }
+});
+
+test("drops the policies when set to false, whatever the read-only user is", async () => {
+  process.env.CLICKHOUSE_TENANT_ROW_POLICIES = "false";
+  const deny = {
+    short_name: "lmnr_tenant_deny",
+    database: "default",
+    table: "",
+    select_filter: "0",
+    apply_to_list: ["old_ro"],
+  };
+  for (const roUser of [undefined, "ch_admin", "not an identifier"]) {
+    setRoUser(roUser);
+    const { client, statements } = clickhouseMock({ policies: [deny] });
+
+    await ensureClickhouseTenantPolicies(client);
+
+    assert.deepEqual(statements(), [
+      "DROP ROW POLICY IF EXISTS lmnr_tenant_deny ON `default`.*",
+      "DROP SETTINGS PROFILE IF EXISTS lmnr_tenant_reader",
+    ]);
   }
 });

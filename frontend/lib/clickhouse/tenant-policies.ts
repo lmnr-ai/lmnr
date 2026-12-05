@@ -124,21 +124,20 @@ const createTenantPolicies = async (client: ClickHouseClient, user: string): Pro
 
 export const ensureClickhouseTenantPolicies = async (client: ClickHouseClient): Promise<void> => {
   const mode = process.env.CLICKHOUSE_TENANT_ROW_POLICIES?.trim();
-  if (mode !== "true" && mode !== "false") {
-    return;
-  }
-  const user = getDedicatedReadonlyUser("tenant row policies");
-  if (!user) {
-    return;
-  }
-  const enabled = mode === "true";
   try {
-    if (enabled) {
-      await createTenantPolicies(client, user);
-    } else {
+    if (mode === "false") {
+      // Found by name, so removal works whatever CLICKHOUSE_RO_USER is now.
       await dropTenantPolicies(client);
+    } else if (mode === "true") {
+      const user = getDedicatedReadonlyUser("tenant row policies");
+      if (user) {
+        await createTenantPolicies(client, user);
+      }
     }
   } catch (error) {
-    console.error(`ClickHouse tenant row policies: ${enabled ? "setup" : "removal"} failed:`, errorMessage(error));
+    console.error(
+      `ClickHouse tenant row policies: ${mode === "true" ? "setup" : "removal"} failed:`,
+      errorMessage(error)
+    );
   }
 };
