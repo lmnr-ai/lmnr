@@ -82,8 +82,9 @@ fn current_billing_period_start(reset_time: DateTime<Utc>) -> DateTime<Utc> {
     }
 }
 
-/// Recompute bytes usage from ClickHouse and seed the cache. A failed query fails open with 0,
-/// cached only briefly: batches count up from it, so it would otherwise hold off the hard limit.
+/// Recompute bytes usage from ClickHouse and seed the cache, returning the cached total
+/// if another seed got there first. A failed query fails open with 0, cached only briefly:
+/// batches count up from it, so it would otherwise hold off the hard limit.
 async fn seed_workspace_bytes_usage(
     clickhouse: clickhouse::Client,
     cache: &Cache,
@@ -110,18 +111,28 @@ async fn seed_workspace_bytes_usage(
         }
     };
 
-    if let Err(e) = cache
-        .insert_with_ttl::<i64>(cache_key, bytes, ttl_seconds)
+    // NX: a concurrent seed (or a key a failed `get` hid) may already be taking increments,
+    // and overwriting it with this snapshot or a fail-open 0 would drop them.
+    match cache
+        .insert_with_ttl_if_absent::<i64>(cache_key, bytes, ttl_seconds)
         .await
     {
-        log::error!(
-            "Failed to insert workspace bytes ingested cache for project [{}]: {:?}",
-            project_id,
-            e
-        );
+        Ok(true) => bytes,
+        Ok(false) => cache
+            .get::<i64>(cache_key)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(bytes),
+        Err(e) => {
+            log::error!(
+                "Failed to insert workspace bytes ingested cache for project [{}]: {:?}",
+                project_id,
+                e
+            );
+            bytes
+        }
     }
-
-    bytes
 }
 
 pub async fn get_workspace_bytes_limit_exceeded(
@@ -1115,6 +1126,26 @@ mod tests {
 
         advance_one_hour().await;
         assert_eq!(f.cache.get::<i64>(&f.usage_key).await.unwrap(), Some(100));
+    }
+
+    #[tokio::test]
+    async fn late_failed_usage_seed_keeps_the_live_total() {
+        let f = fixture().await;
+        // Another request seeded first, and batches counted up while this query was failing.
+        f.cache.insert::<i64>(&f.usage_key, 500).await.unwrap();
+
+        let bytes = seed_workspace_bytes_usage(
+            unreachable_clickhouse(),
+            &f.cache,
+            &f.usage_key,
+            vec![f.project_id],
+            Utc::now(),
+            f.project_id,
+        )
+        .await;
+
+        assert_eq!(bytes, 500);
+        assert_eq!(f.cache.get::<i64>(&f.usage_key).await.unwrap(), Some(500));
     }
 
     fn billing_info(

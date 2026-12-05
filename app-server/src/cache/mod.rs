@@ -82,7 +82,6 @@ pub trait CacheTrait {
 
     /// [`Self::insert_with_ttl`] only if `key` is absent. Returns whether it wrote,
     /// so a seed racing another seed or live increments never overwrites them.
-    #[cfg_attr(not(feature = "signals"), allow(dead_code))]
     async fn insert_with_ttl_if_absent<T>(
         &self,
         key: &str,
