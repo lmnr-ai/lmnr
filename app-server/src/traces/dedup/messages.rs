@@ -149,7 +149,7 @@ impl MessageBatch {
             };
             let group_id = span_group_id(span);
             let roles = if dedup.roles.len() == dedup.hashes.len() {
-                dedup.roles.clone()
+                dedup.roles.iter().map(|&r| known_role(r)).collect()
             } else {
                 Vec::new()
             };
@@ -222,6 +222,16 @@ impl MessageBatch {
                 }
             }
         }
+    }
+}
+
+/// The roles' `Enum8` columns reject any other value, and a rejected insert
+/// requeues the whole span batch until the queue drops it.
+fn known_role(role: i8) -> i8 {
+    if (Role::Other as i8..=Role::Tool as i8).contains(&role) {
+        role
+    } else {
+        Role::Other as i8
     }
 }
 
@@ -595,6 +605,25 @@ mod tests {
             &mut shared,
         );
         assert!(shared.trajectory_rows(|_| false)[0].is_output);
+    }
+
+    #[test]
+    fn unknown_roles_from_the_wire_become_other() {
+        let msg = json!({"role": "user", "content": "hi"});
+        let span = llm_span(Uuid::new_v4(), Uuid::new_v4(), json!([msg]));
+        let dedup = MessageDedup {
+            hashes: vec![content_hash(&msg)],
+            roles: vec![9],
+            trace_new_indices: vec![],
+            storage_miss_indices: vec![0],
+            contents: BTreeMap::from([(0, msg.to_string())]),
+            size_bytes: 0,
+        };
+
+        let mut shared = SharedContentBatch::default();
+        let batch = MessageBatch::build(&[&span], &[Some(dedup)], false, &mut shared);
+        assert_eq!(batch.span_roles[0], vec![Role::Other as i8]);
+        assert_eq!(shared.trajectory_rows(|_| false)[0].role, Role::Other as i8);
     }
 
     #[test]

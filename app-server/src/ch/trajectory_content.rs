@@ -46,11 +46,16 @@ pub struct CHTrajectoryContent {
 impl ClickhouseInsertable for CHTrajectoryContent {
     const TABLE: Table = Table::TrajectoryContent;
 
+    /// A block spanning more than `max_partitions_per_insert_block` months
+    /// (clients with broken clocks) would otherwise fail, and with it every
+    /// span batch in the async-insert flush.
     fn configure_insert(insert: Insert<Self>) -> Insert<Self> {
-        insert.with_setting(
-            "async_insert_busy_timeout_max_ms",
-            SPANS_CH_ASYNC_INSERT_BUSY_TIMEOUT_MAX_MS.as_str(),
-        )
+        insert
+            .with_setting(
+                "async_insert_busy_timeout_max_ms",
+                SPANS_CH_ASYNC_INSERT_BUSY_TIMEOUT_MAX_MS.as_str(),
+            )
+            .with_setting("throw_on_max_partitions_per_insert_block", "0")
     }
 
     fn to_data_plane_batch(items: Vec<Self>) -> DataPlaneBatch {

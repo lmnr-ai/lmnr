@@ -48,11 +48,12 @@ ALTER TABLE spans
             nullIf(simpleJSONExtractString(attributes, 'gen_ai.response.finish_reason'), ''),
             JSONExtract(simpleJSONExtractRaw(attributes, 'gen_ai.response.finish_reasons'), 'Array(String)')[1]
         ),
-    -- Not `arrayExists(e -> e.name = ...)`: merges and mutations evaluate
-    -- this for parts written before the column, and they cannot resolve a
-    -- lambda's tuple field, so every merge of an old part would fail.
+    -- `tupleElement`, not `e.name`: merges and mutations compute this for
+    -- parts written before the column and cannot resolve a lambda's tuple
+    -- field, so every merge of an old part would fail. Not `events.name`
+    -- either: an INSERT that omits `events` then fails (CH 26.5).
     ADD COLUMN IF NOT EXISTS has_exception Bool
-        MATERIALIZED has(events.name, 'exception'),
+        MATERIALIZED arrayExists(e -> tupleElement(e, 'name') = 'exception', events),
     -- Vercel's `ai.toolCall.name` becomes the span name at ingest.
     ADD COLUMN IF NOT EXISTS tool_name String
         MATERIALIZED if(
