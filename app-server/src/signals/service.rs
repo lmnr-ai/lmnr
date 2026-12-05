@@ -128,15 +128,21 @@ pub fn error_response(e: CrudError) -> actix_web::HttpResponse {
 /// evaluator implements, so anything else was stored and then never fired.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(tag = "type", rename_all = "camelCase")]
-#[schemars(description = "When a signal is evaluated for a trace.")]
+#[schemars(
+    description = "When a signal is evaluated for a trace.",
+    transform = crate::utils::describe_type_tags
+)]
 pub enum Trigger {
-    /// The trace's root span finished. Right for most traces.
+    /// Evaluate the trace once its root span finishes. Right for most traces.
     #[default]
     RootSpanFinished,
     /// A span with any of these names finished. For distributed traces where no
     /// single span is observably the root.
     #[serde(rename_all = "camelCase")]
-    SpanName { span_names: Vec<String> },
+    SpanName {
+        /// Exact span names, as in `spans.name`; the signal runs when any of them finishes.
+        span_names: Vec<String>,
+    },
 }
 
 impl Trigger {
@@ -257,20 +263,26 @@ impl Mode {
     }
 }
 
-#[derive(Debug, Serialize)]
+// `JsonSchema`: the MCP signal tools' `outputSchema`.
+#[derive(Debug, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SignalResponse {
     pub id: Uuid,
     pub project_id: Uuid,
     pub name: String,
     pub prompt: String,
+    /// JSON schema of the payload each event carries.
     pub structured_output: Value,
+    /// Percent of matching traces evaluated; `null` evaluates every one.
     pub sample_rate: Option<i64>,
     pub disabled: bool,
+    #[schemars(with = "String")]
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub trigger: Trigger,
+    /// Conditions a trace must meet, as `{"column", "operator", "value"}` objects.
     pub filters: Vec<Value>,
     pub mode: Mode,
+    /// Current definition version (`list_signal_versions`).
     pub version: i32,
     /// Workspace LLM profile id + pinned model; both `null` when the signal
     /// runs on the server's env `LLM_PROVIDER`. The name rides along for display.
@@ -319,12 +331,13 @@ impl SignalResponse {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SignalVersionResponse {
     pub version: i32,
-    /// Stored snapshot blob.
+    /// Stored snapshot of the prompt and payload schema this version ran with.
     pub definition: Value,
+    #[schemars(with = "String")]
     pub created_at: chrono::DateTime<chrono::Utc>,
 }
 
@@ -431,6 +444,7 @@ pub struct SignalInput {
     /// "properties": {"reason": {"type": "string", "description": "..."}}, "required":
     /// ["reason"]}`. Property types are string, number or boolean (optionally with `enum`),
     /// and every property is listed in `required`.
+    #[schemars(extend("type" = "object"))]
     pub structured_output: Value,
     /// Percent of matching traces to evaluate. Omit to evaluate every one.
     #[serde(default)]
@@ -596,7 +610,7 @@ pub async fn list_signal_versions(
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateSignalInput {
-    /// New display name, unique within the project.
+    /// New display name; events carry it as `signal_name`. Omit to keep the current one.
     #[serde(default)]
     #[schemars(length(min = 1, max = 255))]
     pub name: Option<String>,
@@ -606,6 +620,7 @@ pub struct UpdateSignalInput {
     /// New payload JSON schema, in the same shape `create_signal` takes. Adds a definition
     /// version.
     #[serde(default)]
+    #[schemars(extend("type" = ["object", "null"]))]
     pub structured_output: Option<Value>,
     // Absent = leave stored; `null` = clear sampling. Plain `Option` collapses both. The MCP
     // `update_signal` tool ignores `null` and clears through `clearSampleRate` instead.

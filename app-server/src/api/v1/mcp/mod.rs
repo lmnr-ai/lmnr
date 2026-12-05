@@ -4,7 +4,7 @@ use actix_web::{HttpMessage, HttpRequest, HttpResponse, http::header, web};
 use bytes::Bytes;
 use rmcp::{
     ErrorData as McpError, RoleServer, ServerHandler,
-    handler::server::{router::tool::ToolRouter, wrapper::Parameters},
+    handler::server::{router::tool::ToolRouter, tool::schema_for_output, wrapper::Parameters},
     model::{
         CallToolResponse, CallToolResult, ClientJsonRpcMessage, ContentBlock, GetExtensions, Icon,
         Implementation, ServerCapabilities, ServerConfig,
@@ -15,7 +15,7 @@ use rmcp::{
     transport::OneshotTransport,
 };
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use crate::{
@@ -30,6 +30,7 @@ use crate::{
     cache::Cache,
     db::{self, DB},
     mq::MessageQueue,
+    posthog::usage::McpCall,
     query_engine::QueryEngine,
     sql::{self, ClickhouseReadonlyClient, SqlQueryError, SqlQuerySource},
 };
@@ -37,8 +38,11 @@ use crate::{
 #[cfg(feature = "signals")]
 mod enterprise;
 mod llm_profiles;
+mod setup;
 mod signals;
 mod traces;
+
+pub use setup::{accepts_html, setup_page};
 
 // ============ Per-request context ============
 
@@ -76,6 +80,39 @@ pub struct QuerySqlParams {
 
 /// A trace id as a hyphenated GUID or the 32 hex digits OpenTelemetry emits; `Uuid` parses both.
 const TRACE_ID_PATTERN: &str = r"^(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[0-9a-fA-F]{32})$";
+
+// ============ Tool outputs ============
+// A tool's `output_schema` type must be what its body passes to `ToolOutput`: clients
+// validate `structuredContent` against it.
+
+#[derive(Serialize, schemars::JsonSchema)]
+struct SqlRows {
+    /// One object per row, keyed by column name.
+    #[schemars(with = "Vec<Map<String, Value>>")]
+    rows: Vec<Value>,
+}
+
+#[derive(Serialize, schemars::JsonSchema)]
+struct SqlSchema {
+    schema: String,
+}
+
+#[derive(Serialize, schemars::JsonSchema)]
+struct ProjectList {
+    projects: Vec<McpProject>,
+}
+
+#[derive(Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct McpProject {
+    id: Uuid,
+    name: String,
+    /// Set for OAuth sessions only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workspace_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workspace_name: Option<String>,
+}
 
 // ============ SQL schema ============
 
@@ -177,13 +214,14 @@ impl LaminarMcpServer {
         router
     }
 
-    /// Run a read-only ClickHouse SELECT on the project's Laminar data and get the rows back as
-    /// a JSON array. Call `get_sql_schema` first for the tables, columns, enum values, joins and
-    /// examples. Queries are already scoped to the project: never filter on or select a
-    /// `project_id` column.
+    /// Run a read-only ClickHouse SELECT on the project's Laminar data and get the result back
+    /// as `rows`, one JSON object per row. Call `get_sql_schema` first for the tables, columns,
+    /// enum values, joins and examples. Queries are already scoped to the project: never filter
+    /// on or select a `project_id` column.
     #[tool(
         name = "query_laminar_sql",
         title = "Query Laminar SQL",
+        output_schema = schema_for_output::<SqlRows>(),
         annotations(
             title = "Query Laminar SQL",
             read_only_hint = true,
@@ -232,7 +270,7 @@ impl LaminarMcpServer {
                     }
                     e => ToolError::message(e.to_string()),
                 })?;
-                Ok(ToolOutput::json(&output.rows)
+                Ok(ToolOutput::json(&SqlRows { rows: output.rows })
                     .metadata(json!({ "query": query, "tables": output.tables })))
             },
         )
@@ -245,6 +283,7 @@ impl LaminarMcpServer {
     #[tool(
         name = "get_sql_schema",
         title = "Get SQL schema",
+        output_schema = schema_for_output::<SqlSchema>(),
         annotations(
             title = "Get SQL schema",
             read_only_hint = true,
@@ -254,7 +293,8 @@ impl LaminarMcpServer {
         )
     )]
     async fn get_sql_schema(&self) -> Result<CallToolResponse, McpError> {
-        Ok(CallToolResult::success(vec![ContentBlock::text(sql_schema_text())]).into())
+        let schema = sql_schema_text();
+        Ok(ToolOutput::text(schema.clone(), &SqlSchema { schema }).response)
     }
 
     /// List the Laminar projects this connection can act on, each with its `id`, `name` and
@@ -262,6 +302,7 @@ impl LaminarMcpServer {
     #[tool(
         name = "list_projects",
         title = "List projects",
+        output_schema = schema_for_output::<ProjectList>(),
         annotations(
             title = "List projects",
             read_only_hint = true,
@@ -282,14 +323,18 @@ impl LaminarMcpServer {
             McpCaller::ApiKey(key) => {
                 db::projects::get_project_name(&self.db.pool, &key.project_id)
                     .await
-                    .map(|name| vec![json!({ "id": key.project_id, "name": name })])
+                    .map(|name| {
+                        vec![McpProject {
+                            id: key.project_id,
+                            name,
+                            workspace_id: None,
+                            workspace_name: None,
+                        }]
+                    })
             }
         };
         match projects {
-            Ok(projects) => Ok(CallToolResult::success(vec![ContentBlock::text(
-                serde_json::to_string_pretty(&json!({ "projects": projects })).unwrap_or_default(),
-            )])
-            .into()),
+            Ok(projects) => Ok(ToolOutput::json(&ProjectList { projects }).response),
             Err(e) => Ok(tool_error(format!("Failed to list projects: {e}"))),
         }
     }
@@ -342,13 +387,18 @@ struct ToolOutput {
 }
 
 impl ToolOutput {
+    /// `value` as `structuredContent`, and as compact JSON text for clients that only read
+    /// `content`: that text goes to the model, and indentation costs tokens.
     fn json<T: Serialize>(value: &T) -> Self {
-        Self::text(serde_json::to_string_pretty(value).unwrap_or_default())
+        Self::text(serde_json::to_string(value).unwrap_or_default(), value)
     }
 
-    fn text(text: impl Into<String>) -> Self {
+    /// `text` for the model, with `value` as `structuredContent`.
+    fn text<T: Serialize>(text: impl Into<String>, value: &T) -> Self {
+        let mut result = CallToolResult::success(vec![ContentBlock::text(text.into())]);
+        result.structured_content = serde_json::to_value(value).ok();
         Self {
-            response: CallToolResult::success(vec![ContentBlock::text(text.into())]).into(),
+            response: result.into(),
             target: None,
             metadata: None,
         }
@@ -463,11 +513,16 @@ impl LaminarMcpServer {
 }
 
 impl LaminarMcpServer {
-    async fn user_projects(&self, user: &McpUser) -> anyhow::Result<Vec<Value>> {
+    async fn user_projects(&self, user: &McpUser) -> anyhow::Result<Vec<McpProject>> {
         let projects = db::projects::get_projects_for_user(&self.db.pool, &user.user_id).await?;
         Ok(projects
             .into_iter()
-            .map(|project| serde_json::to_value(project).unwrap_or_default())
+            .map(|project| McpProject {
+                id: project.id,
+                name: project.name,
+                workspace_id: Some(project.workspace_id),
+                workspace_name: Some(project.workspace_name),
+            })
             .collect())
     }
 
@@ -694,6 +749,8 @@ pub async fn mcp_handler(
                 extensions.insert(caller.clone());
             }
 
+            let usage = McpCall::from_request(&request.request);
+
             // Use rmcp's OneshotTransport + serve_directly (same pattern as the
             // official tower handler) to route through our ServerHandler.
             let (transport, mut receiver) =
@@ -707,6 +764,10 @@ pub async fn mcp_handler(
             // Collect the response from the channel
             match receiver.recv().await {
                 Some(response) => {
+                    let response = serde_json::to_value(&response).unwrap_or_else(|_| json!({}));
+                    if let Some(usage) = usage {
+                        usage.capture(&req, &response);
+                    }
                     let body = serde_json::to_vec(&response).unwrap_or_else(|_| b"{}".to_vec());
                     HttpResponse::Ok()
                         .content_type("application/json")
@@ -854,6 +915,17 @@ mod tests {
         }
     }
 
+    /// Clients on protocols before 2026-07-28 require an object `outputSchema` root.
+    #[test]
+    fn every_tool_declares_an_object_output_schema() {
+        for tool in LaminarMcpServer::all_tools().list_all() {
+            let schema = tool
+                .output_schema
+                .unwrap_or_else(|| panic!("{} has no outputSchema", tool.name));
+            assert_eq!(schema["type"], json!("object"), "{}", tool.name);
+        }
+    }
+
     /// Claude Code truncates each tool description and the server instructions past 2 KB.
     #[test]
     fn metadata_fits_claude_code_limit() {
@@ -939,6 +1011,27 @@ mod tests {
         }))
         .expect("query_laminar_sql accepts null parameters");
         assert!(query.parameters.is_empty());
+    }
+
+    /// claude.ai rejects a tool whose parameter has no `type` (a bare `$ref` or untyped JSON);
+    /// an `anyOf` of typed branches passes.
+    #[test]
+    fn every_tool_parameter_has_a_type() {
+        for tool in LaminarMcpServer::all_tools().list_all() {
+            let properties = tool
+                .input_schema
+                .get("properties")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            for (name, schema) in properties {
+                assert!(
+                    schema.get("type").is_some() || schema.get("anyOf").is_some(),
+                    "{}.{name} has no type: {schema}",
+                    tool.name
+                );
+            }
+        }
     }
 
     /// `deserialize_with` must not change what the fields advertise.

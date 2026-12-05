@@ -133,6 +133,8 @@ pub(super) fn build_client(profile: &LlmProfile) -> ProviderResult<ProviderClien
                 ProviderClient::OpenAIResponses(OpenAIResponsesClient::from_config(explicit)?)
             }
         }
+        // The store gives these the flow queue's client (`LlmProfileStore::client_for`).
+        LlmProfileProvider::Flow => return Err(ctx("flow profiles have no client of their own")),
     };
     Ok(client)
 }

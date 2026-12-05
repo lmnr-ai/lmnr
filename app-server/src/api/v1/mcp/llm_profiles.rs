@@ -2,11 +2,14 @@
 //! `api::v1::llm_profiles::handlers`, which both the API-key and CLI routes use.
 
 use rmcp::{
-    ErrorData as McpError, RoleServer, handler::server::wrapper::Parameters,
-    model::CallToolResponse, schemars, service::RequestContext, tool, tool_router,
+    ErrorData as McpError, RoleServer,
+    handler::server::{tool::schema_for_output, wrapper::Parameters},
+    model::CallToolResponse,
+    schemars,
+    service::RequestContext,
+    tool, tool_router,
 };
-use serde::Deserialize;
-use serde_json::json;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{
@@ -21,6 +24,12 @@ use crate::{
         },
     },
 };
+
+#[derive(Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct LlmProfileList {
+    llm_profiles: Vec<LlmProfileResponse>,
+}
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -66,6 +75,7 @@ pub struct UpdateLlmProfileParams {
     /// Credentials to replace. Keys you leave out, or pass back as the masks `get_llm_profile`
     /// returns, keep the stored secret.
     #[serde(default, deserialize_with = "echoed_secrets")]
+    #[schemars(extend("type" = "object"))]
     pub secrets: ProfileSecrets,
     /// Model ids the profile offers; replaces the whole list.
     #[serde(default)]
@@ -113,7 +123,8 @@ pub struct ProfileConfigPatch {
     /// Endpoint of an Azure deployment or a custom gateway. `""` clears it.
     #[serde(default)]
     pub base_url: Option<String>,
-    /// Azure API version. `""` clears it.
+    /// `api-version` query parameter an Azure OpenAI profile sends, e.g. `preview`. `""` clears
+    /// it, so requests go to Azure's v1 API without one.
     #[serde(default)]
     pub api_version: Option<String>,
     /// Names of the extra headers a custom gateway receives, with their values in
@@ -184,10 +195,12 @@ impl LaminarMcpServer {
 impl LaminarMcpServer {
     /// List the LLM profiles of the project's workspace: the provider credentials and models
     /// that signals and the playground run on. Each comes with its id, name, provider, config
-    /// and models; secrets come back masked.
+    /// and models; secrets come back masked. Use it to pick the `llmProfileId` and `model` for
+    /// `create_signal`, or to find a profile to update or delete.
     #[tool(
         name = "list_llm_profiles",
         title = "List LLM profiles",
+        output_schema = schema_for_output::<LlmProfileList>(),
         annotations(
             title = "List LLM profiles",
             read_only_hint = true,
@@ -209,16 +222,21 @@ impl LaminarMcpServer {
             |scope: ProjectScope| async move {
                 let workspace_id = self.workspace_id(&scope).await?;
                 let profiles = service::list_llm_profiles(&self.db.pool, workspace_id).await?;
-                Ok(ToolOutput::json(&json!({ "llmProfiles": profiles })))
+                Ok(ToolOutput::json(&LlmProfileList {
+                    llm_profiles: profiles,
+                }))
             },
         )
         .await
     }
 
-    /// Get one LLM profile: its name, provider, config and models, with secrets masked.
+    /// Get one LLM profile: its name, provider, config and models, with secrets masked. Use it
+    /// to check a profile's models before pointing a signal at it, or to read the current
+    /// values before `update_llm_profile`.
     #[tool(
         name = "get_llm_profile",
         title = "Get LLM profile",
+        output_schema = schema_for_output::<LlmProfileResponse>(),
         annotations(
             title = "Get LLM profile",
             read_only_hint = true,
@@ -248,12 +266,14 @@ impl LaminarMcpServer {
         .await
     }
 
-    /// Create an LLM profile in the project's workspace, shared by all of its projects. The
+    /// Create an LLM profile in the project's workspace, shared by all of its projects, when no
+    /// existing profile (`list_llm_profiles`) has the provider and models you need. The
     /// provider decides which `config` and `secrets` fields are needed. Secrets are stored
     /// encrypted and never returned in full. Returns the created profile.
     #[tool(
         name = "create_llm_profile",
         title = "Create LLM profile",
+        output_schema = schema_for_output::<LlmProfileResponse>(),
         annotations(
             title = "Create LLM profile",
             read_only_hint = false,
@@ -289,6 +309,7 @@ impl LaminarMcpServer {
     #[tool(
         name = "update_llm_profile",
         title = "Update LLM profile",
+        output_schema = schema_for_output::<LlmProfileResponse>(),
         annotations(
             title = "Update LLM profile",
             read_only_hint = false,
@@ -335,6 +356,7 @@ impl LaminarMcpServer {
     #[tool(
         name = "delete_llm_profile",
         title = "Delete LLM profile",
+        output_schema = schema_for_output::<LlmProfileResponse>(),
         annotations(
             title = "Delete LLM profile",
             read_only_hint = false,
@@ -374,6 +396,7 @@ impl LaminarMcpServer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn gateway() -> ProfileConfig {
         ProfileConfig {

@@ -1,3 +1,4 @@
+import * as Sentry from "@sentry/nextjs";
 import { asc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod/v4";
 
@@ -57,6 +58,20 @@ async function toLlmProfile(row: ProfileRow, models: string[]): Promise<LlmProfi
   };
 }
 
+/**
+ * Rows edited in Postgres (e.g. `flow` profiles) can be unreadable here: secrets
+ * copied from another row don't decrypt, since the profile id is their AAD. Such
+ * a row is reported and left out rather than failing the whole list.
+ */
+async function toListedLlmProfile(row: ProfileRow, models: string[]): Promise<LlmProfile | null> {
+  try {
+    return await toLlmProfile(row, models);
+  } catch (error) {
+    Sentry.captureException(error, { tags: { source: "listLlmProfiles" }, extra: { profileId: row.id } });
+    return null;
+  }
+}
+
 async function loadModels(profileIds: string[]): Promise<Map<string, string[]>> {
   const models = new Map<string, string[]>();
   if (profileIds.length === 0) return models;
@@ -82,7 +97,8 @@ export async function listLlmProfiles(input: z.infer<typeof ListLlmProfilesSchem
     .orderBy(sql`lower(${llmProfiles.name})`, llmProfiles.name);
 
   const models = await loadModels(rows.map((r) => r.id));
-  return Promise.all(rows.map((row) => toLlmProfile(row, models.get(row.id) ?? [])));
+  const profiles = await Promise.all(rows.map((row) => toListedLlmProfile(row, models.get(row.id) ?? [])));
+  return profiles.filter((profile) => profile !== null);
 }
 
 export type LlmProfileOption = {

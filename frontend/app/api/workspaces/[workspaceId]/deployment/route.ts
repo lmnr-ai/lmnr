@@ -16,7 +16,7 @@ export const PUT = handlerWithAudit<{ workspaceId: string }>(
     const { workspaceId } = await ctx.params;
 
     const body = await req.json();
-    await updateDeployment({ workspaceId, ...body });
+    await updateDeployment({ ...body, workspaceId });
 
     return Response.json({ success: true });
   }

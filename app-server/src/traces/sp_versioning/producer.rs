@@ -6,10 +6,7 @@
 //! a miss ships the raw text for consumer-side classification.
 //!
 //! - [`publish_static_prompt_candidates`] — system prompts, once per ingest
-//!   batch. The internal-project filter, then a feature-flag dispatch:
-//!   `Feature::SystemPromptVersioning` routes to this LLM-free pipeline, off
-//!   routes to the legacy skeleton-hash pipeline
-//!   (`static_sp_extraction::producer`), which needs an LLM client.
+//!   batch, when `Feature::SystemPromptVersioning` is on.
 //! - [`resolve_and_publish`] — a single text whose caller needs the version
 //!   synchronously (the user-task hook keys its regex on the user template's).
 
@@ -22,7 +19,6 @@ use super::{VersionKind, consumer::SpVersioningMessage, similarity, versions, wi
 use crate::{
     cache::{Cache, CacheTrait},
     features::{Feature, is_feature_enabled},
-    llm::llm_client_available,
     mq::{MessageQueue, MessageQueueTrait},
 };
 
@@ -75,14 +71,11 @@ async fn should_probe(cache: &Cache, kind: VersionKind, project_id: Uuid, partit
 /// ingest producer.
 pub struct StaticPromptCandidate {
     pub project_id: Uuid,
-    /// Source trace — the legacy accumulator keeps at most one sample per
-    /// trace; v2 window entries key on it for raw refetch.
+    /// Source trace — window entries key on it for raw refetch.
     pub trace_id: Uuid,
     pub span_id: Uuid,
-    /// Naive signature (`lmnr.span.prompt_hash`), the legacy pipeline's key.
-    pub prompt_hash: String,
-    /// The v2 agent identity (`lmnr.span.agent_hash`); `None` for a span no
-    /// defined agent matches, which only the legacy pipeline versions.
+    /// The agent identity (`lmnr.span.agent_hash`); `None` for a span no
+    /// defined agent matches, which is not versioned.
     pub agent_hash: Option<String>,
     /// Byte-identity hash of the prompt, computed once on the ingest producer.
     pub full_prompt_hash: String,
@@ -118,7 +111,7 @@ fn checkpoints_internal_project_id() -> Option<Uuid> {
         .and_then(|s| Uuid::parse_str(&s).ok())
 }
 
-/// Publish a batch's system prompts to the active pipeline's queue.
+/// Publish a batch's system prompts to the versioning queue.
 /// Best-effort: cache/publish failures are logged and never propagated — a
 /// later span with the same prompt re-triggers.
 pub async fn publish_static_prompt_candidates(
@@ -126,26 +119,15 @@ pub async fn publish_static_prompt_candidates(
     cache: Arc<Cache>,
     queue: Arc<MessageQueue>,
 ) {
+    if !is_feature_enabled(Feature::SystemPromptVersioning) {
+        return;
+    }
     let checkpoints_project_id = checkpoints_internal_project_id();
     let candidates: Vec<StaticPromptCandidate> = candidates
         .into_iter()
         .filter(|c| Some(c.project_id) != checkpoints_project_id)
         .collect();
     if candidates.is_empty() {
-        return;
-    }
-
-    if !is_feature_enabled(Feature::SystemPromptVersioning) {
-        // Without the shared LLM client the legacy extraction workers never
-        // spawn, the regex caches never fill, and every ingest batch would
-        // re-publish the same prompts forever.
-        if !llm_client_available() {
-            return;
-        }
-        crate::traces::static_sp_extraction::producer::publish_legacy_candidates(
-            candidates, &cache, &queue,
-        )
-        .await;
         return;
     }
 
@@ -378,7 +360,6 @@ mod tests {
             project_id: Uuid::nil(),
             trace_id: Uuid::nil(),
             span_id,
-            prompt_hash: "skeleton".to_string(),
             agent_hash: Some("agent01".to_string()),
             full_prompt_hash: "full".to_string(),
             system_prompt: "prompt".to_string(),

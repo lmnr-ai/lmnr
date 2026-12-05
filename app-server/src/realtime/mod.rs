@@ -13,7 +13,7 @@ use crate::pubsub::{PubSub, PubSubTrait, SseChannel, keys::SSE_CHANNEL_PATTERN};
 #[derive(Clone)]
 pub struct SseConnection {
     pub id: Uuid,
-    pub sender: mpsc::UnboundedSender<SseMessage>,
+    pub sender: mpsc::UnboundedSender<Bytes>,
 }
 
 /// Subscription key that identifies what messages a client wants to receive
@@ -24,13 +24,20 @@ pub type SubscriptionKey = String;
 pub type SseConnectionMap = Arc<DashMap<(Uuid, SubscriptionKey), Vec<SseConnection>>>;
 
 /// SSE message receiver
-pub type SseReceiver = mpsc::UnboundedReceiver<SseMessage>;
+type SseReceiver = mpsc::UnboundedReceiver<Bytes>;
 
 /// Message types for SSE
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SseMessage {
     pub event_type: String,
     pub data: serde_json::Value,
+}
+
+impl SseMessage {
+    fn encode_frame(&self) -> Bytes {
+        let data = serde_json::to_string(&self.data).unwrap_or_default();
+        Bytes::from(format!("event: {}\ndata: {}\n\n", self.event_type, data))
+    }
 }
 
 /// Create SSE response stream - simply forwards messages from the receiver
@@ -40,10 +47,8 @@ fn create_sse_stream(
 ) -> impl Stream<Item = Result<Bytes, actix_web::Error>> {
     stream! {
         // Simply forward messages as they arrive
-        while let Some(message) = receiver.recv().await {
-            let json_data = serde_json::to_string(&message.data).unwrap_or_default();
-            let sse_data = format!("event: {}\ndata: {}\n\n", message.event_type, json_data);
-            yield Ok(Bytes::from(sse_data));
+        while let Some(frame) = receiver.recv().await {
+            yield Ok(frame);
         }
     }
 }
@@ -60,7 +65,7 @@ pub fn create_sse_response(
 
     // Send initial message if provided - this will be buffered until stream starts
     if let Some(msg) = initial_message {
-        let _ = sender.send(msg); // Safe to ignore error, channel just created
+        let _ = sender.send(msg.encode_frame()); // Safe to ignore error, channel just created
     }
 
     // Add connection to the global map
@@ -94,10 +99,7 @@ pub fn create_sse_response(
         loop {
             interval.tick().await;
 
-            let heartbeat = SseMessage {
-                event_type: "heartbeat".to_string(),
-                data: serde_json::json!({}),
-            };
+            let heartbeat = Bytes::from_static(b"event: heartbeat\ndata: {}\n\n");
 
             // Try to send heartbeat - if it fails, connection is dead
             if sender.send(heartbeat).is_err() {
@@ -160,9 +162,11 @@ pub fn send_to_local_connections(
 
     if let Some(mut conns) = connections.get_mut(&key) {
         let initial_count = conns.len();
+        // Encode once. Each downstream queue shares the same immutable bytes.
+        let frame = message.encode_frame();
 
         // Remove closed connections while sending
-        conns.retain(|conn| match conn.sender.send(message.clone()) {
+        conns.retain(|conn| match conn.sender.send(frame.clone()) {
             Ok(_) => true,
             Err(e) => {
                 log::info!(
@@ -260,4 +264,49 @@ pub async fn start_redis_subscriber(
         })
         .await
         .map_err(|e| anyhow::anyhow!("Redis subscriber failed: {:?}", e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_fanout_shares_one_encoded_frame() {
+        let project_id = Uuid::new_v4();
+        let key = "trace";
+        let connections = SseConnectionMap::default();
+        let (first, mut first_rx) = mpsc::unbounded_channel();
+        let (second, mut second_rx) = mpsc::unbounded_channel();
+        connections.insert(
+            (project_id, key.to_string()),
+            vec![
+                SseConnection {
+                    id: Uuid::new_v4(),
+                    sender: first,
+                },
+                SseConnection {
+                    id: Uuid::new_v4(),
+                    sender: second,
+                },
+            ],
+        );
+
+        send_to_local_connections(
+            &connections,
+            &project_id,
+            key,
+            &SseMessage {
+                event_type: "span_update".to_string(),
+                data: serde_json::json!({"text": "a\nb"}),
+            },
+        );
+
+        let first = first_rx.try_recv().unwrap();
+        let second = second_rx.try_recv().unwrap();
+        assert_eq!(first.as_ptr(), second.as_ptr());
+        assert_eq!(
+            &first[..],
+            b"event: span_update\ndata: {\"text\":\"a\\nb\"}\n\n"
+        );
+    }
 }

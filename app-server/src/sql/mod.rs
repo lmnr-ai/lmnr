@@ -114,9 +114,27 @@ impl ClickhouseReadonlyClient {
         Self(client)
     }
 
-    pub fn query(&self, sql: &str) -> clickhouse::query::Query {
-        self.0.query(sql)
+    /// Every user query reaches ClickHouse through here, as final SQL that
+    /// takes values only via server-side `{name:Type}` parameters. The query id
+    /// carries the tenant for the row policies boot puts on the read-only user
+    /// (`frontend/lib/clickhouse/tenant-policies.ts`): unlike a setting, no SQL can change it.
+    pub fn query(&self, project_id: Uuid, sql: &str) -> clickhouse::query::Query {
+        self.0
+            .query(&escape_bind_markers(sql))
+            .with_setting("query_id", tenant_query_id(project_id))
     }
+}
+
+/// The row policies read the tenant back as the first 36 characters of
+/// `initialQueryID()`, which parallel replicas inherit from this query.
+fn tenant_query_id(project_id: Uuid) -> String {
+    format!("{project_id}-{}", Uuid::new_v4())
+}
+
+/// The `clickhouse` crate reads every bare `?`, even inside a string literal,
+/// as a client-side bind marker; `??` is its escape for a literal `?`.
+fn escape_bind_markers(sql: &str) -> String {
+    sql.replace('?', "??")
 }
 
 /// `policy` is the caller's read restrictions; it is baked into the
@@ -334,7 +352,16 @@ pub async fn route_and_run_query(
 
 #[cfg(test)]
 mod tests {
-    use super::SqlQueryError;
+    use super::{SqlQueryError, escape_bind_markers};
+
+    #[test]
+    fn escape_bind_markers_doubles_every_question_mark() {
+        assert_eq!(
+            escape_bind_markers("SELECT match(c, 'a.?b'), '?fields' WHERE x = '??'"),
+            "SELECT match(c, 'a.??b'), '??fields' WHERE x = '????'"
+        );
+        assert_eq!(escape_bind_markers("SELECT 1"), "SELECT 1");
+    }
 
     #[test]
     fn unavailable_message_is_shown_verbatim() {

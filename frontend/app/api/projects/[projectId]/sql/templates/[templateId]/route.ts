@@ -9,9 +9,9 @@ export const PUT = handlerWithAudit<{ projectId: string; templateId: string }>(
     const body = await req.json();
 
     const updatedTemplate = await updateSqlTemplate({
+      ...body,
       projectId,
       templateId,
-      ...body,
     });
     await audit.target(templateId);
 

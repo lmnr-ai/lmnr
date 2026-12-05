@@ -639,6 +639,8 @@ export const agents = pgTable(
     currentVersionId: uuid("current_version_id"),
     releaseMode: boolean("release_mode").default(false).notNull(),
     definition: jsonb(),
+    githubRepoId: bigint("github_repo_id", { mode: "number" }),
+    githubRepoFullName: text("github_repo_full_name"),
   },
   (table) => [
     foreignKey({
@@ -661,7 +663,10 @@ export const agentVersions = pgTable(
     coreLines: bigint("core_lines", { mode: "number" }).array().notNull(),
     systemPrompt: text("system_prompt").default("").notNull(),
     toolDefinitions: text("tool_definitions").default("").notNull(),
+    source: jsonb(),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+    deletedAt: timestamp("deleted_at", { withTimezone: true, mode: "string" }),
+    shownVersionHash: text("shown_version_hash"),
   },
   (table) => [
     foreignKey({
@@ -1408,6 +1413,7 @@ export const projectApiKeys = pgTable(
     isIngestOnly: boolean("is_ingest_only").default(false).notNull(),
     userId: uuid("user_id"),
     expiresAt: timestamp("expires_at", { withTimezone: true, mode: "string" }),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true, mode: "string" }),
   },
   (table) => [
     index("project_api_keys_hash_idx").using("hash", table.hash.asc().nullsLast().op("text_ops")),

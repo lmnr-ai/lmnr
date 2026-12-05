@@ -67,6 +67,8 @@ declare module "@tanstack/react-table" {
     truncated?: boolean;
     // Custom dropdown items rendered in the column header dropdown menu between
     // sort options and "Hide column". Used for inline controls like scale selectors.
+    // Extra classes for this column's body cells (e.g. dropping the default horizontal padding).
+    cellClassName?: string;
     customDropdownItems?: (
       table: unknown
     ) => Array<{ label: string; icon?: ReactNode; isActive?: boolean; onClick: () => void }>;

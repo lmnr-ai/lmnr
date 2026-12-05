@@ -4,10 +4,21 @@
 pub const CUSTOM_MODEL_COSTS_CACHE_KEY: &str = "custom_model_costs";
 pub const MODEL_COSTS_CACHE_KEY: &str = "model_costs";
 pub const PROJECT_API_KEY_CACHE_KEY: &str = "project_api_key";
+/// `project_api_key_last_used:{key_id}` → claimed by the instance that writes
+/// `project_api_keys.last_used_at` for the current interval.
+pub const PROJECT_API_KEY_LAST_USED_CACHE_KEY: &str = "project_api_key_last_used";
 pub const PROJECT_CACHE_KEY: &str = "project";
+/// `posthog_user_email:{user_id}` → the email PostHog knows the user by. Expires by TTL only.
+pub const POSTHOG_USER_EMAIL_CACHE_KEY: &str = "posthog_user_email";
+/// `posthog_workspace_name:{workspace_id}` → the PostHog `workspace` group key. Expires by TTL only.
+pub const POSTHOG_WORKSPACE_NAME_CACHE_KEY: &str = "posthog_workspace_name";
 /// `hosted_evals_sandbox:{project_id}:{sandbox_id}` → the sandbox's Daytona toolbox
 /// URL. Present only once the sandbox was confirmed to carry the project's label.
 pub const HOSTED_EVALS_SANDBOX_CACHE_KEY: &str = "hosted_evals_sandbox";
+/// `flow_affinity_moves:{trace_hash}` → how many times the trace's flow calls
+/// moved off a full model-server container (`llm/flow/worker.rs`). Unscoped:
+/// the worker has no project id, and the value only routes calls.
+pub const FLOW_AFFINITY_MOVES_CACHE_KEY: &str = "flow_affinity_moves";
 /// `hosted_evals_capacity_lock:{project_id}`: held across a project's sandbox
 /// count and create, so concurrent creates can't all pass the same count.
 pub const HOSTED_EVALS_CAPACITY_LOCK_CACHE_KEY: &str = "hosted_evals_capacity_lock";
@@ -17,6 +28,15 @@ pub const HOSTED_EVALS_RECENT_SANDBOXES_CACHE_KEY: &str = "hosted_evals_recent_s
 /// `hosted_evals_layer:{project_id}:{diff_id}` → the registry blob (digest, size)
 /// holding that image layer, gzip-compressed.
 pub const HOSTED_EVALS_LAYER_CACHE_KEY: &str = "hosted_evals_layer";
+/// `hosted_evals_rystic_token:{token hash}` → the project a trial's Rystic token
+/// belongs to. Expires with the trial's TTL; removed when the trial is deleted.
+pub const HOSTED_EVALS_RYSTIC_TOKEN_CACHE_KEY: &str = "hosted_evals_rystic_token";
+/// `hosted_evals_rystic_sandbox:{project_id}:{sandbox_id}` → the hash of the
+/// trial's Rystic token, so deleting the trial can revoke it.
+pub const HOSTED_EVALS_RYSTIC_SANDBOX_CACHE_KEY: &str = "hosted_evals_rystic_sandbox";
+/// `hosted_evals_rystic_registrations:{token hash}` → simulator starts made with
+/// the token (counter).
+pub const HOSTED_EVALS_RYSTIC_REGISTRATIONS_CACHE_KEY: &str = "hosted_evals_rystic_registrations";
 #[cfg_attr(not(feature = "signals"), allow(dead_code))]
 pub const SIGNAL_TRIGGERS_CACHE_KEY: &str = "signal_triggers";
 /// `license_state` → the instance's license inputs (`license::Inputs`). Written on
@@ -78,6 +98,16 @@ pub const SIGNAL_BACKFILL_DISPATCH_CURSOR_CACHE_KEY: &str = "signal_backfill_dis
 #[cfg_attr(not(feature = "signals"), allow(dead_code))]
 pub const ALERT_FILTERS_CACHE_KEY: &str = "alert_filters";
 pub const WORKSPACE_BYTES_USAGE_CACHE_KEY: &str = "workspace_bytes_usage";
+/// `workspace_signal_cost:{workspace_id}:{billing_start_unix_secs}` → `i64`
+/// micro-USD of billable signal spend (completed, uncredited runs) since the
+/// billing period start, so a new period or `reset_time` starts a fresh key.
+/// Seeded from ClickHouse with SET NX (never over a live counter) and a TTL
+/// (`WORKSPACE_SIGNAL_COST_TTL_SECONDS`, default 1h) that increments never
+/// refresh, so drift heals on the next seed.
+/// Only ever incremented with `increment_if_exists`: a bare INCRBY on an
+/// expired key would leave a key with no TTL that is never re-seeded.
+#[cfg_attr(not(feature = "signals"), allow(dead_code))]
+pub const WORKSPACE_SIGNAL_COST_CACHE_KEY: &str = "workspace_signal_cost";
 #[cfg_attr(not(feature = "signals"), allow(dead_code))]
 pub const CLUSTERING_LOCK_CACHE_KEY: &str = "clustering_lock";
 /// `agent_versioning_lock:{project_id}:{agent_hash}`: one versioning run per
@@ -173,23 +203,15 @@ pub const PROJECT_MEMBER_CACHE_KEY: &str = "project_member";
 /// Positive entries only; the frontend removes the key on role change and
 /// membership removal (`frontend/lib/actions/workspace`).
 pub const MEMBER_ROLE_CACHE_KEY: &str = "member_role";
-// Static system-prompt extraction (LAM-1899). All three are namespaced by
+// Static system-prompt extraction (LAM-1899), namespaced by
 // `(project_id, prompt_hash)` — the naive signature — see
-// `traces/system_extraction/mod.rs`.
+// `traces/static_sp_extraction/mod.rs`.
 /// `naive_signature → Vec<{pattern, label}>` whose patterns' matches are the
 /// prompt's dynamic parts. `_v2` abandons pre-label entries whose shape was a
 /// bare `Vec<String>` — readers of the old key (the enterprise summarizer)
 /// degrade to their raw-prompt fallback as those entries expire, instead of
 /// failing to deserialize objects where strings were cached.
 pub const STATIC_SP_REGEX_CACHE_KEY: &str = "static_sp_regex_v2";
-/// `naive_signature → Vec<system_prompt>` samples awaiting extraction.
-pub const STATIC_SP_ACCUMULATOR_CACHE_KEY: &str = "static_sp_accumulator";
-/// `naive_signature → total occurrences seen` (a small counter kept separate
-/// from the multi-KB samples blob so bumping it doesn't rewrite the samples).
-/// Drives the static-prompt fallback when unique samples never diversify.
-pub const STATIC_SP_OCCURRENCES_CACHE_KEY: &str = "static_sp_occurrences";
-/// Per-signature extraction lock (legacy pipeline).
-pub const STATIC_SP_LOCK_CACHE_KEY: &str = "static_sp_lock";
 
 // System-prompt version tracking (`Feature::StaticSpV2`) — the base layer
 // the derived-artifact caches (static-part regexes, later user-task regexes)
@@ -269,6 +291,10 @@ pub const USER_TEMPLATE_VERSION_LOCK_CACHE_KEY: &str = "user_template_version_lo
 /// (`static_sp_extraction::worker::run_lock_cache_key`).
 pub const SYSTEM_PROMPT_REGEX_EXTRACTION_LOCK_CACHE_KEY: &str =
     "system_prompt_regex_extraction_lock";
+/// Per-version marker set after a failed agent run; demand is ignored while it
+/// lives (`static_sp_extraction::worker::cooldown_cache_key`).
+pub const SYSTEM_PROMPT_REGEX_EXTRACTION_COOLDOWN_CACHE_KEY: &str =
+    "system_prompt_regex_extraction_cooldown";
 
 // Content dedup (`traces/dedup`). `s2` is scoped by the span's locality group
 // (session, else trace) and backed by `unique_content`; the retired `s`

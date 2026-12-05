@@ -16,6 +16,7 @@ use lapin::{
 use crate::{
     api::v1::browser_sessions::{BROWSER_SESSIONS_EXCHANGE, BROWSER_SESSIONS_QUEUE},
     audit::{AUDIT_EXCHANGE, AUDIT_QUEUE},
+    llm::flow::FLOW_REQUESTS_QUEUE,
     logs::{LOGS_EXCHANGE, LOGS_QUEUE},
     notifications::{
         NOTIFICATIONS_EXCHANGE, NOTIFICATIONS_QUEUE,
@@ -31,10 +32,7 @@ use crate::{
             regex_agent::{USER_TASK_REGEX_EXCHANGE, USER_TASK_REGEX_QUEUE},
         },
         sp_versioning::VersionKind,
-        static_sp_extraction::{
-            STATIC_PROMPT_EXCHANGE, STATIC_PROMPT_QUEUE,
-            worker::{SP_REGEX_EXTRACTION_EXCHANGE, SP_REGEX_EXTRACTION_QUEUE},
-        },
+        static_sp_extraction::worker::{SP_REGEX_EXTRACTION_EXCHANGE, SP_REGEX_EXTRACTION_QUEUE},
     },
 };
 #[cfg(feature = "signals")]
@@ -243,10 +241,15 @@ fn plan() -> Vec<Op> {
         }
     }
 
+    // Published to through the default exchange, so it has none of its own.
+    ops.push(Op::Queue {
+        name: FLOW_REQUESTS_QUEUE,
+        args: quorum_args(),
+    });
+
     for (exchange, queue) in [
         (LOGS_EXCHANGE, LOGS_QUEUE),
         (REPORT_TRIGGERS_EXCHANGE, REPORT_TRIGGERS_QUEUE),
-        (STATIC_PROMPT_EXCHANGE, STATIC_PROMPT_QUEUE),
     ] {
         add_plain_queue(&mut ops, exchange, queue);
     }

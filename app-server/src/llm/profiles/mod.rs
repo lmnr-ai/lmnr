@@ -40,6 +40,9 @@ pub enum LlmProfileProvider {
     Custom,
     /// OpenAI-compatible gateway over the Responses API.
     CustomResponses,
+    /// OpenAI-compatible gateway over Chat Completions whose calls go through
+    /// Laminar's flow queue. Set in Postgres only; the API and UI never write it.
+    Flow,
 }
 
 impl LlmProfileProvider {
@@ -58,12 +61,13 @@ impl LlmProfileProvider {
             Self::AzureAnthropic => "azure_anthropic",
             Self::Custom => "custom",
             Self::CustomResponses => "custom_responses",
+            Self::Flow => "flow",
         }
     }
 
     /// A user-supplied base URL plus optional custom headers, whichever API shape it speaks.
     pub fn is_custom_gateway(self) -> bool {
-        matches!(self, Self::Custom | Self::CustomResponses)
+        matches!(self, Self::Custom | Self::CustomResponses | Self::Flow)
     }
 
     /// Provider name reported on spans and used for cost keying: the `model_costs`
@@ -74,7 +78,8 @@ impl LlmProfileProvider {
             Self::OpenaiCompletions
             | Self::OpenaiResponses
             | Self::Custom
-            | Self::CustomResponses => "openai",
+            | Self::CustomResponses
+            | Self::Flow => "openai",
             Self::Anthropic => "anthropic",
             Self::Gemini => "gemini",
             Self::Groq => "groq",
@@ -99,16 +104,19 @@ pub struct ProfileConfig {
     /// How Bedrock authenticates; every other provider uses `api_key`, the default.
     #[serde(default, deserialize_with = "crate::utils::null_as_default")]
     pub auth: ProfileAuth,
-    /// AWS region, e.g. `us-east-1`. Bedrock only, and required there.
+    /// AWS region of a Bedrock profile, e.g. `us-east-1`; a Bedrock profile without one is
+    /// rejected on save. Leave unset for other providers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<String>,
-    /// Azure resource name. Azure takes this or `baseUrl`.
+    /// Azure resource name (`<name>` in `https://<name>.services.ai.azure.com`). An Azure
+    /// profile takes exactly one of this and `baseUrl`; leave unset for other providers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resource_id: Option<String>,
     /// Endpoint URL: required for a custom gateway; Azure takes this or `resourceId`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
-    /// Azure API version; omit for the provider default.
+    /// `api-version` query parameter an Azure OpenAI profile sends, e.g. `preview`; omit to
+    /// call Azure's v1 API without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_version: Option<String>,
     /// Names of extra headers a custom gateway receives, with their values in
@@ -123,17 +131,20 @@ pub struct ProfileConfig {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[schemars(transform = crate::utils::describe_type_tags)]
 pub enum ProfileAuth {
-    /// The key in `secrets.apiKey`.
+    /// Authenticate with the provider API key in `secrets.apiKey`.
     #[default]
     ApiKey,
-    /// An AWS access key pair, with the secret half in `secrets.secretAccessKey`.
+    /// Authenticate to Bedrock with an AWS access key pair, the secret half in
+    /// `secrets.secretAccessKey`.
     AwsKeys {
-        /// AWS access key id.
+        /// Access key id of the IAM user or role, e.g. `AKIAIOSFODNN7EXAMPLE`, from the AWS
+        /// console (IAM > Security credentials).
         #[serde(rename = "accessKeyId")]
         access_key_id: String,
     },
-    /// A Bedrock API key, in `secrets.token`.
+    /// Authenticate to Bedrock with a Bedrock API key in `secrets.token`.
     BearerToken,
 }
 
@@ -222,6 +233,10 @@ mod tests {
             ),
             (
                 "custom_responses",
+                r#"{"baseUrl":"https://gw.example.com/v1","headerNames":["X-Tenant"],"auth":{"type":"api_key"}}"#,
+            ),
+            (
+                "flow",
                 r#"{"baseUrl":"https://gw.example.com/v1","headerNames":["X-Tenant"],"auth":{"type":"api_key"}}"#,
             ),
         ];

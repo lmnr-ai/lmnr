@@ -69,7 +69,7 @@ export const DELETE = handlerWithAudit<{ projectId: string }>(
     const body = await request.json();
     await audit.target(body.ids);
 
-    const result = await deleteSignals({ projectId, ...body });
+    const result = await deleteSignals({ ...body, projectId });
 
     return Response.json(result);
   }

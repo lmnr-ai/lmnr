@@ -10,7 +10,7 @@ import { db, getDatabaseConfig, getPostgresSchema } from "@/lib/db/drizzle";
  * whole frontend. See `docs/internal/sql-query-engine.md`.
  */
 
-/** Must match the `signals_v0` / `evaluations_v0` / `datasets_v0` views (CH migration 73), `dashboards_v0` / `dashboard_charts_v0` (78), `alerts_v0` / `alert_targets_v0` / `alert_filters_v0` (81), `table_views_v0` (86), and the dict sources below. `project_id` is granted to filter and key on, never exposed. */
+/** Must match the `signals_v0` / `evaluations_v0` / `datasets_v0` views (CH migration 73), `dashboards_v0` / `dashboard_charts_v0` (78), `alerts_v0` / `alert_targets_v0` / `alert_filters_v0` (81), `table_views_v0` (86), `agents_v0` / `agent_versions_v0` (89), and the dict sources below. `project_id` is granted to filter and key on, never exposed. */
 const PG_ENTITY_COLUMNS: Record<string, string[]> = {
   signals: [
     "id",
@@ -31,6 +31,17 @@ const PG_ENTITY_COLUMNS: Record<string, string[]> = {
   alert_targets: ["id", "project_id", "alert_id", "type", "channel_id", "channel_name", "email", "created_at"],
   alert_filters: ["id", "project_id", "alert_id", "value", "created_at"],
   table_views: ["id", "project_id", "resource", "name", "config", "created_at", "updated_at"],
+  agents: ["id", "project_id", "name", "agent_hash", "release_mode", "created_at"],
+  agent_versions: [
+    "id",
+    "project_id",
+    "agent_id",
+    "version_number",
+    "version_hash",
+    "shown_version_hash",
+    "deleted_at",
+    "created_at",
+  ],
 };
 
 /** Attributes resolved by `dictGetOrDefault` in the `_v0` views of CH migration 73, keyed by `(project_id, id)`. */
@@ -339,6 +350,32 @@ async function ensurePgEntityDicts(
 }
 
 /**
+ * The user the query API connects as, or `null` when it is unset or shared with
+ * the admin user (the local-dev default), so `skipped` does not apply. The one
+ * value interpolated into SQL unquoted, so it stays validated — callers must use
+ * this checked copy, never the raw env string.
+ */
+export function getDedicatedReadonlyUser(skipped: string): string | null {
+  const roUser = process.env.CLICKHOUSE_RO_USER?.trim();
+  const adminUser = process.env.CLICKHOUSE_USER?.trim() || "ch_user";
+  if (!roUser) {
+    return null;
+  }
+  if (roUser === adminUser) {
+    console.warn(
+      `CLICKHOUSE_RO_USER equals CLICKHOUSE_USER; skipping ${skipped}. Use a dedicated read-only ClickHouse user in production.`
+    );
+    return null;
+  }
+  try {
+    return requireIdent(roUser, "CLICKHOUSE_RO_USER");
+  } catch (error) {
+    warnFailure(`Skipped ${skipped}`, error);
+    return null;
+  }
+}
+
+/**
  * Second layer behind the query-engine validator, on the user the query API
  * connects as: no off-box table functions, and no read on `pg`, which mirrors the
  * whole Postgres schema. `signals_v0` is `SQL SECURITY DEFINER` and a dictGet
@@ -346,24 +383,8 @@ async function ensurePgEntityDicts(
  * route to the entity data.
  */
 export async function ensureClickhouseReadonlyGrants(clickhouseClient: ClickHouseClient): Promise<void> {
-  const roUser = process.env.CLICKHOUSE_RO_USER?.trim();
-  const adminUser = process.env.CLICKHOUSE_USER?.trim() || "ch_user";
-  if (!roUser) {
-    return;
-  }
-  if (roUser === adminUser) {
-    console.warn(
-      "CLICKHOUSE_RO_USER equals CLICKHOUSE_USER; skipping source-privilege revoke. Use a dedicated read-only ClickHouse user in production."
-    );
-    return;
-  }
-  // The one value interpolated into SQL unquoted, so it stays validated — and it
-  // is the checked copy, never the raw env string, that reaches the SQL below.
-  let user: string;
-  try {
-    user = requireIdent(roUser, "CLICKHOUSE_RO_USER");
-  } catch (error) {
-    warnFailure("Skipped ClickHouse read-only hardening", error);
+  const user = getDedicatedReadonlyUser("source-privilege revoke");
+  if (!user) {
     return;
   }
 

@@ -79,7 +79,7 @@ pub async fn query(
     }
     span.set_attribute(KeyValue::new("project_id", project_id.to_string()));
     let mut clickhouse_query = clickhouse_ro
-        .query(&query)
+        .query(project_id, &query)
         .with_setting("default_format", "JSON")
         .with_setting("output_format_json_quote_64bit_integers", "0")
         .with_setting("max_execution_time", env::sql::MAX_EXECUTION_TIME.get())
@@ -185,7 +185,63 @@ pub async fn query(
 
 #[cfg(test)]
 mod tests {
-    use super::{PgEntityFailure, is_memory_limit_exception, postgres_entity_failure};
+    use std::{collections::HashMap, sync::Arc};
+
+    use uuid::Uuid;
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+
+    use super::{PgEntityFailure, is_memory_limit_exception, postgres_entity_failure, query};
+    use crate::query_engine::validator::QueryValidator;
+    use crate::sql::{ClickhouseReadonlyClient, SqlQuerySource};
+
+    #[tokio::test]
+    async fn executes_validated_query_with_question_marks_in_literals() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"data":[]}"#))
+            .mount(&server)
+            .await;
+        let client = ClickhouseReadonlyClient(
+            clickhouse::Client::default()
+                .with_url(server.uri())
+                .with_compression(clickhouse::Compression::None),
+        );
+        let project_id = Uuid::new_v4();
+        let sql = QueryValidator::new()
+            .validate_and_secure_query(
+                "SELECT extract(name, '^([a-z_]+?)_[0-9]+$'), \
+                 match(lower(name), 'non.?refundable|not (be )?refund'), \
+                 replaceRegexpAll(name, '[0-9]+(\\.[0-9]+)?', 'N') FROM spans",
+                &project_id.to_string(),
+                "{}",
+            )
+            .unwrap()
+            .query;
+
+        let data = query(
+            Arc::new(client),
+            project_id,
+            sql.clone(),
+            HashMap::new(),
+            SqlQuerySource::Public,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("query failed: {e}"));
+
+        assert_eq!(&data[..], br#"{"data":[]}"#);
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(String::from_utf8_lossy(&requests[0].body), sql);
+
+        // The tenant row policies read the project back from the query id's first 36 chars.
+        let query_id = requests[0]
+            .url
+            .query_pairs()
+            .find(|(name, _)| name == "query_id")
+            .map(|(_, value)| value.into_owned())
+            .expect("query_id is sent");
+        assert_eq!(&query_id[..36], project_id.to_string());
+        assert!(Uuid::parse_str(&query_id[37..]).is_ok());
+    }
 
     #[test]
     fn detects_per_query_memory_limit() {

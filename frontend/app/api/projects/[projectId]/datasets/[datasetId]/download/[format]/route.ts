@@ -1,8 +1,8 @@
 import { and, eq } from "drizzle-orm";
-import { json2csv } from "json-2-csv";
 
 import { getAllDatapointsForDataset } from "@/lib/actions/datapoints";
 import { handlerWithAudit } from "@/lib/audit";
+import { toSpreadsheetCsv } from "@/lib/csv";
 import { db } from "@/lib/db/drizzle";
 import { datasets } from "@/lib/db/migrations/schema";
 import { DownloadFormat } from "@/lib/types";
@@ -47,10 +47,7 @@ export const GET = handlerWithAudit(
 
     // if the format is csv, convert the datapoints to csv
     if (format === "csv") {
-      const csv = json2csv(datapoints, {
-        emptyFieldValue: "",
-        expandNestedObjects: false,
-      });
+      const csv = toSpreadsheetCsv(datapoints);
       const contentType = "text/csv";
       const filename = `${dataset.name.replace(/[^a-zA-Z0-9-_.]/g, "_")}-${datasetId}.csv`;
       const headers = new Headers();

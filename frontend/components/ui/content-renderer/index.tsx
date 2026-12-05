@@ -65,6 +65,13 @@ function restoreOriginalFromPlaceholders(newText: string, imageMap: Record<strin
   return restoredText;
 }
 
+// Fades the hover-action backdrop out to the left and bottom, so text under it dissolves instead of being sliced.
+const FEATHER_MASK: React.CSSProperties = {
+  maskImage:
+    "linear-gradient(to right, transparent, black 32px), linear-gradient(to bottom, black calc(100% - 12px), transparent)",
+  maskComposite: "intersect",
+};
+
 const PureContentRenderer = ({
   onChange,
   readOnly,
@@ -320,7 +327,20 @@ const PureContentRenderer = ({
         ) : (
           <div className="flex flex-1 min-h-0 w-full">
             <div className="flex-1 min-w-0 min-h-0 flex flex-col">{content}</div>
-            <div className="flex items-center self-start shrink-0 gap-0.5 pl-0.5">{actionButtons}</div>
+            {/* Overlaid so hidden buttons don't narrow the content; surface + tint repaints the exact fill behind the text. */}
+            <div
+              className={cn(
+                "absolute top-0 right-0 z-10 isolate flex items-center gap-0.5 transition-opacity",
+                isHovered || isSettingsOpen ? "opacity-100" : "pointer-events-none opacity-0"
+              )}
+            >
+              <div
+                aria-hidden
+                className="pointer-events-none absolute -z-10 top-0 right-0 -bottom-3 -left-8 bg-surface bg-linear-to-r from-[var(--surface-tint,transparent)] to-[var(--surface-tint,transparent)]"
+                style={FEATHER_MASK}
+              />
+              {actionButtons}
+            </div>
           </div>
         )}
       </div>

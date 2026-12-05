@@ -12,15 +12,16 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::ControlFlow;
 
 use sqlparser::ast::{
-    BinaryOperator, Expr, FunctionArg, FunctionArgExpr, FunctionArgOperator, FunctionArguments,
-    Ident, JoinOperator, ObjectName, ObjectNamePart, Query, Select, Statement, TableAlias,
-    TableFactor, TableFunctionArgs, TableWithJoins, Value, ValueWithSpan, Visit, VisitMut, Visitor,
-    VisitorMut,
+    BinaryOperator, Cte, CteAsMaterialized, Expr, Function, FunctionArg, FunctionArgExpr,
+    FunctionArgumentList, FunctionArguments, Ident, InTarget, JoinOperator, ObjectName,
+    ObjectNamePart, Query, Select, SelectItem, SetExpr, Statement, TableAlias, TableFactor,
+    TableFunctionArgs, TableWithJoins, Value, ValueWithSpan, Visit, VisitMut, Visitor, VisitorMut,
 };
-use sqlparser::dialect::{ClickHouseDialect, Dialect, Precedence};
+use sqlparser::dialect::{ClickHouseDialect, Dialect};
 use sqlparser::keywords::Keyword;
 use sqlparser::parser::{Parser, ParserError};
-use sqlparser::tokenizer::{Span, Token, Tokenizer};
+use sqlparser::tokenizer::{Span, Token, TokenWithSpan, Tokenizer, Whitespace};
+use uuid::Uuid;
 
 const VIEW_VERSION: &str = "v0";
 /// Views that take the role-derived `policy` JSON argument (migration 64,
@@ -49,6 +50,12 @@ fn view_version(table_name: &str) -> &'static str {
     } else {
         VIEW_VERSION
     }
+}
+
+/// The project-scoped view an allowlisted table name is rewritten to.
+fn view_name(table_name: &str) -> String {
+    let source = source_table(table_name);
+    format!("{source}_{}", view_version(source))
 }
 
 /// The `traces_v1` view is parameterized by `min_start_time` / `max_start_time`,
@@ -250,8 +257,8 @@ pub fn find_blocked_function_in_expr(expr: &Expr) -> Option<String> {
     scan.blocked
 }
 
-/// `ClickHouseDialect` with two upstream `sqlparser` strictnesses relaxed back to
-/// what ClickHouse actually accepts:
+/// `ClickHouseDialect` with what upstream `sqlparser` still gets wrong about
+/// ClickHouse relaxed back to what ClickHouse accepts:
 ///
 /// 1. **Optional `INTERVAL` unit qualifier.** Upstream
 ///    `ClickHouseDialect::require_interval_qualifier()` returns `true`, making
@@ -264,20 +271,13 @@ pub fn find_blocked_function_in_expr(expr: &Expr) -> Option<String> {
 ///    (`INTERVAL '1 day' SECOND`) and corrupt the SQL sent to ClickHouse.
 ///    Upstream issue: https://github.com/apache/datafusion-sqlparser-rs/issues/2390
 ///
-/// 2. **Unparenthesized single-expression `IN` RHS.** Upstream `Parser::parse_in`
-///    hard-requires a `(` after `IN` and rejects a bare right operand, but
-///    ClickHouse accepts any single expression there (`col IN 5`, `col IN
-///    {ids:Array(UUID)}`, `col IN power(2,3)`, `x IN INTERVAL 1 day`) — it
-///    type-casts both sides to a supertype and wraps a singular value in a tuple
-///    (https://clickhouse.com/docs/sql-reference/operators/in). The `parse_infix`
-///    override below parses such a bare RHS with the real expression parser.
-///    Upstream issue: https://github.com/apache/datafusion-sqlparser-rs/issues/2384
+/// 2. **ClickHouse forms sqlparser lacks**: the ternary `c ? a : b`, `top` as an
+///    implicit column alias, and `expr AS alias` inside `GROUP BY` (on the `AS`
+///    tokens `mark_group_by_aliases` retagged).
 ///
 /// Every other `Dialect` method delegates to the wrapped `ClickHouseDialect`, so
-/// this is ClickHouse parsing in every respect except those two relaxations.
-/// Workaround for upstream over-strict checks; drop this wrapper (parse with
-/// `ClickHouseDialect` directly) once both are fixed upstream. NOTE: the
-/// delegation list mirrors `ClickHouseDialect`'s overrides for the pinned
+/// this is ClickHouse parsing in every respect except those relaxations. NOTE:
+/// the delegation list mirrors `ClickHouseDialect`'s overrides for the pinned
 /// sqlparser version — re-check it when bumping the crate.
 #[derive(Debug, Default, Clone, Copy)]
 struct ClickHouseOptionalIntervalDialect(ClickHouseDialect);
@@ -297,55 +297,31 @@ impl Dialect for ClickHouseOptionalIntervalDialect {
         false
     }
 
-    // Accept a bare single-expression `IN` / `NOT IN` right operand (relaxation
-    // #2). `parse_infix` is consulted BEFORE the operator is consumed, so we peek
-    // for `NOT? IN <not-'('-and-not-UNNEST>`. A `(` or `UNNEST` after `IN` means
-    // a list / subquery / empty-list / `IN UNNEST(...)`, which stock `parse_in`
-    // already handles — return `None` so the parser takes its default path. Any
-    // other infix also returns `None`, leaving all other parsing untouched.
     fn parse_infix(
         &self,
         parser: &mut Parser,
         expr: &Expr,
         _precedence: u8,
     ) -> Option<Result<Expr, ParserError>> {
-        let is_in = |t: &Token| matches!(t, Token::Word(w) if w.keyword == Keyword::IN);
-        let is_not = |t: &Token| matches!(t, Token::Word(w) if w.keyword == Keyword::NOT);
-
-        // Locate the `IN` keyword and the token immediately after it, honoring an
-        // optional leading `NOT`. (peek_* skip whitespace.)
-        let (negated, after_in) =
-            if is_not(&parser.peek_token().token) && is_in(&parser.peek_nth_token(1).token) {
-                (true, parser.peek_nth_token(2).token)
-            } else if is_in(&parser.peek_token().token) {
-                (false, parser.peek_nth_token(1).token)
-            } else {
-                return None;
-            };
-
-        // Parenthesized list / subquery / empty list / `IN UNNEST(...)` — let the
-        // stock `parse_in` handle these unchanged.
-        if matches!(after_in, Token::LParen)
-            || matches!(&after_in, Token::Word(w) if w.keyword == Keyword::UNNEST)
-        {
-            return None;
+        match &parser.peek_token_ref().token {
+            Token::CustomBinaryOperator(_) => Some(parse_group_by_alias(parser, expr)),
+            Token::Placeholder(mark) if mark == "?" => Some(parse_ternary(parser, expr)),
+            _ => None,
         }
+    }
 
-        // Bare single-expression RHS: consume `NOT? IN`, then parse one expression
-        // at BETWEEN precedence (the same bound `parse_between` uses) so a trailing
-        // `AND` / `OR` / comma is NOT swallowed into the RHS.
-        Some((|| {
-            if negated {
-                parser.expect_keyword(Keyword::NOT)?;
-            }
-            parser.expect_keyword(Keyword::IN)?;
-            let rhs = parser.parse_subexpr(self.0.prec_value(Precedence::Between))?;
-            Ok(Expr::InList {
-                expr: Box::new(expr.clone()),
-                list: vec![rhs],
-                negated,
-            })
-        })())
+    fn get_next_precedence(&self, parser: &Parser) -> Option<Result<u8, ParserError>> {
+        match &parser.peek_token_ref().token {
+            Token::CustomBinaryOperator(_) => Some(Ok(ALIAS_PREC)),
+            Token::Placeholder(mark) if mark == "?" => Some(Ok(TERNARY_PREC)),
+            // ClickHouse has no `a:b` access, so a `:` only ends a ternary's first branch.
+            Token::Colon => Some(Ok(self.prec_unknown())),
+            _ => None,
+        }
+    }
+
+    fn is_column_alias(&self, kw: &Keyword, parser: &mut Parser) -> bool {
+        *kw == Keyword::TOP || self.0.is_column_alias(kw, parser)
     }
 
     // Everything else forwards verbatim to ClickHouseDialect.
@@ -354,6 +330,18 @@ impl Dialect for ClickHouseOptionalIntervalDialect {
     }
     fn is_identifier_part(&self, ch: char) -> bool {
         self.0.is_identifier_part(ch)
+    }
+    fn identifier_quote_style(&self, identifier: &str) -> Option<char> {
+        self.0.identifier_quote_style(identifier)
+    }
+    fn is_table_factor(&self, kw: &Keyword, parser: &mut Parser) -> bool {
+        self.0.is_table_factor(kw, parser)
+    }
+    fn supports_string_literal_column_alias(&self, explicit: bool) -> bool {
+        self.0.supports_string_literal_column_alias(explicit)
+    }
+    fn supports_string_literal_table_alias(&self, explicit: bool) -> bool {
+        self.0.supports_string_literal_table_alias(explicit)
     }
     fn supports_string_literal_backslash_escape(&self) -> bool {
         self.0.supports_string_literal_backslash_escape()
@@ -382,8 +370,20 @@ impl Dialect for ClickHouseOptionalIntervalDialect {
     fn supports_array_join_syntax(&self) -> bool {
         self.0.supports_array_join_syntax()
     }
+    fn supports_array_typedef_with_parentheses(&self) -> bool {
+        self.0.supports_array_typedef_with_parentheses()
+    }
+    fn supports_map_typedef_with_parentheses(&self) -> bool {
+        self.0.supports_map_typedef_with_parentheses()
+    }
     fn supports_dictionary_syntax(&self) -> bool {
         self.0.supports_dictionary_syntax()
+    }
+    fn supports_in_unparenthesized_expr(&self) -> bool {
+        self.0.supports_in_unparenthesized_expr()
+    }
+    fn supports_global_in(&self) -> bool {
+        self.0.supports_global_in()
     }
     fn supports_lambda_functions(&self) -> bool {
         self.0.supports_lambda_functions()
@@ -402,6 +402,12 @@ impl Dialect for ClickHouseOptionalIntervalDialect {
     }
     fn supports_nested_comments(&self) -> bool {
         self.0.supports_nested_comments()
+    }
+    fn supports_hash_comment(&self) -> bool {
+        self.0.supports_hash_comment()
+    }
+    fn requires_hash_comment_space(&self) -> bool {
+        self.0.requires_hash_comment_space()
     }
     fn supports_optimize_table(&self) -> bool {
         self.0.supports_optimize_table()
@@ -430,27 +436,367 @@ impl Dialect for ClickHouseOptionalIntervalDialect {
     fn supports_comma_separated_trim(&self) -> bool {
         self.0.supports_comma_separated_trim()
     }
+    fn supports_alter_column_position(&self) -> bool {
+        self.0.supports_alter_column_position()
+    }
+    fn supports_tuple_element_access(&self) -> bool {
+        self.0.supports_tuple_element_access()
+    }
+}
+
+/// ClickHouse binds `c ? a : b` below `OR`; a GROUP BY alias binds below that.
+const TERNARY_PREC: u8 = 2;
+const ALIAS_PREC: u8 = 1;
+
+/// `c ? a : b` is `if(c, a, b)`, right-associative. ClickHouse wants parentheses
+/// around a nested one, so this accepts slightly more than it does.
+fn parse_ternary(parser: &mut Parser, condition: &Expr) -> Result<Expr, ParserError> {
+    parser.advance_token();
+    let then = parser.parse_subexpr(TERNARY_PREC - 1)?;
+    parser.expect_token(&Token::Colon)?;
+    let otherwise = parser.parse_subexpr(TERNARY_PREC - 1)?;
+    Ok(function_call(
+        "if",
+        vec![condition.clone(), then, otherwise],
+    ))
+}
+
+fn parse_group_by_alias(parser: &mut Parser, expr: &Expr) -> Result<Expr, ParserError> {
+    parser.advance_token();
+    Ok(Expr::Named {
+        expr: Box::new(expr.clone()),
+        name: parser.parse_identifier()?,
+    })
+}
+
+fn function_call(name: &str, args: Vec<Expr>) -> Expr {
+    Expr::Function(Function {
+        name: ObjectName(vec![ObjectNamePart::Identifier(Ident::new(name))]),
+        uses_odbc_syntax: false,
+        parameters: FunctionArguments::None,
+        args: FunctionArguments::List(FunctionArgumentList {
+            duplicate_treatment: None,
+            args: args
+                .into_iter()
+                .map(|arg| FunctionArg::Unnamed(FunctionArgExpr::Expr(arg)))
+                .collect(),
+            clauses: vec![],
+        }),
+        filter: None,
+        null_treatment: None,
+        over: None,
+        within_group: vec![],
+    })
 }
 
 pub(crate) fn parse_clickhouse_sql(sql: &str) -> Result<Vec<Statement>, ParserError> {
-    let dialect = ClickHouseOptionalIntervalDialect::default();
-    // Tokenize WITH locations: the validator later identifies ARRAY JOIN array
-    // columns by their source span, so spans must survive into the parsed AST.
-    let tokens = Tokenizer::new(&dialect, sql).tokenize_with_location()?;
-    Parser::new(&dialect)
-        .with_tokens_with_locations(tokens)
-        .parse_statements()
+    let (tokens, expr_aliases) = rewrite_with_expr_aliases(tokenize(sql)?);
+    let mut statements = parse_tokens(tokens, |parser| parser.parse_statements())?;
+    if !expr_aliases.is_empty() {
+        let mut tagger = ExprAliasTagger(&expr_aliases);
+        for statement in &mut statements {
+            let _ = VisitMut::visit(statement, &mut tagger);
+        }
+    }
+    Ok(statements)
+}
+
+/// Tags the CTEs `rewrite_with_expr_aliases` built, in every query. ClickHouse CTEs
+/// never parse with `materialized` set, so it is free to carry the tag; printed by
+/// mistake, it is a syntax error.
+struct ExprAliasTagger<'a>(&'a HashSet<Span>);
+
+impl VisitorMut for ExprAliasTagger<'_> {
+    type Break = ();
+
+    fn pre_visit_query(&mut self, query: &mut Query) -> ControlFlow<()> {
+        for cte in query.with.iter_mut().flat_map(|with| &mut with.cte_tables) {
+            if self.0.contains(&cte.alias.name.span) {
+                cte.materialized = Some(CteAsMaterialized::NotMaterialized);
+            }
+        }
+        ControlFlow::Continue(())
+    }
 }
 
 /// Parse a single scalar expression with the same ClickHouse dialect used for
 /// statements. Used to build the `min_start_time` / `max_start_time` bound
 /// arguments injected into the `traces_v1(...)` view function.
 fn parse_ch_expr(sql: &str) -> Result<Expr, ParserError> {
+    parse_tokens(tokenize(sql)?, |parser| parser.parse_expr())
+}
+
+fn tokenize(sql: &str) -> Result<Vec<TokenWithSpan>, ParserError> {
     let dialect = ClickHouseOptionalIntervalDialect::default();
-    let tokens = Tokenizer::new(&dialect, sql).tokenize_with_location()?;
-    Parser::new(&dialect)
-        .with_tokens_with_locations(tokens)
-        .parse_expr()
+    // Tokenize WITH locations: the validator later identifies ARRAY JOIN array
+    // columns by their source span, so spans must survive into the parsed AST.
+    Ok(Tokenizer::new(&dialect, sql).tokenize_with_location()?)
+}
+
+fn parse_tokens<T>(
+    mut tokens: Vec<TokenWithSpan>,
+    parse: impl FnOnce(&mut Parser) -> Result<T, ParserError>,
+) -> Result<T, ParserError> {
+    unmark_case_sensitive_types(&mut tokens);
+    mark_group_by_aliases(&mut tokens);
+    let dialect = ClickHouseOptionalIntervalDialect::default();
+    let mut parser = Parser::new(&dialect).with_tokens_with_locations(tokens);
+    parse(&mut parser)
+}
+
+/// sqlparser prints these types upper-case (`STRING`), and ClickHouse type names are
+/// case-sensitive. As plain words they parse as `DataType::Custom`, printed as written.
+/// Every other case-sensitive family already prints in ClickHouse's case, which
+/// `test_every_case_sensitive_clickhouse_type_prints_as_written` checks.
+const CASE_SENSITIVE_TYPES: &[Keyword] = &[
+    Keyword::STRING,
+    Keyword::FLOAT64,
+    Keyword::INT64,
+    Keyword::INT8,
+];
+
+fn unmark_case_sensitive_types(tokens: &mut [TokenWithSpan]) {
+    for token in tokens {
+        if let Token::Word(word) = &mut token.token
+            && CASE_SENSITIVE_TYPES.contains(&word.keyword)
+        {
+            word.keyword = Keyword::NoKeyword;
+        }
+    }
+}
+
+fn is_space(token: &TokenWithSpan) -> bool {
+    matches!(token.token, Token::Whitespace(_))
+}
+
+/// sqlparser's recursion limit. Every bracket level costs the parser at least one
+/// level, so a WITH nested deeper is rejected anyway and is not rewritten.
+const MAX_WITH_DEPTH: usize = 50;
+
+/// `WITH <expr> AS <name>` is ClickHouse's expression alias, which sqlparser's CTE
+/// grammar cannot hold. Where a WITH opens the statement or a parenthesized query,
+/// each such item is re-tokened as `<name> AS (SELECT (<expr>))` so it parses as a
+/// CTE of that query. Returns the name spans, by which those CTEs are tagged: the
+/// passes then leave their names alone, and `statement_sql` prints the original
+/// form back.
+fn rewrite_with_expr_aliases(tokens: Vec<TokenWithSpan>) -> (Vec<TokenWithSpan>, HashSet<Span>) {
+    struct WithList {
+        /// Bracket depth of the list's WITH.
+        depth: usize,
+        /// Where the current item starts in `out`.
+        item: usize,
+    }
+    let mut names = HashSet::new();
+    let mut out = Vec::with_capacity(tokens.len());
+    // Lists still open, innermost last. Items are separated by commas at the
+    // list's depth and end at its SELECT.
+    let mut lists: Vec<WithList> = Vec::new();
+    let mut depth = 0usize;
+    let mut opens_query = true;
+    for token in tokens {
+        if is_space(&token) {
+            out.push(token);
+            continue;
+        }
+        match token.token {
+            Token::LParen | Token::LBracket | Token::LBrace => depth += 1,
+            Token::RParen | Token::RBracket | Token::RBrace => {
+                // Closed before its SELECT: leave the list as written, for the
+                // parser to reject.
+                if lists.last().is_some_and(|list| list.depth == depth) {
+                    lists.pop();
+                }
+                depth = depth.saturating_sub(1);
+            }
+            _ => {}
+        }
+        let next_opens_query = token.token == Token::LParen;
+        let ends_list = is_keyword(&token, Keyword::SELECT);
+        let starts_list = is_keyword(&token, Keyword::WITH) && opens_query;
+        match lists.last_mut() {
+            Some(list) if list.depth == depth && (ends_list || token.token == Token::Comma) => {
+                rewrite_with_item(&mut out, list.item, &mut names);
+                out.push(token);
+                list.item = out.len();
+                if ends_list {
+                    lists.pop();
+                }
+            }
+            _ => out.push(token),
+        }
+        if starts_list && depth <= MAX_WITH_DEPTH {
+            lists.push(WithList {
+                depth,
+                item: out.len(),
+            });
+        }
+        opens_query = next_opens_query;
+    }
+    (out, names)
+}
+
+/// Rewrites `out[start..]`, one WITH item, if it is `<expr> AS <name>`.
+fn rewrite_with_item(out: &mut Vec<TokenWithSpan>, start: usize, names: &mut HashSet<Span>) {
+    let words: Vec<usize> = (start..out.len()).filter(|&i| !is_space(&out[i])).collect();
+    let [_, .., as_keyword, name] = words[..] else {
+        return;
+    };
+    if !is_keyword(&out[as_keyword], Keyword::AS) || !matches!(out[name].token, Token::Word(_)) {
+        return;
+    }
+    names.insert(out[name].span);
+    let mut item = out.split_off(start);
+    let alias = item.split_off(as_keyword - start);
+    out.extend([alias[name - as_keyword].clone(), alias[0].clone()]);
+    out.extend(
+        [Token::LParen, Token::make_keyword("SELECT"), Token::LParen].map(TokenWithSpan::wrap),
+    );
+    out.extend(item);
+    out.extend([Token::RParen, Token::RParen].map(TokenWithSpan::wrap));
+}
+
+fn is_keyword(token: &TokenWithSpan, keyword: Keyword) -> bool {
+    matches!(&token.token, Token::Word(word) if word.keyword == keyword)
+}
+
+/// The `<expr>` of a `WITH <expr> AS <name>` item, which parses as a tagged CTE
+/// (see `rewrite_with_expr_aliases`). `None` for a real CTE.
+fn with_expr_alias(cte: &Cte) -> Option<&Expr> {
+    cte.materialized.as_ref()?;
+    match cte.query.body.as_ref() {
+        SetExpr::Select(select) => match select.projection.as_slice() {
+            [SelectItem::UnnamedExpr(Expr::Nested(expr))] => Some(expr),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The statement as SQL. sqlparser prints every CTE as `name AS (query)`, so each
+/// expression alias is printed as a marked, emptied CTE and then replaced by
+/// `<expr> AS <name>`.
+fn statement_sql(statement: &mut Statement) -> String {
+    let mut marker = ExprAliasMarker {
+        prefix: format!("__lmnr_expr_alias_{}_", Uuid::new_v4().simple()),
+        items: Vec::new(),
+    };
+    let _ = VisitMut::visit(statement, &mut marker);
+    let mut sql = String::new();
+    marker.expand(&statement.to_string(), &mut sql);
+    sql
+}
+
+/// Renames each expression alias to `<prefix><index>` and empties its query, so
+/// that it prints short and is found by one scan of the output.
+struct ExprAliasMarker {
+    /// Random, so no identifier or literal in the query contains it.
+    prefix: String,
+    /// (printed marked CTE, `<expr> AS <name>`) by index. An item's `<expr>`
+    /// holds the marked form of any alias nested in it.
+    items: Vec<(String, String)>,
+}
+
+impl ExprAliasMarker {
+    /// Appends `text` to `sql` with every marked CTE replaced by its item.
+    fn expand(&self, text: &str, sql: &mut String) {
+        let mut rest = text;
+        while let Some(at) = rest.find(&self.prefix) {
+            sql.push_str(&rest[..at]);
+            rest = &rest[at..];
+            let digits = &rest[self.prefix.len()..];
+            let end = digits
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(digits.len());
+            let item = digits[..end]
+                .parse::<usize>()
+                .ok()
+                .and_then(|index| self.items.get(index))
+                .filter(|(marked, _)| rest.starts_with(marked.as_str()));
+            match item {
+                Some((marked, item)) => {
+                    self.expand(item, sql);
+                    rest = &rest[marked.len()..];
+                }
+                None => {
+                    sql.push_str(&self.prefix);
+                    rest = &rest[self.prefix.len()..];
+                }
+            }
+        }
+        sql.push_str(rest);
+    }
+}
+
+impl VisitorMut for ExprAliasMarker {
+    type Break = ();
+
+    // Post-order: an alias nested in another's expression is marked first.
+    fn post_visit_query(&mut self, query: &mut Query) -> ControlFlow<()> {
+        for cte in query.with.iter_mut().flat_map(|with| &mut with.cte_tables) {
+            let Some(expr) = with_expr_alias(cte) else {
+                continue;
+            };
+            let item = format!("{expr} AS {}", cte.alias.name);
+            cte.alias.name = Ident::new(format!("{}{}", self.prefix, self.items.len()));
+            if let SetExpr::Select(select) = cte.query.body.as_mut() {
+                select.projection.clear();
+            }
+            self.items.push((cte.to_string(), item));
+        }
+        ControlFlow::Continue(())
+    }
+}
+
+/// Clauses that end a GROUP BY list.
+const AFTER_GROUP_BY: &[Keyword] = &[
+    Keyword::WITH,
+    Keyword::HAVING,
+    Keyword::WINDOW,
+    Keyword::QUALIFY,
+    Keyword::ORDER,
+    Keyword::LIMIT,
+    Keyword::OFFSET,
+    Keyword::FETCH,
+    Keyword::UNION,
+    Keyword::EXCEPT,
+    Keyword::INTERSECT,
+    Keyword::SETTINGS,
+    Keyword::FORMAT,
+    Keyword::INTO,
+];
+
+/// ClickHouse accepts `expr AS alias` in a GROUP BY list; sqlparser stops at the
+/// `AS`. Retag it as an operator no ClickHouse query lexes to, which the dialect
+/// parses into `Expr::Named`.
+fn mark_group_by_aliases(tokens: &mut [TokenWithSpan]) {
+    let mut depth = 0usize;
+    // Bracket depth of every GROUP BY list still open.
+    let mut lists: Vec<usize> = Vec::new();
+    let mut after_group = false;
+    for token in tokens.iter_mut() {
+        let keyword = match &token.token {
+            Token::Whitespace(_) => continue,
+            Token::Word(word) => word.keyword,
+            _ => Keyword::NoKeyword,
+        };
+        match &token.token {
+            Token::LParen | Token::LBracket | Token::LBrace => depth += 1,
+            Token::RParen | Token::RBracket | Token::RBrace => {
+                depth = depth.saturating_sub(1);
+                lists.retain(|&list| list <= depth);
+            }
+            _ if keyword == Keyword::BY && after_group => lists.push(depth),
+            _ if lists.last() != Some(&depth) => {}
+            _ if keyword == Keyword::AS => {
+                token.token = Token::CustomBinaryOperator("AS".to_string());
+            }
+            _ if AFTER_GROUP_BY.contains(&keyword) => {
+                lists.pop();
+            }
+            _ => {}
+        }
+        after_group = keyword == Keyword::GROUP;
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -500,6 +846,8 @@ impl TableRegistry {
             "duration",
             "input",
             "output",
+            "input_preview",
+            "output_preview",
             "request_model",
             "response_model",
             "model",
@@ -733,6 +1081,16 @@ impl TableRegistry {
             "created_at",
             "updated_at",
         ];
+        let agents_columns = ["id", "name", "agent_hash", "release_mode", "created_at"];
+        let agent_versions_columns = [
+            "id",
+            "agent_id",
+            "version_number",
+            "version_hash",
+            "shown_version_hash",
+            "deleted_at",
+            "created_at",
+        ];
         let dashboard_charts_columns = [
             "id",
             "dashboard_id",
@@ -779,6 +1137,8 @@ impl TableRegistry {
         tables.insert("alert_targets", schema(&alert_targets_columns));
         tables.insert("alert_filters", schema(&alert_filters_columns));
         tables.insert("table_views", schema(&table_views_columns));
+        tables.insert("agents", schema(&agents_columns));
+        tables.insert("agent_versions", schema(&agent_versions_columns));
         tables.insert("dashboard_charts", schema(&dashboard_charts_columns));
 
         Self { tables }
@@ -837,6 +1197,7 @@ impl QueryValidator {
         }
         let mut statement = statements.remove(0);
 
+        normalize_heredocs(&mut statement);
         self.validate_security(&statement)?;
         // Reject CTEs that shadow an allowlisted physical table. CTE-name
         // collection (`collect_cte_names`) is global, not lexically scoped, so a
@@ -848,11 +1209,10 @@ impl QueryValidator {
 
         // ARRAY JOIN right-hand sides are array columns or expressions over
         // them, not table references — identified by source span so the passes
-        // below can skip them instead of rewriting them into `_v0(...)`. The
-        // rewriter leaves these nodes intact, so the same spans stay valid for
-        // the post-rewrite check; compute once. Only operands proven not to be
-        // tables are recorded; anything else is rejected here. Runs after
-        // `validate_cte_names` because it relies on that invariant.
+        // below can skip them instead of rewriting them into `_v0(...)`. Only
+        // operands proven not to be tables are recorded; anything else is
+        // rejected here. Runs after `validate_cte_names` because it relies on
+        // that invariant.
         let array_join_operands = collect_array_join_operands(&statement, &self.registry)?;
 
         let tables = self.validate_tables_and_columns(&statement, &array_join_operands)?;
@@ -874,15 +1234,18 @@ impl QueryValidator {
 
         strip_settings(&mut statement);
 
-        // Defense-in-depth: after rewriting, no allowlisted physical table may
-        // survive as a bare relation (every one must now be a `_v0(...)` view
-        // function), and no blocked function may have been introduced. A
-        // violation means a rewrite escape — fail closed rather than ship
-        // unscoped SQL to ClickHouse.
-        self.validate_post_rewrite(&statement, &array_join_operands)?;
+        let (query, executed) = print_for_clickhouse(&statement)?;
+
+        // Defense-in-depth on the statement ClickHouse will run, re-parsed from
+        // the SQL we send: every relation must be a view scoped to this project
+        // (for a table validated above) or a renamed CTE, and no blocked function
+        // may have been introduced. Checked structurally, never by source span:
+        // the rewriter synthesizes nodes whose spans can collide with the
+        // user's, which once let an `ARRAY JOIN` exemption hide a `FROM spans`.
+        self.validate_post_rewrite(&executed, project_id, &tables)?;
 
         Ok(ValidatedQuery {
-            query: statement.to_string(),
+            query,
             tables: tables.into_iter().collect(),
         })
     }
@@ -904,14 +1267,14 @@ impl QueryValidator {
         Ok(())
     }
 
-    /// Re-scan the rewritten statement: assert every table reference was
-    /// rewritten to a view or a renamed CTE and no blocked function was introduced.
-    /// `ARRAY JOIN` array columns are exempt — those relations are
-    /// intentionally left un-rewritten (they aren't tables).
+    /// Re-scan the statement that will run: assert every table reference is a
+    /// view of a validated table scoped to `project_id`, or a renamed CTE, and
+    /// that no blocked function was introduced.
     fn validate_post_rewrite(
         &self,
         statement: &Statement,
-        array_join_operands: &HashSet<Span>,
+        project_id: &str,
+        tables: &BTreeSet<String>,
     ) -> Result<(), String> {
         let mut scan = BlockedScanner { blocked: None };
         let _ = statement.visit(&mut scan);
@@ -920,7 +1283,9 @@ impl QueryValidator {
         }
 
         let mut checker = PostRewriteChecker {
-            array_join_operands,
+            project_id,
+            views: tables.iter().map(|t| view_name(t)).collect(),
+            array_join_operands: HashSet::new(),
             error: None,
         };
         let _ = statement.visit(&mut checker);
@@ -1025,7 +1390,10 @@ fn is_in_function(name: &str) -> bool {
 /// scans it unscoped) unless a column in scope has that name.
 fn in_set_operand(expr: &Expr) -> Option<&Expr> {
     match expr {
-        Expr::InList { list, .. } if list.len() == 1 => Some(deparen(&list[0])),
+        Expr::In {
+            target: InTarget::List(list),
+            ..
+        } if list.len() == 1 => Some(deparen(&list[0])),
         Expr::Function(f) if is_in_function(&relation_table_name(&f.name)) => match &f.args {
             FunctionArguments::List(list) => match list.args.as_slice() {
                 [_, FunctionArg::Unnamed(FunctionArgExpr::Expr(set))] => Some(deparen(set)),
@@ -1039,7 +1407,10 @@ fn in_set_operand(expr: &Expr) -> Option<&Expr> {
 
 fn in_set_operand_mut(expr: &mut Expr) -> Option<&mut Expr> {
     match expr {
-        Expr::InList { list, .. } if list.len() == 1 => Some(deparen_mut(&mut list[0])),
+        Expr::In {
+            target: InTarget::List(list),
+            ..
+        } if list.len() == 1 => Some(deparen_mut(&mut list[0])),
         Expr::Function(f) if is_in_function(&relation_table_name(&f.name)) => match &mut f.args {
             FunctionArguments::List(list) => match list.args.as_mut_slice() {
                 [_, FunctionArg::Unnamed(FunctionArgExpr::Expr(set))] => Some(deparen_mut(set)),
@@ -1071,10 +1442,9 @@ fn collect_cte_names(statement: &Statement) -> HashSet<String> {
     impl Visitor for CteCollector {
         type Break = ();
         fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
-            if let Some(with) = &query.with {
-                for cte in &with.cte_tables {
-                    self.names.insert(cte.alias.name.value.to_lowercase());
-                }
+            let ctes = query.with.iter().flat_map(|with| &with.cte_tables);
+            for cte in ctes.filter(|cte| with_expr_alias(cte).is_none()) {
+                self.names.insert(cte.alias.name.value.to_lowercase());
             }
             ControlFlow::Continue(())
         }
@@ -1403,6 +1773,15 @@ impl Visitor for TableColumnChecker<'_> {
     }
 
     fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+        // ClickHouse parsing never yields this target, and the rewriter would not scope it.
+        if let Expr::In {
+            target: InTarget::Table { name, .. },
+            ..
+        } = expr
+        {
+            self.error = Some(format!("Table '{name}' is not allowed"));
+            return ControlFlow::Break(());
+        }
         if is_identifier_placeholder(expr) {
             self.error = Some("Identifier query parameters are not allowed".to_string());
             return ControlFlow::Break(());
@@ -1457,38 +1836,92 @@ impl Visitor for TableColumnChecker<'_> {
     }
 }
 
-/// Post-rewrite verifier: every allowlisted physical table must have been
-/// rewritten into a `_v0(...)` view function and every CTE reference renamed, so
-/// no other bare relation (one without table-function args) may remain.
+/// Post-rewrite verifier, run on the re-parsed statement ClickHouse executes.
+/// Every relation must be a view of a validated table whose first argument is
+/// this project's id, or a renamed CTE. It identifies `ARRAY JOIN` right-hand
+/// sides by position in the tree, not by span, so a synthesized node can't
+/// borrow a user span to escape.
 struct PostRewriteChecker<'a> {
-    array_join_operands: &'a HashSet<Span>,
+    project_id: &'a str,
+    views: HashSet<String>,
+    /// Addresses of the `ARRAY JOIN` right-hand sides seen so far. ClickHouse
+    /// reads those as expressions (an unknown name is `UNKNOWN_IDENTIFIER`, a
+    /// table function `UNKNOWN_FUNCTION`), never as tables; their children are
+    /// still visited.
+    array_join_operands: HashSet<*const TableFactor>,
     error: Option<String>,
+}
+
+impl PostRewriteChecker<'_> {
+    fn is_scoped_view(&self, name: &ObjectName, args: &TableFunctionArgs) -> bool {
+        let [ObjectNamePart::Identifier(view)] = name.0.as_slice() else {
+            return false;
+        };
+        if view.quote_style.is_some() || !self.views.contains(&view.value) {
+            return false;
+        }
+        matches!(
+            args.args.first(),
+            Some(FunctionArg::Unnamed(FunctionArgExpr::Expr(Expr::BinaryOp {
+                left,
+                op: BinaryOperator::Eq,
+                right,
+            }))) if matches!(left.as_ref(), Expr::Identifier(i)
+                    if i.quote_style.is_none() && i.value == "project_id")
+                && matches!(right.as_ref(), Expr::Value(ValueWithSpan {
+                    value: Value::SingleQuotedString(p),
+                    ..
+                }) if p == self.project_id)
+        )
+    }
+
+    fn fail(&mut self, relation: &impl std::fmt::Display) -> ControlFlow<()> {
+        self.error = Some(format!(
+            "Internal validation error: table '{relation}' was not project-scoped"
+        ));
+        ControlFlow::Break(())
+    }
 }
 
 impl Visitor for PostRewriteChecker<'_> {
     type Break = ();
 
-    fn pre_visit_table_factor(&mut self, table_factor: &TableFactor) -> ControlFlow<()> {
-        if let TableFactor::Table { name, args, .. } = table_factor {
-            // ARRAY JOIN array columns are intentionally left un-rewritten; they
-            // aren't tables, so don't flag them as "not project-scoped".
-            if args.is_none() && is_array_join_operand(self.array_join_operands, name) {
-                return ControlFlow::Continue(());
-            }
-            // Allowlisted tables became view functions (`spans_v1(...)`, with
-            // args) and CTE references were renamed, so any other bare relation
-            // escaped rewriting — fail closed.
-            if args.is_none() {
-                let table = relation_table_name(name);
-                if name.0.len() != 1 || !table.starts_with(CTE_PREFIX) {
-                    self.error = Some(format!(
-                        "Internal validation error: table '{table}' was not project-scoped"
-                    ));
-                    return ControlFlow::Break(());
-                }
+    fn pre_visit_select(&mut self, select: &Select) -> ControlFlow<()> {
+        for join in select.from.iter().flat_map(|twj| &twj.joins) {
+            if is_array_join(&join.join_operator) {
+                self.array_join_operands
+                    .insert(std::ptr::from_ref(&join.relation));
             }
         }
         ControlFlow::Continue(())
+    }
+
+    fn pre_visit_table_factor(&mut self, table_factor: &TableFactor) -> ControlFlow<()> {
+        if self
+            .array_join_operands
+            .contains(&std::ptr::from_ref(table_factor))
+        {
+            return ControlFlow::Continue(());
+        }
+        match table_factor {
+            TableFactor::Table {
+                name,
+                args: Some(args),
+                ..
+            } if self.is_scoped_view(name, args) => ControlFlow::Continue(()),
+            TableFactor::Table {
+                name, args: None, ..
+            } if matches!(name.0.as_slice(), [ObjectNamePart::Identifier(cte)]
+                    if cte.value.starts_with(CTE_PREFIX)) =>
+            {
+                ControlFlow::Continue(())
+            }
+            TableFactor::Table { name, .. } => self.fail(name),
+            TableFactor::Derived { .. } | TableFactor::NestedJoin { .. } => {
+                ControlFlow::Continue(())
+            }
+            other => self.fail(other),
+        }
     }
 
     fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
@@ -1522,10 +1955,10 @@ impl VisitorMut for ViewRewriter<'_> {
     type Break = ();
 
     fn pre_visit_query(&mut self, query: &mut Query) -> ControlFlow<()> {
-        if let Some(with) = &mut query.with {
-            for cte in &mut with.cte_tables {
-                cte.alias.name = cte_ident(&cte.alias.name.value);
-            }
+        let ctes = query.with.iter_mut().flat_map(|with| &mut with.cte_tables);
+        // An expression alias is referenced by its written name, never as a table.
+        for cte in ctes.filter(|cte| with_expr_alias(cte).is_none()) {
+            cte.alias.name = cte_ident(&cte.alias.name.value);
         }
         ControlFlow::Continue(())
     }
@@ -1607,13 +2040,14 @@ impl VisitorMut for ViewRewriter<'_> {
             // The default alias keeps the name as written, so `evaluation_trials.col`
             // qualifiers resolve; only the view is picked by the source table.
             let source = source_table(&table_name);
-            let view_name = format!("{source}_{}", view_version(source));
             let alias_ident = alias
                 .as_ref()
                 .map(|a| a.name.clone())
                 .unwrap_or_else(|| Ident::new(table_name.clone()));
 
-            *name = ObjectName(vec![ObjectNamePart::Identifier(Ident::new(view_name))]);
+            *name = ObjectName(vec![ObjectNamePart::Identifier(Ident::new(view_name(
+                &table_name,
+            )))]);
             let mut view_args = vec![named_arg("project_id", string_expr(self.project_id))];
             if takes_policy(source) {
                 view_args.push(named_arg("policy", string_expr(self.policy)));
@@ -1691,12 +2125,14 @@ fn deparen_mut(expr: &mut Expr) -> &mut Expr {
     }
 }
 
-/// True if the expression references any table column (bare or qualified
-/// identifier). View-function arguments are scalar constants evaluated once at
-/// the call site — they cannot reference per-row columns — so a comparison whose
-/// value side references a column (e.g. `start_time > other_col`) can't be
-/// pushed to a bound and is skipped.
-fn expr_references_column(expr: &Expr) -> bool {
+/// True if the expression reads row data: a table column (bare or qualified
+/// identifier) or any subquery. View-function arguments are scalar constants
+/// evaluated once at the call site, so a comparison whose value side reads rows
+/// (e.g. `start_time > other_col`) can't be pushed to a bound and is skipped.
+/// A subquery must never be hoisted: it is printed and re-parsed into the view
+/// arguments, and a table inside it once reached ClickHouse unscoped
+/// (`start_time > (SELECT … FROM spans)`, LAM-2619).
+fn reads_row_data(expr: &Expr) -> bool {
     struct ColScanner {
         found: bool,
         // Depth of enclosing `{name:Type}` placeholder dictionaries. Their inner
@@ -1726,6 +2162,10 @@ fn expr_references_column(expr: &Expr) -> bool {
                 self.placeholder_depth -= 1;
             }
             ControlFlow::Continue(())
+        }
+        fn pre_visit_query(&mut self, _query: &Query) -> ControlFlow<()> {
+            self.found = true;
+            ControlFlow::Break(())
         }
     }
     let mut s = ColScanner {
@@ -1810,7 +2250,7 @@ fn analyze_comparison(left: &Expr, op: &BinaryOperator, right: &Expr, alias: &st
         },
     };
 
-    if expr_references_column(value) {
+    if reads_row_data(value) {
         return (None, None);
     }
     let value_wrapped = to_dt64(&value.to_string());
@@ -1845,7 +2285,7 @@ fn analyze_between(expr: &Expr, low: &Expr, high: &Expr, negated: bool, alias: &
         return (None, None);
     };
     let (low, high) = (deparen(low), deparen(high));
-    if expr_references_column(low) || expr_references_column(high) {
+    if reads_row_data(low) || reads_row_data(high) {
         return (None, None);
     }
     let high_wrapped = to_dt64(&high.to_string());
@@ -2019,23 +2459,24 @@ fn extract_scalar_ids(expr: &Expr, alias: &str, column: &str) -> ScalarIds {
                 };
                 // View args are scalars evaluated once at the call site, so a
                 // per-row column can't be hoisted into one.
-                if expr_references_column(value) {
+                if reads_row_data(value) {
                     return None;
                 }
                 Some(vec![value.clone()])
             }
             _ => None,
         },
-        Expr::InList {
+        Expr::In {
             expr: col,
-            list,
+            target: InTarget::List(list),
             negated,
+            ..
         } => {
             // `NOT IN` does not narrow.
             if *negated || list.is_empty() || !is_named_scalar_column(col, alias, column) {
                 return None;
             }
-            if list.iter().any(expr_references_column) {
+            if list.iter().any(reads_row_data) {
                 return None;
             }
             Some(list.iter().map(deparen).cloned().collect())
@@ -2078,33 +2519,20 @@ fn scalar_ids_arg(where_clause: Option<&Expr>, alias: &str, column: &str) -> Exp
     Expr::Array(sqlparser::ast::Array {
         elem: ids
             .into_iter()
-            .map(|e| {
-                Expr::Function(sqlparser::ast::Function {
-                    name: ObjectName(vec![ObjectNamePart::Identifier(Ident::new("toUUID"))]),
-                    uses_odbc_syntax: false,
-                    parameters: FunctionArguments::None,
-                    args: FunctionArguments::List(sqlparser::ast::FunctionArgumentList {
-                        duplicate_treatment: None,
-                        args: vec![FunctionArg::Unnamed(FunctionArgExpr::Expr(e))],
-                        clauses: vec![],
-                    }),
-                    filter: None,
-                    null_treatment: None,
-                    over: None,
-                    within_group: vec![],
-                })
-            })
+            .map(|e| function_call("toUUID", vec![e]))
             .collect(),
         named: false,
     })
 }
 
+/// `name = value` view argument, built as the `=` expression it prints as so
+/// the re-parse in `print_for_clickhouse` yields the same AST.
 fn named_arg(name: &str, value: Expr) -> FunctionArg {
-    FunctionArg::Named {
-        name: Ident::new(name),
-        arg: FunctionArgExpr::Expr(value),
-        operator: FunctionArgOperator::Equals,
-    }
+    FunctionArg::Unnamed(FunctionArgExpr::Expr(Expr::BinaryOp {
+        left: Box::new(Expr::Identifier(Ident::new(name))),
+        op: BinaryOperator::Eq,
+        right: Box::new(value),
+    }))
 }
 
 fn string_expr(value: &str) -> Expr {
@@ -2124,6 +2552,145 @@ fn strip_settings(statement: &mut Statement) {
         }
     }
     let _ = VisitMut::visit(statement, &mut SettingsStripper);
+}
+
+const PRINT_PARSE_MISMATCH: &str = "Query contains syntax that cannot be safely executed";
+
+/// Print the validated statement as the SQL ClickHouse executes, and prove
+/// ClickHouse reads back the statement that was validated.
+///
+/// `sqlparser`'s `Display` does not escape string contents for ClickHouse: it
+/// prints `X'…'`/`N'…'` contents verbatim and leaves backslashes in strings
+/// and quoted identifiers unescaped. A literal ending in `\` or containing a
+/// quote then closes early in ClickHouse, and the text the validator saw as
+/// string content (e.g. `FROM spans`, never rewritten) runs as SQL across
+/// tenants (LAM-2619). So: re-escape every string literal ClickHouse-style,
+/// reject the literal and identifier forms we cannot print safely, then
+/// re-parse the output and require the exact AST that passed validation.
+/// Returns the SQL and the statement re-parsed from it.
+fn print_for_clickhouse(statement: &Statement) -> Result<(String, Statement), String> {
+    let mut printable = statement.clone();
+    let mut escaper = LiteralEscaper { error: None };
+    let _ = VisitMut::visit(&mut printable, &mut escaper);
+    if let Some(e) = escaper.error {
+        return Err(e);
+    }
+    let query = statement_sql(&mut printable);
+
+    let dialect = ClickHouseOptionalIntervalDialect::default();
+    let tokens = Tokenizer::new(&dialect, &query)
+        .tokenize()
+        .map_err(|_| PRINT_PARSE_MISMATCH.to_string())?;
+    for token in &tokens {
+        check_printed_token(token)?;
+    }
+
+    let mut reparsed =
+        parse_clickhouse_sql(&query).map_err(|_| PRINT_PARSE_MISMATCH.to_string())?;
+    if reparsed.len() != 1 || reparsed[0] != *statement {
+        return Err(PRINT_PARSE_MISMATCH.to_string());
+    }
+    Ok((query, reparsed.remove(0)))
+}
+
+/// Turn `$$…$$` / `$tag$…$tag$` heredocs into ordinary strings so they print
+/// through the escaping path. ClickHouse applies no escapes inside a heredoc,
+/// so the value is the string's content as-is.
+fn normalize_heredocs(statement: &mut Statement) {
+    struct HeredocNormalizer;
+    impl VisitorMut for HeredocNormalizer {
+        type Break = ();
+        fn pre_visit_value(&mut self, value: &mut ValueWithSpan) -> ControlFlow<()> {
+            if let Value::DollarQuotedString(heredoc) = &mut value.value {
+                value.value = Value::SingleQuotedString(std::mem::take(&mut heredoc.value));
+            }
+            ControlFlow::Continue(())
+        }
+    }
+    let _ = VisitMut::visit(statement, &mut HeredocNormalizer);
+}
+
+/// Rewrites every string literal so the stock printer emits it in
+/// ClickHouse's escaped form, and rejects literal kinds it can't print safely.
+struct LiteralEscaper {
+    error: Option<String>,
+}
+
+impl VisitorMut for LiteralEscaper {
+    type Break = ();
+
+    fn pre_visit_value(&mut self, value: &mut ValueWithSpan) -> ControlFlow<()> {
+        match &mut value.value {
+            Value::Number(..) | Value::Boolean(_) | Value::Null | Value::Placeholder(_) => {}
+            Value::SingleQuotedString(s) => *s = escape_clickhouse_string(s),
+            Value::HexStringLiteral(s) if s.chars().all(|c| c.is_ascii_hexdigit()) => {}
+            Value::HexStringLiteral(_) => {
+                self.error = Some("Hex string literals may contain only hex digits".to_string());
+                return ControlFlow::Break(());
+            }
+            _ => {
+                self.error =
+                    Some("Unsupported string literal syntax; use '...' instead".to_string());
+                return ControlFlow::Break(());
+            }
+        }
+        ControlFlow::Continue(())
+    }
+}
+
+/// Escape `s` for a ClickHouse `'…'` literal. Every quote ends up behind a
+/// backslash, which the stock printer leaves alone instead of doubling.
+fn escape_clickhouse_string(s: &str) -> String {
+    let mut escaped = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => escaped.push_str(r"\\"),
+            '\'' => escaped.push_str(r"\'"),
+            '\0' => escaped.push_str(r"\0"),
+            c => escaped.push(c),
+        }
+    }
+    escaped
+}
+
+/// Reject tokens in the printed SQL that ClickHouse lexes differently from
+/// `sqlparser`, which the re-parse comparison therefore cannot catch.
+fn check_printed_token(token: &Token) -> Result<(), String> {
+    match token {
+        // ClickHouse honours backslash escapes inside quoted identifiers;
+        // `sqlparser` does not.
+        Token::Word(word) => match word.quote_style {
+            None => Ok(()),
+            Some('"' | '`') if !word.value.contains(['\\', '\0']) => Ok(()),
+            Some(_) => Err("Quoted identifiers may not contain backslashes".to_string()),
+        },
+        Token::HexStringLiteral(s) if !s.chars().all(|c| c.is_ascii_hexdigit()) => {
+            Err(PRINT_PARSE_MISMATCH.to_string())
+        }
+        // The printer never emits comments or these literal forms; seeing one
+        // means a literal's contents escaped its quotes.
+        Token::Whitespace(
+            Whitespace::SingleLineComment { .. } | Whitespace::MultiLineComment(_),
+        )
+        | Token::DoubleQuotedString(_)
+        | Token::TripleSingleQuotedString(_)
+        | Token::TripleDoubleQuotedString(_)
+        | Token::DollarQuotedString(_)
+        | Token::SingleQuotedByteStringLiteral(_)
+        | Token::DoubleQuotedByteStringLiteral(_)
+        | Token::TripleSingleQuotedByteStringLiteral(_)
+        | Token::TripleDoubleQuotedByteStringLiteral(_)
+        | Token::SingleQuotedRawStringLiteral(_)
+        | Token::DoubleQuotedRawStringLiteral(_)
+        | Token::TripleSingleQuotedRawStringLiteral(_)
+        | Token::TripleDoubleQuotedRawStringLiteral(_)
+        | Token::NationalStringLiteral(_)
+        | Token::QuoteDelimitedStringLiteral(_)
+        | Token::NationalQuoteDelimitedStringLiteral(_)
+        | Token::EscapedStringLiteral(_)
+        | Token::UnicodeStringLiteral(_) => Err(PRINT_PARSE_MISMATCH.to_string()),
+        _ => Ok(()),
+    }
 }
 
 /// The query with every string and number literal replaced by `?`, for
@@ -2149,8 +2716,8 @@ pub fn strip_literals(sql_query: &str) -> Option<String> {
     }
     Some(
         statements
-            .iter()
-            .map(ToString::to_string)
+            .iter_mut()
+            .map(statement_sql)
             .collect::<Vec<_>>()
             .join("; "),
     )

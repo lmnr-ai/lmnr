@@ -57,7 +57,7 @@ fn used_fields(provider: LlmProfileProvider) -> &'static [ConfigField] {
         AzureChatCompletions | AzureResponses | AzureAnthropic => {
             &[ResourceId, ApiVersion, BaseUrl]
         }
-        Custom | CustomResponses => &[BaseUrl, HeaderNames],
+        Custom | CustomResponses | Flow => &[BaseUrl, HeaderNames],
     }
 }
 

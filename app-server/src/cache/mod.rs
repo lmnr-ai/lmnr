@@ -68,6 +68,36 @@ pub trait CacheTrait {
     /// and existing keys (to trigger recomputation logic, for example).
     async fn increment(&self, key: &str, amount: i64) -> Result<i64, CacheError>;
 
+    /// Increment a numeric value by `amount` only if `key` already exists, keeping
+    /// its TTL. Returns `None` and writes nothing when the key is absent.
+    ///
+    /// For counters seeded with a TTL from a source of truth: a plain
+    /// [`Self::increment`] on a key that just expired would recreate it without a
+    /// TTL, so it would never be re-seeded. On Redis, increments of one key are
+    /// serialized by a short-lived lock, and a caller that finds it held gives up
+    /// (`None`) instead of waiting; the next seed covers the skipped amount. A key
+    /// found without a TTL is not a seeded counter: Redis returns `None` and drops it.
+    #[cfg_attr(not(feature = "signals"), allow(dead_code))]
+    async fn increment_if_exists(&self, key: &str, amount: i64) -> Result<Option<i64>, CacheError>;
+
+    /// [`Self::insert_with_ttl`] only if `key` is absent. Returns whether it wrote,
+    /// so a seed racing another seed or live increments never overwrites them.
+    #[cfg_attr(not(feature = "signals"), allow(dead_code))]
+    async fn insert_with_ttl_if_absent<T>(
+        &self,
+        key: &str,
+        value: T,
+        seconds: u64,
+    ) -> Result<bool, CacheError>
+    where
+        T: Serialize + Send;
+
+    /// Sets `key` to `value` unless it already holds a larger number, and resets
+    /// its TTL either way; returns what it holds after. For a counter that only
+    /// moves forward while concurrent writers each hold an older copy, which a
+    /// plain insert would let move back. Atomic on Redis.
+    async fn raise_with_ttl(&self, key: &str, value: i64, seconds: u64) -> Result<i64, CacheError>;
+
     /// Try to acquire a lock. Returns true if lock was acquired, false if already locked.
     /// Lock expires after TTL seconds if not manually released.
     async fn try_acquire_lock(&self, key: &str, ttl_seconds: u64) -> Result<bool, CacheError>;

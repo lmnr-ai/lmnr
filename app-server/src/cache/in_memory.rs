@@ -102,6 +102,48 @@ impl CacheTrait for InMemoryCache {
         Ok(new_value)
     }
 
+    async fn increment_if_exists(&self, key: &str, amount: i64) -> Result<Option<i64>, CacheError> {
+        // Not atomic, like `increment`. The TTL survives because `set_ttl`'s
+        // invalidation timer fires by key, regardless of later inserts.
+        let Some(current) = self.get::<i64>(key).await? else {
+            return Ok(None);
+        };
+        let new_value = current + amount;
+        self.insert(key, new_value).await?;
+        Ok(Some(new_value))
+    }
+
+    async fn raise_with_ttl(&self, key: &str, value: i64, seconds: u64) -> Result<i64, CacheError> {
+        // Not atomic, like `increment`. A value that isn't a number is replaced.
+        let current = self.get::<i64>(key).await.ok().flatten();
+        let new_value = current.map_or(value, |current| current.max(value));
+        self.insert_with_ttl(key, new_value, seconds).await?;
+        Ok(new_value)
+    }
+
+    async fn insert_with_ttl_if_absent<T>(
+        &self,
+        key: &str,
+        value: T,
+        seconds: u64,
+    ) -> Result<bool, CacheError>
+    where
+        T: Serialize + Send,
+    {
+        let bytes = serde_json::to_vec(&value).map_err(|e| CacheError::SerDeError(e))?;
+        // moka runs at most one initializer per key, the analogue of SET NX.
+        let entry = self
+            .cache
+            .entry(String::from(key))
+            .or_insert_with(async move { bytes })
+            .await;
+        if !entry.is_fresh() {
+            return Ok(false);
+        }
+        self.set_ttl(key, seconds).await?;
+        Ok(true)
+    }
+
     async fn try_acquire_lock(&self, key: &str, ttl_seconds: u64) -> Result<bool, CacheError> {
         let mut locks = self.locks.write().await;
         let now = tokio::time::Instant::now();
@@ -337,6 +379,72 @@ mod tests {
                 .unwrap(),
             LockClaim::Held(None)
         );
+    }
+
+    /// An absent key stays absent: an increment must not create a counter that
+    /// was never seeded (it would carry no TTL and never be re-seeded).
+    #[tokio::test]
+    async fn raise_with_ttl_never_lowers() {
+        let cache = InMemoryCache::new(None);
+        assert_eq!(cache.raise_with_ttl("k", 2, 60).await.unwrap(), 2);
+        assert_eq!(cache.raise_with_ttl("k", 1, 60).await.unwrap(), 2);
+        assert_eq!(cache.raise_with_ttl("k", 3, 60).await.unwrap(), 3);
+        assert_eq!(cache.get::<u32>("k").await.unwrap(), Some(3));
+    }
+
+    #[tokio::test]
+    async fn increment_if_exists_skips_an_absent_key() {
+        let cache = InMemoryCache::new(None);
+
+        assert_eq!(cache.increment_if_exists("k", 5).await.unwrap(), None);
+        assert!(!cache.exists("k").await.unwrap());
+        assert_eq!(cache.get::<i64>("k").await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn increment_if_exists_adds_to_a_present_key() {
+        let cache = InMemoryCache::new(None);
+        cache.insert_with_ttl("k", 10i64, 60).await.unwrap();
+
+        assert_eq!(cache.increment_if_exists("k", 5).await.unwrap(), Some(15));
+        assert_eq!(cache.get::<i64>("k").await.unwrap(), Some(15));
+    }
+
+    /// The seed's TTL must still expire the key after increments.
+    #[tokio::test]
+    async fn increment_if_exists_keeps_the_ttl() {
+        let cache = InMemoryCache::new(None);
+        cache.insert_with_ttl("k", 10i64, 1).await.unwrap();
+        cache.increment_if_exists("k", 5).await.unwrap();
+
+        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+        assert_eq!(cache.get::<i64>("k").await.unwrap(), None);
+        assert_eq!(cache.increment_if_exists("k", 5).await.unwrap(), None);
+    }
+
+    /// A second seed must not overwrite a counter that may already hold increments.
+    #[tokio::test]
+    async fn insert_with_ttl_if_absent_never_overwrites() {
+        let cache = InMemoryCache::new(None);
+
+        assert!(
+            cache
+                .insert_with_ttl_if_absent("k", 10i64, 1)
+                .await
+                .unwrap()
+        );
+        cache.increment_if_exists("k", 5).await.unwrap();
+        assert!(
+            !cache
+                .insert_with_ttl_if_absent("k", 99i64, 60)
+                .await
+                .unwrap()
+        );
+        assert_eq!(cache.get::<i64>("k").await.unwrap(), Some(15));
+
+        // The first write's TTL still applies.
+        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+        assert_eq!(cache.get::<i64>("k").await.unwrap(), None);
     }
 
     /// `acquire_lock_waiting` gives up with `Ok(false)` once `wait` passes, and

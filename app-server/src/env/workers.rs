@@ -10,8 +10,10 @@ pub const NUM_SPANS_INDEXER: NumEnv<usize> = NumEnv::new("NUM_SPANS_INDEXER_WORK
 pub const NUM_BROWSER_EVENTS: NumEnv<usize> = NumEnv::new("NUM_BROWSER_EVENTS_WORKERS", 4);
 pub const NUM_LOGS: NumEnv<usize> = NumEnv::new("NUM_LOGS_WORKERS", 4);
 pub const NUM_REPORTS: NumEnv<usize> = NumEnv::new("NUM_REPORTS_WORKERS", 2);
-pub const NUM_STATIC_SP: NumEnv<usize> = NumEnv::new("NUM_STATIC_SP_WORKERS", 2);
 pub const NUM_SP_VERSIONING: NumEnv<usize> = NumEnv::new("NUM_SP_VERSIONING_WORKERS", 2);
+/// Flow workers (`llm::flow`), each with one call in flight to a `flow`
+/// profile's model server. Needs RabbitMQ and a consumer connection.
+pub const NUM_FLOW: NumEnv<u32> = NumEnv::new("NUM_FLOW_WORKERS", 0);
 pub const NUM_SP_REGEX_EXTRACTION: NumEnv<usize> =
     NumEnv::new("NUM_SP_REGEX_EXTRACTION_WORKERS", 2);
 

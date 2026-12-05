@@ -39,12 +39,11 @@ pub enum Feature {
     /// LLM backend: without one, ingest would wait for definitions nothing can
     /// write and label no span.
     AgentVersioning,
-    /// v2 static system-prompt extraction: per-agent prompt windows +
-    /// line-level version detection replacing the skeleton-hash keying.
-    /// Gated behind `SP_VERSIONING_ENABLED`, default off.
+    /// System-prompt versioning: per-agent prompt windows + line-level version
+    /// detection. Gated behind `SP_VERSIONING_ENABLED`, default on.
     SystemPromptVersioning,
-    /// Signals resolve static prompts through the v2 version registry rather
-    /// than the legacy per-naive-signature regex cache. Separate from
+    /// Signals resolve static prompts through the version registry rather
+    /// than the per-naive-signature regex cache. Separate from
     /// `SystemPromptVersioning` so versioning can run (and be inspected) for a
     /// while before summarization consumes it; needs BOTH switches on.
     #[cfg_attr(not(feature = "signals"), allow(dead_code))]
@@ -64,6 +63,9 @@ pub enum Feature {
     /// Workspace audit log events (`src/audit/`). Gated on `AUDIT_LOG_ENABLED`
     /// (default true).
     AuditLog,
+    /// API, CLI and MCP usage events to PostHog (`src/posthog/`). Gated on
+    /// `POSTHOG_TELEMETRY` (default false; Laminar Cloud only).
+    PostHog,
 }
 
 pub fn is_feature_enabled(feature: Feature) -> bool {
@@ -127,6 +129,7 @@ pub fn is_feature_enabled(feature: Feature) -> bool {
         Feature::HostedEvals => {
             std::env::var(env::hosted_evals::DAYTONA_API_KEY).is_ok_and(|s| !s.is_empty())
         }
+        Feature::PostHog => env::posthog::ENABLED.get(),
     }
 }
 

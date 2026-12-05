@@ -30,7 +30,7 @@ mod validate;
 
 pub use secrets::SecretsPresence;
 use secrets::{assert_secrets_complete, merge_secrets, presence, prune_secrets};
-use validate::{normalize_config, validate_models, validate_name, validate_secrets};
+use validate::{normalize_config, reject_flow, validate_models, validate_name, validate_secrets};
 
 #[derive(Debug, thiserror::Error)]
 pub enum CrudError {
@@ -78,16 +78,20 @@ pub struct CreateLlmProfileInput {
     #[schemars(length(min = 1, max = 255))]
     pub name: String,
     /// The provider API the profile calls; it decides which `config` and `secrets` fields apply.
+    // `type` beside each `$ref`: claude.ai rejects tool parameters without one.
+    #[schemars(extend("type" = "string"))]
     pub provider: LlmProfileProvider,
     /// Connection settings: `region` and `auth` for Bedrock, `resourceId` or `baseUrl` (plus
     /// an optional `apiVersion`) for Azure, `baseUrl` (plus optional `headerNames`) for a custom
     /// gateway. Omit it for the other providers.
     #[serde(default, deserialize_with = "crate::utils::null_as_default")]
+    #[schemars(extend("type" = "object"))]
     pub config: ProfileConfig,
     /// Credentials, stored encrypted and only ever returned masked: `apiKey` for every
     /// provider except Bedrock, which takes `secretAccessKey` or `token` depending on
     /// `config.auth`.
     #[serde(default, deserialize_with = "crate::utils::null_as_default")]
+    #[schemars(extend("type" = "object"))]
     pub secrets: ProfileSecrets,
     /// Model ids the profile offers, as the provider names them. Signals pick one of them.
     #[schemars(length(min = 1, max = 64))]
@@ -124,7 +128,8 @@ pub struct ProbeLlmProfileInput {
     pub model: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+// `JsonSchema`: the MCP LLM profile tools' `outputSchema`.
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct LlmProfileResponse {
     pub id: Uuid,
@@ -132,9 +137,12 @@ pub struct LlmProfileResponse {
     pub name: String,
     pub provider: LlmProfileProvider,
     pub config: ProfileConfig,
+    /// Model ids a signal can run on with this profile.
     pub models: Vec<String>,
     pub secrets: SecretsPresence,
+    #[schemars(with = "String")]
     pub created_at: DateTime<Utc>,
+    #[schemars(with = "String")]
     pub updated_at: DateTime<Utc>,
 }
 
@@ -185,6 +193,7 @@ pub async fn create_llm_profile(
     workspace_id: Uuid,
     input: CreateLlmProfileInput,
 ) -> Result<LlmProfileResponse, CrudError> {
+    reject_flow(input.provider)?;
     let name = validate_name(&input.name)?;
     let models = validate_models(input.models)?;
     let config = normalize_config(input.provider, input.config)?;
@@ -225,10 +234,14 @@ pub async fn update_llm_profile(
     input: UpdateLlmProfileInput,
 ) -> Result<LlmProfileResponse, CrudError> {
     let existing = load(pool, workspace_id, profile_id).await?;
+    // The UI reads a `flow` row as `custom`, so a save from there would quietly
+    // turn it into one.
+    reject_flow(existing.provider)?;
 
     let name = input.name.as_deref().map(validate_name).transpose()?;
     let models = input.models.map(validate_models).transpose()?;
     let provider = input.provider.unwrap_or(existing.provider);
+    reject_flow(provider)?;
     let config = match (input.provider, input.config) {
         (Some(_), None) => {
             return Err(CrudError::Validation(
@@ -353,6 +366,7 @@ pub async fn probe_llm_profile(
     if model.is_empty() {
         return Err(CrudError::Validation("model is required".to_string()));
     }
+    reject_flow(input.provider)?;
     let config = normalize_config(input.provider, input.config)?;
     validate_secrets(input.provider, &config, &input.secrets)?;
 
