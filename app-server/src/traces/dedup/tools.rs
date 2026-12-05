@@ -14,11 +14,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    ContentHash, SharedContentBatch, content_hash, is_seen, span_group_id, storage_seen_key,
+    ContentHash, ContentOrigin, SharedContentBatch, content_hash, is_seen, span_group_id,
+    storage_seen_key,
 };
 use crate::{
     agent_versioning,
     cache::Cache,
+    ch::trajectory_content::TOOL_DEFINITIONS_ROLE,
     db::spans::Span,
     traces::sp_versioning::tool_text,
     utils::{estimate_json_size, sanitize_string},
@@ -159,7 +161,13 @@ pub fn resolve_tool_dedup(
     shared: &mut SharedContentBatch,
 ) -> usize {
     match &dedup.content {
-        Some(content) => shared.insert(span.project_id, &span_group_id(span), dedup.hash, content),
+        Some(content) => shared.insert(
+            span.project_id,
+            &span_group_id(span),
+            dedup.hash,
+            content,
+            ContentOrigin::new(span, 0, false, TOOL_DEFINITIONS_ROLE),
+        ),
         None => 0,
     }
 }
@@ -319,5 +327,10 @@ mod tests {
         assert_eq!(resolve_tool_dedup(&span, &dedup, &mut shared), 4);
         assert_eq!(resolve_tool_dedup(&span, &dedup, &mut shared), 0);
         assert_eq!(shared.rows()[0].group_id, span.trace_id.to_string());
+
+        let rows = shared.trajectory_rows(|_| false);
+        assert_eq!(rows[0].role, TOOL_DEFINITIONS_ROLE);
+        assert_eq!(rows[0].position, 0);
+        assert!(!rows[0].is_output);
     }
 }

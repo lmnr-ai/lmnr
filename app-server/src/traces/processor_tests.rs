@@ -97,6 +97,7 @@ struct Harness {
     ch: RecordingClickhouse,
     realtime: Arc<Mutex<Vec<(String, String)>>>,
     quickwit_rx: MessageQueueReceiver,
+    trajectory_content_enabled: bool,
 }
 
 impl Harness {
@@ -138,6 +139,7 @@ impl Harness {
             ch: RecordingClickhouse::default(),
             realtime,
             quickwit_rx,
+            trajectory_content_enabled: false,
         }
     }
 
@@ -221,6 +223,7 @@ impl Harness {
             config,
             None,
             true,
+            self.trajectory_content_enabled,
         )
         .await
         .expect("flush succeeds");
@@ -1192,6 +1195,140 @@ async fn large_non_llm_payloads_move_to_spans_large_io() {
     let s1 = f.span_row(id(S1));
     assert_eq!(s1["input_offloaded"], false);
     assert_eq!(s1["input"], stored);
+}
+
+/// `trajectory_content` mirrors every `unique_content` row, with where its
+/// content first appeared, only when enabled and never for data planes.
+/// `input_message_roles` is written either way.
+#[tokio::test]
+async fn trajectory_content_mirrors_unique_content() {
+    let tool_result = json!({
+        "role": "user",
+        "content": [{ "type": "tool_result", "tool_use_id": "t1", "content": "found" }],
+    });
+    let first = |trace: u128| {
+        build(SpanSpec {
+            project: P_OFF,
+            trace,
+            id: trace + 1,
+            parent: None,
+            name: "anthropic.messages",
+            span_type: SpanType::LLM,
+            attrs: llm_attrs(json!({
+                "ai.prompt.tools": tools(),
+                "lmnr.association.properties.session_id": "sess",
+            })),
+            input: Some(json!(history())),
+            output: Some(json!([msg("assistant", "Calling search.")])),
+            start: 10,
+            end: 11,
+            events: vec![],
+        })
+    };
+
+    let mut h = Harness::new().await;
+    h.seed_project(id(P_OFF), PiiMode::Off).await;
+    let message = h.produce(first(T1)).await;
+    let f = h.flush(vec![message]).await;
+    assert!(!f.rows("unique_content").is_empty());
+    assert!(f.rows("trajectory_content").is_empty(), "off by default");
+    assert_eq!(
+        f.span_row(id(T1 + 1))["input_message_roles"],
+        json!([1, 2, 3])
+    );
+
+    let mut h = Harness::new().await;
+    h.trajectory_content_enabled = true;
+    h.seed_project(id(P_OFF), PiiMode::Off).await;
+    let message = h.produce(first(T1)).await;
+    let f = h.flush(vec![message]).await;
+    assert!(
+        f.first_insert_of("unique_content") < f.first_insert_of("trajectory_content")
+            && f.first_insert_of("trajectory_content") < f.first_insert_of("spans"),
+        "{:?}",
+        f.inserts.iter().map(|(t, _)| t).collect::<Vec<_>>()
+    );
+    let content = f.rows("unique_content");
+    let rows = f.rows("trajectory_content");
+    assert_eq!(rows.len(), content.len());
+    for (row, content) in rows.iter().zip(&content) {
+        assert_eq!(row["session_id"], "sess");
+        assert_eq!(row["content_hash"], content["content_hash"]);
+        assert_eq!(row["content"], content["content"]);
+        assert_eq!(uuid_of(&row["trace_id"]), id(T1));
+        assert_eq!(uuid_of(&row["span_id"]), id(T1 + 1));
+        assert_eq!(row["start_time"], nanos(10));
+    }
+    let by_hash = |v: &Value| {
+        let hash = serde_json::to_value(content_hash(v)).unwrap();
+        rows.iter()
+            .find(|r| r["content_hash"] == hash)
+            .unwrap_or_else(|| panic!("no row for {v}"))
+            .clone()
+    };
+    let system = by_hash(&history()[0]);
+    assert_eq!(
+        (
+            system["position"].clone(),
+            system["is_output"].clone(),
+            system["role"].clone()
+        ),
+        (json!(0), json!(false), json!(1))
+    );
+    let answer = by_hash(&msg("assistant", "Calling search."));
+    assert_eq!(
+        (
+            answer["position"].clone(),
+            answer["is_output"].clone(),
+            answer["role"].clone()
+        ),
+        (json!(0), json!(true), json!(3))
+    );
+    assert!(rows.iter().any(|r| r["role"] == 5), "tool definitions row");
+
+    // The session's next trace stores only what is new to the session: the
+    // repeated history is an `s2:` hit in both tables.
+    let mut next = first(T2);
+    let mut input = history();
+    input.push(msg("assistant", "Calling search."));
+    input.push(tool_result.clone());
+    next.input = Some(json!(input));
+    next.output = Some(json!([msg("assistant", "Done.")]));
+    next.start_time = at(20);
+    let message = h.produce(next).await;
+    let f = h.flush(vec![message]).await;
+    let rows = f.rows("trajectory_content");
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let tool = rows
+        .iter()
+        .find(|r| r["content_hash"] == serde_json::to_value(content_hash(&tool_result)).unwrap())
+        .unwrap();
+    assert_eq!(
+        (tool["position"].clone(), tool["role"].clone()),
+        (json!(4), json!(4))
+    );
+    assert_eq!(uuid_of(&tool["trace_id"]), id(T2));
+    assert_eq!(
+        f.span_row(id(T2 + 1))["input_message_roles"],
+        json!([1, 2, 3, 3, 4])
+    );
+
+    let data_plane = WorkspaceDeployment {
+        workspace_id: id(0xA0),
+        mode: DeploymentMode::HYBRID,
+        private_key: None,
+        private_key_nonce: None,
+        public_key: None,
+        data_plane_url: None,
+        data_plane_url_nonce: None,
+    };
+    let mut h = Harness::new().await;
+    h.trajectory_content_enabled = true;
+    h.seed_project(id(P_OFF), PiiMode::Off).await;
+    let message = h.produce(first(T1)).await;
+    let f = h.flush_with(vec![message], Some(&data_plane)).await;
+    assert!(!f.rows("unique_content").is_empty());
+    assert!(f.rows("trajectory_content").is_empty());
 }
 
 fn nanos(secs: i64) -> Value {

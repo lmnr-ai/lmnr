@@ -23,6 +23,7 @@ pub mod trace_tags;
 pub mod traces;
 pub mod traces_agg;
 pub mod traces_static;
+pub mod trajectory_content;
 pub mod utils;
 
 pub use data_plane::DataPlaneBatch;
@@ -39,7 +40,7 @@ use crate::db::workspaces::WorkspaceDeployment;
 
 /// Cap for CH's adaptive `async_insert_busy_timeout` on the hot ingest tables
 /// (`spans`, `traces_agg`, `traces_static`, `unique_content`,
-/// `spans_large_io`). Read once from `SPANS_CH_WAIT_FOR_ASYNC_INSERT_MS`, defaults to 400 ms when unset OR set to
+/// `spans_large_io`, `trajectory_content`). Read once from `SPANS_CH_WAIT_FOR_ASYNC_INSERT_MS`, defaults to 400 ms when unset OR set to
 /// an empty string (common with k8s ConfigMap keys whose values aren't filled in).
 pub static SPANS_CH_ASYNC_INSERT_BUSY_TIMEOUT_MAX_MS: LazyLock<String> =
     LazyLock::new(|| crate::env::clickhouse::ASYNC_INSERT_BUSY_TIMEOUT_MAX_MS.get());
@@ -71,6 +72,7 @@ pub enum Table {
     Notifications,
     UniqueContent,
     SpansLargeIo,
+    TrajectoryContent,
 }
 
 impl Table {
@@ -83,6 +85,7 @@ impl Table {
             Table::Notifications => "notifications",
             Table::UniqueContent => "unique_content",
             Table::SpansLargeIo => "spans_large_io",
+            Table::TrajectoryContent => "trajectory_content",
         }
     }
 }

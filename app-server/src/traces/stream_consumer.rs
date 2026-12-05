@@ -16,7 +16,7 @@ use crate::{
     api::v1::traces::RabbitMqSpanMessage,
     batch_worker::config::BatchingConfig,
     cache::Cache,
-    ch::cloud::CloudClickhouse,
+    ch::{cloud::CloudClickhouse, trajectory_content::TRAJECTORY_CONTENT_WRITE_ENABLED},
     db::DB,
     mq::{
         MessageQueue,
@@ -81,6 +81,7 @@ impl StreamBatchHandler for StreamSpanHandler {
             None,
             self.indexer_stream_publisher.clone(),
             self.quickwit_indexing_enabled,
+            *TRAJECTORY_CONTENT_WRITE_ENABLED,
         )
         .await
     }

@@ -36,3 +36,9 @@ pub const LARGE_PAYLOAD_THRESHOLD_BYTES: NumEnv<usize> =
 /// offloaded field. Whole-trace readers (signals, the agent) see only this.
 pub const LARGE_PAYLOAD_PREVIEW_BYTES: NumEnv<usize> =
     NumEnv::new("LARGE_PAYLOAD_PREVIEW_BYTES", 16_384);
+
+/// Mirror every new `unique_content` row into `trajectory_content`, the
+/// session-ordered store trajectory reads (Signals) are built on. Off by
+/// default; the table must exist (ClickHouse migration 90) before turning it on.
+pub const TRAJECTORY_CONTENT_WRITE_ENABLED: BoolEnv =
+    BoolEnv::new("TRAJECTORY_CONTENT_WRITE_ENABLED", false);
