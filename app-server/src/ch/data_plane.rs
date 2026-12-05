@@ -20,7 +20,7 @@ use super::spans_large_io::CHSpanLargeIo;
 use super::traces_agg::CHTraceAgg;
 use super::traces_static::CHTraceStatic;
 use super::unique_content::CHUniqueContent;
-use super::{ClickhouseInsertable, ClickhouseTrait};
+use super::{ClickhouseInsertable, ClickhouseTrait, Table};
 
 /// Batched data for data plane write requests.
 /// Each variant represents a batch of items to insert into a specific table.
