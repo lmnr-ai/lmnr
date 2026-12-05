@@ -32,16 +32,17 @@ ALTER TABLE spans
     -- The agent a span runs in: its prompt plus the name path of its parent,
     -- as the last 6 hex digits of their hash, like span short ids. 24 bits is
     -- plenty within a trace or session but collides across a whole project's
-    -- agents. Empty for spans without a prompt hash.
-    ADD COLUMN IF NOT EXISTS agent_scope String
-        MATERIALIZED if(
+    -- agents. Empty for spans without a prompt hash: six zero bytes, which
+    -- `= ''` and `empty()` match but raw output formats print.
+    ADD COLUMN IF NOT EXISTS agent_scope FixedString(6)
+        MATERIALIZED toFixedString(if(
             simpleJSONExtractString(attributes, 'lmnr.span.prompt_hash') = '',
             '',
             right(lower(hex(cityHash64(
                 simpleJSONExtractString(attributes, 'lmnr.span.prompt_hash'),
                 arrayPopBack(JSONExtract(simpleJSONExtractRaw(attributes, 'lmnr.span.path'), 'Array(String)'))
             ))), 6)
-        ),
+        ), 6),
     ADD COLUMN IF NOT EXISTS finish_reason LowCardinality(String)
         MATERIALIZED coalesce(
             nullIf(simpleJSONExtractString(attributes, 'ai.response.finishReason'), ''),
