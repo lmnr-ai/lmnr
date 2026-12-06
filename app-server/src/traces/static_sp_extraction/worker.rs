@@ -1,10 +1,10 @@
 //! Demand-driven worker generating static-part removal regexes for prompt
 //! versions.
 //!
-//! Versions are minted by the sp-versioning classifier with NO regexes; the
-//! first consumer that needs them and finds the cache key absent (today the
-//! signals summarizer) reports an [`SpRegexExtractionRequest`], which its
-//! driver publishes via [`request_sp_regex_extractions`]. The worker
+//! Versions are minted by the sp-versioning classifier with NO regexes; a
+//! consumer that needs them and finds the cache key absent publishes an
+//! [`SpRegexExtractionRequest`]. Nothing publishes one in this version, so
+//! the worker is idle. The worker
 //! sources samples from ClickHouse — spans that classified to the version
 //! (`system_prompt_versions` rows), one per trace, picked across the
 //! version's time range — runs the extraction agent, and writes the regex
@@ -47,7 +47,6 @@ use crate::{
     ch::system_prompt_versions::VersionSpanRef,
     env,
     llm::LlmClient,
-    mq::{MessageQueue, MessageQueueTrait},
     traces::sp_versioning::versions,
     worker::{HandlerError, MessageHandler},
 };
@@ -124,40 +123,6 @@ pub struct SpRegexExtractionRequest {
     pub project_id: Uuid,
     pub agent_hash: String,
     pub version_hash: String,
-}
-
-/// Fire-and-forget demand publish; duplicates are absorbed by the worker's
-/// idempotency check and run lock, and a lost publish is re-raised by the next
-/// consumer to hit the same miss. Callers (the signals drivers) are
-/// signals-gated.
-#[cfg_attr(not(feature = "signals"), allow(dead_code))]
-pub async fn request_sp_regex_extractions(
-    queue: &MessageQueue,
-    requests: &[SpRegexExtractionRequest],
-) {
-    for request in requests {
-        let payload = match serde_json::to_vec(request) {
-            Ok(payload) => payload,
-            Err(e) => {
-                log::error!("[SP_REGEX_EXTRACTION] Failed to serialize request: {e:?}");
-                continue;
-            }
-        };
-        if let Err(e) = queue
-            .publish(
-                &payload,
-                SP_REGEX_EXTRACTION_EXCHANGE,
-                SP_REGEX_EXTRACTION_ROUTING_KEY,
-                None,
-            )
-            .await
-        {
-            log::warn!(
-                "[SP_REGEX_EXTRACTION] Failed to publish request for version {}: {e:?}",
-                request.version_hash
-            );
-        }
-    }
 }
 
 pub struct SpRegexExtractionHandler {
