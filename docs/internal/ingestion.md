@@ -60,8 +60,7 @@
 ## Per-naive-signature regex cache
 
 - **Don't reintroduce an ingest-wide extraction pipeline.** Extracting per naive signature on ingest re-ran the agent on every batch for any signature it failed on, and most runs fail. Background extraction runs only in the demand-driven `static_sp_extraction::worker`, keyed by prompt version.
-- `static_regex_cache_key(project, naive_signature)` (`static_sp_regex_v2:…`, 7-day `STATIC_REGEX_TTL_SECONDS`) is enterprise-only: the enterprise signals code writes it for prompts that are never versioned (eval spans) and reads it for prompts the version registry can't resolve. Nothing in OSS writes it.
-- `tool.rs::compile_removal_regex` / `tool.rs::remove_all` and `mod.rs::STATIC_REGEX_TTL_SECONDS` in `traces/static_sp_extraction/` are `pub` for enterprise code (the chat compressor's task-context extraction, the signals prewarm route), which must apply the cached regex lists with EXACTLY the compile flags / removal semantics `run_regex_tool` tested them under. Don't re-privatize them based on OSS-only usage analysis; route any new applier through `compile_removal_regex` instead of compiling `(?m){pattern}` inline.
+- `tool.rs::compile_removal_regex` is the ONE removal-regex compile convention (`(?m)`, `fancy_regex`); any applier must apply regex lists with EXACTLY the compile flags / removal semantics `run_regex_tool` tested them under, so route it through `compile_removal_regex` / `remove_all` instead of compiling `(?m){pattern}` inline.
 
 ## System-prompt and user-template versioning (v2, `traces/sp_versioning`)
 

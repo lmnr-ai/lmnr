@@ -195,15 +195,6 @@ pub const PROJECT_MEMBER_CACHE_KEY: &str = "project_member";
 /// Positive entries only; the frontend removes the key on role change and
 /// membership removal (`frontend/lib/actions/workspace`).
 pub const MEMBER_ROLE_CACHE_KEY: &str = "member_role";
-// Static system-prompt extraction (LAM-1899), namespaced by
-// `(project_id, prompt_hash)` — the naive signature — see
-// `traces/static_sp_extraction/mod.rs`.
-/// `naive_signature → Vec<{pattern, label}>` whose patterns' matches are the
-/// prompt's dynamic parts. `_v2` abandons pre-label entries whose shape was a
-/// bare `Vec<String>` — readers of the old key (the enterprise summarizer)
-/// degrade to their raw-prompt fallback as those entries expire, instead of
-/// failing to deserialize objects where strings were cached.
-pub const STATIC_SP_REGEX_CACHE_KEY: &str = "static_sp_regex_v2";
 
 // System-prompt version tracking (`Feature::StaticSpV2`) — the base layer
 // the derived-artifact caches (static-part regexes, later user-task regexes)
