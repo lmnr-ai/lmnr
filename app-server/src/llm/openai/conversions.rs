@@ -178,14 +178,18 @@ fn append_content_as_messages(
             let id = fc.id.unwrap_or_default();
             let args = fc.args.unwrap_or(Value::Object(Default::default()));
             let arguments_str = serde_json::to_string(&args).unwrap_or("{}".to_string());
-            tool_calls.push(json!({
+            let mut tool_call = json!({
                 "id": id,
                 "type": "function",
                 "function": {
                     "name": fc.name,
                     "arguments": arguments_str,
                 },
-            }));
+            });
+            if let Some(signature) = part.thought_signature {
+                tool_call["extra_content"] = json!({"google": {"thought_signature": signature}});
+            }
+            tool_calls.push(tool_call);
             continue;
         }
         if let Some(t) = part.text {
@@ -308,6 +312,10 @@ pub fn parse_openai_response(value: Value) -> Result<ProviderResponse, OpenAIErr
                     });
                 parts.push(ProviderPart {
                     function_call: Some(ProviderFunctionCall { id, name, args }),
+                    thought_signature: tc
+                        .pointer("/extra_content/google/thought_signature")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
                     ..Default::default()
                 });
             }
@@ -715,6 +723,52 @@ mod tests {
         assert_eq!(fc.id.as_deref(), Some("call_abc"));
         assert_eq!(fc.name, "get_weather");
         assert_eq!(fc.args.as_ref().unwrap()["city"], "SF");
+    }
+
+    #[test]
+    fn tool_call_thought_signatures_roundtrip() {
+        let calls = json!([
+            {"id": "one", "type": "function", "function": {"name": "first", "arguments": "{\"n\":1}"}, "extra_content": {"google": {"thought_signature": "sig-one"}}},
+            {"id": "two", "type": "function", "function": {"name": "second", "arguments": "{\"n\":2}"}},
+            {"id": "three", "type": "function", "function": {"name": "third", "arguments": "{\"n\":3}"}, "extra_content": {"google": {"thought_signature": "sig-three"}}}
+        ]);
+        let response = parse_openai_response(json!({"choices": [{"message": {
+            "role": "assistant", "tool_calls": calls
+        }}]}))
+        .unwrap();
+        let content = response.candidates.unwrap().remove(0).content.unwrap();
+        let parts = content.parts.as_ref().unwrap();
+        assert_eq!(parts[0].thought_signature.as_deref(), Some("sig-one"));
+        assert_eq!(parts[1].thought_signature, None);
+        assert_eq!(parts[2].thought_signature.as_deref(), Some("sig-three"));
+
+        let mut messages = Vec::new();
+        append_content_as_messages(&content, &mut messages, false);
+        assert_eq!(messages[0]["tool_calls"], calls);
+    }
+
+    #[test]
+    fn malformed_tool_call_thought_signatures_are_ignored() {
+        for extra in [
+            json!(null),
+            json!("bad"),
+            json!({"google": null}),
+            json!({"google": "bad"}),
+            json!({"google": {"thought_signature": null}}),
+            json!({"google": {"thought_signature": 42}}),
+            json!({"google": {"thought_signature": {}}}),
+        ] {
+            let response = parse_openai_response(json!({"choices": [{"message": {
+                "role": "assistant", "tool_calls": [{"id": "one", "type": "function",
+                    "function": {"name": "first", "arguments": "{}"}, "extra_content": extra}]
+            }}]}))
+            .unwrap();
+            let content = response.candidates.unwrap().remove(0).content.unwrap();
+            assert_eq!(content.parts.as_ref().unwrap()[0].thought_signature, None);
+            let mut messages = Vec::new();
+            append_content_as_messages(&content, &mut messages, false);
+            assert!(messages[0]["tool_calls"][0].get("extra_content").is_none());
+        }
     }
 
     #[test]
