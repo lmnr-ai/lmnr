@@ -26,6 +26,9 @@ pub const GEN_AI_USAGE_TOTAL_COST: &str = "gen_ai.usage.total_cost";
 // These are in neither standard.
 pub const GEN_AI_INPUT_COST: &str = "gen_ai.usage.input_cost";
 pub const GEN_AI_OUTPUT_COST: &str = "gen_ai.usage.output_cost";
+// ISO 4217 code of the cost values above. Proposed by OpenTelemetry GenAI semconv PR #443,
+// which makes `gen_ai.usage.cost.currency` required whenever a cost amount is recorded.
+pub const GEN_AI_USAGE_COST_CURRENCY: &str = "gen_ai.usage.cost.currency";
 
 // Custom lmnr attributes
 pub const ASSOCIATION_PROPERTIES_PREFIX: &str = "lmnr.association.properties";

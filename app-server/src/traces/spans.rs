@@ -44,11 +44,11 @@ use super::{
         GEN_AI_USAGE_AUDIO_OUTPUT_TOKENS, GEN_AI_USAGE_AUDIO_OUTPUT_TOKENS_DOTTED,
         GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS_DOTTED,
         GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS_DOTTED, GEN_AI_USAGE_CACHE_WRITE_INPUT_TOKENS_DOTTED,
-        GEN_AI_USAGE_DETAILS_CACHE_READ_TOKENS, GEN_AI_USAGE_DETAILS_CACHE_WRITE_TOKENS,
-        GEN_AI_USAGE_INPUT_TOKENS_CACHED, GEN_AI_USAGE_OUTPUT_TOKENS_REASONING,
-        GEN_AI_USAGE_REASONING_OUTPUT_TOKENS_DOTTED, GEN_AI_USAGE_REASONING_TOKENS,
-        GEN_AI_USAGE_TOTAL_COST, SESSION_ID, SPAN_IDS_PATH, SPAN_PATH, SPAN_RELEASE, SPAN_TYPE,
-        TRACE_NAME, USER_ID,
+        GEN_AI_USAGE_COST_CURRENCY, GEN_AI_USAGE_DETAILS_CACHE_READ_TOKENS,
+        GEN_AI_USAGE_DETAILS_CACHE_WRITE_TOKENS, GEN_AI_USAGE_INPUT_TOKENS_CACHED,
+        GEN_AI_USAGE_OUTPUT_TOKENS_REASONING, GEN_AI_USAGE_REASONING_OUTPUT_TOKENS_DOTTED,
+        GEN_AI_USAGE_REASONING_TOKENS, GEN_AI_USAGE_TOTAL_COST, SESSION_ID, SPAN_IDS_PATH,
+        SPAN_PATH, SPAN_RELEASE, SPAN_TYPE, TRACE_NAME, USER_ID,
     },
     utils::skip_span_name,
 };
@@ -442,6 +442,16 @@ impl SpanAttributes {
         }
     }
 
+    /// Currency the emitter reported for its own cost values, as an uppercase ISO 4217 code.
+    /// `None` when the attribute is missing or is not a three-letter code.
+    pub fn cost_currency(&self) -> Option<String> {
+        self.string_attr(GEN_AI_USAGE_COST_CURRENCY)
+            .map(|currency| currency.trim().to_ascii_uppercase())
+            .filter(|currency| {
+                currency.len() == 3 && currency.chars().all(|c| c.is_ascii_uppercase())
+            })
+    }
+
     pub fn total_cost(&mut self) -> Option<f64> {
         match self
             .raw_attributes
@@ -591,6 +601,10 @@ impl SpanAttributes {
             .insert(GEN_AI_INPUT_COST.to_string(), json!(usage.input_cost));
         self.raw_attributes
             .insert(GEN_AI_OUTPUT_COST.to_string(), json!(usage.output_cost));
+        self.raw_attributes.insert(
+            GEN_AI_USAGE_COST_CURRENCY.to_string(),
+            json!(usage.cost_currency()),
+        );
 
         if let Some(request_model) = &usage.request_model {
             self.raw_attributes
@@ -1409,6 +1423,9 @@ pub fn should_keep_attribute(attribute: &str) -> bool {
     true
 }
 
+/// Currency of Laminar's model price tables, so of every cost Laminar calculates itself.
+pub const DEFAULT_COST_CURRENCY: &str = "USD";
+
 #[derive(Default)]
 pub struct SpanUsage {
     pub input_tokens: i64,
@@ -1423,6 +1440,18 @@ pub struct SpanUsage {
     pub request_model: Option<String>,
     pub response_model: Option<String>,
     pub provider_name: Option<String>,
+    /// Currency the emitter reported along with its own costs. `None` when Laminar
+    /// calculated the costs from its price tables, which are in `DEFAULT_COST_CURRENCY`.
+    pub cost_currency: Option<String>,
+}
+
+impl SpanUsage {
+    /// ISO 4217 code of `input_cost`, `output_cost` and `total_cost`.
+    pub fn cost_currency(&self) -> &str {
+        self.cost_currency
+            .as_deref()
+            .unwrap_or(DEFAULT_COST_CURRENCY)
+    }
 }
 
 fn input_chat_messages_from_genai_attributes(
@@ -5254,6 +5283,59 @@ mod tests {
         assert_eq!(attributes.output_cost(), Some(0.015));
         // The emitter's own total, not our input + output sum.
         assert_eq!(attributes.total_cost(), Some(0.02));
+    }
+
+    #[test]
+    fn test_set_usage_records_usd_for_costs_laminar_calculates() {
+        let mut attributes = SpanAttributes::new(HashMap::new());
+        attributes.set_usage(&SpanUsage {
+            input_cost: 0.001,
+            output_cost: 0.002,
+            total_cost: 0.003,
+            ..Default::default()
+        });
+
+        let raw = &attributes.raw_attributes;
+        assert_eq!(raw.get(GEN_AI_USAGE_COST_CURRENCY), Some(&json!("USD")));
+        // The change is additive: the cost values are written as before.
+        assert_eq!(raw.get(GEN_AI_TOTAL_COST), Some(&json!(0.003)));
+        assert_eq!(raw.get(GEN_AI_INPUT_COST), Some(&json!(0.001)));
+        assert_eq!(raw.get(GEN_AI_OUTPUT_COST), Some(&json!(0.002)));
+    }
+
+    #[test]
+    fn test_set_usage_keeps_the_currency_the_emitter_reported() {
+        let mut attributes = SpanAttributes::new(HashMap::new());
+        attributes.set_usage(&SpanUsage {
+            total_cost: 0.5,
+            cost_currency: Some("EUR".to_string()),
+            ..Default::default()
+        });
+
+        assert_eq!(
+            attributes.raw_attributes.get(GEN_AI_USAGE_COST_CURRENCY),
+            Some(&json!("EUR"))
+        );
+    }
+
+    #[test]
+    fn test_cost_currency_reads_iso_4217_codes_only() {
+        let currency_of = |value: Value| {
+            SpanAttributes::new(HashMap::from([(
+                GEN_AI_USAGE_COST_CURRENCY.to_string(),
+                value,
+            )]))
+            .cost_currency()
+        };
+
+        assert_eq!(currency_of(json!("EUR")), Some("EUR".to_string()));
+        // Case and surrounding spaces are normalized.
+        assert_eq!(currency_of(json!(" inr ")), Some("INR".to_string()));
+        // Anything that is not a three-letter code is ignored, so the default applies.
+        assert_eq!(currency_of(json!("euros")), None);
+        assert_eq!(currency_of(json!("")), None);
+        assert_eq!(currency_of(json!("$")), None);
+        assert_eq!(currency_of(json!(978)), None);
     }
 
     #[test]
