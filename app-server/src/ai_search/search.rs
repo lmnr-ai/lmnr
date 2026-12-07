@@ -169,13 +169,14 @@ async fn embed_question(ai: &AiSearch, question: &str) -> anyhow::Result<Arc<Vec
 }
 
 /// Scored steps of the project. The time window applies to when the step
-/// first appeared, which is within its trace.
+/// first appeared, which is within its trace. `FINAL`: an embedded row can be
+/// superseded or deleted by a newer version that a merge has not applied yet.
 fn scored_steps_sql(window: SearchWindow) -> String {
     let mut sql = String::from(
         "SELECT trace_id, session_id, span_id, content_hash, is_output, toInt8(role) AS role,
             dotProduct(embedding, CAST(? AS Array(Float32))) AS sim
-        FROM trajectory_content
-        WHERE project_id = ? AND length(embedding) = ? AND is_deleted = 0",
+        FROM trajectory_content FINAL
+        WHERE project_id = ? AND length(embedding) = ?",
     );
     if window.start_time.is_some() {
         sql.push_str(" AND start_time >= fromUnixTimestamp64Nano(?)");
@@ -264,10 +265,9 @@ pub async fn attach_steps(
     let rows = ai
         .clickhouse
         .query(
-            "SELECT session_id, content_hash, any(content) AS content
-            FROM trajectory_content
-            WHERE project_id = ? AND session_id IN ? AND hex(content_hash) IN ?
-            GROUP BY session_id, content_hash",
+            "SELECT session_id, content_hash, content
+            FROM trajectory_content FINAL
+            WHERE project_id = ? AND session_id IN ? AND hex(content_hash) IN ?",
         )
         .bind(project_id)
         .bind(sessions)

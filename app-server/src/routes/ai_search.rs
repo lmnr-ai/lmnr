@@ -9,7 +9,7 @@ use uuid::Uuid;
 use crate::{
     access_policy::{self, Actor},
     ai_search::{
-        AiSearch, backfill,
+        self, AiSearch, backfill,
         search::{self, ScoreStats, SearchWindow, TraceMatch},
     },
     cache::Cache,
@@ -43,6 +43,9 @@ struct AiSearchResponse {
     matches: Vec<TraceMatch>,
     stats: ScoreStats,
 }
+
+const WORKERS_OFF: &str =
+    "Embedding workers are off: set TRAJECTORY_EMBEDDINGS_ENABLED=true on the app-server";
 
 fn not_configured() -> HttpResponse {
     HttpResponse::ServiceUnavailable().json(json!({ "error": NOT_CONFIGURED }))
@@ -111,6 +114,11 @@ pub async fn backfill_embeddings(
     let Some(ai) = ai.as_ref().as_ref() else {
         return Ok(not_configured());
     };
+    // Search only needs the API key, but the embedding workers also need the
+    // flag: without them the queue would fill with rows nobody consumes.
+    if !*ai_search::EMBEDDINGS_ENABLED {
+        return Ok(HttpResponse::ServiceUnavailable().json(json!({ "error": WORKERS_OFF })));
+    }
     let queued = backfill::backfill_project(ai, &queue, project_id.into_inner()).await?;
     Ok(HttpResponse::Ok().json(json!({ "queued": queued })))
 }
