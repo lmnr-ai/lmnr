@@ -1,5 +1,6 @@
+import { addDays, startOfDay } from "date-fns";
 import { parseAsString, useQueryStates } from "nuqs";
-import { useCallback, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
 
 import { useProjectContext } from "@/contexts/project-context";
@@ -38,6 +39,20 @@ export const useGroupsSidebarSettings = (projectId: string | undefined) => {
     [setStored]
   );
   return [settings, update] as const;
+};
+
+/**
+ * "Now" for calendar math (section keys, Older's cutoff, Today/Yesterday labels). It changes only at
+ * local midnight, so memos keyed on it recompute when the day rolls over with the page left open.
+ */
+export const useToday = (): Date => {
+  const [today, setToday] = useState(() => new Date());
+  useEffect(() => {
+    const msToMidnight = startOfDay(addDays(today, 1)).getTime() - Date.now();
+    const id = setTimeout(() => setToday(new Date()), Math.max(msToMidnight, 0) + 1000);
+    return () => clearTimeout(id);
+  }, [today]);
+  return today;
 };
 
 /** The selected group and, when grouping by date, the selected day (`YYYY-MM-DD`, browser time zone). */

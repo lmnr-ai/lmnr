@@ -38,7 +38,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 import { defaultEvaluationsColumnOrder, RESOURCE } from "./constants";
 import DatasetCell from "./dataset-cell";
 import GroupsList from "./groups-list";
-import { useEvaluationGroups, useGroupSelection, useGroupsSidebarSettings } from "./groups-list/hooks";
+import { useEvaluationGroups, useGroupSelection, useGroupsSidebarSettings, useToday } from "./groups-list/hooks";
 import { dayRange, formatDayLabel } from "./groups-list/tree";
 import NameCell from "./name-cell";
 import { useEvaluationsProgression } from "./use-evaluations-progression";
@@ -167,7 +167,8 @@ function EvaluationsContent() {
   const [{ groupBy }] = useGroupsSidebarSettings(params?.projectId);
   // A leftover `day` (shared link, stale URL) doesn't scope anything when not grouping by date.
   const day = groupBy === "date" ? dayParam : null;
-  const range = useMemo(() => dayRange(day), [day]);
+  const today = useToday();
+  const range = useMemo(() => dayRange(day, today), [day, today]);
   // The groups list fills in the default group, and the group's latest day when grouping by date.
   const isDayDefaultPending =
     groupBy === "date" && !!groupId && !day && !!groups?.find((g) => g.groupId === groupId)?.days.length;
@@ -353,7 +354,7 @@ function EvaluationsContent() {
         path={[
           { name: "evaluations", href: `/project/${params?.projectId}/evaluations` },
           ...(groupId ? [{ name: groupId }] : []),
-          ...(groupId && range && day ? [{ name: formatDayLabel(day) }] : []),
+          ...(groupId && range && day ? [{ name: formatDayLabel(day, today) }] : []),
         ]}
       />
       <ResizablePanelGroup

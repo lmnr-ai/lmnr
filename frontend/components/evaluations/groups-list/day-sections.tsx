@@ -9,10 +9,12 @@ import { buildGroupTree, type DaySection, formatDayLabel, type GroupTreeOptions,
 type Props = {
   sections: DaySection[];
   treeOptions: GroupTreeOptions;
+  /** From `useToday`, so Today/Yesterday labels roll over at midnight. */
+  today: Date;
   ctx: Omit<GroupTreeContext, "sectionKey" | "day">;
 };
 
-const DaySections = ({ sections, treeOptions, ctx }: Props) => {
+const DaySections = ({ sections, treeOptions, today, ctx }: Props) => {
   const trees = useMemo(
     () => sections.map((s) => ({ ...s, tree: buildGroupTree(s.items, treeOptions) })),
     [sections, treeOptions]
@@ -32,7 +34,7 @@ const DaySections = ({ sections, treeOptions, ctx }: Props) => {
               // Same gray as the app sidebar's section labels (`SidebarSectionLabel`).
               className="group flex items-center gap-1 px-2 py-1 text-left text-xs font-medium text-foreground-400"
             >
-              <span className="truncate">{formatDayLabel(section.day)}</span>
+              <span className="truncate">{formatDayLabel(section.day, today)}</span>
               <ChevronRight
                 className={cn(
                   "size-3 shrink-0 transition-transform",

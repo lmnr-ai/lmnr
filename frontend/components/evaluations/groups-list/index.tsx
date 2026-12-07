@@ -17,6 +17,7 @@ import {
   useGroupFolders,
   useGroupSelection,
   useGroupsSidebarSettings,
+  useToday,
 } from "./hooks";
 import { buildDaySections, buildGroupTree, filterGroups, type GroupTreeOptions, toSectionKey } from "./tree";
 
@@ -30,6 +31,7 @@ export default function GroupsList() {
   const [search, setSearch] = useState("");
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const isDateGrouped = settings.groupBy === "date";
+  const today = useToday();
 
   useEffect(() => {
     if (!groups || groups.length === 0) return;
@@ -37,7 +39,7 @@ export default function GroupsList() {
     // so its latest day is also the latest day overall. Days past the recent ones map to `older`.
     const latestSection = (id: string) => {
       const latestDay = groups.find((g) => g.groupId === id)?.days[0]?.day;
-      return latestDay ? toSectionKey(latestDay) : null;
+      return latestDay ? toSectionKey(latestDay, today) : null;
     };
     if (!groupId) {
       const first = groups[0].groupId;
@@ -49,7 +51,7 @@ export default function GroupsList() {
       // Ungrouped shows a group's whole history, so a leftover day (menu switch, shared link) goes.
       setSelection({ day: null }, { history: "replace" });
     }
-  }, [groups, groupId, day, isDateGrouped, setSelection]);
+  }, [groups, groupId, day, isDateGrouped, today, setSelection]);
 
   const onSelect = useCallback(
     (selectedGroupId: string, selectedDay: string | null) =>
@@ -62,7 +64,7 @@ export default function GroupsList() {
     () => ({
       showTimestamp: !isDateGrouped,
       // An explicit old day (shared link) highlights the group under Older.
-      isSelected: (id, d) => id === groupId && (!isDateGrouped || (!!day && d === toSectionKey(day))),
+      isSelected: (id, d) => id === groupId && (!isDateGrouped || (!!day && d === toSectionKey(day, today))),
       isExpanded: (key) => isSearching || !collapsed.has(key),
       onToggle: (key) =>
         setCollapsed((prev) => {
@@ -72,12 +74,15 @@ export default function GroupsList() {
         }),
       onSelect,
     }),
-    [isDateGrouped, groupId, day, isSearching, collapsed, onSelect]
+    [isDateGrouped, groupId, day, today, isSearching, collapsed, onSelect]
   );
 
   const filtered = useMemo(() => filterGroups(groups ?? [], search), [groups, search]);
   const treeOptions = useMemo<GroupTreeOptions>(() => ({ sortBy: settings.sortBy, nested }), [settings.sortBy, nested]);
-  const sections = useMemo(() => (isDateGrouped ? buildDaySections(filtered) : []), [isDateGrouped, filtered]);
+  const sections = useMemo(
+    () => (isDateGrouped ? buildDaySections(filtered, today) : []),
+    [isDateGrouped, filtered, today]
+  );
   const tree = useMemo(
     () => (isDateGrouped ? [] : buildGroupTree(filtered, treeOptions)),
     [isDateGrouped, filtered, treeOptions]
@@ -121,7 +126,7 @@ export default function GroupsList() {
         ) : (
           <div className="py-1">
             {isDateGrouped ? (
-              <DaySections sections={sections} treeOptions={treeOptions} ctx={ctx} />
+              <DaySections sections={sections} treeOptions={treeOptions} today={today} ctx={ctx} />
             ) : (
               <GroupTree nodes={tree} depth={0} ctx={{ ...ctx, sectionKey: "all", day: null }} />
             )}
