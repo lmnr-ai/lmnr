@@ -215,7 +215,10 @@ mod tests {
     fn oauth_project_counts_only_when_the_tool_accepted_it() {
         let user_id = Uuid::new_v4();
         let project_id = Uuid::new_v4();
-        let caller = McpCaller::User(McpUser { user_id });
+        let caller = McpCaller::User(McpUser {
+            user_id,
+            client_id: "client".to_string(),
+        });
 
         let (actor, project, auth) = mcp_scope(&caller, Some(project_id), true);
         assert!(matches!(actor, UsageActor::User(id) if id == user_id));
