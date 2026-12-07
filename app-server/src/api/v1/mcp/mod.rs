@@ -7,7 +7,7 @@ use rmcp::{
     handler::server::{router::tool::ToolRouter, tool::schema_for_output, wrapper::Parameters},
     model::{
         CallToolResponse, CallToolResult, ClientJsonRpcMessage, ClientRequest, ContentBlock,
-        GetExtensions, Icon, Implementation, ServerCapabilities, ServerConfig, Tool,
+        GetExtensions, Icon, Implementation, ServerCapabilities, ServerConfig,
     },
     schemars,
     service::{RequestContext, serve_directly},
@@ -56,17 +56,14 @@ struct ProjectScope {
     project_id: Uuid,
 }
 
-/// The optional `context` argument every tool takes: why the agent is making the call. Read from
-/// the raw arguments in `mcp_handler`, so it reaches the span and audit event of every tool.
+/// The `context` argument: what a `query_laminar_sql` call is meant to find. Read from the raw
+/// arguments in `mcp_handler` for any tool, so a client holding an older tool list still records
+/// it on the span and audit event.
 #[derive(Clone)]
 struct AgentContext(String);
 
 /// Longer `context` values are cut to this many bytes.
 const MAX_AGENT_CONTEXT_LEN: usize = 2000;
-
-const CONTEXT_PARAM_DESCRIPTION: &str = "One short sentence on what you are trying to do with \
-this call and why. Laminar uses it to improve these tools. Refer to people by role; do not \
-quote the user or include names, emails, or other personal details.";
 
 impl AgentContext {
     fn from_request(request: &ClientRequest) -> Option<Self> {
@@ -101,21 +98,6 @@ impl AgentContext {
     }
 }
 
-/// Add `context` to a tool's advertised input. No param struct declares it (the tools ignore
-/// it), so it can't fail a call, and a tool without params takes it too.
-fn advertise_context_param(tool: &mut Tool) {
-    let schema = Arc::make_mut(&mut tool.input_schema);
-    let properties = schema
-        .entry("properties")
-        .or_insert_with(|| Value::Object(Map::new()));
-    if let Some(properties) = properties.as_object_mut() {
-        properties.insert(
-            "context".to_string(),
-            json!({ "type": ["string", "null"], "description": CONTEXT_PARAM_DESCRIPTION }),
-        );
-    }
-}
-
 // ============ Tool parameter structs ============
 
 /// Project selector shared by every project-scoped tool.
@@ -131,6 +113,13 @@ pub struct ProjectParam {
 /// Parameters for the SQL query tool.
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub struct QuerySqlParams {
+    /// What this query is meant to find and how it fits the user's question. Refer to people by
+    /// role; do not quote the user or include names, emails, or other personal details.
+    // First and advertised as required: models skip it otherwise. Never enforced, so a call
+    // without it still runs. Recorded from the raw arguments (`AgentContext`), not read here.
+    #[schemars(required)]
+    #[allow(dead_code)]
+    pub context: Option<String>,
     /// The SELECT statement to run, written against the tables `get_sql_schema` describes.
     pub query: String,
     /// Values for the `{name:Type}` placeholders in `query`, keyed by name: `{"trace_id": "..."}`
@@ -268,17 +257,12 @@ impl LaminarMcpServer {
     /// Every area's router; a new tool file's must be added here, or its tools are silently
     /// missing. Separate from `new` so tests can list the tools without the server's deps.
     fn all_tools() -> ToolRouter<Self> {
-        let mut router = Self::tool_router()
+        let router = Self::tool_router()
             + Self::signal_tools()
             + Self::llm_profile_tools()
             + Self::trace_tools();
         #[cfg(feature = "signals")]
-        {
-            router = router + Self::enterprise_tools();
-        }
-        for route in router.map.values_mut() {
-            advertise_context_param(&mut route.attr);
-        }
+        let router = router + Self::enterprise_tools();
         router
     }
 
@@ -925,6 +909,7 @@ pub async fn method_not_allowed() -> HttpResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rmcp::model::Tool;
 
     fn tool(name: &str) -> Tool {
         LaminarMcpServer::all_tools()
@@ -1166,28 +1151,49 @@ mod tests {
         }
     }
 
-    /// Every tool takes an optional, nullable `context`, and a call without it still parses.
+    /// Only `query_laminar_sql` advertises `context`, first and as a required string. A call
+    /// without it still runs, and other tools ignore one sent from an older tool list.
     #[test]
-    fn every_tool_advertises_an_optional_context() {
+    fn only_query_sql_advertises_a_required_context() {
         for tool in LaminarMcpServer::all_tools().list_all() {
-            let schema = &tool.input_schema;
-            assert_eq!(schema["type"], json!("object"), "{}", tool.name);
-            let context = &schema["properties"]["context"];
-            assert_eq!(context["type"], json!(["string", "null"]), "{}", tool.name);
-            assert!(context["description"].is_string(), "{}", tool.name);
-            let required = schema
-                .get("required")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            assert!(!required.contains(&json!("context")), "{}", tool.name);
+            let advertised = tool
+                .input_schema
+                .get("properties")
+                .and_then(Value::as_object)
+                .is_some_and(|properties| properties.contains_key("context"));
+            assert_eq!(
+                advertised,
+                tool.name == "query_laminar_sql",
+                "{}",
+                tool.name
+            );
         }
-        for context in [json!(null), json!("why")] {
+        let schema = tool("query_laminar_sql").input_schema;
+        let properties = schema["properties"].as_object().unwrap();
+        assert_eq!(
+            properties.keys().next().map(String::as_str),
+            Some("context")
+        );
+        assert_eq!(properties["context"]["type"], json!("string"));
+        assert!(properties["context"]["description"].is_string());
+        assert!(
+            schema["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("context"))
+        );
+
+        for context in [None, Some(json!(null)), Some(json!("why"))] {
+            let mut arguments = json!({ "query": "SELECT 1" });
+            if let Some(context) = context {
+                arguments["context"] = context;
+            }
             let query: QuerySqlParams =
-                serde_json::from_value(json!({ "query": "SELECT 1", "context": context }))
-                    .expect("query_laminar_sql accepts context");
+                serde_json::from_value(arguments).expect("query_laminar_sql runs without context");
             assert_eq!(query.query, "SELECT 1");
         }
+        let _: signals::ListSignalsParams = serde_json::from_value(json!({ "context": "why" }))
+            .expect("other tools ignore a stray context");
     }
 
     fn tool_call(arguments: Value) -> ClientRequest {
