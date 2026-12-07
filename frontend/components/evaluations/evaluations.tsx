@@ -159,13 +159,15 @@ function EvaluationsContent() {
   );
   // Canonical group (and day, when grouping by date) selection lives in the URL via nuqs —
   // read here, written by the groups list. nuqs merges into (never clobbers) the other query params.
-  const [{ groupId, day }] = useGroupSelection();
-  const range = useMemo(() => dayRange(day), [day]);
+  const [{ groupId, day: dayParam }] = useGroupSelection();
   const filter = useMemo(() => effective.filters.map((f) => JSON.stringify(f)), [effective.filters]);
   const search = effective.search.length > 0 ? effective.search : null;
 
   const { data: groups, isLoading: isGroupsLoading } = useEvaluationGroups(params?.projectId);
   const [{ groupBy }] = useGroupsSidebarSettings(params?.projectId);
+  // A leftover `day` (shared link, stale URL) doesn't scope anything when not grouping by date.
+  const day = groupBy === "date" ? dayParam : null;
+  const range = useMemo(() => dayRange(day), [day]);
   // The groups list fills in the default group, and the group's latest day when grouping by date.
   const isDayDefaultPending =
     groupBy === "date" && !!groupId && !day && !!groups?.find((g) => g.groupId === groupId)?.days.length;
@@ -231,7 +233,13 @@ function EvaluationsContent() {
     scoreRanges,
     allRunIds,
     metadataKeys,
-  } = useEvaluationsProgression(params?.projectId, groupId, aggregationFunction, range);
+  } = useEvaluationsProgression(
+    params?.projectId,
+    // Same gate as the table: don't load the whole group's history before its default day is set.
+    isGroupDefaultPending ? null : groupId,
+    aggregationFunction,
+    range
+  );
   // A saved key that no longer exists in this group's metadata falls back to ungrouped (kept while loading).
   const effectiveGroupBy =
     chartGroupBy && (!progression || metadataKeys.some((k) => k.key === chartGroupBy)) ? chartGroupBy : null;
@@ -423,7 +431,7 @@ function EvaluationsContent() {
             >
               <ProgressionChart
                 data={progression}
-                isLoading={isProgressionLoading}
+                isLoading={isProgressionLoading || isGroupDefaultPending}
                 evaluations={chartEvaluations}
                 hiddenEvaluationIds={hiddenEvaluationIds}
                 className="h-full"

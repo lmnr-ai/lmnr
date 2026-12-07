@@ -18,7 +18,6 @@ import {
   useGroupsSidebarSettings,
 } from "./hooks";
 import { buildDaySections, buildGroupTree, filterGroups } from "./tree";
-import type { GroupsSidebarSettings } from "./types";
 
 export default function GroupsList() {
   const { projectId } = useParams<{ projectId: string }>();
@@ -42,6 +41,9 @@ export default function GroupsList() {
     } else if (isDateGrouped && !day) {
       const latestDay = groups.find((g) => g.groupId === groupId)?.days[0]?.day;
       if (latestDay) setSelection({ day: latestDay }, { history: "replace" });
+    } else if (!isDateGrouped && day) {
+      // Ungrouped shows a group's whole history, so a leftover day (menu switch, shared link) goes.
+      setSelection({ day: null }, { history: "replace" });
     }
   }, [groups, groupId, day, isDateGrouped, setSelection]);
 
@@ -49,15 +51,6 @@ export default function GroupsList() {
     (selectedGroupId: string, selectedDay: string | null) =>
       setSelection({ groupId: selectedGroupId, day: selectedDay }, { history: "push" }),
     [setSelection]
-  );
-
-  const onSettingsChange = useCallback(
-    (patch: Partial<GroupsSidebarSettings>) => {
-      updateSettings(patch);
-      // Ungrouped shows a group's whole history; switching back to date re-picks a day above.
-      if (patch.groupBy === "none") setSelection({ day: null }, { history: "replace" });
-    },
-    [updateSettings, setSelection]
   );
 
   const isSearching = search.trim() !== "";
@@ -99,8 +92,8 @@ export default function GroupsList() {
         </div>
         <GroupsMenu
           settings={settings}
-          onChange={onSettingsChange}
-          onReset={() => onSettingsChange(DEFAULT_GROUPS_SIDEBAR_SETTINGS)}
+          onChange={updateSettings}
+          onReset={() => updateSettings(DEFAULT_GROUPS_SIDEBAR_SETTINGS)}
         />
       </div>
       {/* [&>div]:block! forces Radix's injected `display:table` content wrapper back to
