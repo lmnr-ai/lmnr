@@ -50,8 +50,9 @@ export default function AgentVersionsList({
     setExpandedId(null);
     mutate();
     onAgentChanged();
+    const base = `/api/projects/${projectId}/agents/${agentId}`;
     mutateKeys(
-      (key) => typeof key === "string" && key.startsWith(`/api/projects/${projectId}/agents/${agentId}/traces-stats`)
+      (key) => typeof key === "string" && (key.startsWith(`${base}/traces-stats`) || key === `${base}/signal-rates`)
     );
   };
 
