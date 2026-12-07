@@ -796,6 +796,16 @@ Do not fabricate data.
             ),
             (json!({"role": "user", "content": "[not json"}), Role::User),
             (json!({"role": "user", "content": []}), Role::User),
+            // The opencode plugin's output, and its input after ingest left the
+            // unparseable reasoning part's content as a string.
+            (
+                json!({"role": "assistant", "content": [{"type": "tool-call", "id": "c", "name": "grep", "input": {}}]}),
+                Role::Assistant,
+            ),
+            (
+                json!({"role": "assistant", "content": "[{\"type\":\"reasoning\",\"text\":\"\"},{\"type\":\"tool-call\"}]"}),
+                Role::Assistant,
+            ),
             (
                 json!({"role": "assistant", "tool_calls": []}),
                 Role::Assistant,
