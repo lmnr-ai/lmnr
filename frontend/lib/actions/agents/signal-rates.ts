@@ -4,17 +4,18 @@ import { z } from "zod/v4";
 import { type AgentSignalRates } from "@/lib/actions/agents";
 import { shownVersionIds } from "@/lib/actions/agents/deleted-versions";
 import { buildTimeRangeWithFill } from "@/lib/actions/common/query-builder";
-import { TimeRangeSchema } from "@/lib/actions/common/types";
 import { executeQuery } from "@/lib/actions/sql";
 import { db } from "@/lib/db/drizzle";
 import { agents, agentVersions, signals } from "@/lib/db/migrations/schema";
 
-const DEFAULT_PAST_HOURS = "168";
+// Versions tag traces sampled from `agent_prompts`, whose TTL is 7 days, so no trace starts earlier than that before
+// the version it is tagged with was created.
+const TAG_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** Lowercased names of the signal the versions page shows, by preference. */
 const SHOWN_SIGNAL_NAMES = ["issues", "failure detector"];
 
-export const GetAgentSignalRatesSchema = TimeRangeSchema.extend({
+export const GetAgentSignalRatesSchema = z.object({
   projectId: z.guid(),
   agentId: z.guid(),
 });
@@ -25,12 +26,11 @@ interface VersionCountRow {
   traces: number | string;
 }
 
-/** Per version, how many of its traces the shown signal evaluated and how many it raised events on. */
+/** Per version, over its whole lifetime: how many of its traces the shown signal evaluated and raised events on. */
 export async function getAgentSignalRates(
   input: z.infer<typeof GetAgentSignalRatesSchema>
 ): Promise<AgentSignalRates | null> {
-  const { projectId, agentId, startDate, endDate, ...range } = GetAgentSignalRatesSchema.parse(input);
-  const pastHours = range.pastHours ?? (startDate ? undefined : DEFAULT_PAST_HOURS);
+  const { projectId, agentId } = GetAgentSignalRatesSchema.parse(input);
 
   const [agent] = await db
     .select({ agentHash: agents.agentHash })
@@ -54,16 +54,17 @@ export async function getAgentSignalRates(
       versionHash: agentVersions.versionHash,
       versionNumber: agentVersions.versionNumber,
       deletedAt: agentVersions.deletedAt,
+      createdAt: agentVersions.createdAt,
     })
     .from(agentVersions)
     .where(and(eq(agentVersions.agentId, agentId), eq(agentVersions.projectId, projectId)));
   const shownAs = shownVersionIds(versions);
   const idByHash = new Map(versions.map((v) => [v.versionHash, shownAs.get(v.id)]));
+  if (versions.length === 0) return { signal, items: [] };
 
+  const oldest = Math.min(...versions.map((v) => new Date(v.createdAt).getTime()));
   const { condition: timeCondition, params: timeParams } = buildTimeRangeWithFill({
-    startTime: startDate,
-    endTime: endDate,
-    pastHours,
+    startTime: new Date(oldest - TAG_LOOKBACK_MS).toISOString(),
   });
   const conditions = ["tupleElement(v, 'agent_hash') = {agentHash:String}", ...(timeCondition ? [timeCondition] : [])];
 
