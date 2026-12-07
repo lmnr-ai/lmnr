@@ -20,6 +20,10 @@ use actix_web_httpauth::middleware::HttpAuthentication;
 use api::v1::browser_sessions::{
     BROWSER_SESSIONS_EXCHANGE, BROWSER_SESSIONS_QUEUE, BROWSER_SESSIONS_ROUTING_KEY,
 };
+use ai_search::{
+    AiSearch, TRAJECTORY_EMBEDDINGS_EXCHANGE, TRAJECTORY_EMBEDDINGS_QUEUE,
+    TRAJECTORY_EMBEDDINGS_ROUTING_KEY, worker::TrajectoryEmbeddingHandler,
+};
 use audit::{AUDIT_EXCHANGE, AUDIT_QUEUE, AUDIT_ROUTING_KEY, consumer::AuditEventHandler};
 use aws_config::BehaviorVersion;
 use browser_events::BrowserEventHandler;
@@ -121,6 +125,7 @@ mod access_policy;
 #[cfg(feature = "signals")]
 mod agent;
 mod agent_versioning;
+mod ai_search;
 mod alerts;
 mod api;
 mod audit;
@@ -426,6 +431,8 @@ fn main() -> anyhow::Result<()> {
         }
         // ==== 3.11 Logs message queue ====
         queue.register_queue(LOGS_EXCHANGE, LOGS_QUEUE);
+        // ==== 3.11b Trajectory embeddings (AI search) queue ====
+        queue.register_queue(TRAJECTORY_EMBEDDINGS_EXCHANGE, TRAJECTORY_EMBEDDINGS_QUEUE);
         // ==== 3.12 Reports message queue ====
         queue.register_queue(REPORT_TRIGGERS_EXCHANGE, REPORT_TRIGGERS_QUEUE);
         // ==== 3.15 Versioning message queues ====
@@ -479,8 +486,6 @@ fn main() -> anyhow::Result<()> {
     // == Hosted evals ==
     let hosted_evals = web::Data::new(hosted_evals::HostedEvals::from_env(&aws_sdk_config));
 
-    // == Query engine ==
-    let query_engine: Arc<QueryEngine> = Arc::new(QueryEngine::new());
 
     // == Clickhouse ==
     let clickhouse_url = std::env::var(env::clickhouse::URL).expect("CLICKHOUSE_URL must be set");
@@ -519,6 +524,11 @@ fn main() -> anyhow::Result<()> {
             clickhouse_client
         }
     };
+
+    // == Query engine (+ AI search, which resolves its `ask()` calls) ==
+    let ai_search = AiSearch::from_env(clickhouse.clone());
+    let query_engine: Arc<QueryEngine> =
+        Arc::new(QueryEngine::new().with_ai_search(ai_search.clone()));
 
     // == Clickhouse Read-Only Client ==
     let clickhouse_readonly_client = if is_feature_enabled(Feature::ClickhouseReadOnly) {
@@ -881,6 +891,7 @@ fn main() -> anyhow::Result<()> {
         let cache_for_consumer = cache_for_http.clone();
         let mq_for_consumer = mq_for_http.clone();
         let clickhouse_for_consumer = clickhouse.clone();
+        let ai_search_for_consumer = ai_search.clone();
         let quickwit_client_for_consumer = quickwit_client.clone();
         let pubsub_for_consumer = pubsub.clone();
         let pii_redactor_for_consumer = pii_redactor.clone();
@@ -1506,6 +1517,24 @@ fn main() -> anyhow::Result<()> {
                         );
                     }
 
+                    // Spawn trajectory embedding workers (AI search)
+                    if *ai_search::EMBEDDINGS_ENABLED
+                        && let Some(ai_search) = ai_search_for_consumer.clone()
+                    {
+                        worker_pool_clone.spawn(
+                            WorkerType::TrajectoryEmbeddings,
+                            env::ai_search::NUM_EMBEDDING_WORKERS.get(),
+                            move || TrajectoryEmbeddingHandler {
+                                ai_search: ai_search.clone(),
+                            },
+                            QueueConfig::new(
+                                TRAJECTORY_EMBEDDINGS_QUEUE,
+                                TRAJECTORY_EMBEDDINGS_EXCHANGE,
+                                TRAJECTORY_EMBEDDINGS_ROUTING_KEY,
+                            ),
+                        );
+                    }
+
                     // Spawn reports workers
                     if is_feature_enabled(Feature::Reports) {
                         let db = db_for_consumer.clone();
@@ -1826,6 +1855,7 @@ fn main() -> anyhow::Result<()> {
                             .app_data(hosted_evals.clone())
                             .app_data(posthog.clone())
                             .app_data(web::Data::new(query_engine.clone()))
+                            .app_data(web::Data::new(ai_search.clone()))
                             .app_data(web::Data::new(sse_connections_for_http.clone()))
                             .app_data(web::Data::new(quickwit_client.clone()))
                             .app_data(web::Data::new(pubsub.clone()))
@@ -2067,6 +2097,8 @@ fn main() -> anyhow::Result<()> {
                                     .service(routes::sql::sql_to_json)
                                     .service(routes::sql::json_to_sql)
                                     .service(routes::spans::search_spans)
+                                    .service(routes::ai_search::search_traces)
+                                    .service(routes::ai_search::backfill_embeddings)
                                     .service(routes::signal_events::search_signal_events)
                                     .service(routes::rollouts::update_session_name)
                                     .service(routes::static_sp::extract_system_prompt);

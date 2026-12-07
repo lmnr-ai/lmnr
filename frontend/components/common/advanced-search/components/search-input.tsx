@@ -1,6 +1,6 @@
 "use client";
 
-import { Search, X } from "lucide-react";
+import { Search, Sparkles, X } from "lucide-react";
 import React, {
   type ChangeEvent,
   type FocusEvent,
@@ -51,6 +51,7 @@ const FilterSearchInput = ({
   const hasFocusedTag = useAdvancedSearchContext((state) => state.focus !== null);
   const recentSearches = useAdvancedSearchContext((state) => state.recentSearches);
   const allowFreeTextSearch = useAdvancedSearchContext((state) => state.allowFreeTextSearch);
+  const isAiSearch = useAdvancedSearchContext((state) => state.searchMode === "ai" && state.inputValue.trim() !== "");
 
   const {
     setInputValue,
@@ -340,8 +341,12 @@ const FilterSearchInput = ({
       onBlur={handleContainerBlur}
     >
       {allowFreeTextSearch && (
-        <span className="py-1 pl-1">
-          <Search className="text-secondary-foreground size-3.5 mt-0.25 shrink-0" />
+        <span className="py-1 pl-1" title={isAiSearch ? "AI search" : undefined}>
+          {isAiSearch ? (
+            <Sparkles className="text-primary size-3.5 mt-0.25 shrink-0" />
+          ) : (
+            <Search className="text-secondary-foreground size-3.5 mt-0.25 shrink-0" />
+          )}
         </span>
       )}
       <div

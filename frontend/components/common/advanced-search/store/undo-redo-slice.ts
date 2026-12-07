@@ -19,6 +19,7 @@ export const createUndoRedoSlice: SliceCreator<UndoRedoSlice> = (
       [to]: [...get()[to], getCommitted()],
       tags: target.filters.map(createTagFromFilter),
       inputValue: target.search,
+      searchMode: target.searchMode ?? "text",
       selectedTagIds: new Set<string>(),
       focus: null,
     });

@@ -57,6 +57,11 @@ Additional rules:
 - Join relationships: spans.trace_id = traces.id, signal_events.trace_id = traces.id
 - For per-trace signal/cluster questions prefer traces.signal_events and traces.clusters over joining
   signal_events: ARRAY JOIN signal_events AS e, ARRAY JOIN clusters AS c
+- For questions about what happened inside traces in natural language ("the user got angry", "the agent
+  leaked a password"), use AI search: ask('<description>') is the 0..1 confidence that the row's trace has a
+  matching step; above 0.5 is a match. Example: SELECT id, ask('the user demanded a refund') AS confidence
+  FROM traces WHERE confidence > 0.5 ORDER BY confidence DESC. Outside traces it scores trace_id. Do not use
+  it for counts or exact values.
 </task>
 
 <parameters>

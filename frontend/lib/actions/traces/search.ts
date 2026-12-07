@@ -16,6 +16,18 @@ export interface SpanSearchHit {
   attributes_snippet?: SnippetInfo;
 }
 
+export const timeRangeToIso = (timeRange?: TimeRange): { startTime?: string; endTime?: string } => {
+  if (timeRange && "start" in timeRange && "end" in timeRange) {
+    return { startTime: timeRange.start.toISOString(), endTime: timeRange.end.toISOString() };
+  }
+  if (timeRange && "pastHours" in timeRange) {
+    const end = new Date();
+    const start = new Date(end.getTime() - timeRange.pastHours * 60 * 60 * 1000);
+    return { startTime: start.toISOString(), endTime: end.toISOString() };
+  }
+  return {};
+};
+
 export const searchSpans = async ({
   projectId,
   traceIds,
@@ -37,20 +49,7 @@ export const searchSpans = async ({
     return [];
   }
 
-  let startTime: string | undefined;
-  let endTime: string | undefined;
-
-  if (timeRange) {
-    if ("start" in timeRange && "end" in timeRange) {
-      startTime = timeRange.start.toISOString();
-      endTime = timeRange.end.toISOString();
-    } else if ("pastHours" in timeRange) {
-      const end = new Date();
-      const start = new Date(end.getTime() - timeRange.pastHours * 60 * 60 * 1000);
-      startTime = start.toISOString();
-      endTime = end.toISOString();
-    }
-  }
+  const { startTime, endTime } = timeRangeToIso(timeRange);
 
   const body = {
     traceIds: traceIds,

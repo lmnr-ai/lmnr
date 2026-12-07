@@ -8,7 +8,7 @@ use tracing::instrument;
 use uuid::Uuid;
 
 use crate::{
-    agent_versioning,
+    agent_versioning, ai_search,
     api::v1::traces::RabbitMqSpanMessage,
     cache::{Cache, autocomplete::populate_autocomplete_cache},
     ch::{
@@ -376,6 +376,10 @@ pub async fn process_span_messages(
     );
     let ((), span_result) = tokio::join!(trace_branch, span_branch);
     span_result?;
+
+    if *ai_search::EMBEDDINGS_ENABLED && !trajectory_rows.is_empty() {
+        ai_search::publish_for_embedding(&trajectory_rows, &queue).await;
+    }
 
     if let Err(e) = insert_agent_prompts(&clickhouse, &agent_prompts).await {
         log::error!(

@@ -25,6 +25,7 @@ export interface SessionsTableContentsProps {
   customColumns?: string;
   filter: string[];
   textSearchFilter: string | null;
+  searchMode: "text" | "ai";
   sortBy?: string;
   sortDirection?: "asc" | "desc";
   onSort: (columnId: string, direction: "asc" | "desc") => void;
@@ -41,6 +42,7 @@ export const SessionsTableContents = memo(function SessionsTableContents({
   customColumns,
   filter,
   textSearchFilter,
+  searchMode,
   sortBy,
   sortDirection,
   onSort,
@@ -73,6 +75,7 @@ export const SessionsTableContents = memo(function SessionsTableContents({
 
         if (typeof textSearchFilter === "string" && textSearchFilter.length > 0) {
           urlParams.set("search", textSearchFilter);
+          if (searchMode === "ai") urlParams.set("searchMode", "ai");
         }
 
         if (sortBy) {
@@ -98,7 +101,19 @@ export const SessionsTableContents = memo(function SessionsTableContents({
         throw error;
       }
     },
-    [customColumns, endDate, filter, pastHours, projectId, sortBy, sortDirection, startDate, textSearchFilter, toast]
+    [
+      customColumns,
+      endDate,
+      filter,
+      pastHours,
+      projectId,
+      sortBy,
+      sortDirection,
+      startDate,
+      textSearchFilter,
+      searchMode,
+      toast,
+    ]
   );
 
   const {
@@ -113,7 +128,18 @@ export const SessionsTableContents = memo(function SessionsTableContents({
   } = useInfiniteScroll<SessionRow>({
     fetchFn: fetchSessions,
     enabled: shouldFetch && !isViewLoading,
-    deps: [customColumns, endDate, filter, pastHours, projectId, sortBy, sortDirection, startDate, textSearchFilter],
+    deps: [
+      customColumns,
+      endDate,
+      filter,
+      pastHours,
+      projectId,
+      sortBy,
+      sortDirection,
+      startDate,
+      textSearchFilter,
+      searchMode,
+    ],
   });
 
   useEffect(() => {

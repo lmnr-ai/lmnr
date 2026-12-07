@@ -4,6 +4,7 @@ import { capitalize } from "lodash";
 import ClientTimestampFormatter from "@/components/client-timestamp-formatter";
 import TagsCell from "@/components/tags/tags-cell";
 import TraceTagsCell from "@/components/tags/trace-tags-cell";
+import { AiMatchPreview } from "@/components/traces/ai-match-preview";
 import { CostCell, DurationCell, TokensCell } from "@/components/traces/cells";
 import { SnippetPreview } from "@/components/traces/snippet-preview";
 import { createSpanTypeIcon } from "@/components/traces/span-type-icon";
@@ -24,15 +25,18 @@ export const PREVIEW_COLUMN: ColumnDef<TraceRow, any> = {
   header: "Preview",
   enableResizing: true,
   size: 420,
-  cell: (row) => (
-    <SnippetPreview
-      inputSnippet={row.row.original.inputSnippet}
-      outputSnippet={row.row.original.outputSnippet}
-      attributesSnippet={row.row.original.attributesSnippet}
-      snippetsCount={row.row.original.snippetsCount}
-      variant="table"
-    />
-  ),
+  cell: (row) =>
+    row.row.original.aiMatch ? (
+      <AiMatchPreview confidence={row.row.original.aiMatch.confidence} step={row.row.original.aiMatch.step} />
+    ) : (
+      <SnippetPreview
+        inputSnippet={row.row.original.inputSnippet}
+        outputSnippet={row.row.original.outputSnippet}
+        attributesSnippet={row.row.original.attributesSnippet}
+        snippetsCount={row.row.original.snippetsCount}
+        variant="table"
+      />
+    ),
 };
 
 export const columns: ColumnDef<TraceRow, any>[] = [

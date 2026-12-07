@@ -14,6 +14,7 @@ use lapin::{
 };
 
 use crate::{
+    ai_search::{TRAJECTORY_EMBEDDINGS_EXCHANGE, TRAJECTORY_EMBEDDINGS_QUEUE},
     api::v1::browser_sessions::{BROWSER_SESSIONS_EXCHANGE, BROWSER_SESSIONS_QUEUE},
     audit::{AUDIT_EXCHANGE, AUDIT_QUEUE},
     llm::flow::FLOW_REQUESTS_QUEUE,
@@ -249,6 +250,7 @@ fn plan() -> Vec<Op> {
 
     for (exchange, queue) in [
         (LOGS_EXCHANGE, LOGS_QUEUE),
+        (TRAJECTORY_EMBEDDINGS_EXCHANGE, TRAJECTORY_EMBEDDINGS_QUEUE),
         (REPORT_TRIGGERS_EXCHANGE, REPORT_TRIGGERS_QUEUE),
     ] {
         add_plain_queue(&mut ops, exchange, queue);

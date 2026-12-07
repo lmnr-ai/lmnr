@@ -29,6 +29,7 @@ import {
   getOperationsForField,
   type TagFocus,
   normalizeValue,
+  type SearchMode,
   type TagFocusPosition,
   valueFromTags,
 } from "../types";
@@ -45,9 +46,9 @@ const defaultOperator = (columnFilter: ColumnFilter): Operator =>
 
 function buildCommit(get: StoreGet, context: SliceContext, resource?: string) {
   return () => {
-    const { tags, inputValue, allowFreeTextSearch } = get();
+    const { tags, inputValue, searchMode, allowFreeTextSearch } = get();
     // Filters-only mode: the typed text is a picker buffer, never a full-text query.
-    const next = valueFromTags(tags, allowFreeTextSearch ? inputValue : "");
+    const next = valueFromTags(tags, allowFreeTextSearch ? inputValue : "", searchMode);
     const last = context.getCommitted();
     if (isEqual(last, next)) return;
 
@@ -57,10 +58,11 @@ function buildCommit(get: StoreGet, context: SliceContext, resource?: string) {
         resource: resource ?? "unknown",
         filterCount: next.filters.length,
         hasSearch: next.search.length > 0,
+        searchMode: next.searchMode ?? "text",
       });
     }
     context.setCommitted(next);
-    get().addRecentSearch(next.filters, next.search);
+    get().addRecentSearch(next);
     context.getOnChange()(next);
   };
 }
@@ -71,6 +73,7 @@ function createCoreSlice(
   context: SliceContext,
   filters: ColumnFilter[],
   allowFreeTextSearch: boolean,
+  allowAiSearch: boolean,
   suggestions?: Map<string, string[]>,
   resource?: string,
   uuidFilterColumn?: string
@@ -79,9 +82,11 @@ function createCoreSlice(
 
   return {
     allowFreeTextSearch,
+    allowAiSearch,
     autocompleteData: suggestions || new Map(),
     tags: context.initialTags,
     inputValue: context.initialSearch,
+    searchMode: context.initialSearchMode,
     isOpen: false,
     activeIndex: -1,
     activeRecentIndex: -1,
@@ -164,7 +169,7 @@ function createCoreSlice(
       } else if (suggestion.type === "value") {
         get().addCompleteTag(suggestion.field, suggestion.value);
       } else {
-        set({ inputValue: suggestion.value });
+        set({ inputValue: suggestion.value, searchMode: suggestion.type === "ai_search" ? "ai" : "text" });
         get().submit();
       }
     },
@@ -245,6 +250,7 @@ function createCoreSlice(
       set({
         tags: [],
         inputValue: "",
+        searchMode: "text",
         selectedTagIds: new Set<string>(),
         isOpen: false,
         focus: null,
@@ -259,6 +265,7 @@ function createCoreSlice(
       set({
         tags: value.filters.map(createTagFromFilter),
         inputValue: value.search,
+        searchMode: value.searchMode ?? "text",
         selectedTagIds: new Set<string>(),
         focus: null,
         activeIndex: -1,
@@ -271,6 +278,7 @@ function createCoreSlice(
       set({
         tags: recentTags,
         inputValue: recentSearch.search,
+        searchMode: recentSearch.searchMode ?? "text",
         isOpen: false,
         activeIndex: -1,
         activeRecentIndex: -1,
@@ -284,19 +292,22 @@ const createAdvancedSearchStore = (
   filters: ColumnFilter[],
   initialTags: FilterTag[],
   initialSearch: string,
+  initialSearchMode: SearchMode,
   getOnChange: () => (value: AdvancedSearchValue) => void,
   allowFreeTextSearch: boolean,
+  allowAiSearch: boolean,
   suggestions?: Map<string, string[]>,
   storageKey?: string,
   resource?: string,
   uuidFilterColumn?: string
 ) => {
-  let committed = valueFromTags(initialTags, allowFreeTextSearch ? initialSearch : "");
+  let committed = valueFromTags(initialTags, allowFreeTextSearch ? initialSearch : "", initialSearchMode);
 
   const context: SliceContext = {
     storageKey,
     initialTags,
     initialSearch,
+    initialSearchMode,
     getOnChange,
     getCommitted: () => committed,
     setCommitted: (value) => {
@@ -305,7 +316,17 @@ const createAdvancedSearchStore = (
   };
 
   const storeConfig = (set: StoreSet, get: StoreGet): AdvancedSearchStore => ({
-    ...createCoreSlice(set, get, context, filters, allowFreeTextSearch, suggestions, resource, uuidFilterColumn),
+    ...createCoreSlice(
+      set,
+      get,
+      context,
+      filters,
+      allowFreeTextSearch,
+      allowAiSearch,
+      suggestions,
+      resource,
+      uuidFilterColumn
+    ),
     ...createRecentsSlice(set, get, context),
     ...createUndoRedoSlice(set, get, context),
   });
@@ -341,18 +362,18 @@ export const useTag = (tagId: string): FilterTag | undefined =>
   useAdvancedSearchContext((state) => state.tags.find((t) => t.id === tagId));
 
 export const useSuggestions = (): Suggestion[] => {
-  const { inputValue, filters, autocompleteData, uuidFilterColumn, allowFreeTextSearch } = useAdvancedSearchContext(
-    (state) => ({
+  const { inputValue, filters, autocompleteData, uuidFilterColumn, allowFreeTextSearch, allowAiSearch } =
+    useAdvancedSearchContext((state) => ({
       inputValue: state.inputValue,
       filters: state.filters,
       autocompleteData: state.autocompleteData,
       uuidFilterColumn: state.uuidFilterColumn,
       allowFreeTextSearch: state.allowFreeTextSearch,
-    })
-  );
+      allowAiSearch: state.allowAiSearch,
+    }));
   return useMemo(
-    () => buildSuggestions(inputValue, filters, autocompleteData, uuidFilterColumn, allowFreeTextSearch),
-    [inputValue, filters, autocompleteData, uuidFilterColumn, allowFreeTextSearch]
+    () => buildSuggestions(inputValue, filters, autocompleteData, uuidFilterColumn, allowFreeTextSearch, allowAiSearch),
+    [inputValue, filters, autocompleteData, uuidFilterColumn, allowFreeTextSearch, allowAiSearch]
   );
 };
 
@@ -377,8 +398,10 @@ interface AdvancedSearchStoreProviderProps {
   filters: ColumnFilter[];
   initialFilters: Filter[];
   initialSearch: string;
+  initialSearchMode?: SearchMode;
   onChange: (value: AdvancedSearchValue) => void;
   allowFreeTextSearch?: boolean;
+  allowAiSearch?: boolean;
   suggestions?: Map<string, string[]>;
   storageKey?: string;
   resource?: string;
@@ -394,8 +417,10 @@ export const AdvancedSearchStoreProvider = ({
   filters,
   initialFilters,
   initialSearch,
+  initialSearchMode = "text",
   onChange,
   allowFreeTextSearch = true,
+  allowAiSearch = false,
   suggestions,
   storageKey,
   resource,
@@ -417,8 +442,10 @@ export const AdvancedSearchStoreProvider = ({
       filters,
       initialFilters.map(createTagFromFilter),
       initialSearch,
+      initialSearchMode,
       () => onChangeRef.current,
       allowFreeTextSearch,
+      allowAiSearch,
       suggestions,
       storageKey,
       resource,

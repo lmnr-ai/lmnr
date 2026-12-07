@@ -2,7 +2,7 @@
 
 import { type RefObject } from "react";
 
-import AdvancedSearch from "@/components/common/advanced-search";
+import AdvancedSearch, { type AdvancedSearchValue } from "@/components/common/advanced-search";
 import { RealtimeToggle } from "@/components/traces/realtime-toggle";
 import TracesChart from "@/components/traces/traces-chart";
 import { RESOURCE } from "@/components/traces/traces-table/constants";
@@ -27,8 +27,8 @@ interface TracesTableControlsProps {
   }[];
   columnDefs: ReturnType<typeof buildColumnDefs>;
   onRefresh: () => void;
-  searchValue: { filters: Filter[]; search: string };
-  onSearchChange: (value: { filters: Filter[]; search: string }) => void;
+  searchValue: AdvancedSearchValue;
+  onSearchChange: (value: AdvancedSearchValue) => void;
   chartContainerRef: RefObject<HTMLDivElement | null>;
 }
 
@@ -62,6 +62,7 @@ export function TracesTableControls({
           storageKey={`traces-${projectId}`}
           resource="traces"
           uuidFilterColumn="id"
+          allowAiSearch
           placeholder="Search by root span name, tokens, tags, full text and more..."
           className="w-full flex-1"
         />

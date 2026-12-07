@@ -6,9 +6,14 @@ import { type Operator } from "@/lib/actions/common/operators";
 
 export type { ColumnFilter } from "@/components/ui/infinite-datatable/ui/datatable-filter/utils";
 
+// "ai" searches the free text with AI search (step embeddings) instead of full text.
+export type SearchMode = "text" | "ai";
+
 export interface AdvancedSearchValue {
   filters: Filter[];
   search: string;
+  // Only set for AI search, so full-text values keep their shape (and equality).
+  searchMode?: "ai";
 }
 
 export type AdvancedSearchResource = "traces" | "spans" | "sessions" | "signal-events" | "signal-runs";
@@ -80,11 +85,19 @@ export function getColumnFilter(filters: ColumnFilter[], field: string): ColumnF
 const isCompleteTag = (tag: FilterTag) => (Array.isArray(tag.value) ? tag.value.length > 0 : tag.value !== "");
 
 // Tags without a value are mid-edit and never ship.
-export const valueFromTags = (tags: FilterTag[], search: string): AdvancedSearchValue => ({
-  filters: tags.filter(isCompleteTag).map(createFilterFromTag),
-  search: search.trim(),
-});
+export const valueFromTags = (
+  tags: FilterTag[],
+  search: string,
+  searchMode: SearchMode = "text"
+): AdvancedSearchValue => {
+  const trimmed = search.trim();
+  return {
+    filters: tags.filter(isCompleteTag).map(createFilterFromTag),
+    search: trimmed,
+    ...(searchMode === "ai" && trimmed ? { searchMode: "ai" as const } : {}),
+  };
+};
 
 // Round-trips through tags so external values (e.g. numbers) compare equal to committed ones.
 export const normalizeValue = (value: AdvancedSearchValue): AdvancedSearchValue =>
-  valueFromTags(value.filters.map(createTagFromFilter), value.search);
+  valueFromTags(value.filters.map(createTagFromFilter), value.search, value.searchMode ?? "text");

@@ -33,6 +33,7 @@ export function normalizeViewConfig(config: TableConfig, params: ViewParams): Vi
 
   if (params.filters.length > 0) out.filters = params.filters;
   if (params.search) out.search = params.search;
+  if (params.search && params.searchMode === "ai") out.searchMode = "ai";
   if (params.sortBy) out.sortBy = params.sortBy;
   if (params.sortDirection) out.sortDirection = params.sortDirection;
 

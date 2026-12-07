@@ -5,14 +5,13 @@ import { type Filter } from "@/lib/actions/common/filters";
 import { buildTimeRangeWithFill } from "@/lib/actions/common/query-builder";
 import { executeQuery } from "@/lib/actions/sql";
 import { GetTracesSchema } from "@/lib/actions/traces";
-import { searchSpans } from "@/lib/actions/traces/search";
+import { resolveTraceSearch } from "@/lib/actions/traces/ai-search";
 import { type TracesStatsDataPoint } from "@/lib/actions/traces/stats-types";
 import {
   buildTracesStatsWhereConditions,
   generateEmptyTimeBuckets,
   parseCustomColumnsJson,
 } from "@/lib/actions/traces/utils";
-import { type SpanSearchType } from "@/lib/clickhouse/types";
 import { getTimeRange } from "@/lib/clickhouse/utils";
 
 export const GetTraceStatsSchema = GetTracesSchema.omit({
@@ -35,6 +34,7 @@ export async function getTraceStats(
     endDate: endTime,
     traceType,
     search,
+    searchMode,
     searchIn,
     filter: inputFilters,
     intervalValue,
@@ -46,17 +46,15 @@ export async function getTraceStats(
 
   const customColumns = parseCustomColumnsJson(customColumnsJson);
 
-  const spanHits: { trace_id: string; span_id: string }[] = search
-    ? await searchSpans({
-        projectId,
-        searchQuery: search,
-        timeRange: getTimeRange(pastHours, startTime, endTime),
-        searchType: searchIn as SpanSearchType[],
-      })
-    : [];
-  const traceIds = [...new Set(spanHits.map((span) => span.trace_id))];
+  const { traceIds, noMatches } = await resolveTraceSearch({
+    projectId,
+    search,
+    searchMode,
+    searchIn,
+    timeRange: getTimeRange(pastHours, startTime, endTime),
+  });
 
-  if (search && traceIds?.length === 0) {
+  if (noMatches) {
     const timeRange = getTimeRange(pastHours, startTime, endTime);
     const items = generateEmptyTimeBuckets(timeRange);
     return { items };

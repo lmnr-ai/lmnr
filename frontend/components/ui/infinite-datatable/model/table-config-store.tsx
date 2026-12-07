@@ -9,7 +9,7 @@ import { useStoreWithEqualityFn } from "zustand/traditional";
 import type { CustomColumn } from "@/components/ui/columns-menu/types";
 import { type Filter } from "@/lib/actions/common/filters";
 
-import { EMPTY_VIEW_PARAMS, type ViewParams } from "../views/params";
+import { EMPTY_VIEW_PARAMS, type SearchAndFilters, type ViewParams } from "../views/params";
 import { type View } from "../views/types";
 import { type TableConfig } from "./table-config-types";
 
@@ -133,7 +133,7 @@ interface TableConfigStoreActions {
   markColumnsSaved: () => void;
   setFilters: (filters: Filter[]) => void;
   setSearch: (search: string) => void;
-  setSearchAndFilters: (next: { filters: Filter[]; search: string }) => void;
+  setSearchAndFilters: (next: SearchAndFilters) => void;
   setSort: (sortBy: string | null, sortDirection: "asc" | "desc" | null) => void;
   selectView: (view: View | null) => void;
   markSavedAs: (viewId: string) => void;
@@ -155,7 +155,7 @@ interface InitialViewSeed {
   isFormDirty: boolean;
   setFilters: (filters: Filter[]) => void;
   setSearch: (search: string) => void;
-  setSearchAndFilters: (next: { filters: Filter[]; search: string }) => void;
+  setSearchAndFilters: (next: SearchAndFilters) => void;
   setSort: (sortBy: string | null, sortDirection: "asc" | "desc" | null) => void;
   selectView: (view: View | null) => void;
   markSavedAs: (viewId: string) => void;
@@ -328,7 +328,7 @@ export interface TableViewSelection {
   isFormDirty: boolean;
   setFilters: (filters: Filter[]) => void;
   setSearch: (search: string) => void;
-  setSearchAndFilters: (next: { filters: Filter[]; search: string }) => void;
+  setSearchAndFilters: (next: SearchAndFilters) => void;
   setSort: (sortBy: string | null, sortDirection: "asc" | "desc" | null) => void;
   selectView: (view: View | null) => void;
   markSavedAs: (viewId: string) => void;

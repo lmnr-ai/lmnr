@@ -40,9 +40,14 @@ function SessionsTableContent() {
 
   const { effective, isLoading: isViewLoading, setSort, setSearchAndFilters, setFilters } = useTableView();
   const searchValue = useMemo(
-    () => ({ filters: effective.filters, search: effective.search }),
-    [effective.filters, effective.search]
+    () => ({
+      filters: effective.filters,
+      search: effective.search,
+      ...(effective.searchMode === "ai" && { searchMode: "ai" as const }),
+    }),
+    [effective.filters, effective.search, effective.searchMode]
   );
+  const searchMode = effective.searchMode;
   const filter = useMemo(() => effective.filters.map((f) => JSON.stringify(f)), [effective.filters]);
   const textSearchFilter = effective.search.length > 0 ? effective.search : null;
   const sortBy = effective.sortBy ?? undefined;
@@ -111,6 +116,7 @@ function SessionsTableContent() {
         customColumns={customColumnsJson}
         filter={filter}
         textSearchFilter={textSearchFilter}
+        searchMode={searchMode}
         sortBy={sortBy}
         sortDirection={sortDirection}
         onSort={handleSort}
@@ -137,6 +143,7 @@ function SessionsTableContent() {
               endDate={endDate}
               filter={filter}
               search={textSearchFilter}
+              searchMode={searchMode}
               customColumns={customColumnsJson}
               isViewLoading={isViewLoading}
             />

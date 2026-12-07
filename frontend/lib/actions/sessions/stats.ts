@@ -35,6 +35,7 @@ export async function getSessionStats(
     startDate: startTime,
     endDate: endTime,
     search,
+    searchMode,
     searchIn,
     filter: inputFilters,
     intervalValue,
@@ -48,6 +49,7 @@ export async function getSessionStats(
   const { traceIds, noMatches } = await resolveSessionSearch({
     projectId,
     search,
+    searchMode,
     searchIn,
     pastHours,
     startTime,

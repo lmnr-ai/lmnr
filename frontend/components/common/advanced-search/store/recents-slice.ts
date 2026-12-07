@@ -7,7 +7,7 @@ export type { RecentSearch, RecentsSlice } from "./types";
 const MAX_RECENT_SEARCHES = 5;
 
 function areSearchesEqual(a: RecentSearch, b: RecentSearch): boolean {
-  if (a.search !== b.search) return false;
+  if (a.search !== b.search || a.searchMode !== b.searchMode) return false;
   if (a.filters.length !== b.filters.length) return false;
   return JSON.stringify(a.filters) === JSON.stringify(b.filters);
 }
@@ -15,7 +15,7 @@ function areSearchesEqual(a: RecentSearch, b: RecentSearch): boolean {
 export const createRecentsSlice: SliceCreator<RecentsSlice> = (set, get, { storageKey }) => ({
   recentSearches: [],
 
-  addRecentSearch: (filters, search) => {
+  addRecentSearch: ({ filters, search, searchMode }) => {
     if (!storageKey) return;
 
     const validFilters = filters.filter((f) => FilterSchema.safeParse(f).success);
@@ -24,6 +24,7 @@ export const createRecentsSlice: SliceCreator<RecentsSlice> = (set, get, { stora
     const entry: RecentSearch = {
       filters: validFilters,
       search: search.trim(),
+      ...(searchMode ? { searchMode } : {}),
       timestamp: Date.now(),
     };
 

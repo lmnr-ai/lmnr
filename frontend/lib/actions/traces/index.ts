@@ -4,14 +4,14 @@ import { z } from "zod/v4";
 import { type Filter } from "@/lib/actions/common/filters";
 import { PaginationFiltersSchema, TimeRangeSchema } from "@/lib/actions/common/types";
 import { executeQuery } from "@/lib/actions/sql";
-import { searchSpans, type SpanSearchHit } from "@/lib/actions/traces/search";
+import { resolveTraceSearch } from "@/lib/actions/traces/ai-search";
+import { type SpanSearchHit } from "@/lib/actions/traces/search";
 import {
   buildTracesCountQueryWithParams,
   buildTracesQueryWithParams,
   parseCustomColumnsJson,
 } from "@/lib/actions/traces/utils";
 import { clickhouseClient } from "@/lib/clickhouse/client.ts";
-import { type SpanSearchType } from "@/lib/clickhouse/types";
 import { getTimeRange } from "@/lib/clickhouse/utils";
 import { type TraceRow } from "@/lib/traces/types.ts";
 
@@ -26,6 +26,7 @@ export const GetTracesSchema = PaginationFiltersSchema.extend({
     .optional()
     .transform((val) => val || "DEFAULT"),
   search: z.string().nullable().optional(),
+  searchMode: z.enum(["text", "ai"]).optional(),
   searchIn: z.array(z.string()).default([]),
   sortSql: z.string().optional(),
   customColumns: z.string().optional(),
@@ -46,6 +47,7 @@ export async function getTraces(input: z.infer<typeof GetTracesSchema>): Promise
     pageSize,
     traceType,
     search,
+    searchMode,
     searchIn,
     filter: inputFilters,
     sortBy,
@@ -59,19 +61,17 @@ export async function getTraces(input: z.infer<typeof GetTracesSchema>): Promise
   let limit = pageSize;
   let offset = Math.max(0, pageNumber * pageSize);
 
-  const spanHits: SpanSearchHit[] = search
-    ? await searchSpans({
-        projectId,
-        searchQuery: search,
-        timeRange: getTimeRange(pastHours, startTime, endTime),
-        searchType: searchIn as SpanSearchType[],
-        getSnippets: true,
-      })
-    : [];
-  const traceIds = [...new Set(spanHits.map((span) => span.trace_id))];
+  const { traceIds, noMatches, spanHits, aiMatches } = await resolveTraceSearch({
+    projectId,
+    search,
+    searchMode,
+    searchIn,
+    timeRange: getTimeRange(pastHours, startTime, endTime),
+    getSnippets: true,
+  });
 
   if (search) {
-    if (traceIds?.length === 0) {
+    if (noMatches) {
       return { items: [] };
     } else {
       // no pagination for search results, use default limit
@@ -109,6 +109,7 @@ export async function getTraces(input: z.infer<typeof GetTracesSchema>): Promise
       return indexA - indexB;
     });
 
+    const aiMatchMap = new Map(aiMatches.map((m) => [m.traceId, m]));
     const snippetMap = new Map<string, SpanSearchHit>();
     const snippetsCountMap = new Map<string, number>();
     for (const hit of spanHits) {
@@ -125,6 +126,10 @@ export async function getTraces(input: z.infer<typeof GetTracesSchema>): Promise
         item.attributesSnippet = hit.attributes_snippet;
       }
       item.snippetsCount = snippetsCountMap.get(item.id) ?? 0;
+      const aiMatch = aiMatchMap.get(item.id);
+      if (aiMatch) {
+        item.aiMatch = { confidence: aiMatch.confidence, step: aiMatch.step ?? undefined };
+      }
     }
   }
 
@@ -141,6 +146,7 @@ export async function countTraces(input: z.infer<typeof GetTracesSchema>): Promi
     endDate: endTime,
     traceType,
     search,
+    searchMode,
     searchIn,
     filter: inputFilters,
     customColumns: customColumnsJson,
@@ -150,17 +156,15 @@ export async function countTraces(input: z.infer<typeof GetTracesSchema>): Promi
 
   const customColumns = parseCustomColumnsJson(customColumnsJson);
 
-  const spanHits: { trace_id: string; span_id: string }[] = search
-    ? await searchSpans({
-        projectId,
-        searchQuery: search,
-        timeRange: getTimeRange(pastHours, startTime, endTime),
-        searchType: searchIn as SpanSearchType[],
-      })
-    : [];
-  const traceIds = [...new Set(spanHits.map((span) => span.trace_id))];
+  const { traceIds, noMatches } = await resolveTraceSearch({
+    projectId,
+    search,
+    searchMode,
+    searchIn,
+    timeRange: getTimeRange(pastHours, startTime, endTime),
+  });
 
-  if (search && traceIds?.length === 0) {
+  if (noMatches) {
     return { count: 0 };
   }
 

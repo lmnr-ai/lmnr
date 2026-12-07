@@ -17,6 +17,7 @@ const ViewConfigSchema = z.object({
   // intentionally omitted — we always search across every searchable field.
   filters: z.array(FilterSchemaRelaxed).optional(),
   search: z.string().optional(),
+  searchMode: z.enum(["text", "ai"]).optional(),
   sortBy: z.string().optional(),
   sortDirection: z.enum(["asc", "desc"]).optional(),
 });

@@ -43,6 +43,64 @@ pub struct CHTrajectoryContent {
     pub role: i8,
 }
 
+/// A [`CHTrajectoryContent`] row re-inserted with its step embedding
+/// (`ai_search::worker`). Same key and `start_time`, so the same `ver`: the
+/// later insert replaces the original on merge. A separate type so the ingest
+/// INSERT never names `embedding` (migration 91) and keeps working without it.
+#[derive(Row, Serialize, Debug, Clone)]
+pub struct CHTrajectoryContentEmbedded {
+    #[serde(with = "clickhouse::serde::uuid")]
+    pub project_id: Uuid,
+    pub session_id: String,
+    pub content_hash: [u8; 32],
+    pub content: String,
+    pub content_masks: Vec<(u32, u32, String)>,
+    pub pii_checked: bool,
+    pub start_time: i64,
+    #[serde(with = "clickhouse::serde::uuid")]
+    pub trace_id: Uuid,
+    #[serde(with = "clickhouse::serde::uuid")]
+    pub span_id: Uuid,
+    pub position: u32,
+    pub is_output: bool,
+    pub role: i8,
+    pub embedding: Vec<f32>,
+}
+
+impl CHTrajectoryContentEmbedded {
+    pub fn new(row: CHTrajectoryContent, embedding: Vec<f32>) -> Self {
+        Self {
+            project_id: row.project_id,
+            session_id: row.session_id,
+            content_hash: row.content_hash,
+            content: row.content,
+            content_masks: row.content_masks,
+            pii_checked: row.pii_checked,
+            start_time: row.start_time,
+            trace_id: row.trace_id,
+            span_id: row.span_id,
+            position: row.position,
+            is_output: row.is_output,
+            role: row.role,
+            embedding,
+        }
+    }
+}
+
+pub async fn insert_embedded(
+    clickhouse: &clickhouse::Client,
+    rows: &[CHTrajectoryContentEmbedded],
+) -> clickhouse::error::Result<()> {
+    let mut insert = clickhouse
+        .insert::<CHTrajectoryContentEmbedded>(Table::TrajectoryContent.as_str())
+        .await?
+        .with_setting("throw_on_max_partitions_per_insert_block", "0");
+    for row in rows {
+        insert.write(row).await?;
+    }
+    insert.end().await
+}
+
 impl ClickhouseInsertable for CHTrajectoryContent {
     const TABLE: Table = Table::TrajectoryContent;
 

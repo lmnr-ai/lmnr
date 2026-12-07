@@ -1,6 +1,6 @@
 "use client";
 
-import { Search } from "lucide-react";
+import { Search, Sparkles } from "lucide-react";
 import React, { memo, useCallback, useEffect, useRef } from "react";
 
 import { OperatorLabelMap } from "@/components/ui/infinite-datatable/ui/datatable-filter/utils";
@@ -54,7 +54,10 @@ const RecentSearchChip = ({
         );
       })}
       {recentSearch.search && (
-        <span className="px-1 text-secondary-foreground truncate">&quot;{recentSearch.search}&quot;</span>
+        <span className="inline-flex items-center gap-1 px-1 text-secondary-foreground truncate">
+          {recentSearch.searchMode === "ai" && <Sparkles className="size-3 shrink-0 text-primary" />}
+          &quot;{recentSearch.search}&quot;
+        </span>
       )}
     </div>
   );
@@ -196,6 +199,30 @@ const FilterSuggestions = ({ className }: FilterSuggestionsProps) => {
                     >
                       <span className="text-muted-foreground">{displayName}:</span>{" "}
                       <span className="font-medium">{suggestion.label ?? suggestion.value}</span>
+                    </div>
+                  );
+                }
+
+                if (suggestion.type === "ai_search") {
+                  return (
+                    <div
+                      key="ai-search"
+                      ref={(el) => {
+                        if (el) suggestionRefs.current.set(idx, el);
+                      }}
+                      className={cn(
+                        "flex items-center gap-2 px-3 py-1.5 text-xs cursor-pointer text-secondary-foreground",
+                        isActive ? "bg-surface-500" : "hover:overlay-hover"
+                      )}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                      }}
+                      onClick={() => handleSelect(suggestion)}
+                    >
+                      <Sparkles className="w-3 h-3 text-primary" />
+                      <span className="text-muted-foreground">AI search:</span>
+                      <span className="font-medium">&quot;{suggestion.value}&quot;</span>
                     </div>
                   );
                 }
