@@ -86,7 +86,10 @@ impl From<u8> for TraceType {
 
 /// Field order matches the ClickHouse `spans` table column order so that
 /// `SELECT *` deserializes correctly.
-#[derive(Row, Serialize, Deserialize, Debug, Clone)]
+///
+/// Build spans outside this file with `..Default::default()` instead of
+/// listing every field, so adding a column doesn't break each call site.
+#[derive(Row, Serialize, Deserialize, Debug, Clone, Default)]
 pub struct CHSpan {
     #[serde(with = "clickhouse::serde::uuid")]
     pub span_id: Uuid,
