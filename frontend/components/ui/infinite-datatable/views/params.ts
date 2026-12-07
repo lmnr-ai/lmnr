@@ -7,13 +7,23 @@ import { type Filter, FilterSchemaRelaxed } from "@/lib/actions/common/filter-sc
 export interface ViewParams {
   filters: Filter[];
   search: string;
+  // "ai": `search` runs as AI search (step embeddings) rather than full text.
+  searchMode: "text" | "ai";
   sortBy: string | null;
   sortDirection: "asc" | "desc" | null;
+}
+
+// What the search bar commits. `searchMode` is absent for full-text search.
+export interface SearchAndFilters {
+  filters: Filter[];
+  search: string;
+  searchMode?: "ai";
 }
 
 export const EMPTY_VIEW_PARAMS: ViewParams = {
   filters: [],
   search: "",
+  searchMode: "text",
   sortBy: null,
   sortDirection: null,
 };
@@ -31,12 +41,14 @@ export function readParamsFromView(config: Record<string, unknown> | null | unde
       })
     : [];
   const search = typeof config.search === "string" ? config.search : "";
+  const searchMode = config.searchMode === "ai" && search ? "ai" : "text";
   const sortByRaw = typeof config.sortBy === "string" ? config.sortBy : null;
   const sortDirRaw = typeof config.sortDirection === "string" ? config.sortDirection.toLowerCase() : null;
   const sortDirection = sortDirRaw === "asc" || sortDirRaw === "desc" ? sortDirRaw : null;
   return {
     filters,
     search,
+    searchMode,
     sortBy: sortByRaw && sortByRaw.length > 0 ? sortByRaw : null,
     sortDirection,
   };
@@ -45,6 +57,7 @@ export function readParamsFromView(config: Record<string, unknown> | null | unde
 export function paramsEqual(a: ViewParams, b: ViewParams): boolean {
   return (
     a.search === b.search &&
+    a.searchMode === b.searchMode &&
     a.sortBy === b.sortBy &&
     a.sortDirection === b.sortDirection &&
     isEqual(a.filters, b.filters)

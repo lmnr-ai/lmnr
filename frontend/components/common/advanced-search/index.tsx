@@ -100,6 +100,9 @@ interface AdvancedSearchProps {
   // backend (e.g. signal filters) — the typed query then just narrows the
   // suggestion list instead of committing as `search`.
   allowFreeTextSearch?: boolean;
+  // Also offer "AI search" for the typed text (traces / sessions); commits
+  // `searchMode: "ai"`.
+  allowAiSearch?: boolean;
   // When set, a bare UUID typed into the search box pre-selects an
   // exact-match filter suggestion on this column, so Enter applies it
   // without an extra arrow-down. Explicitly picking full-text search (or
@@ -122,6 +125,7 @@ const AdvancedSearch = ({
   onChange,
   storageKey,
   allowFreeTextSearch = true,
+  allowAiSearch = false,
   uuidFilterColumn,
   options: { suggestions, disableHotKey } = { disableHotKey: false },
 }: AdvancedSearchProps) => (
@@ -129,8 +133,10 @@ const AdvancedSearch = ({
     filters={filters}
     initialFilters={value.filters}
     initialSearch={value.search}
+    initialSearchMode={value.searchMode ?? "text"}
     onChange={onChange}
     allowFreeTextSearch={allowFreeTextSearch}
+    allowAiSearch={allowAiSearch}
     suggestions={suggestions}
     storageKey={storageKey}
     resource={resource}

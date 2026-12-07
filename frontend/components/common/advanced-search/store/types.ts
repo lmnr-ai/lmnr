@@ -1,18 +1,19 @@
 import type { Filter } from "@/lib/actions/common/filters";
 import type { Operator } from "@/lib/actions/common/operators";
 
-import type { AdvancedSearchValue, AutocompleteCache, ColumnFilter, FilterTag, TagFocus } from "../types";
+import type { AdvancedSearchValue, AutocompleteCache, ColumnFilter, FilterTag, SearchMode, TagFocus } from "../types";
 import type { Suggestion } from "../utils";
 
 export interface RecentSearch {
   filters: Filter[];
   search: string;
+  searchMode?: "ai";
   timestamp: number;
 }
 
 export interface RecentsSlice {
   recentSearches: RecentSearch[];
-  addRecentSearch: (filters: Filter[], search: string) => void;
+  addRecentSearch: (value: AdvancedSearchValue) => void;
 }
 
 // Committed values, not tags, so undo can't restore a half-built tag.
@@ -31,6 +32,7 @@ export interface SliceContext {
   setCommitted: (value: AdvancedSearchValue) => void;
   initialTags: FilterTag[];
   initialSearch: string;
+  initialSearchMode: SearchMode;
   getOnChange: () => (value: AdvancedSearchValue) => void;
 }
 
@@ -38,6 +40,8 @@ export interface AdvancedSearchStore extends RecentsSlice, UndoRedoSlice {
   autocompleteData: AutocompleteCache;
   tags: FilterTag[];
   inputValue: string;
+  // How the typed text is searched; sticky until the other suggestion is picked.
+  searchMode: SearchMode;
   isOpen: boolean;
   activeIndex: number;
   activeRecentIndex: number;
@@ -48,6 +52,8 @@ export interface AdvancedSearchStore extends RecentsSlice, UndoRedoSlice {
   // When false the bar builds filters only: no full-text suggestion is offered
   // and the typed query is never committed as `search`.
   allowFreeTextSearch: boolean;
+  // Offer "AI search" next to full-text search for the typed text.
+  allowAiSearch: boolean;
   uuidFilterColumn?: string;
 
   setAutocompleteData: (data: AutocompleteCache) => void;

@@ -87,14 +87,16 @@ export const buildValueSuggestions = (
 export type Suggestion =
   | { type: "field"; filter: ColumnFilter }
   | ({ type: "value" } & ValueSuggestion)
-  | { type: "raw_search"; value: string };
+  | { type: "raw_search"; value: string }
+  | { type: "ai_search"; value: string };
 
 export const buildSuggestions = (
   inputValue: string,
   filters: ColumnFilter[],
   autocompleteData: Map<string, string[]>,
   uuidFilterColumn?: string,
-  allowFreeTextSearch = true
+  allowFreeTextSearch = true,
+  allowAiSearch = false
 ): Suggestion[] => {
   const input = inputValue.trim().toLowerCase();
 
@@ -125,5 +127,6 @@ export const buildSuggestions = (
     ...fieldSuggestions,
     ...valueSuggestions,
     ...(allowFreeTextSearch ? [{ type: "raw_search" as const, value: inputValue.trim() }] : []),
+    ...(allowFreeTextSearch && allowAiSearch ? [{ type: "ai_search" as const, value: inputValue.trim() }] : []),
   ];
 };

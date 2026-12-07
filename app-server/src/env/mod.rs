@@ -27,6 +27,7 @@ use std::env;
 use std::str::FromStr;
 
 pub mod agent_versioning;
+pub mod ai_search;
 pub mod audit;
 pub mod auth;
 pub mod batching;

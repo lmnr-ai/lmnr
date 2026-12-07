@@ -35,6 +35,7 @@ export interface TracesTableContentsProps {
   columnSqls: (string | undefined)[];
   filter: string[];
   textSearchFilter: string | null;
+  searchMode: "text" | "ai";
   sortBy?: string;
   sortDirection?: "asc" | "desc";
   onSort: (columnId: string, direction: "asc" | "desc") => void;
@@ -55,6 +56,7 @@ export const TracesTableContents = memo(function TracesTableContents({
   columnSqls,
   filter,
   textSearchFilter,
+  searchMode,
   sortBy,
   sortDirection,
   onSort,
@@ -101,6 +103,7 @@ export const TracesTableContents = memo(function TracesTableContents({
 
         if (typeof textSearchFilter === "string" && textSearchFilter.length > 0) {
           urlParams.set("search", textSearchFilter);
+          if (searchMode === "ai") urlParams.set("searchMode", "ai");
         }
 
         if (isEmpty(searchIn) || searchIn?.length === 2) {
@@ -160,6 +163,7 @@ export const TracesTableContents = memo(function TracesTableContents({
       sortDirection,
       startDate,
       textSearchFilter,
+      searchMode,
       toast,
       globalMutate,
     ]
@@ -186,6 +190,7 @@ export const TracesTableContents = memo(function TracesTableContents({
       sortDirection,
       startDate,
       textSearchFilter,
+      searchMode,
       columnSqls,
     ],
   });

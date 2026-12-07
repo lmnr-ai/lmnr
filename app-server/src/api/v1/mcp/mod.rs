@@ -145,6 +145,7 @@ Use the `parameters` argument for {name:Type} placeholders in the query, e.g. {t
 - LLM spans: SELECT name, model, input, output FROM spans WHERE span_type = 'LLM' LIMIT 20
 - Errors: SELECT trace_id, name, status FROM spans WHERE status = 'error' LIMIT 20
 - Top clusters: SELECT name, num_signal_events FROM clusters ORDER BY num_signal_events DESC LIMIT 10
+- Semantic search: SELECT id, ask('the agent apologized for an error') AS c FROM traces WHERE c > 0.5 ORDER BY c DESC LIMIT 20
 </examples>"#;
 
 /// What `get_sql_schema` returns. It is a tool result rather than part of `query_laminar_sql`'s

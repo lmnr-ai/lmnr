@@ -3,7 +3,7 @@
 import { type ColumnDef } from "@tanstack/react-table";
 import { type ReactNode } from "react";
 
-import AdvancedSearch from "@/components/common/advanced-search";
+import AdvancedSearch, { type AdvancedSearchValue } from "@/components/common/advanced-search";
 import { RealtimeToggle } from "@/components/traces/realtime-toggle";
 import { REALTIME_STORAGE_KEY, RESOURCE } from "@/components/traces/sessions-table/constants";
 import SessionsColumnsMenu from "@/components/traces/sessions-table/sessions-columns-menu";
@@ -23,8 +23,8 @@ interface SessionsTableControlsProps {
   filters: Filter[];
   onFiltersChange: (filters: Filter[]) => void;
   onRefresh: () => void;
-  searchValue: { filters: Filter[]; search: string };
-  onSearchChange: (value: { filters: Filter[]; search: string }) => void;
+  searchValue: AdvancedSearchValue;
+  onSearchChange: (value: AdvancedSearchValue) => void;
   chart: ReactNode;
 }
 
@@ -59,6 +59,7 @@ export function SessionsTableControls({
           className="w-full flex-1"
           storageKey={`sessions-${projectId}`}
           resource="sessions"
+          allowAiSearch
         />
       </div>
       {chart}

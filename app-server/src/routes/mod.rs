@@ -1,3 +1,4 @@
+pub mod ai_search;
 pub mod error;
 pub mod llm_profiles;
 pub mod probes;

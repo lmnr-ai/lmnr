@@ -14,6 +14,7 @@ export const GetSessionsSchema = PaginationFiltersSchema.extend({
   ...TimeRangeSchema.shape,
   projectId: z.guid(),
   search: z.string().nullable().optional(),
+  searchMode: z.enum(["text", "ai"]).optional(),
   searchIn: z.array(z.string()).default([]),
   // A static sort key or a custom column id; anything else falls back to start_time.
   sortColumn: z.string().nullable().optional(),
@@ -35,6 +36,7 @@ export async function getSessions(input: z.infer<typeof GetSessionsSchema>): Pro
     pageNumber,
     pageSize,
     search,
+    searchMode,
     searchIn,
     filter: inputFilters,
     sortColumn,
@@ -51,6 +53,7 @@ export async function getSessions(input: z.infer<typeof GetSessionsSchema>): Pro
   const { traceIds, noMatches } = await resolveSessionSearch({
     projectId,
     search,
+    searchMode,
     searchIn,
     pastHours,
     startTime,

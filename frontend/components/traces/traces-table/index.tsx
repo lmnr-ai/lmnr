@@ -59,6 +59,7 @@ function TracesTableContent() {
 
   const filter = useMemo(() => effective.filters.map((f) => JSON.stringify(f)), [effective.filters]);
   const textSearchFilter = effective.search.length > 0 ? effective.search : null;
+  const searchMode = effective.searchMode;
   const sortBy = effective.sortBy ?? undefined;
   const sortDirection = (effective.sortDirection ?? undefined) as "asc" | "desc" | undefined;
 
@@ -122,6 +123,7 @@ function TracesTableContent() {
     filters: filter,
     additionalParams: {
       ...(textSearchFilter && { search: textSearchFilter }),
+      ...(textSearchFilter && searchMode === "ai" && { searchMode }),
       ...(searchIn.length > 0 && { searchIn }),
       ...(customColumnsJson && { customColumns: customColumnsJson }),
     },
@@ -158,8 +160,12 @@ function TracesTableContent() {
   );
 
   const searchValue = useMemo(
-    () => ({ filters: effective.filters, search: effective.search }),
-    [effective.filters, effective.search]
+    () => ({
+      filters: effective.filters,
+      search: effective.search,
+      ...(effective.searchMode === "ai" && { searchMode: "ai" as const }),
+    }),
+    [effective.filters, effective.search, effective.searchMode]
   );
 
   const columnLabels = useMemo(
@@ -184,6 +190,7 @@ function TracesTableContent() {
         columnSqls={columnSqls}
         filter={filter}
         textSearchFilter={textSearchFilter}
+        searchMode={searchMode}
         sortBy={sortBy}
         sortDirection={sortDirection}
         onSort={handleSort}

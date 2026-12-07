@@ -9,7 +9,7 @@ import { type Filter, FilterSchemaRelaxed } from "@/lib/actions/common/filter-sc
 import { swrFetcher } from "@/lib/api/fetch-api";
 
 import { useLastViewStore } from "./last-view-store";
-import { EMPTY_VIEW_PARAMS, paramsEqual, readParamsFromView, type ViewParams } from "./params";
+import { EMPTY_VIEW_PARAMS, paramsEqual, readParamsFromView, type SearchAndFilters, type ViewParams } from "./params";
 import { type View } from "./types";
 
 export interface UseViewStateOptions {
@@ -26,7 +26,7 @@ export interface ViewStateResult {
   isFormDirty: boolean;
   setFilters: (filters: Filter[]) => void;
   setSearch: (search: string) => void;
-  setSearchAndFilters: (next: { filters: Filter[]; search: string }) => void;
+  setSearchAndFilters: (next: SearchAndFilters) => void;
   setSort: (sortBy: string | null, sortDirection: "asc" | "desc" | null) => void;
   selectView: (view: View | null) => void;
   markSavedAs: (viewId: string) => void;
@@ -37,6 +37,7 @@ interface RawFormState {
   v: string | null;
   filter: string[];
   search: string | null;
+  searchMode: string | null;
   sortBy: string | null;
   sortDirection: string | null;
 }
@@ -64,9 +65,11 @@ function hasFormParams(raw: RawFormState): boolean {
 }
 
 function parseFormToParams(raw: RawFormState): ViewParams {
+  const search = raw.search ?? "";
   return {
     filters: parseFilters(raw.filter),
-    search: raw.search ?? "",
+    search,
+    searchMode: raw.searchMode === "ai" && search ? "ai" : "text",
     sortBy: raw.sortBy && raw.sortBy.length > 0 ? raw.sortBy : null,
     sortDirection: normalizeSortDir(raw.sortDirection),
   };
@@ -81,6 +84,7 @@ function computeEffective(raw: RawFormState, baseline: ViewParams, hasMadeEdit: 
 interface FormWriteShape {
   filter: string[] | null;
   search: string | null;
+  searchMode: string | null;
   sortBy: string | null;
   sortDirection: string | null;
 }
@@ -90,6 +94,7 @@ function toFormShape(effective: ViewParams): FormWriteShape {
   return {
     filter: effective.filters.length > 0 ? effective.filters.map((f) => JSON.stringify(f)) : null,
     search: effective.search.length > 0 ? effective.search : null,
+    searchMode: effective.search.length > 0 && effective.searchMode === "ai" ? "ai" : null,
     sortBy: effective.sortBy && effective.sortBy.length > 0 ? effective.sortBy : null,
     sortDirection: effective.sortDirection ? effective.sortDirection.toUpperCase() : null,
   };
@@ -100,6 +105,7 @@ export function useViewState({ projectId, resource }: UseViewStateOptions): View
     v: parseAsString,
     filter: parseAsArrayOf(parseAsString).withDefault([]).withOptions({ clearOnDefault: true }),
     search: parseAsString.withOptions({ clearOnDefault: true }),
+    searchMode: parseAsString.withOptions({ clearOnDefault: true }),
     sortBy: parseAsString.withOptions({ clearOnDefault: true }),
     sortDirection: parseAsString.withOptions({ clearOnDefault: true }),
   });
@@ -170,6 +176,7 @@ export function useViewState({ projectId, resource }: UseViewStateOptions): View
           v: prev.v,
           filter: prev.filter,
           search: prev.search,
+          searchMode: prev.searchMode,
           sortBy: prev.sortBy,
           sortDirection: prev.sortDirection,
         };
@@ -184,9 +191,10 @@ export function useViewState({ projectId, resource }: UseViewStateOptions): View
   );
 
   const setFilters = useCallback((filters: Filter[]) => writePartial({ filters }), [writePartial]);
-  const setSearch = useCallback((search: string) => writePartial({ search }), [writePartial]);
+  const setSearch = useCallback((search: string) => writePartial({ search, searchMode: "text" }), [writePartial]);
   const setSearchAndFilters = useCallback(
-    (next: { filters: Filter[]; search: string }) => writePartial(next),
+    (next: SearchAndFilters) =>
+      writePartial({ filters: next.filters, search: next.search, searchMode: next.searchMode ?? "text" }),
     [writePartial]
   );
   const setSort = useCallback(
@@ -201,6 +209,7 @@ export function useViewState({ projectId, resource }: UseViewStateOptions): View
         v: next?.id ?? null,
         filter: null,
         search: null,
+        searchMode: null,
         sortBy: null,
         sortDirection: null,
       });
@@ -216,6 +225,7 @@ export function useViewState({ projectId, resource }: UseViewStateOptions): View
         v: viewId,
         filter: null,
         search: null,
+        searchMode: null,
         sortBy: null,
         sortDirection: null,
       });
@@ -229,6 +239,7 @@ export function useViewState({ projectId, resource }: UseViewStateOptions): View
     void setForm({
       filter: null,
       search: null,
+      searchMode: null,
       sortBy: null,
       sortDirection: null,
     });

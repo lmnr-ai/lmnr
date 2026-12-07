@@ -168,7 +168,13 @@ const TABLES: &[Table] = &[
     Table {
         name: "traces",
         description: "Top-level trace records aggregating span data with session and user context. \
-               Filter on start_time/end_time to bound the scan.",
+               Filter on start_time/end_time to bound the scan. AI search: ask('<question>') is the \
+               0..1 confidence that the trace has a step (message, tool call or tool result) \
+               matching a natural-language description, e.g. SELECT id, ask('the user demanded a \
+               refund') AS c FROM traces WHERE c > 0.5 ORDER BY c DESC. Above 0.5 is a match. Use it \
+               for what was said or done, not for counting or exact values (use SQL over spans for \
+               those). In another table it scores that row's trace_id; ask('<question>', <trace id \
+               expr>) names the column.",
         columns: &[
             col("id", "UUID", "Unique id of the trace"),
             col(

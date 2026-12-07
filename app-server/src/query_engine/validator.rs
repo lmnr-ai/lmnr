@@ -23,6 +23,8 @@ use sqlparser::parser::{Parser, ParserError};
 use sqlparser::tokenizer::{Span, Token, TokenWithSpan, Tokenizer, Whitespace};
 use uuid::Uuid;
 
+use super::ask::{AskScores, rewrite_ask_calls};
+
 const VIEW_VERSION: &str = "v0";
 /// Views that take the role-derived `policy` JSON argument (migration 64,
 /// docs/internal/rbac.md). Parameterized views have no default arguments, so a
@@ -1183,11 +1185,25 @@ impl QueryValidator {
     /// rewritten query and the tables it reads, or an error message describing
     /// why it was rejected. `policy` is the JSON `AccessPolicy` literal passed
     /// to every `_v1` view (`{}` = unrestricted).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn validate_and_secure_query(
         &self,
         sql_query: &str,
         project_id: &str,
         policy: &str,
+    ) -> Result<ValidatedQuery, String> {
+        self.validate_and_secure_query_with_asks(sql_query, project_id, policy, &AskScores::new())
+    }
+
+    /// [`Self::validate_and_secure_query`] with every `ask()` call first
+    /// replaced by a lookup over `asks` (`query_engine::ask`), so the
+    /// replacement goes through every check below.
+    pub fn validate_and_secure_query_with_asks(
+        &self,
+        sql_query: &str,
+        project_id: &str,
+        policy: &str,
+        asks: &AskScores,
     ) -> Result<ValidatedQuery, String> {
         let mut statements =
             parse_clickhouse_sql(sql_query).map_err(|e| format!("Query validation failed: {e}"))?;
@@ -1197,6 +1213,7 @@ impl QueryValidator {
         }
         let mut statement = statements.remove(0);
 
+        rewrite_ask_calls(&mut statement, asks)?;
         normalize_heredocs(&mut statement);
         self.validate_security(&statement)?;
         // Reject CTEs that shadow an allowlisted physical table. CTE-name

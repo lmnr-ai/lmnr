@@ -27,6 +27,7 @@ interface SessionsChartProps {
   endDate: string | null;
   filter: string[];
   search: string | null;
+  searchMode: "text" | "ai";
   customColumns?: string;
   /** Hold off until the saved view resolves, so the first fetch uses its filters. */
   isViewLoading: boolean;
@@ -40,6 +41,7 @@ export default function SessionsChart({
   endDate,
   filter,
   search,
+  searchMode,
   customColumns,
   isViewLoading,
 }: SessionsChartProps) {
@@ -62,6 +64,7 @@ export default function SessionsChart({
     filters: filter,
     additionalParams: {
       ...(search && { search }),
+      ...(search && searchMode === "ai" && { searchMode }),
       ...(customColumns && { customColumns }),
     },
     defaultTargetBars: DEFAULT_TARGET_BARS,
