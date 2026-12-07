@@ -888,9 +888,27 @@ pub async fn mcp_handler(
                         .content_type("application/json")
                         .body(Bytes::from(body))
                 }
-                None => HttpResponse::InternalServerError()
-                    .content_type("application/json")
-                    .body("{\"error\": \"No response from handler\"}"),
+                None => {
+                    let body = "{\"error\": \"No response from handler\"}";
+                    // A dropped span would be stored as a success.
+                    if let Some(tool_span) = tool_span {
+                        let response = json!({
+                            "error": { "code": -32603, "message": "No response from handler" },
+                        });
+                        let server = &state.server;
+                        tool_span
+                            .finish(
+                                server.db.clone(),
+                                server.cache.clone(),
+                                &response,
+                                body.len(),
+                            )
+                            .await;
+                    }
+                    HttpResponse::InternalServerError()
+                        .content_type("application/json")
+                        .body(body)
+                }
             }
         }
     }
