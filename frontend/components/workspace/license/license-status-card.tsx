@@ -16,7 +16,7 @@ const formatDate = (iso: string) => format(new Date(iso), "MMM d, yyyy");
 
 const Row = ({ label, value }: { label: string; value: string }) => (
   <div className="flex gap-4 text-sm">
-    <span className="w-32 flex-shrink-0 text-muted-foreground">{label}</span>
+    <span className="w-32 shrink-0 text-muted-foreground">{label}</span>
     <span className="break-all">{value}</span>
   </div>
 );
