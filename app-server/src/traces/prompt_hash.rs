@@ -230,8 +230,8 @@ pub fn message_role(msg: &Value) -> Role {
     }
 }
 
-/// Ingest keeps content parts it can't parse as their JSON string
-/// (`traces/spans.rs`), so a string holding an array is read as one.
+/// Older spans hold content with parts ingest could not parse as a JSON
+/// string (`traces/spans.rs`), so a string holding an array is read as one.
 fn is_tool_result_only(msg: &Value) -> bool {
     match msg.get("content").or_else(|| msg.get("parts")) {
         Some(Value::Array(parts)) => all_tool_results(parts),

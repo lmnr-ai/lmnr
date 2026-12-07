@@ -381,6 +381,11 @@ impl TryInto<Option<LangChainChatMessageContentPart>> for ChatMessageContentPart
             // LangChain CAN accept tool calls inside content parts, but we put them
             // in the tool_calls field instead, similar to OpenAI, so we skip them here.
             ChatMessageContentPart::ToolCall(_) => Ok(None),
+            ChatMessageContentPart::Raw(part) => Ok(Some(LangChainChatMessageContentPart::Text(
+                LangChainChatMessageContentPartText {
+                    text: json_value_to_string(&part),
+                },
+            ))),
         }
     }
 }
