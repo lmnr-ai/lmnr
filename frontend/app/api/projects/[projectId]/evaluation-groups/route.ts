@@ -1,22 +1,9 @@
-import { desc, eq, sql } from "drizzle-orm";
-
+import { getEvaluationGroups } from "@/lib/actions/evaluations";
 import { apiHandler } from "@/lib/api/api-handler";
-import { db } from "@/lib/db/drizzle";
-import { evaluations } from "@/lib/db/migrations/schema";
 
-export const GET = apiHandler<{ projectId: string }>(async (_req, ctx) => {
+export const GET = apiHandler<{ projectId: string }>(async (req, ctx) => {
   const { projectId } = await ctx.params;
-  const lastEvaluationCreatedAt = sql<Date>`MAX(${evaluations.createdAt})`.as("lastEvaluationCreatedAt");
-  const groups = await db
-    .select({
-      groupId: evaluations.groupId,
-      lastEvaluationCreatedAt,
-      firstEvaluationCreatedAt: sql<Date>`MIN(${evaluations.createdAt})`.as("firstEvaluationCreatedAt"),
-      runCount: sql<number>`COUNT(*)::int`.as("runCount"),
-    })
-    .from(evaluations)
-    .where(eq(evaluations.projectId, projectId))
-    .groupBy(evaluations.groupId)
-    .orderBy(desc(lastEvaluationCreatedAt));
+  const timeZone = req.nextUrl.searchParams.get("tz") ?? undefined;
+  const groups = await getEvaluationGroups({ timeZone, projectId });
   return Response.json(groups);
 });

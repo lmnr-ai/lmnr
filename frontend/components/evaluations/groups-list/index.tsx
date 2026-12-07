@@ -1,47 +1,108 @@
 "use client";
 
+import { Search } from "lucide-react";
 import { useParams } from "next/navigation";
-import { useQueryState } from "nuqs";
-import { useCallback, useEffect } from "react";
-import useSWR from "swr";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
-import ClientTimestampFormatter from "@/components/client-timestamp-formatter";
+import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Skeleton } from "@/components/ui/skeleton";
-import { swrFetcher } from "@/lib/api/fetch-api";
-import { cn } from "@/lib/utils";
 
-import RunCountBadge from "./run-count-badge";
-import type { EvaluationGroup } from "./types";
+import DaySections from "./day-sections";
+import GroupTree, { type GroupTreeContext } from "./group-tree";
+import GroupsMenu from "./groups-menu";
+import {
+  DEFAULT_GROUPS_SIDEBAR_SETTINGS,
+  useEvaluationGroups,
+  useGroupSelection,
+  useGroupsSidebarSettings,
+} from "./hooks";
+import { buildDaySections, buildGroupTree, filterGroups } from "./tree";
+import type { GroupsSidebarSettings } from "./types";
 
 export default function GroupsList() {
-  const { projectId } = useParams();
-
-  const { data: groups, isLoading } = useSWR<EvaluationGroup[]>(
-    `/api/projects/${projectId}/evaluation-groups`,
-    swrFetcher
-  );
-
-  // Canonical group selection — nuqs merges into the URL without clobbering the
-  // other query params (filters/search/view state).
-  const [groupId, setGroupId] = useQueryState("groupId");
+  const { projectId } = useParams<{ projectId: string }>();
+  const { data: groups, isLoading } = useEvaluationGroups(projectId);
+  const [settings, updateSettings] = useGroupsSidebarSettings(projectId);
+  // nuqs merges into the URL without clobbering the other query params (filters/search/view state).
+  const [{ groupId, day }, setSelection] = useGroupSelection();
+  const [search, setSearch] = useState("");
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+  const isDateGrouped = settings.groupBy === "date";
 
   useEffect(() => {
-    if (groups && groups.length > 0 && !groupId) {
-      // Default to the first group; replace (not push) so it isn't a history entry.
-      setGroupId(groups[0].groupId, { history: "replace" });
+    if (!groups || groups.length === 0) return;
+    // Defaults replace (not push) so they aren't history entries. groups[0] has the latest run,
+    // so its latest day is also the latest day overall.
+    if (!groupId) {
+      setSelection(
+        { groupId: groups[0].groupId, day: isDateGrouped ? (groups[0].days[0]?.day ?? null) : null },
+        { history: "replace" }
+      );
+    } else if (isDateGrouped && !day) {
+      const latestDay = groups.find((g) => g.groupId === groupId)?.days[0]?.day;
+      if (latestDay) setSelection({ day: latestDay }, { history: "replace" });
     }
-  }, [groups, groupId, setGroupId]);
+  }, [groups, groupId, day, isDateGrouped, setSelection]);
 
   const onSelect = useCallback(
-    (selectedGroupId: string) => {
-      setGroupId(selectedGroupId, { history: "push" });
+    (selectedGroupId: string, selectedDay: string | null) =>
+      setSelection({ groupId: selectedGroupId, day: selectedDay }, { history: "push" }),
+    [setSelection]
+  );
+
+  const onSettingsChange = useCallback(
+    (patch: Partial<GroupsSidebarSettings>) => {
+      updateSettings(patch);
+      // Ungrouped shows a group's whole history; switching back to date re-picks a day above.
+      if (patch.groupBy === "none") setSelection({ day: null }, { history: "replace" });
     },
-    [setGroupId]
+    [updateSettings, setSelection]
+  );
+
+  const isSearching = search.trim() !== "";
+  const ctx = useMemo<Omit<GroupTreeContext, "sectionKey" | "day">>(
+    () => ({
+      showTimestamp: !isDateGrouped,
+      isSelected: (id, d) => id === groupId && (!isDateGrouped || d === day),
+      isExpanded: (key) => isSearching || !collapsed.has(key),
+      onToggle: (key) =>
+        setCollapsed((prev) => {
+          const next = new Set(prev);
+          if (!next.delete(key)) next.add(key);
+          return next;
+        }),
+      onSelect,
+    }),
+    [isDateGrouped, groupId, day, isSearching, collapsed, onSelect]
+  );
+
+  const filtered = useMemo(() => filterGroups(groups ?? [], search), [groups, search]);
+  const sections = useMemo(() => (isDateGrouped ? buildDaySections(filtered) : []), [isDateGrouped, filtered]);
+  const tree = useMemo(
+    () => (isDateGrouped ? [] : buildGroupTree(filtered, settings.sortBy)),
+    [isDateGrouped, filtered, settings.sortBy]
   );
 
   return (
     <div className="flex h-full w-full min-w-0 flex-col gap-2 overflow-hidden">
+      <div className="flex items-center gap-1.5 pt-1 pr-1">
+        <div className="relative min-w-0 flex-1">
+          <Search className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search groups"
+            className="pl-7"
+            aria-label="Search evaluation groups"
+          />
+        </div>
+        <GroupsMenu
+          settings={settings}
+          onChange={onSettingsChange}
+          onReset={() => onSettingsChange(DEFAULT_GROUPS_SIDEBAR_SETTINGS)}
+        />
+      </div>
       {/* [&>div]:block! forces Radix's injected `display:table` content wrapper back to
           block so it stays viewport-width — otherwise it grows to content width and the
           group-name `truncate` never bites (text clips on the right). */}
@@ -49,46 +110,21 @@ export default function GroupsList() {
         {isLoading ? (
           <div className="flex flex-col gap-1.5 py-1">
             {[0, 1, 2, 3, 4].map((i) => (
-              <Skeleton key={i} className="h-10 w-full" />
+              <Skeleton key={i} className="h-7 w-full" />
             ))}
           </div>
         ) : !groups || groups.length === 0 ? (
           <div className="px-2 py-4 text-xs text-muted-foreground">No evaluation groups yet.</div>
+        ) : filtered.length === 0 ? (
+          <div className="px-2 py-4 text-xs text-muted-foreground">No groups match “{search.trim()}”.</div>
         ) : (
-          <ul className="flex flex-col gap-px py-1">
-            {groups.map((g) => {
-              const isSelected = g.groupId === groupId;
-              return (
-                <li key={g.groupId} className="w-full min-w-0">
-                  <button
-                    type="button"
-                    onClick={() => onSelect(g.groupId)}
-                    className={cn(
-                      "flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors",
-                      // Match the settings sidebar nav hover/active colors.
-                      isSelected ? "bg-surface-400" : "hover:overlay-hover active:overlay-selected"
-                    )}
-                  >
-                    <div className="flex min-w-0 flex-1 flex-col">
-                      <span
-                        className={cn(
-                          "truncate text-sm font-medium",
-                          isSelected ? "text-foreground" : "text-muted-foreground"
-                        )}
-                      >
-                        {g.groupId}
-                      </span>
-                      <ClientTimestampFormatter
-                        className="text-[11px] text-muted-foreground"
-                        timestamp={g.lastEvaluationCreatedAt}
-                      />
-                    </div>
-                    <RunCountBadge count={g.runCount} selected={isSelected} />
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
+          <div className="py-1">
+            {isDateGrouped ? (
+              <DaySections sections={sections} sortBy={settings.sortBy} selectedDay={day} ctx={ctx} />
+            ) : (
+              <GroupTree nodes={tree} depth={0} ctx={{ ...ctx, sectionKey: "all", day: null }} />
+            )}
+          </div>
         )}
       </ScrollArea>
     </div>

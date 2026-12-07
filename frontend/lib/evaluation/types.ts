@@ -15,6 +15,22 @@ export type Evaluation = {
   datasetExists?: boolean;
 };
 
+export type EvaluationGroupDay = {
+  /** Calendar day (`YYYY-MM-DD`) in the time zone the groups were requested in. */
+  day: string;
+  lastEvaluationCreatedAt: string;
+  runCount: number;
+};
+
+export type EvaluationGroup = {
+  groupId: string;
+  lastEvaluationCreatedAt: string;
+  firstEvaluationCreatedAt: string;
+  runCount: number;
+  /** Days with at least one run, latest first. */
+  days: EvaluationGroupDay[];
+};
+
 /** A dataset an evaluation's Trials are linked to. */
 export type LinkedDataset = {
   id: string;

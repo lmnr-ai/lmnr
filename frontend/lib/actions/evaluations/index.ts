@@ -1,4 +1,4 @@
-import { and, desc, eq, getTableColumns, inArray, type SQL, sql } from "drizzle-orm";
+import { and, desc, eq, getTableColumns, gte, inArray, lt, type SQL, sql } from "drizzle-orm";
 import { compact } from "lodash";
 import { z } from "zod/v4";
 
@@ -11,12 +11,36 @@ import { db } from "@/lib/db/drizzle";
 import { datasetsV2, evaluations } from "@/lib/db/migrations/schema";
 import { filtersToSql } from "@/lib/db/modifiers";
 import { paginatedGet } from "@/lib/db/utils";
-import { type Evaluation } from "@/lib/evaluation/types";
+import { type Evaluation, type EvaluationGroup } from "@/lib/evaluation/types";
 
 export const GetEvaluationsSchema = PaginationFiltersSchema.extend({
   projectId: z.guid(),
   groupId: z.string().nullable().optional(),
   search: z.string().nullable().optional(),
+  startTime: z.iso.datetime().nullable().optional(),
+  endTime: z.iso.datetime().nullable().optional(),
+});
+
+const isValidTimeZone = (timeZone: string) => {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone });
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+// IANA names only: Postgres reads offset-style strings (`+03:00`, `UTC+3`) as POSIX zones
+// with the sign inverted, so they'd bucket days differently from the browser.
+export const TimeZoneSchema = z
+  .string()
+  .max(64)
+  .regex(/^[A-Za-z][A-Za-z0-9_+-]*(\/[A-Za-z0-9_+-]+)*$/)
+  .refine(isValidTimeZone, "Unknown time zone");
+
+export const GetEvaluationGroupsSchema = z.object({
+  projectId: z.guid(),
+  timeZone: TimeZoneSchema.default("UTC"),
 });
 
 export const DeleteEvaluationsSchema = z.object({
@@ -25,13 +49,19 @@ export const DeleteEvaluationsSchema = z.object({
 });
 
 export async function getEvaluations(input: z.infer<typeof GetEvaluationsSchema>) {
-  const { projectId, groupId, pageSize, pageNumber, search, filter } = input;
+  const { projectId, groupId, pageSize, pageNumber, search, filter, startTime, endTime } = input;
 
   const urlParamFilters: Filter[] = compact(filter);
 
   const baseFilters: SQL[] = [eq(evaluations.projectId, projectId)];
   if (groupId) {
     baseFilters.push(eq(evaluations.groupId, groupId));
+  }
+  if (startTime) {
+    baseFilters.push(gte(evaluations.createdAt, startTime));
+  }
+  if (endTime) {
+    baseFilters.push(lt(evaluations.createdAt, endTime));
   }
 
   const searchFilter = search && search.trim() !== "" ? sql`${evaluations.name} ILIKE ${`%${search.trim()}%`}` : null;
@@ -219,9 +249,69 @@ export async function deleteEvaluations(input: z.infer<typeof DeleteEvaluationsS
   }
 }
 
-export async function getGroupEvaluationsInfo(projectId: string, groupId: string) {
+export async function getGroupEvaluationsInfo(
+  projectId: string,
+  groupId: string,
+  range?: { startTime?: string | null; endTime?: string | null }
+) {
   return db
     .select({ id: evaluations.id, name: evaluations.name, metadata: evaluations.metadata })
     .from(evaluations)
-    .where(and(eq(evaluations.projectId, projectId), eq(evaluations.groupId, groupId)));
+    .where(
+      and(
+        eq(evaluations.projectId, projectId),
+        eq(evaluations.groupId, groupId),
+        range?.startTime ? gte(evaluations.createdAt, range.startTime) : undefined,
+        range?.endTime ? lt(evaluations.createdAt, range.endTime) : undefined
+      )
+    );
+}
+
+/**
+ * Every group in the project with its runs bucketed by calendar day in `timeZone`,
+ * latest group first and latest day first within each group.
+ */
+export async function getEvaluationGroups(input: z.input<typeof GetEvaluationGroupsSchema>) {
+  const { projectId, timeZone } = GetEvaluationGroupsSchema.parse(input);
+
+  const day = sql<string>`to_char(${evaluations.createdAt} AT TIME ZONE ${timeZone}, 'YYYY-MM-DD')`;
+  const rows = await db
+    .select({
+      groupId: evaluations.groupId,
+      day: day.as("day"),
+      lastEvaluationCreatedAt: sql<string>`MAX(${evaluations.createdAt})`.as("lastEvaluationCreatedAt"),
+      firstEvaluationCreatedAt: sql<string>`MIN(${evaluations.createdAt})`.as("firstEvaluationCreatedAt"),
+      runCount: sql<number>`COUNT(*)::int`.as("runCount"),
+    })
+    .from(evaluations)
+    .where(eq(evaluations.projectId, projectId))
+    // By alias: the tz is a bound param, so repeating the expression would not match the SELECT's.
+    .groupBy(evaluations.groupId, sql`"day"`);
+
+  const toIso = (value: string | Date) => new Date(value).toISOString();
+  const groups = new Map<string, EvaluationGroup>();
+  for (const row of rows) {
+    const last = toIso(row.lastEvaluationCreatedAt);
+    const first = toIso(row.firstEvaluationCreatedAt);
+    const group = groups.get(row.groupId);
+    const dayBucket = { day: row.day, lastEvaluationCreatedAt: last, runCount: row.runCount };
+    if (!group) {
+      groups.set(row.groupId, {
+        groupId: row.groupId,
+        lastEvaluationCreatedAt: last,
+        firstEvaluationCreatedAt: first,
+        runCount: row.runCount,
+        days: [dayBucket],
+      });
+      continue;
+    }
+    if (last > group.lastEvaluationCreatedAt) group.lastEvaluationCreatedAt = last;
+    if (first < group.firstEvaluationCreatedAt) group.firstEvaluationCreatedAt = first;
+    group.runCount += row.runCount;
+    group.days.push(dayBucket);
+  }
+
+  return [...groups.values()]
+    .map((g) => ({ ...g, days: g.days.sort((a, b) => (a.day < b.day ? 1 : a.day > b.day ? -1 : 0)) }))
+    .sort((a, b) => (a.lastEvaluationCreatedAt < b.lastEvaluationCreatedAt ? 1 : -1));
 }

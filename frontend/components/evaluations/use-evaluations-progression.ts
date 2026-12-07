@@ -33,12 +33,14 @@ interface UseEvaluationsProgressionResult {
 export function useEvaluationsProgression(
   projectId: string | undefined,
   groupId: string | null,
-  aggregate: AggregationFunction
+  aggregate: AggregationFunction,
+  /** Scopes the progression to runs created in this window (one day of the group). */
+  range: { startTime: string; endTime: string } | null = null
 ): UseEvaluationsProgressionResult {
   const url = groupId
     ? `/api/projects/${projectId}/evaluation-groups/${encodeURIComponent(groupId)}/progression`
     : null;
-  const body = useMemo(() => ({ aggregate }), [aggregate]);
+  const body = useMemo(() => ({ aggregate, ...range }), [aggregate, range]);
 
   const { data: progression, isLoading } = useSWR<EvaluationTimeProgression[]>(
     url ? [url, body] : null,
