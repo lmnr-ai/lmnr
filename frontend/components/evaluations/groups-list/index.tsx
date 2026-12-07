@@ -14,15 +14,17 @@ import GroupsMenu from "./groups-menu";
 import {
   DEFAULT_GROUPS_SIDEBAR_SETTINGS,
   useEvaluationGroups,
+  useGroupFolders,
   useGroupSelection,
   useGroupsSidebarSettings,
 } from "./hooks";
-import { buildDaySections, buildGroupTree, filterGroups } from "./tree";
+import { buildDaySections, buildGroupTree, filterGroups, type GroupTreeOptions } from "./tree";
 
 export default function GroupsList() {
   const { projectId } = useParams<{ projectId: string }>();
   const { data: groups, isLoading } = useEvaluationGroups(projectId);
   const [settings, updateSettings] = useGroupsSidebarSettings(projectId);
+  const [nested, setNested] = useGroupFolders();
   // nuqs merges into the URL without clobbering the other query params (filters/search/view state).
   const [{ groupId, day }, setSelection] = useGroupSelection();
   const [search, setSearch] = useState("");
@@ -71,10 +73,11 @@ export default function GroupsList() {
   );
 
   const filtered = useMemo(() => filterGroups(groups ?? [], search), [groups, search]);
+  const treeOptions = useMemo<GroupTreeOptions>(() => ({ sortBy: settings.sortBy, nested }), [settings.sortBy, nested]);
   const sections = useMemo(() => (isDateGrouped ? buildDaySections(filtered) : []), [isDateGrouped, filtered]);
   const tree = useMemo(
-    () => (isDateGrouped ? [] : buildGroupTree(filtered, settings.sortBy)),
-    [isDateGrouped, filtered, settings.sortBy]
+    () => (isDateGrouped ? [] : buildGroupTree(filtered, treeOptions)),
+    [isDateGrouped, filtered, treeOptions]
   );
 
   return (
@@ -93,6 +96,8 @@ export default function GroupsList() {
         <GroupsMenu
           settings={settings}
           onChange={updateSettings}
+          nested={nested}
+          onNestedChange={setNested}
           onReset={() => updateSettings(DEFAULT_GROUPS_SIDEBAR_SETTINGS)}
         />
       </div>
@@ -113,7 +118,7 @@ export default function GroupsList() {
         ) : (
           <div className="py-1">
             {isDateGrouped ? (
-              <DaySections sections={sections} sortBy={settings.sortBy} selectedDay={day} ctx={ctx} />
+              <DaySections sections={sections} treeOptions={treeOptions} selectedDay={day} ctx={ctx} />
             ) : (
               <GroupTree nodes={tree} depth={0} ctx={{ ...ctx, sectionKey: "all", day: null }} />
             )}

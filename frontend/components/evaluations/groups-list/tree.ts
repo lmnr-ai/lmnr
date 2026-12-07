@@ -67,12 +67,18 @@ const finalize = (node: MutableNode, sortBy: GroupsSortBy): GroupTreeNode => {
   return { ...node, children, groups, lastEvaluationCreatedAt, runCount };
 };
 
-/** Builds a folder tree out of `/`-separated group ids. Returns the root's children. */
-export const buildGroupTree = (items: GroupItem[], sortBy: GroupsSortBy): GroupTreeNode[] => {
+export type GroupTreeOptions = {
+  sortBy: GroupsSortBy;
+  /** Nest by `/` into folders; otherwise every group is a top-level leaf named by its full id. */
+  nested: boolean;
+};
+
+/** Builds the sidebar tree out of group ids. Returns the root's children. */
+export const buildGroupTree = (items: GroupItem[], { sortBy, nested }: GroupTreeOptions): GroupTreeNode[] => {
   const root = newNode("", "");
   for (const item of items) {
     let node = root;
-    for (const segment of splitGroupPath(item.groupId)) {
+    for (const segment of nested ? splitGroupPath(item.groupId) : [item.groupId]) {
       const path = node.path ? `${node.path}/${segment}` : segment;
       let child = node.children.get(segment);
       if (!child) {

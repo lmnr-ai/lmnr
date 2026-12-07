@@ -4,27 +4,26 @@ import { useMemo, useState } from "react";
 import { cn } from "@/lib/utils";
 
 import GroupTree, { type GroupTreeContext } from "./group-tree";
-import { buildGroupTree, type DaySection, formatDayLabel } from "./tree";
-import type { GroupsSortBy } from "./types";
+import { buildGroupTree, type DaySection, formatDayLabel, type GroupTreeOptions } from "./tree";
 
 const DAYS_PAGE_SIZE = 7;
 
 type Props = {
   sections: DaySection[];
-  sortBy: GroupsSortBy;
+  treeOptions: GroupTreeOptions;
   selectedDay: string | null;
   ctx: Omit<GroupTreeContext, "sectionKey" | "day">;
 };
 
-const DaySections = ({ sections, sortBy, selectedDay, ctx }: Props) => {
+const DaySections = ({ sections, treeOptions, selectedDay, ctx }: Props) => {
   const [pageCount, setPageCount] = useState(1);
 
   // Always reach far enough to show the selected day (e.g. opened from a shared link).
   const selectedIndex = selectedDay ? sections.findIndex((s) => s.day === selectedDay) : -1;
   const visibleCount = Math.max(pageCount * DAYS_PAGE_SIZE, selectedIndex + 1);
   const visible = useMemo(
-    () => sections.slice(0, visibleCount).map((s) => ({ ...s, tree: buildGroupTree(s.items, sortBy) })),
-    [sections, visibleCount, sortBy]
+    () => sections.slice(0, visibleCount).map((s) => ({ ...s, tree: buildGroupTree(s.items, treeOptions) })),
+    [sections, visibleCount, treeOptions]
   );
   const remaining = sections.length - visible.length;
 

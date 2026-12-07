@@ -29,7 +29,7 @@ describe("evaluation groups tree", () => {
         item("daily/olzhas/yarik-1", "2026-12-07T03:00:00Z"),
         item("daily/olzhas/yarik-2", "2026-12-07T02:00:00Z"),
       ],
-      "activity"
+      { sortBy: "activity", nested: true }
     );
     assert.deepEqual(shape(tree), [{ daily: [{ olzhas: ["yarik-1*", "yarik-2*"] }] }, { nightly: ["yarik*"] }]);
   });
@@ -37,7 +37,7 @@ describe("evaluation groups tree", () => {
   it("aggregates run counts and latest activity onto folders", () => {
     const [daily] = buildGroupTree(
       [item("daily/a", "2026-12-06T00:00:00.000Z", 2), item("daily/b", "2026-12-07T00:00:00.000Z", 3)],
-      "activity"
+      { sortBy: "activity", nested: true }
     );
     assert.equal(daily.runCount, 5);
     assert.equal(daily.lastEvaluationCreatedAt, "2026-12-07T00:00:00.000Z");
@@ -50,7 +50,7 @@ describe("evaluation groups tree", () => {
         item("run-9", "2026-12-07T04:00:00Z"),
         item("z/x", "2026-12-01T00:00:00Z"),
       ],
-      "name"
+      { sortBy: "name", nested: true }
     );
     assert.deepEqual(shape(tree), [{ z: ["x*"] }, "run-9*", "run-10*"]);
   });
@@ -58,13 +58,21 @@ describe("evaluation groups tree", () => {
   it("keeps a group that is also a folder prefix on the folder node", () => {
     const [daily] = buildGroupTree(
       [item("daily", "2026-12-07T00:00:00Z"), item("daily/olzhas", "2026-12-07T01:00:00Z")],
-      "activity"
+      { sortBy: "activity", nested: true }
     );
     assert.deepEqual(
       daily.groups.map((g) => g.groupId),
       ["daily"]
     );
     assert.deepEqual(shape(daily.children), ["olzhas*"]);
+  });
+
+  it("keeps a flat list of full group ids when not nested", () => {
+    const tree = buildGroupTree(
+      [item("nightly/yarik", "2026-12-07T01:00:00Z"), item("daily/olzhas/yarik-1", "2026-12-07T03:00:00Z")],
+      { sortBy: "activity", nested: false }
+    );
+    assert.deepEqual(shape(tree), ["daily/olzhas/yarik-1*", "nightly/yarik*"]);
   });
 
   it("drops empty path segments", () => {
