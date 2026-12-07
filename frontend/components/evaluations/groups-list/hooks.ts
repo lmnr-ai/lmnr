@@ -8,7 +8,7 @@ import { useLocalStorage } from "@/hooks/use-local-storage";
 import { fetchApi, swrFetcher } from "@/lib/api/fetch-api";
 import { useToast } from "@/lib/hooks/use-toast";
 
-import { browserTimeZone } from "./tree";
+import { browserTimeZone, toDayKey } from "./tree";
 import type { EvaluationGroup, GroupsSidebarSettings } from "./types";
 
 export const DEFAULT_GROUPS_SIDEBAR_SETTINGS: GroupsSidebarSettings = { groupBy: "date", sortBy: "activity" };
@@ -41,16 +41,32 @@ export const useGroupsSidebarSettings = (projectId: string | undefined) => {
   return [settings, update] as const;
 };
 
+const DAY_CHECK_INTERVAL_MS = 60_000;
+
 /**
- * "Now" for calendar math (section keys, Older's cutoff, Today/Yesterday labels). It changes only at
- * local midnight, so memos keyed on it recompute when the day rolls over with the page left open.
+ * "Now" for calendar math (section keys, Older's cutoff, Today/Yesterday labels). It changes only when
+ * the local calendar day does, so memos keyed on it recompute when the day rolls over with the page open.
  */
 export const useToday = (): Date => {
   const [today, setToday] = useState(() => new Date());
   useEffect(() => {
+    const check = () => {
+      const now = new Date();
+      if (toDayKey(now) !== toDayKey(today)) setToday(now);
+    };
+    // Timers count elapsed run time, which can pause while the machine sleeps, so the midnight timeout
+    // alone can fire hours late; re-check against the wall clock on wake/focus and once a minute.
     const msToMidnight = startOfDay(addDays(today, 1)).getTime() - Date.now();
-    const id = setTimeout(() => setToday(new Date()), Math.max(msToMidnight, 0) + 1000);
-    return () => clearTimeout(id);
+    const timeout = setTimeout(check, Math.max(msToMidnight, 0) + 1000);
+    const interval = setInterval(check, DAY_CHECK_INTERVAL_MS);
+    document.addEventListener("visibilitychange", check);
+    window.addEventListener("focus", check);
+    return () => {
+      clearTimeout(timeout);
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", check);
+      window.removeEventListener("focus", check);
+    };
   }, [today]);
   return today;
 };
