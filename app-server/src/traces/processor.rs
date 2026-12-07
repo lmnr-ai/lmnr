@@ -19,6 +19,7 @@ use crate::{
         traces::TraceAggregation,
         traces_agg::{CHTraceAgg, PATCH_START_TIME_OFFSET_NS},
         traces_static::CHTraceStatic,
+        trajectory_content::CHTrajectoryContent,
         utils::chrono_to_nanoseconds,
     },
     db::{
@@ -258,6 +259,7 @@ pub async fn process_span_messages(
     config: Option<&WorkspaceDeployment>,
     indexer_stream_publisher: Option<Arc<StreamPublisher>>,
     quickwit_indexing_enabled: bool,
+    trajectory_content_enabled: bool,
 ) -> Result<(), HandlerError> {
     let messages = enrich_attributes(messages);
     let (metadata_only, mut messages): (Vec<RabbitMqSpanMessage>, Vec<RabbitMqSpanMessage>) =
@@ -334,6 +336,14 @@ pub async fn process_span_messages(
         .map(|&i| &batch.spans[i])
         .collect();
     let seen_marks = collect_seen_marks(&dedup, &recordable_refs, &pii_outcome);
+    // Data planes have no `trajectory_content` table.
+    let trajectory_rows = if trajectory_content_enabled && config.is_none() {
+        dedup
+            .shared_content
+            .trajectory_rows(|i| pii_outcome.shared_row_failed(i))
+    } else {
+        Vec::new()
+    };
 
     // The trace tables run in parallel with the span path; the span path
     // itself is strictly ordered (see `write_span_tables`).
@@ -358,6 +368,7 @@ pub async fn process_span_messages(
         &ch,
         config,
         &dedup.shared_content,
+        &trajectory_rows,
         &large_io_rows,
         &ch_spans,
         &seen_marks,
@@ -581,8 +592,8 @@ fn resolve_dedup_batches(batch: &SpanBatch, recordable_indices: &[usize]) -> Ded
         .collect();
 
     let mut shared_content = SharedContentBatch::default();
-    let input = MessageBatch::build(&spans, &input_dedups, &mut shared_content);
-    let output = MessageBatch::build(&spans, &output_dedups, &mut shared_content);
+    let input = MessageBatch::build(&spans, &input_dedups, false, &mut shared_content);
+    let output = MessageBatch::build(&spans, &output_dedups, true, &mut shared_content);
     let tool_content_bytes: Vec<usize> = recordable_indices
         .iter()
         .zip(&spans)
@@ -787,6 +798,12 @@ fn build_ch_span(
         ch_span.input = String::new();
         ch_span.input_masks = Vec::new();
         ch_span.input_message_hashes = input_hashes;
+        ch_span.input_message_roles = dedup
+            .input
+            .span_roles
+            .get(dedup_idx)
+            .cloned()
+            .unwrap_or_default();
         ch_span.input_new_message_indices = dedup
             .input
             .span_new_indices
@@ -982,10 +999,11 @@ fn build_traces_static_rows(
     rows
 }
 
-/// Strict order: unique_content -> spans_large_io -> spans -> stamp. `spans`
-/// is plain MergeTree, so a retry after a successful spans insert + failed
-/// content insert would duplicate every span row; an offloaded `spans` row
-/// also needs its `spans_large_io` row to exist first.
+/// Strict order: unique_content -> trajectory_content -> spans_large_io ->
+/// spans -> stamp. `spans` is plain MergeTree, so a retry after a successful
+/// spans insert + failed content insert would duplicate every span row; an
+/// offloaded `spans` row also needs its `spans_large_io` row to exist first.
+/// `trajectory_content` is backed by the same `s2:` keys as `unique_content`.
 /// Stamping runs LAST because the two key axes are backed by different tables:
 /// `s2:` by `unique_content`, `tn:` by `spans.*_new_message_indices` — a `tn:`
 /// key stamped before a permanently-dropped spans insert made later spans ship empty
@@ -995,6 +1013,7 @@ async fn write_span_tables(
     ch: &impl ClickhouseTrait,
     config: Option<&WorkspaceDeployment>,
     shared_content: &SharedContentBatch,
+    trajectory_rows: &[CHTrajectoryContent],
     large_io_rows: &[CHSpanLargeIo],
     ch_spans: &[CHSpan],
     seen_marks: &SeenMarks,
@@ -1010,6 +1029,20 @@ async fn write_span_tables(
         );
         return Err(HandlerError::transient(anyhow::anyhow!(
             "Failed to insert unique_content to Clickhouse: {:?}",
+            e
+        )));
+    }
+
+    if !trajectory_rows.is_empty()
+        && let Err(e) = ch.insert_batch(trajectory_rows, config).await
+    {
+        log::error!(
+            "Failed to insert {} trajectory_content rows to ClickHouse: {:?}",
+            trajectory_rows.len(),
+            e
+        );
+        return Err(HandlerError::transient(anyhow::anyhow!(
+            "Failed to insert trajectory_content to Clickhouse: {:?}",
             e
         )));
     }

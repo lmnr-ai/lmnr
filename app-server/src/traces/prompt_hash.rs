@@ -160,6 +160,98 @@ pub fn extract_system_text(msg: &Value) -> Option<String> {
     (!sys_text.is_empty()).then_some(sys_text)
 }
 
+/// Normalized message role, folding provider aliases together. The
+/// discriminants are the `spans.input_message_roles` and
+/// `trajectory_content.role` `Enum8` values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(i8)]
+pub enum Role {
+    /// No role / unrecognized.
+    Other = 0,
+    System = 1,
+    User = 2,
+    Assistant = 3,
+    Tool = 4,
+}
+
+/// Map a message's `role` onto [`Role`], case-insensitively (Cohere v1 sends
+/// `CHATBOT` / `USER`), folding provider aliases.
+pub fn normalize_role(msg: &Value) -> Role {
+    match msg.get("role").and_then(Value::as_str) {
+        None => Role::Other,
+        Some(s) => match s.to_lowercase().as_str() {
+            "user" | "human" => Role::User,
+            "assistant" | "ai" | "model" | "chatbot" | "agent" | "bot" => Role::Assistant,
+            "system" | "developer" => Role::System,
+            "tool" | "function" | "ipython" => Role::Tool,
+            _ => Role::Other,
+        },
+    }
+}
+
+/// The role a message plays in the conversation, for storage. On top of
+/// [`normalize_role`]: a user message carrying only tool results (Anthropic
+/// `tool_result`, OTel GenAI `tool_call_response`, Gemini `functionResponse`)
+/// is a [`Role::Tool`], and an OpenAI
+/// Responses item with no `role` is classified by its `type`. User-task
+/// extraction keeps the role-only form, since its "last turn" starts after the
+/// latest assistant message.
+pub fn message_role(msg: &Value) -> Role {
+    if msg.get("role").is_some() {
+        let role = normalize_role(msg);
+        if role == Role::User && is_tool_result_only(msg) {
+            return Role::Tool;
+        }
+        return role;
+    }
+    match msg.get("type").and_then(Value::as_str) {
+        Some(
+            "reasoning"
+            | "function_call"
+            | "custom_tool_call"
+            | "web_search_call"
+            | "file_search_call"
+            | "computer_call"
+            | "image_generation_call"
+            | "code_interpreter_call"
+            | "local_shell_call"
+            | "mcp_call"
+            | "mcp_list_tools"
+            | "mcp_approval_request",
+        ) => Role::Assistant,
+        Some(
+            "function_call_output"
+            | "custom_tool_call_output"
+            | "computer_call_output"
+            | "local_shell_call_output"
+            | "mcp_approval_response",
+        ) => Role::Tool,
+        _ => Role::Other,
+    }
+}
+
+/// Ingest keeps content parts it can't parse as their JSON string
+/// (`traces/spans.rs`), so a string holding an array is read as one.
+fn is_tool_result_only(msg: &Value) -> bool {
+    match msg.get("content").or_else(|| msg.get("parts")) {
+        Some(Value::Array(parts)) => all_tool_results(parts),
+        Some(Value::String(s)) if s.trim_start().starts_with('[') => {
+            serde_json::from_str::<Vec<Value>>(s).is_ok_and(|parts| all_tool_results(&parts))
+        }
+        _ => false,
+    }
+}
+
+fn all_tool_results(parts: &[Value]) -> bool {
+    !parts.is_empty()
+        && parts.iter().all(|part| {
+            matches!(
+                part.get("type").and_then(Value::as_str),
+                Some("tool_result" | "tool_call_response")
+            ) || part.get("functionResponse").is_some()
+        })
+}
+
 /// The messages array inside an LLM span's input, across the shapes we ingest.
 ///
 /// A bare array is the common case, but plenty of instrumentations record the
@@ -670,5 +762,96 @@ Do not fabricate data.
         assert!(find_messages_array(&json!({"messages": "nope"})).is_none());
         assert!(find_messages_array(&json!({"foo": "bar"})).is_none());
         assert!(find_messages_array(&json!("plain")).is_none());
+    }
+
+    #[test]
+    fn message_role_classifies_each_provider_shape() {
+        use serde_json::json;
+
+        let cases = [
+            (json!({"role": "system", "content": "s"}), Role::System),
+            (json!({"role": "developer", "content": "s"}), Role::System),
+            (json!({"role": "user", "content": "u"}), Role::User),
+            (
+                json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t"}]}),
+                Role::Tool,
+            ),
+            // A tool result next to fresh user text is still the user's turn.
+            (
+                json!({"role": "user", "content": [{"type": "tool_result"}, {"type": "text", "text": "u"}]}),
+                Role::User,
+            ),
+            (
+                json!({"role": "user", "parts": [{"functionResponse": {"name": "f"}}]}),
+                Role::Tool,
+            ),
+            // OTel GenAI semconv, e.g. Pydantic AI.
+            (
+                json!({"role": "user", "parts": [{"type": "tool_call_response", "id": "c", "response": "r"}]}),
+                Role::Tool,
+            ),
+            (
+                json!({"role": "user", "content": "[{\"type\":\"tool_result\",\"tool_use_id\":\"t\"}]"}),
+                Role::Tool,
+            ),
+            (json!({"role": "user", "content": "[not json"}), Role::User),
+            (json!({"role": "user", "content": []}), Role::User),
+            // The opencode plugin's output, and its input after ingest left the
+            // unparseable reasoning part's content as a string.
+            (
+                json!({"role": "assistant", "content": [{"type": "tool-call", "id": "c", "name": "grep", "input": {}}]}),
+                Role::Assistant,
+            ),
+            (
+                json!({"role": "assistant", "content": "[{\"type\":\"reasoning\",\"text\":\"\"},{\"type\":\"tool-call\"}]"}),
+                Role::Assistant,
+            ),
+            (
+                json!({"role": "assistant", "tool_calls": []}),
+                Role::Assistant,
+            ),
+            (
+                json!({"role": "model", "parts": [{"text": "g"}]}),
+                Role::Assistant,
+            ),
+            (json!({"role": "ai", "content": "lc"}), Role::Assistant),
+            (json!({"role": "CHATBOT", "message": "c"}), Role::Assistant),
+            (json!({"role": "USER", "message": "c"}), Role::User),
+            (json!({"role": "tool", "content": "r"}), Role::Tool),
+            (json!({"role": "function", "content": "r"}), Role::Tool),
+            (json!({"role": "ipython", "content": "r"}), Role::Tool),
+            (json!({"type": "reasoning", "summary": []}), Role::Assistant),
+            (
+                json!({"type": "function_call", "name": "f"}),
+                Role::Assistant,
+            ),
+            (
+                json!({"type": "function_call_output", "output": "o"}),
+                Role::Tool,
+            ),
+            (
+                json!({"type": "message", "role": "assistant"}),
+                Role::Assistant,
+            ),
+            (json!({"content": "no role"}), Role::Other),
+            (json!("bare string"), Role::Other),
+        ];
+        for (message, role) in cases {
+            assert_eq!(message_role(&message), role, "{message}");
+        }
+    }
+
+    #[test]
+    fn normalize_role_ignores_responses_items_and_tool_results() {
+        use serde_json::json;
+
+        assert_eq!(
+            normalize_role(&json!({"type": "function_call"})),
+            Role::Other
+        );
+        assert_eq!(
+            normalize_role(&json!({"role": "user", "content": [{"type": "tool_result"}]})),
+            Role::User
+        );
     }
 }
