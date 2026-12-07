@@ -29,7 +29,8 @@ const DaySections = ({ sections, treeOptions, ctx }: Props) => {
               type="button"
               onClick={() => ctx.onToggle(sectionKey)}
               aria-expanded={expanded}
-              className="group flex items-center gap-1 px-2 py-1 text-left text-[11px] font-semibold tracking-wide text-primary uppercase"
+              // Same gray as the app sidebar's section labels (`SidebarSectionLabel`).
+              className="group flex items-center gap-1 px-2 py-1 text-left text-xs font-medium text-foreground-400"
             >
               <span className="truncate">{formatDayLabel(section.day)}</span>
               <ChevronRight
