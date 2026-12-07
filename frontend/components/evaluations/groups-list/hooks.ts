@@ -54,6 +54,10 @@ export const useGroupFolders = () => {
   const nested = project?.settings.evaluationGroupFolders ?? false;
   // Writes are chained in click order, so a slower older PATCH can't land after a newer one.
   const writeChainRef = useRef<Promise<unknown>>(Promise.resolve());
+  // Last value the server accepted, and sequence numbers of the latest requested / settled write.
+  const confirmedRef = useRef(nested);
+  const latestRef = useRef(0);
+  const settledRef = useRef(0);
 
   const apply = useCallback(
     (value: boolean) =>
@@ -65,6 +69,9 @@ export const useGroupFolders = () => {
 
   const setNested = useCallback(
     (value: boolean) => {
+      // With nothing in flight, what's shown is what the server has.
+      if (settledRef.current === latestRef.current) confirmedRef.current = nested;
+      const seq = ++latestRef.current;
       apply(value);
       const write = async () => {
         const { error } = await fetchApi(`/api/projects/${project?.id}/settings`, {
@@ -72,14 +79,18 @@ export const useGroupFolders = () => {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ settings: { evaluationGroupFolders: value } }),
         });
-        if (error) {
-          apply(!value);
-          toast({ variant: "destructive", title: error });
+        settledRef.current = seq;
+        if (!error) {
+          confirmedRef.current = value;
+          return;
         }
+        toast({ variant: "destructive", title: error });
+        // Only the latest toggle decides what's shown; a newer write still in flight settles it.
+        if (seq === latestRef.current) apply(confirmedRef.current);
       };
       writeChainRef.current = writeChainRef.current.then(write, write);
     },
-    [apply, project?.id, toast]
+    [apply, nested, project?.id, toast]
   );
 
   return [nested, setNested] as const;
