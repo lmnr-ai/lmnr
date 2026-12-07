@@ -7,7 +7,9 @@ import {
   dayRange,
   filterGroups,
   formatDayLabel,
+  OLDER_SECTION,
   splitGroupPath,
+  toSectionKey,
   type GroupTreeNode,
 } from "@/components/evaluations/groups-list/tree";
 
@@ -34,12 +36,11 @@ describe("evaluation groups tree", () => {
     assert.deepEqual(shape(tree), [{ daily: [{ olzhas: ["yarik-1*", "yarik-2*"] }] }, { nightly: ["yarik*"] }]);
   });
 
-  it("aggregates run counts and latest activity onto folders", () => {
+  it("carries the latest activity onto folders", () => {
     const [daily] = buildGroupTree(
       [item("daily/a", "2026-12-06T00:00:00.000Z", 2), item("daily/b", "2026-12-07T00:00:00.000Z", 3)],
       { sortBy: "activity", nested: true }
     );
-    assert.equal(daily.runCount, 5);
     assert.equal(daily.lastEvaluationCreatedAt, "2026-12-07T00:00:00.000Z");
   });
 
@@ -91,26 +92,71 @@ describe("evaluation groups tree", () => {
 });
 
 describe("evaluation groups by day", () => {
+  const now = new Date(2026, 11, 7, 15, 0);
+  const group = (groupId: string, days: [string, number][]) => ({
+    groupId,
+    lastEvaluationCreatedAt: `${days[0][0]}T10:00:00.000Z`,
+    firstEvaluationCreatedAt: `${days[days.length - 1][0]}T10:00:00.000Z`,
+    runCount: days.reduce((sum, [, n]) => sum + n, 0),
+    days: days.map(([day, runCount]) => ({ day, lastEvaluationCreatedAt: `${day}T10:00:00.000Z`, runCount })),
+  });
+
+  it("keeps the recent days separate and merges earlier ones into Older", () => {
+    const sections = buildDaySections(
+      [
+        group("a", [
+          ["2026-12-07", 1],
+          ["2026-12-05", 2],
+          ["2026-12-04", 3],
+          ["2026-11-01", 4],
+        ]),
+        group("b", [["2026-12-01", 1]]),
+      ],
+      now
+    );
+    assert.deepEqual(
+      sections.map((s) => [
+        s.day,
+        s.items.map((i) => `${i.groupId}:${i.runCount}:${i.lastEvaluationCreatedAt.slice(0, 10)}`),
+      ]),
+      [
+        ["2026-12-07", ["a:1:2026-12-07"]],
+        ["2026-12-05", ["a:2:2026-12-05"]],
+        [OLDER_SECTION, ["a:7:2026-12-04", "b:1:2026-12-01"]],
+      ]
+    );
+    assert.equal(toSectionKey("2026-12-05", now), "2026-12-05");
+    assert.equal(toSectionKey("2026-12-04", now), OLDER_SECTION);
+  });
+
+  it("gives Older an open start that ends where the recent days begin", () => {
+    assert.deepEqual(dayRange(OLDER_SECTION, now), { endTime: new Date(2026, 11, 5).toISOString() });
+    assert.equal(formatDayLabel(OLDER_SECTION, now), "Older");
+  });
+
   it("regroups per-group day buckets into day sections, latest first", () => {
-    const sections = buildDaySections([
-      {
-        groupId: "a",
-        lastEvaluationCreatedAt: "2026-12-07T10:00:00.000Z",
-        firstEvaluationCreatedAt: "2026-12-06T10:00:00.000Z",
-        runCount: 3,
-        days: [
-          { day: "2026-12-07", lastEvaluationCreatedAt: "2026-12-07T10:00:00.000Z", runCount: 2 },
-          { day: "2026-12-06", lastEvaluationCreatedAt: "2026-12-06T10:00:00.000Z", runCount: 1 },
-        ],
-      },
-      {
-        groupId: "b",
-        lastEvaluationCreatedAt: "2026-12-06T12:00:00.000Z",
-        firstEvaluationCreatedAt: "2026-12-06T12:00:00.000Z",
-        runCount: 1,
-        days: [{ day: "2026-12-06", lastEvaluationCreatedAt: "2026-12-06T12:00:00.000Z", runCount: 1 }],
-      },
-    ]);
+    const sections = buildDaySections(
+      [
+        {
+          groupId: "a",
+          lastEvaluationCreatedAt: "2026-12-07T10:00:00.000Z",
+          firstEvaluationCreatedAt: "2026-12-06T10:00:00.000Z",
+          runCount: 3,
+          days: [
+            { day: "2026-12-07", lastEvaluationCreatedAt: "2026-12-07T10:00:00.000Z", runCount: 2 },
+            { day: "2026-12-06", lastEvaluationCreatedAt: "2026-12-06T10:00:00.000Z", runCount: 1 },
+          ],
+        },
+        {
+          groupId: "b",
+          lastEvaluationCreatedAt: "2026-12-06T12:00:00.000Z",
+          firstEvaluationCreatedAt: "2026-12-06T12:00:00.000Z",
+          runCount: 1,
+          days: [{ day: "2026-12-06", lastEvaluationCreatedAt: "2026-12-06T12:00:00.000Z", runCount: 1 }],
+        },
+      ],
+      now
+    );
     assert.deepEqual(
       sections.map((s) => [s.day, s.items.map((i) => `${i.groupId}:${i.runCount}`)]),
       [
@@ -121,7 +167,6 @@ describe("evaluation groups by day", () => {
   });
 
   it("labels today, yesterday, this year and older days", () => {
-    const now = new Date(2026, 11, 7, 15, 0);
     assert.equal(formatDayLabel("2026-12-07", now), "Today");
     assert.equal(formatDayLabel("2026-12-06", now), "Yesterday");
     assert.equal(formatDayLabel("2026-12-01", now), "Tue, Dec 1");
@@ -131,7 +176,7 @@ describe("evaluation groups by day", () => {
 
   it("turns a day into local-midnight bounds with an exclusive end", () => {
     const range = dayRange("2026-12-07");
-    assert.ok(range);
+    assert.ok(range?.startTime);
     assert.equal(range.startTime, new Date(2026, 11, 7).toISOString());
     assert.equal(range.endTime, new Date(2026, 11, 8).toISOString());
     assert.equal(dayRange("2026-13-45"), null);

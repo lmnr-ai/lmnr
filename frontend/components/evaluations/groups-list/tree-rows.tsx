@@ -11,13 +11,14 @@ const indent = (depth: number) => ({ paddingLeft: 8 + depth * 12 });
 
 type FolderRowProps = {
   name: string;
-  runCount: number;
+  /** Direct children: subfolders plus groups, like a file explorer. */
+  itemCount: number;
   depth: number;
   expanded: boolean;
   onToggle: () => void;
 };
 
-export const FolderRow = ({ name, runCount, depth, expanded, onToggle }: FolderRowProps) => {
+export const FolderRow = ({ name, itemCount, depth, expanded, onToggle }: FolderRowProps) => {
   const Icon = expanded ? FolderOpen : Folder;
   return (
     <button
@@ -30,7 +31,9 @@ export const FolderRow = ({ name, runCount, depth, expanded, onToggle }: FolderR
       <ChevronRight className={cn("size-3.5 shrink-0 transition-transform", expanded && "rotate-90")} />
       <Icon className="size-3.5 shrink-0" />
       <span className="min-w-0 flex-1 truncate">{name}</span>
-      <span className="shrink-0 text-[10px] tabular-nums">{runCount}</span>
+      <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground/80">
+        {itemCount === 1 ? "1 item" : `${itemCount} items`}
+      </span>
     </button>
   );
 };

@@ -3,16 +3,14 @@ import { SlidersHorizontal } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
-  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Switch } from "@/components/ui/switch";
 
+import OptionSubmenu from "./option-submenu";
 import type { GroupsGroupBy, GroupsSidebarSettings, GroupsSortBy } from "./types";
 
 type Props = {
@@ -34,45 +32,35 @@ const GroupsMenu = ({ settings, onChange, onReset, nested, onNestedChange }: Pro
         <SlidersHorizontal className="size-3.5" />
       </Button>
     </DropdownMenuTrigger>
-    <DropdownMenuContent align="end" className="w-48">
-      <DropdownMenuLabel className="text-xs text-muted-foreground">Group by</DropdownMenuLabel>
-      <DropdownMenuRadioGroup
+    <DropdownMenuContent align="end" className="w-56">
+      <OptionSubmenu
+        label="Group by"
         value={settings.groupBy}
-        onValueChange={(value) => onChange({ groupBy: value as GroupsGroupBy })}
-      >
-        {(Object.keys(GROUP_BY_LABELS) as GroupsGroupBy[]).map((key) => (
-          <DropdownMenuRadioItem key={key} value={key} className="text-xs">
-            {GROUP_BY_LABELS[key]}
-          </DropdownMenuRadioItem>
-        ))}
-      </DropdownMenuRadioGroup>
-      <DropdownMenuSeparator />
-      <DropdownMenuLabel className="text-xs text-muted-foreground">Sort by</DropdownMenuLabel>
-      <DropdownMenuRadioGroup
+        options={GROUP_BY_LABELS}
+        onChange={(groupBy) => onChange({ groupBy })}
+      />
+      <OptionSubmenu
+        label="Sort by"
         value={settings.sortBy}
-        onValueChange={(value) => onChange({ sortBy: value as GroupsSortBy })}
+        options={SORT_BY_LABELS}
+        onChange={(sortBy) => onChange({ sortBy })}
+      />
+      <DropdownMenuSeparator />
+      {/* Keeps the menu open so the switch visibly flips. */}
+      <DropdownMenuItem
+        onSelect={(e) => {
+          e.preventDefault();
+          onNestedChange(!nested);
+        }}
+        title="Project setting: applies to everyone in the project"
+        role="menuitemcheckbox"
+        aria-checked={nested}
       >
-        {(Object.keys(SORT_BY_LABELS) as GroupsSortBy[]).map((key) => (
-          <DropdownMenuRadioItem key={key} value={key} className="text-xs">
-            {SORT_BY_LABELS[key]}
-          </DropdownMenuRadioItem>
-        ))}
-      </DropdownMenuRadioGroup>
+        <span>Nest groups by &quot;/&quot;</span>
+        <Switch checked={nested} tabIndex={-1} aria-hidden className="pointer-events-none ml-auto scale-90" />
+      </DropdownMenuItem>
       <DropdownMenuSeparator />
       <DropdownMenuItem onSelect={onReset}>Reset to defaults</DropdownMenuItem>
-      <DropdownMenuSeparator />
-      <DropdownMenuLabel className="text-xs text-muted-foreground">Project</DropdownMenuLabel>
-      <DropdownMenuCheckboxItem
-        checked={nested}
-        onCheckedChange={(checked) => onNestedChange(checked === true)}
-        onSelect={(e) => e.preventDefault()}
-        className="text-xs"
-      >
-        <span className="flex flex-col">
-          <span>Nest groups by &quot;/&quot;</span>
-          <span className="text-[11px] text-muted-foreground">Applies to everyone in the project</span>
-        </span>
-      </DropdownMenuCheckboxItem>
     </DropdownMenuContent>
   </DropdownMenu>
 );

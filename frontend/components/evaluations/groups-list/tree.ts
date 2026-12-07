@@ -11,7 +11,6 @@ export type GroupTreeNode = {
   groups: GroupItem[];
   children: GroupTreeNode[];
   lastEvaluationCreatedAt: string;
-  runCount: number;
 };
 
 export type DaySection = {
@@ -38,7 +37,6 @@ const newNode = (name: string, path: string): MutableNode => ({
   groups: [],
   children: new Map(),
   lastEvaluationCreatedAt: "",
-  runCount: 0,
 });
 
 const finalize = (node: MutableNode, sortBy: GroupsSortBy): GroupTreeNode => {
@@ -62,9 +60,8 @@ const finalize = (node: MutableNode, sortBy: GroupsSortBy): GroupTreeNode => {
     (max, t) => (max === "" || new Date(t).getTime() > new Date(max).getTime() ? t : max),
     ""
   );
-  const runCount = [...groups, ...children].reduce((sum, x) => sum + x.runCount, 0);
 
-  return { ...node, children, groups, lastEvaluationCreatedAt, runCount };
+  return { ...node, children, groups, lastEvaluationCreatedAt };
 };
 
 export type GroupTreeOptions = {
@@ -98,18 +95,9 @@ export const filterGroups = <T extends { groupId: string }>(groups: T[], search:
   return groups.filter((g) => g.groupId.toLowerCase().includes(query));
 };
 
-/** Regroups per-group day buckets into per-day sections, latest day first. */
-export const buildDaySections = (groups: EvaluationGroup[]): DaySection[] => {
-  const byDay = new Map<string, GroupItem[]>();
-  for (const group of groups) {
-    for (const d of group.days) {
-      const items = byDay.get(d.day) ?? [];
-      items.push({ groupId: group.groupId, lastEvaluationCreatedAt: d.lastEvaluationCreatedAt, runCount: d.runCount });
-      byDay.set(d.day, items);
-    }
-  }
-  return [...byDay.entries()].sort(([a], [b]) => (a < b ? 1 : a > b ? -1 : 0)).map(([day, items]) => ({ day, items }));
-};
+/** Days that get their own section (today and the 2 before it); everything earlier is one "Older" section. */
+export const RECENT_DAYS = 3;
+export const OLDER_SECTION = "older";
 
 const DAY_FORMAT = "yyyy-MM-dd";
 
@@ -121,7 +109,40 @@ const parseDay = (day: string): Date | null => {
 
 export const toDayKey = (date: Date): string => format(date, DAY_FORMAT);
 
+const olderCutoff = (now: Date): string => toDayKey(addDays(now, -(RECENT_DAYS - 1)));
+
+/** The sidebar section a calendar day falls in: the day itself while recent, else `older`. */
+export const toSectionKey = (day: string, now: Date = new Date()): string =>
+  day < olderCutoff(now) ? OLDER_SECTION : day;
+
+/** Regroups per-group day buckets into sections: one per recent day, latest first, then `older`. */
+export const buildDaySections = (groups: EvaluationGroup[], now: Date = new Date()): DaySection[] => {
+  const bySection = new Map<string, Map<string, GroupItem>>();
+  for (const group of groups) {
+    for (const d of group.days) {
+      const key = toSectionKey(d.day, now);
+      const items = bySection.get(key) ?? new Map<string, GroupItem>();
+      const prev = items.get(group.groupId);
+      items.set(group.groupId, {
+        groupId: group.groupId,
+        lastEvaluationCreatedAt:
+          prev && prev.lastEvaluationCreatedAt > d.lastEvaluationCreatedAt
+            ? prev.lastEvaluationCreatedAt
+            : d.lastEvaluationCreatedAt,
+        runCount: (prev?.runCount ?? 0) + d.runCount,
+      });
+      bySection.set(key, items);
+    }
+  }
+  // `older` ranks below every date, so it comes last.
+  const rank = (key: string) => (key === OLDER_SECTION ? "" : key);
+  return [...bySection.entries()]
+    .sort(([a], [b]) => (rank(a) < rank(b) ? 1 : rank(a) > rank(b) ? -1 : 0))
+    .map(([day, items]) => ({ day, items: [...items.values()] }));
+};
+
 export const formatDayLabel = (day: string, now: Date = new Date()): string => {
+  if (day === OLDER_SECTION) return "Older";
   const date = parseDay(day);
   if (!date) return day;
   if (day === toDayKey(now)) return "Today";
@@ -129,8 +150,14 @@ export const formatDayLabel = (day: string, now: Date = new Date()): string => {
   return date.getFullYear() === now.getFullYear() ? format(date, "EEE, MMM d") : format(date, "MMM d, yyyy");
 };
 
-/** Local-midnight bounds of `day` as ISO timestamps; end is exclusive. */
-export const dayRange = (day: string | null): { startTime: string; endTime: string } | null => {
+export type DayRange = { startTime?: string; endTime: string };
+
+/**
+ * Created-at bounds for a section key as ISO timestamps (end exclusive): local-midnight bounds of
+ * a day, or everything before the recent days for `older`.
+ */
+export const dayRange = (day: string | null, now: Date = new Date()): DayRange | null => {
+  if (day === OLDER_SECTION) return { endTime: parseDay(olderCutoff(now))!.toISOString() };
   const date = day ? parseDay(day) : null;
   if (!date) return null;
   return { startTime: date.toISOString(), endTime: addDays(date, 1).toISOString() };

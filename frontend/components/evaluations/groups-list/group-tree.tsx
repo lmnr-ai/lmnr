@@ -45,7 +45,7 @@ const GroupTree = ({ nodes, depth, ctx }: Props) => (
         <li key={node.path} className="flex min-w-0 flex-col gap-px">
           <FolderRow
             name={node.name}
-            runCount={node.runCount}
+            itemCount={node.children.length + node.groups.length}
             depth={depth}
             expanded={expanded}
             onToggle={() => ctx.onToggle(key)}

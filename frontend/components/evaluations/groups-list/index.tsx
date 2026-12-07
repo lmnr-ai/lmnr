@@ -18,7 +18,7 @@ import {
   useGroupSelection,
   useGroupsSidebarSettings,
 } from "./hooks";
-import { buildDaySections, buildGroupTree, filterGroups, type GroupTreeOptions } from "./tree";
+import { buildDaySections, buildGroupTree, filterGroups, type GroupTreeOptions, toSectionKey } from "./tree";
 
 export default function GroupsList() {
   const { projectId } = useParams<{ projectId: string }>();
@@ -34,15 +34,17 @@ export default function GroupsList() {
   useEffect(() => {
     if (!groups || groups.length === 0) return;
     // Defaults replace (not push) so they aren't history entries. groups[0] has the latest run,
-    // so its latest day is also the latest day overall.
+    // so its latest day is also the latest day overall. Days past the recent ones map to `older`.
+    const latestSection = (id: string) => {
+      const latestDay = groups.find((g) => g.groupId === id)?.days[0]?.day;
+      return latestDay ? toSectionKey(latestDay) : null;
+    };
     if (!groupId) {
-      setSelection(
-        { groupId: groups[0].groupId, day: isDateGrouped ? (groups[0].days[0]?.day ?? null) : null },
-        { history: "replace" }
-      );
+      const first = groups[0].groupId;
+      setSelection({ groupId: first, day: isDateGrouped ? latestSection(first) : null }, { history: "replace" });
     } else if (isDateGrouped && !day) {
-      const latestDay = groups.find((g) => g.groupId === groupId)?.days[0]?.day;
-      if (latestDay) setSelection({ day: latestDay }, { history: "replace" });
+      const section = latestSection(groupId);
+      if (section) setSelection({ day: section }, { history: "replace" });
     } else if (!isDateGrouped && day) {
       // Ungrouped shows a group's whole history, so a leftover day (menu switch, shared link) goes.
       setSelection({ day: null }, { history: "replace" });
@@ -59,7 +61,8 @@ export default function GroupsList() {
   const ctx = useMemo<Omit<GroupTreeContext, "sectionKey" | "day">>(
     () => ({
       showTimestamp: !isDateGrouped,
-      isSelected: (id, d) => id === groupId && (!isDateGrouped || d === day),
+      // An explicit old day (shared link) highlights the group under Older.
+      isSelected: (id, d) => id === groupId && (!isDateGrouped || (!!day && d === toSectionKey(day))),
       isExpanded: (key) => isSearching || !collapsed.has(key),
       onToggle: (key) =>
         setCollapsed((prev) => {
@@ -118,7 +121,7 @@ export default function GroupsList() {
         ) : (
           <div className="py-1">
             {isDateGrouped ? (
-              <DaySections sections={sections} treeOptions={treeOptions} selectedDay={day} ctx={ctx} />
+              <DaySections sections={sections} treeOptions={treeOptions} ctx={ctx} />
             ) : (
               <GroupTree nodes={tree} depth={0} ctx={{ ...ctx, sectionKey: "all", day: null }} />
             )}
