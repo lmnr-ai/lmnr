@@ -20,7 +20,7 @@ use crate::{
     },
     language_model::{
         ChatMessage, ChatMessageContent, ChatMessageContentPart, ChatMessageText,
-        ChatMessageToolCall, InstrumentationChatMessageContentPart,
+        ChatMessageToolCall, content_parts_from_instrumentation,
     },
     opentelemetry_proto::opentelemetry_proto_trace_v1::Span as OtelSpan,
     traces::{
@@ -1474,23 +1474,15 @@ fn input_chat_messages_from_genai_attributes(
         input_messages.push(ChatMessage {
             tool_call_id,
             role,
-            content: match serde_json::from_str::<Vec<InstrumentationChatMessageContentPart>>(
-                &content,
-            ) {
-                Ok(otel_parts) => {
-                    let mut parts = Vec::new();
-                    for part in otel_parts {
-                        parts.push(ChatMessageContentPart::from_instrumentation_content_part(
-                            part,
-                        ));
-                    }
+            content: match parts_from_json_string(&content) {
+                Some(mut parts) => {
                     for tool_call in tool_calls {
                         parts.push(ChatMessageContentPart::ToolCall(tool_call));
                     }
 
                     ChatMessageContent::ContentPartList(parts)
                 }
-                Err(_) => {
+                None => {
                     if !tool_calls.is_empty() {
                         let mut parts = Vec::new();
                         if !content.is_empty() {
@@ -1528,20 +1520,12 @@ fn input_chat_messages_from_json(input: &serde_json::Value) -> Result<Vec<ChatMe
                     .get("tool_call_id")
                     .and_then(|v| v.as_str())
                     .map(String::from);
-                let content = match serde_json::from_value::<
-                    Vec<InstrumentationChatMessageContentPart>,
-                >(otel_content.clone())
+                let content = match otel_content
+                    .as_array()
+                    .and_then(|parts| content_parts_from_instrumentation(parts))
                 {
-                    Ok(otel_parts) => {
-                        let mut parts = Vec::new();
-                        for part in otel_parts {
-                            parts.push(ChatMessageContentPart::from_instrumentation_content_part(
-                                part,
-                            ));
-                        }
-                        ChatMessageContent::ContentPartList(parts)
-                    }
-                    Err(_) => ChatMessageContent::Text(json_value_to_string(&otel_content)),
+                    Some(parts) => ChatMessageContent::ContentPartList(parts),
+                    None => ChatMessageContent::Text(json_value_to_string(&otel_content)),
                 };
                 Ok(ChatMessage {
                     role: role.to_string(),
@@ -1553,6 +1537,13 @@ fn input_chat_messages_from_json(input: &serde_json::Value) -> Result<Vec<ChatMe
     } else {
         Err(anyhow::anyhow!("Input is not a list"))
     }
+}
+
+/// Content parts from a content attribute holding a JSON array of parts.
+fn parts_from_json_string(content: &str) -> Option<Vec<ChatMessageContentPart>> {
+    serde_json::from_str::<Vec<Value>>(content)
+        .ok()
+        .and_then(|parts| content_parts_from_instrumentation(&parts))
 }
 
 /// Parse a `gen_ai.*` attribute that is either a JSON string (the common case
@@ -1669,12 +1660,8 @@ fn output_message_from_genai_attributes(
     let tool_calls = parse_tool_calls(attributes, prefix);
 
     let content_parts = if let Some(Value::String(s)) = msg_content {
-        if let Ok(content) = serde_json::from_str::<Vec<InstrumentationChatMessageContentPart>>(&s)
-        {
-            content
-                .into_iter()
-                .map(ChatMessageContentPart::from_instrumentation_content_part)
-                .collect()
+        if let Some(parts) = parts_from_json_string(&s) {
+            parts
         } else {
             if s.is_empty() || s == "\"\"" {
                 vec![]
@@ -4750,6 +4737,87 @@ mod tests {
                 .attributes
                 .raw_attributes
                 .contains_key(OUTPUT_ATTRIBUTE_NAME)
+        );
+    }
+
+    #[test]
+    fn lmnr_span_input_keeps_parts_it_cannot_parse() {
+        // The opencode plugin's history: a reasoning part has no variant, and a
+        // tool call without `toolName` does not parse as one.
+        let input = json!([{
+            "role": "assistant",
+            "content": [
+                {"type": "reasoning", "text": ""},
+                {"type": "text", "text": "Searching."},
+                {"type": "tool-call", "toolCallId": "c1", "toolName": "grep", "input": {"pattern": "a"}},
+                {"type": "tool-call", "id": "c2", "name": "grep", "input": {"pattern": "b"}}
+            ]
+        }]);
+        let attributes =
+            HashMap::from([(INPUT_ATTRIBUTE_NAME.to_string(), json!(input.to_string()))]);
+        let mut span = make_llm_span(attributes);
+        span.parse_and_enrich_attributes();
+
+        assert_eq!(
+            span.input,
+            Some(json!([{
+                "role": "assistant",
+                "content": [
+                    {"type": "reasoning", "text": ""},
+                    {"type": "text", "text": "Searching."},
+                    {"type": "tool_call", "name": "grep", "id": "c1", "arguments": {"pattern": "a"}},
+                    {"type": "tool-call", "id": "c2", "name": "grep", "input": {"pattern": "b"}}
+                ]
+            }]))
+        );
+    }
+
+    #[test]
+    fn content_that_is_not_a_part_list_stays_text() {
+        let input = json!([
+            {"role": "user", "content": [1, 2]},
+            {"role": "user", "content": [{"type": "text", "text": "a"}, "b"]}
+        ]);
+        let attributes =
+            HashMap::from([(INPUT_ATTRIBUTE_NAME.to_string(), json!(input.to_string()))]);
+        let mut span = make_llm_span(attributes);
+        span.parse_and_enrich_attributes();
+
+        assert_eq!(
+            span.input,
+            Some(json!([
+                {"role": "user", "content": "[1,2]"},
+                {"role": "user", "content": r#"[{"type":"text","text":"a"},"b"]"#}
+            ]))
+        );
+    }
+
+    #[test]
+    fn genai_prompt_content_keeps_parts_it_cannot_parse() {
+        let attributes = HashMap::from([
+            ("gen_ai.prompt.0.role".to_string(), json!("assistant")),
+            (
+                "gen_ai.prompt.0.content".to_string(),
+                json!(r#"[{"type":"thinking","thinking":"hm"},{"type":"text","text":"ok"}]"#),
+            ),
+            ("gen_ai.prompt.1.role".to_string(), json!("user")),
+            ("gen_ai.prompt.1.content".to_string(), json!("[1, 2, 3]")),
+        ]);
+        let mut span = make_llm_span(attributes);
+        span.parse_and_enrich_attributes();
+
+        assert_eq!(
+            span.input,
+            Some(json!([
+                {
+                    "role": "assistant",
+                    "content": [
+                        {"type": "thinking", "thinking": "hm"},
+                        {"type": "text", "text": "ok"}
+                    ]
+                },
+                {"role": "user", "content": "[1, 2, 3]"}
+            ]))
         );
     }
 
