@@ -4,7 +4,10 @@
 -- The trace's conversation is its session (`traces_static.session_id`) plus
 -- its own trace-id group, which holds what it wrote before the session was
 -- known. Content is read up to 5 minutes past the trace's end, so a trace in
--- the middle of a session does not see later turns. Each content row is joined
+-- the middle of a session does not see later turns; with no `traces_agg` row
+-- yet there is no cutoff. Each hash is returned once, from its earliest
+-- occurrence: `s2:` keys are per group, so a message written before and after
+-- the session was known is stored under both groups. Each content row is joined
 -- to the span it first appeared in when that span belongs to this trace.
 -- Content first seen in another trace of the session has empty span columns
 -- (`span_type` 0, `span_name` ''), not NULL. The `spans` subquery needs its
@@ -52,11 +55,16 @@ WITH
                 ),
                 toString({trace_id:UUID})
             )
-            AND start_time <= (
-                SELECT max(end_time) + INTERVAL 5 MINUTE
-                FROM traces_agg
-                WHERE project_id = {project_id:UUID} AND id = {trace_id:UUID}
+            AND ifNull(
+                start_time <= (
+                    SELECT maxOrNull(end_time) + INTERVAL 5 MINUTE
+                    FROM traces_agg
+                    WHERE project_id = {project_id:UUID} AND id = {trace_id:UUID}
+                ),
+                true
             )
+        ORDER BY start_time, is_output, position
+        LIMIT 1 BY content_hash
     ),
     -- Earliest occurrence of every hash the trace's spans reference, keyed by
     -- each span's own group, as the writer would have stored it.
@@ -105,7 +113,7 @@ WITH
             WHERE project_id = {project_id:UUID} AND trace_id = {trace_id:UUID}
         )
         ORDER BY start_time, is_output, position
-        LIMIT 1 BY session_id, content_hash
+        LIMIT 1 BY content_hash
     )
 SELECT
     c.session_id AS session_id,
@@ -171,7 +179,7 @@ FROM
         trace_id,
         span_id
     FROM referenced
-    WHERE (session_id, content_hash) NOT IN (SELECT session_id, content_hash FROM stored)
+    WHERE content_hash NOT IN (SELECT content_hash FROM stored)
 ) AS c
 LEFT JOIN
 (
