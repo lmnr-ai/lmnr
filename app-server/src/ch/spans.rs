@@ -134,9 +134,9 @@ pub struct CHSpan {
     pub events: Vec<(i64, String, String)>,
     /// Hashes of deduplicated LLM input messages. When non-empty, `input` is
     /// left empty and the view reconstructs the input JSON array through
-    /// `unique_content_dict`, keyed by the row's own group (`session_id`,
-    /// else `trace_id`), falling back to the legacy project-scoped
-    /// `deduped_content_dict` for rows written before migration 64.
+    /// `trajectory_content_dict`, then `unique_content_dict` (both keyed by
+    /// the row's own group: `session_id`, else `trace_id`), then the legacy
+    /// project-scoped `deduped_content_dict` (see [`content_lookup`]).
     #[serde(default)]
     pub input_message_hashes: Vec<[u8; 32]>,
     /// 0-based positions into `input_message_hashes` for messages this span
@@ -329,7 +329,7 @@ pub async fn get_trace_id_by_span_id(
 ///
 /// `input` is the reconstructed message-array JSON from `spans_v1` (dedup'd
 /// spans store an empty `spans.input`; the view rebuilds it from
-/// `unique_content_dict` / `deduped_content_dict`). `raw_response`, `gen_ai_output`
+/// the content dictionaries, see [`content_lookup`]). `raw_response`, `gen_ai_output`
 /// and `finish_reason` are extracted from the raw `attributes` blob via
 /// `JSONExtractRaw`, which yields an empty string when the key is absent.
 ///
@@ -395,19 +395,21 @@ pub async fn query_debug_cache_spans_page(
     Ok(rows)
 }
 
-/// Dictionary lookup for one content hash, mirroring `spans_v0`: the
-/// group-scoped `unique_content_dict` first, the legacy project-scoped
-/// `deduped_content_dict` only when `unique_content` has no row. `if` rather
-/// than `coalesce`/`ifNull`, which evaluate every branch eagerly: both dicts
-/// are `COMPLEX_KEY_CACHE`, so a `deduped_content_dict` lookup for a hash that
-/// only `unique_content` has (the common case post-migration) is a cache miss
-/// that queries the legacy table. `dedup_group` is the query's `WITH` alias.
+/// Dictionary lookup for one content hash, mirroring `spans_v0`:
+/// `trajectory_content_dict`, then the group-scoped `unique_content_dict`,
+/// then the legacy project-scoped `deduped_content_dict`, each only when the
+/// one before has no row. `multiIf` rather than `coalesce`/`ifNull`, which
+/// evaluate every branch eagerly: the dicts are `COMPLEX_KEY_CACHE`, so a
+/// lookup for a hash a table never had is a cache miss that queries it.
+/// `dedup_group` is the query's `WITH` alias.
 pub(crate) fn content_lookup(hash_expr: &str) -> String {
     format!(
-        "if(
-            isNull(dictGetOrNull('unique_content_dict', 'content', tuple(project_id, dedup_group, {hash_expr}))),
-            dictGetOrDefault('deduped_content_dict', 'content', tuple(project_id, {hash_expr}), 'null'),
-            dictGetOrDefault('unique_content_dict', 'content', tuple(project_id, dedup_group, {hash_expr}), 'null')
+        "multiIf(
+            dictHas('trajectory_content_dict', tuple(project_id, dedup_group, {hash_expr})),
+            dictGetOrDefault('trajectory_content_dict', 'content', tuple(project_id, dedup_group, {hash_expr}), 'null'),
+            dictHas('unique_content_dict', tuple(project_id, dedup_group, {hash_expr})),
+            dictGetOrDefault('unique_content_dict', 'content', tuple(project_id, dedup_group, {hash_expr}), 'null'),
+            dictGetOrDefault('deduped_content_dict', 'content', tuple(project_id, {hash_expr}), 'null')
         )"
     )
 }
