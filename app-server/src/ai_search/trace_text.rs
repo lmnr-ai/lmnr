@@ -231,7 +231,11 @@ fn split(message: &Message) -> Vec<Item> {
 fn walk(value: &Value, own: &mut Vec<String>, items: &mut Vec<Item>) {
     match value {
         Value::String(s) => {
-            if !looks_like_base64(s) {
+            // Some SDKs store a message's parts as a JSON-encoded string, so
+            // tool results would otherwise read as user text.
+            if let Some(inner) = parse_json_string(s) {
+                walk(&inner, own, items);
+            } else if !looks_like_base64(s) {
                 own.push(s.clone());
             }
         }
@@ -305,6 +309,17 @@ fn join(parts: &[String]) -> String {
         .join("\n")
 }
 
+/// `s` as JSON when it holds an array or object.
+fn parse_json_string(s: &str) -> Option<Value> {
+    let t = s.trim_start();
+    if !(t.starts_with('[') || t.starts_with('{')) {
+        return None;
+    }
+    serde_json::from_str::<Value>(s)
+        .ok()
+        .filter(|v| v.is_array() || v.is_object())
+}
+
 fn looks_like_base64(s: &str) -> bool {
     s.len() > 256
         && s.bytes()
@@ -366,6 +381,15 @@ mod tests {
         assert_eq!(
             items(&msg(r#"{"role":"tool","content":"42"}"#, TOOL)),
             vec![(Kind::ToolResult, "42".to_string())]
+        );
+    }
+
+    #[test]
+    fn decodes_parts_stored_as_a_json_string() {
+        let content = r#"{"role":"user","content":"[{\"type\":\"tool_result\",\"tool_use_id\":\"c1\",\"content\":[{\"type\":\"text\",\"text\":\"{\\\"rows\\\":[1]}\"}]}]"}"#;
+        assert_eq!(
+            items(&msg(content, USER)),
+            vec![(Kind::ToolResult, "1".to_string())]
         );
     }
 
