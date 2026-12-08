@@ -3,7 +3,8 @@ pub mod data_plane;
 
 use bytes::Bytes;
 use opentelemetry::{
-    KeyValue, global,
+    KeyValue,
+    global::{self, BoxedSpan},
     trace::{Span, Tracer},
 };
 use regex::Regex;
@@ -207,28 +208,35 @@ pub async fn run_sql_query(
         SqlQueryError::InternalError(e.to_string())
     })?;
 
-    let data_array = results
-        .get("data")
-        .ok_or_else(|| {
-            let msg = "Response missing 'data' field".to_string();
-            processing_span.record_error(&SqlQueryError::InternalError(msg.clone()));
-            processing_span.end();
-            SqlQueryError::InternalError(msg)
-        })?
-        .as_array()
-        .ok_or_else(|| {
-            let msg = "Response 'data' field is not an array".to_string();
-            processing_span.record_error(&SqlQueryError::InternalError(msg.clone()));
-            processing_span.end();
-            SqlQueryError::InternalError(msg)
-        })?;
+    match results {
+        Value::Object(mut obj) if obj.contains_key("data") => {
+            let data_array = obj.remove("data").unwrap();
+            if let Value::Array(arr) = data_array {
+                processing_span.end();
+                Ok(SqlQueryOutput { rows: arr, tables })
+            } else {
+                Err(end_processing_span_with_err_msg(
+                    &mut processing_span,
+                    "Response 'data' field is not an array",
+                ))
+            }
+        }
+        Value::Object(_) => Err(end_processing_span_with_err_msg(
+            &mut processing_span,
+            "Response missing 'data' field",
+        )),
+        _ => Err(end_processing_span_with_err_msg(
+            &mut processing_span,
+            "Response is not a JSON object",
+        )),
+    }
+}
 
+fn end_processing_span_with_err_msg(processing_span: &mut BoxedSpan, msg: &str) -> SqlQueryError {
+    let msg = msg.to_string();
+    processing_span.record_error(&SqlQueryError::InternalError(msg.clone()));
     processing_span.end();
-
-    Ok(SqlQueryOutput {
-        rows: data_array.clone(),
-        tables,
-    })
+    SqlQueryError::InternalError(msg)
 }
 
 fn find_query_start_idx(error_message: &str) -> Option<usize> {
