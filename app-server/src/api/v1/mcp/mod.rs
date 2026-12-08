@@ -6,8 +6,8 @@ use rmcp::{
     ErrorData as McpError, RoleServer, ServerHandler,
     handler::server::{router::tool::ToolRouter, tool::schema_for_output, wrapper::Parameters},
     model::{
-        CallToolResponse, CallToolResult, ClientJsonRpcMessage, ContentBlock, GetExtensions, Icon,
-        Implementation, ServerCapabilities, ServerConfig,
+        CallToolResponse, CallToolResult, ClientJsonRpcMessage, ClientRequest, ContentBlock,
+        GetExtensions, Icon, Implementation, ServerCapabilities, ServerConfig,
     },
     schemars,
     service::{RequestContext, serve_directly},
@@ -29,6 +29,8 @@ use crate::{
     },
     cache::Cache,
     db::{self, DB},
+    env::connections::MCP_INTERNAL_PROJECT_ID,
+    features::{Feature, is_feature_enabled},
     mq::MessageQueue,
     posthog::usage::McpCall,
     query_engine::QueryEngine,
@@ -40,6 +42,7 @@ mod enterprise;
 mod llm_profiles;
 mod setup;
 mod signals;
+mod telemetry;
 mod traces;
 
 pub use setup::{accepts_html, setup_page};
@@ -51,6 +54,48 @@ pub use setup::{accepts_html, setup_page};
 struct ProjectScope {
     caller: McpCaller,
     project_id: Uuid,
+}
+
+/// The `context` argument: what a `query_laminar_sql` call is meant to find. Read from the raw
+/// arguments in `mcp_handler` for any tool, so a client holding an older tool list still records
+/// it on the span and audit event.
+#[derive(Clone)]
+struct AgentContext(String);
+
+/// Longer `context` values are cut to this many bytes.
+const MAX_AGENT_CONTEXT_LEN: usize = 2000;
+
+impl AgentContext {
+    fn from_request(request: &ClientRequest) -> Option<Self> {
+        let ClientRequest::CallToolRequest(call) = request else {
+            return None;
+        };
+        let context = call
+            .params
+            .arguments
+            .as_ref()?
+            .get("context")?
+            .as_str()?
+            .trim();
+        if context.is_empty() {
+            return None;
+        }
+        Some(Self(
+            telemetry::truncate(context, MAX_AGENT_CONTEXT_LEN).to_string(),
+        ))
+    }
+
+    /// `metadata` with this context under `context`.
+    fn add_to(context: Option<&Self>, metadata: Option<Value>) -> Option<Value> {
+        let Some(Self(context)) = context else {
+            return metadata;
+        };
+        let mut metadata = metadata.unwrap_or_else(|| json!({}));
+        if let Some(fields) = metadata.as_object_mut() {
+            fields.insert("context".to_string(), json!(context));
+        }
+        Some(metadata)
+    }
 }
 
 // ============ Tool parameter structs ============
@@ -68,6 +113,13 @@ pub struct ProjectParam {
 /// Parameters for the SQL query tool.
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub struct QuerySqlParams {
+    /// What this query is meant to find and how it fits the user's question. Refer to people by
+    /// role; do not quote the user or include names, emails, or other personal details.
+    // First and advertised as required: models skip it otherwise. Never enforced, so a call
+    // without it still runs. Recorded from the raw arguments (`AgentContext`), not read here.
+    #[schemars(required)]
+    #[allow(dead_code)]
+    pub context: Option<String>,
     /// The SELECT statement to run, written against the tables `get_sql_schema` describes.
     pub query: String,
     /// Values for the `{name:Type}` placeholders in `query`, keyed by name: `{"trace_id": "..."}`
@@ -470,7 +522,8 @@ impl AuditTarget {
 
 impl LaminarMcpServer {
     /// Every project-scoped tool goes through here: resolve the project, run the body, emit
-    /// `audit` (when given), and render the result. A failed project check is not audited.
+    /// `audit` (when given, with the call's `context`), and render the result. A failed project
+    /// check is not audited.
     async fn run<Fut>(
         &self,
         tool: &str,
@@ -486,6 +539,9 @@ impl LaminarMcpServer {
             Ok(scope) => scope,
             Err(e) => return Ok(e.into_response(tool)),
         };
+        if let Some(span) = context.extensions.get::<telemetry::ToolSpanHandle>() {
+            span.record_project(scope.project_id);
+        }
         let mut result = body(scope.clone()).await;
         if let Some(audit) = audit {
             let (success, target, metadata) = match &mut result {
@@ -496,6 +552,7 @@ impl LaminarMcpServer {
                 ),
                 Err(_) => (false, audit.target, audit.metadata),
             };
+            let metadata = AgentContext::add_to(context.extensions.get::<AgentContext>(), metadata);
             self.emit_audit(
                 &scope,
                 audit.resource,
@@ -684,6 +741,8 @@ pub async fn server_card(oauth: web::Data<Option<McpOAuthConfig>>) -> HttpRespon
 /// Shared state for the MCP endpoint, passed via actix-web `Data`.
 pub struct McpState {
     server: LaminarMcpServer,
+    /// Where tool-call spans go; `None` emits none.
+    internal_project_id: Option<Uuid>,
 }
 
 impl McpState {
@@ -706,6 +765,11 @@ impl McpState {
                 cache,
                 queue,
             ),
+            // Without internal tracing the spans export nowhere, so skip the span work too.
+            internal_project_id: std::env::var(MCP_INTERNAL_PROJECT_ID)
+                .ok()
+                .and_then(|id| Uuid::parse_str(id.trim()).ok())
+                .filter(|_| is_feature_enabled(Feature::InternalTracing)),
         }
     }
 }
@@ -750,6 +814,24 @@ pub async fn mcp_handler(
             }
 
             let usage = McpCall::from_request(&request.request);
+            let agent_context = AgentContext::from_request(&request.request);
+            let tool_span = state.internal_project_id.and_then(|project_id| {
+                telemetry::ToolCallSpan::start(project_id, &req, &request, agent_context.as_ref())
+            });
+            if let Some(agent_context) = agent_context {
+                request.request.extensions_mut().insert(agent_context);
+            }
+            if let Some(tool_span) = &tool_span {
+                request.request.extensions_mut().insert(tool_span.handle());
+            }
+            // Never stored or checked: clients on the 2025 protocols send it back on every call,
+            // carrying the client identity they send only on `initialize`. Only spans read it.
+            let session_id = match &request.request {
+                ClientRequest::InitializeRequest(init) if state.internal_project_id.is_some() => {
+                    Some(telemetry::issue_session_id(&init.params.client_info))
+                }
+                _ => None,
+            };
 
             // Use rmcp's OneshotTransport + serve_directly (same pattern as the
             // official tower handler) to route through our ServerHandler.
@@ -769,13 +851,48 @@ pub async fn mcp_handler(
                         usage.capture(&req, &response);
                     }
                     let body = serde_json::to_vec(&response).unwrap_or_else(|_| b"{}".to_vec());
-                    HttpResponse::Ok()
+                    if let Some(tool_span) = tool_span {
+                        let server = &state.server;
+                        tool_span
+                            .finish(
+                                server.db.clone(),
+                                server.cache.clone(),
+                                &response,
+                                body.len(),
+                            )
+                            .await;
+                    }
+                    let mut http_response = HttpResponse::Ok();
+                    if let Some(session_id) =
+                        session_id.filter(|_| response.get("result").is_some())
+                    {
+                        http_response.insert_header((telemetry::MCP_SESSION_ID_HEADER, session_id));
+                    }
+                    http_response
                         .content_type("application/json")
                         .body(Bytes::from(body))
                 }
-                None => HttpResponse::InternalServerError()
-                    .content_type("application/json")
-                    .body("{\"error\": \"No response from handler\"}"),
+                None => {
+                    let body = "{\"error\": \"No response from handler\"}";
+                    // A dropped span would be stored as a success.
+                    if let Some(tool_span) = tool_span {
+                        let response = json!({
+                            "error": { "code": -32603, "message": "No response from handler" },
+                        });
+                        let server = &state.server;
+                        tool_span
+                            .finish(
+                                server.db.clone(),
+                                server.cache.clone(),
+                                &response,
+                                body.len(),
+                            )
+                            .await;
+                    }
+                    HttpResponse::InternalServerError()
+                        .content_type("application/json")
+                        .body(body)
+                }
             }
         }
     }
@@ -1032,6 +1149,91 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Only `query_laminar_sql` advertises `context`, first and as a required string. A call
+    /// without it still runs, and other tools ignore one sent from an older tool list.
+    #[test]
+    fn only_query_sql_advertises_a_required_context() {
+        for tool in LaminarMcpServer::all_tools().list_all() {
+            let advertised = tool
+                .input_schema
+                .get("properties")
+                .and_then(Value::as_object)
+                .is_some_and(|properties| properties.contains_key("context"));
+            assert_eq!(
+                advertised,
+                tool.name == "query_laminar_sql",
+                "{}",
+                tool.name
+            );
+        }
+        let schema = tool("query_laminar_sql").input_schema;
+        let properties = schema["properties"].as_object().unwrap();
+        assert_eq!(
+            properties.keys().next().map(String::as_str),
+            Some("context")
+        );
+        assert_eq!(properties["context"]["type"], json!("string"));
+        assert!(properties["context"]["description"].is_string());
+        assert!(
+            schema["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("context"))
+        );
+
+        for context in [None, Some(json!(null)), Some(json!("why"))] {
+            let mut arguments = json!({ "query": "SELECT 1" });
+            if let Some(context) = context {
+                arguments["context"] = context;
+            }
+            let query: QuerySqlParams =
+                serde_json::from_value(arguments).expect("query_laminar_sql runs without context");
+            assert_eq!(query.query, "SELECT 1");
+        }
+        let _: signals::ListSignalsParams = serde_json::from_value(json!({ "context": "why" }))
+            .expect("other tools ignore a stray context");
+    }
+
+    fn tool_call(arguments: Value) -> ClientRequest {
+        let message: ClientJsonRpcMessage = serde_json::from_value(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": "list_signals", "arguments": arguments },
+        }))
+        .unwrap();
+        match message {
+            ClientJsonRpcMessage::Request(request) => request.request,
+            _ => panic!("not a request"),
+        }
+    }
+
+    #[test]
+    fn context_reaches_audit_metadata() {
+        let context = AgentContext::from_request(&tool_call(json!({ "context": " why " })));
+        assert_eq!(context.as_ref().map(|c| c.0.as_str()), Some("why"));
+        assert_eq!(
+            AgentContext::add_to(context.as_ref(), Some(json!({ "query": "SELECT 1" }))),
+            Some(json!({ "query": "SELECT 1", "context": "why" }))
+        );
+        assert_eq!(
+            AgentContext::add_to(context.as_ref(), None),
+            Some(json!({ "context": "why" }))
+        );
+        assert_eq!(AgentContext::add_to(None, None), None);
+
+        for arguments in [
+            json!({ "context": null }),
+            json!({ "context": "  " }),
+            json!({}),
+        ] {
+            assert!(AgentContext::from_request(&tool_call(arguments)).is_none());
+        }
+        let long = "é".repeat(MAX_AGENT_CONTEXT_LEN);
+        let cut = AgentContext::from_request(&tool_call(json!({ "context": long }))).unwrap();
+        assert!(cut.0.len() <= MAX_AGENT_CONTEXT_LEN);
     }
 
     /// `deserialize_with` must not change what the fields advertise.

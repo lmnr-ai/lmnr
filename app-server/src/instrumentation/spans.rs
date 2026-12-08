@@ -270,6 +270,18 @@ pub fn set_attr_i64(span: &tracing::Span, key: &str, value: i64) {
     span.set_attribute(key.to_string(), value);
 }
 
+/// An OTEL string array; ingest stores it as a JSON array in `attributes`.
+pub fn set_attr_str_array(span: &tracing::Span, key: &str, values: &[&str]) {
+    let values = values
+        .iter()
+        .map(|value| value.to_string().into())
+        .collect();
+    span.set_attribute(
+        key.to_string(),
+        opentelemetry::Value::Array(opentelemetry::Array::String(values)),
+    );
+}
+
 /// Emit an `exception` event — ingest derives error status from this, not an `error` attribute.
 pub fn record_error(span: &tracing::Span, message: String) {
     tracing::error!(target: INTERNAL_TRACING_TARGET, parent: span, error = %message);
