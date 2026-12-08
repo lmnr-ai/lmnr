@@ -289,8 +289,6 @@ fn extract_bearer_token(metadata: &tonic::metadata::MetadataMap) -> anyhow::Resu
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicBool, Ordering};
-
     use actix_web::{
         App, HttpResponse,
         body::MessageBody,
@@ -311,10 +309,12 @@ mod tests {
     const KEY: &str = "default-key";
     const INGEST_ONLY_KEY: &str = "ingest-only-key";
 
-    static HANDLER_RAN: AtomicBool = AtomicBool::new(false);
+    /// Per request, so tests running in parallel can't see each other's handlers.
+    #[derive(Clone, Copy)]
+    struct HandlerRan;
 
-    async fn datasets(_auth: Auth<require::DatasetsRead>) -> HttpResponse {
-        HANDLER_RAN.store(true, Ordering::SeqCst);
+    async fn datasets(req: HttpRequest, _auth: Auth<require::DatasetsRead>) -> HttpResponse {
+        req.extensions_mut().insert(HandlerRan);
         HttpResponse::Ok().finish()
     }
 
@@ -332,10 +332,17 @@ mod tests {
         next: Next<impl MessageBody>,
     ) -> Result<ServiceResponse<impl MessageBody>, Error> {
         let mut res = next.call(req).await?;
-        let seen = res.request().extensions().get::<AuthContext>().is_some();
+        let extensions = res.request().extensions();
+        let seen = extensions.get::<AuthContext>().is_some();
+        let ran = extensions.get::<HandlerRan>().is_some();
+        drop(extensions);
         res.headers_mut().insert(
             actix_web::http::header::HeaderName::from_static("x-caller-seen"),
             actix_web::http::header::HeaderValue::from_static(if seen { "1" } else { "0" }),
+        );
+        res.headers_mut().insert(
+            actix_web::http::header::HeaderName::from_static("x-handler-ran"),
+            actix_web::http::header::HeaderValue::from_static(if ran { "1" } else { "0" }),
         );
         Ok(res)
     }
@@ -399,6 +406,7 @@ mod tests {
         let res = call("/v1/datasets", Some(KEY)).await;
         assert_eq!(res.status(), StatusCode::OK);
         assert!(caller_seen(&res));
+        assert_eq!(res.headers().get("x-handler-ran").unwrap(), "1");
 
         let res = call("/v1/traces", Some(INGEST_ONLY_KEY)).await;
         assert_eq!(res.status(), StatusCode::OK);
@@ -409,11 +417,10 @@ mod tests {
     /// the handler never runs, and nothing outside auth sees a caller to audit.
     #[actix_web::test]
     async fn ingest_only_keys_get_a_blank_404_outside_ingestion() {
-        HANDLER_RAN.store(false, Ordering::SeqCst);
         let res = call("/v1/datasets", Some(INGEST_ONLY_KEY)).await;
         assert_eq!(res.status(), StatusCode::NOT_FOUND);
         assert!(!caller_seen(&res));
-        assert!(!HANDLER_RAN.load(Ordering::SeqCst));
+        assert_eq!(res.headers().get("x-handler-ran").unwrap(), "0");
         let body = test::read_body(res).await;
         assert!(body.is_empty());
 
