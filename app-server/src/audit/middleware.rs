@@ -17,11 +17,12 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::{
-    AuditAction, AuditActor, AuditEventInput, AuditOutcome, AuditResource, AuditSource,
-    target::Targets,
+    AuditAction, AuditEventInput, AuditOutcome, AuditResource, AuditSource, target::Targets,
 };
 use crate::{
-    auth::cli_user::CliProjectAuth, cache::Cache, db::DB, db::project_api_keys::ProjectApiKey,
+    auth::{AuthContext, AuthorizedProject},
+    cache::Cache,
+    db::DB,
     mq::MessageQueue,
 };
 
@@ -152,19 +153,15 @@ pub(super) fn route(req: &HttpRequest) -> Option<(String, AuditSource)> {
     Some((rest.to_string(), AuditSource::Api))
 }
 
-pub(super) fn actor(req: &HttpRequest) -> Option<(AuditActor, Uuid)> {
+/// The caller and the project its call acted on: a key's own project, or the one a user's call
+/// was authorized for.
+pub(super) fn caller(req: &HttpRequest) -> Option<(AuthContext, Uuid)> {
     let extensions = req.extensions();
-    if let Some(key) = extensions.get::<ProjectApiKey>() {
-        return Some((AuditActor::api_key(key), key.project_id));
-    }
-    extensions.get::<CliProjectAuth>().map(|auth| {
-        (
-            AuditActor::User {
-                user_id: auth.user_id,
-            },
-            auth.project_id,
-        )
-    })
+    let caller = extensions.get::<AuthContext>()?;
+    let project_id = caller.key_project().or(extensions
+        .get::<AuthorizedProject>()
+        .map(|project| project.0))?;
+    Some((caller.clone(), project_id))
 }
 
 /// Ids and names past this are dropped; bulk datapoint creates can carry thousands.
@@ -235,7 +232,7 @@ pub async fn audit_v1(
     };
     // Requests rejected before auth resolved a project have nobody to
     // attribute the event to.
-    let Some((actor, project_id)) = actor(request) else {
+    let Some((caller, project_id)) = caller(request) else {
         return Ok(res);
     };
     let (Some(db), Some(cache), Some(queue)) = (
@@ -247,13 +244,14 @@ pub async fn audit_v1(
     };
 
     let mut input = AuditEventInput::new(
-        actor,
+        caller.audit_actor(),
         source,
         resource,
         action,
         AuditOutcome::from_status(res.status().as_u16()),
     );
     input.project_id = Some(project_id);
+    input.credential = Some(caller.audit_credential());
     let targets = request.extensions_mut().remove::<Targets>();
     // Runs are exempt: an agent chat has no id to name.
     let writes = matches!(

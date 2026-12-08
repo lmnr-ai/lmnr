@@ -19,14 +19,9 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use crate::{
-    access_policy::{self, AccessPolicy, Actor},
-    audit::{
-        self, AuditAction, AuditActor, AuditEventInput, AuditOutcome, AuditResource, AuditSource,
-    },
-    auth::{
-        cli_user::is_user_member_of_project,
-        mcp_oauth::{McpCaller, McpOAuthConfig, McpUser},
-    },
+    access_policy::{self, AccessPolicy},
+    audit::{self, AuditAction, AuditEventInput, AuditOutcome, AuditResource, AuditSource},
+    auth::{AuthContext, context::ProjectAccessError, mcp_oauth::McpOAuthConfig},
     cache::Cache,
     db::{self, DB},
     env::connections::MCP_INTERNAL_PROJECT_ID,
@@ -52,7 +47,7 @@ pub use setup::{accepts_html, setup_page};
 /// The caller and the project a tool call acts on, after membership checks.
 #[derive(Clone)]
 struct ProjectScope {
-    caller: McpCaller,
+    caller: AuthContext,
     project_id: Uuid,
 }
 
@@ -367,23 +362,22 @@ impl LaminarMcpServer {
         &self,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
-        let Some(caller) = context.extensions.get::<McpCaller>() else {
+        let Some(caller) = context.extensions.get::<AuthContext>() else {
             return Err(McpError::internal_error("Missing caller context", None));
         };
-        let projects = match caller {
-            McpCaller::User(user) => self.user_projects(user).await,
-            McpCaller::ApiKey(key) => {
-                db::projects::get_project_name(&self.db.pool, &key.project_id)
-                    .await
-                    .map(|name| {
-                        vec![McpProject {
-                            id: key.project_id,
-                            name,
-                            workspace_id: None,
-                            workspace_name: None,
-                        }]
-                    })
-            }
+        let projects = match (caller.key_project(), caller.user_id()) {
+            (Some(project_id), _) => db::projects::get_project_name(&self.db.pool, &project_id)
+                .await
+                .map(|name| {
+                    vec![McpProject {
+                        id: project_id,
+                        name,
+                        workspace_id: None,
+                        workspace_name: None,
+                    }]
+                }),
+            (None, Some(user_id)) => self.user_projects(user_id).await,
+            (None, None) => Err(anyhow::anyhow!("caller has neither a project nor a user")),
         };
         match projects {
             Ok(projects) => Ok(ToolOutput::json(&ProjectList { projects }).response),
@@ -570,8 +564,8 @@ impl LaminarMcpServer {
 }
 
 impl LaminarMcpServer {
-    async fn user_projects(&self, user: &McpUser) -> anyhow::Result<Vec<McpProject>> {
-        let projects = db::projects::get_projects_for_user(&self.db.pool, &user.user_id).await?;
+    async fn user_projects(&self, user_id: Uuid) -> anyhow::Result<Vec<McpProject>> {
+        let projects = db::projects::get_projects_for_user(&self.db.pool, &user_id).await?;
         Ok(projects
             .into_iter()
             .map(|project| McpProject {
@@ -590,42 +584,29 @@ impl LaminarMcpServer {
         context: &RequestContext<RoleServer>,
         requested: Option<Uuid>,
     ) -> Result<ProjectScope, ToolError> {
-        let Some(caller) = context.extensions.get::<McpCaller>().cloned() else {
+        let Some(caller) = context.extensions.get::<AuthContext>().cloned() else {
             return Err(ToolError::Internal(anyhow::anyhow!(
                 "missing caller context"
             )));
         };
-        let user = match &caller {
-            McpCaller::ApiKey(key) => {
-                return match requested {
-                    Some(project_id) if project_id != key.project_id => {
-                        Err(ToolError::message(format!(
-                            "This connection uses a project API key for project {}; it cannot access project {project_id}.",
-                            key.project_id
-                        )))
-                    }
-                    _ => Ok(ProjectScope {
-                        project_id: key.project_id,
-                        caller,
-                    }),
-                };
-            }
-            McpCaller::User(user) => user,
-        };
-
-        let Some(project_id) = requested else {
-            return Err(ToolError::message(
-                "Pass `projectId`. Call `list_projects` to see your projects.",
-            ));
-        };
-
-        match is_user_member_of_project(&self.db.pool, &self.cache, user.user_id, project_id).await
+        match caller
+            .resolve_project(requested, &self.db, &self.cache)
+            .await
         {
-            Ok(true) => Ok(ProjectScope { caller, project_id }),
-            Ok(false) => Err(ToolError::message(format!(
+            Ok(project_id) => Ok(ProjectScope { caller, project_id }),
+            Err(ProjectAccessError::OtherProject {
+                key_project,
+                requested,
+            }) => Err(ToolError::message(format!(
+                "This connection uses a project API key for project {key_project}; it cannot access project {requested}."
+            ))),
+            Err(ProjectAccessError::Missing) => Err(ToolError::message(
+                "Pass `projectId`. Call `list_projects` to see your projects.",
+            )),
+            Err(ProjectAccessError::NotMember(project_id)) => Err(ToolError::message(format!(
                 "Project {project_id} not found or you are not a member of it. Call `list_projects` to see your projects."
             ))),
-            Err(e) => {
+            Err(ProjectAccessError::Internal(e)) => {
                 log::error!("MCP membership check failed: {e}");
                 Err(ToolError::message("Failed to verify project membership"))
             }
@@ -635,12 +616,8 @@ impl LaminarMcpServer {
     /// API keys read under the `ApiKey` policy; OAuth users under the `Cli` one, since an MCP
     /// session is an agent acting for the user (docs/internal/rbac.md).
     async fn policy(&self, scope: &ProjectScope) -> AccessPolicy {
-        let actor = match scope.caller {
-            McpCaller::ApiKey(_) => Actor::ApiKey,
-            McpCaller::User(_) => Actor::Cli,
-        };
         access_policy::for_actor_or_masked(
-            &actor,
+            &scope.caller.policy_actor(),
             scope.project_id,
             self.db.clone(),
             self.cache.clone(),
@@ -663,13 +640,14 @@ impl LaminarMcpServer {
         } else {
             AuditOutcome::Error
         };
-        let actor = match &scope.caller {
-            McpCaller::ApiKey(key) => AuditActor::api_key(key),
-            McpCaller::User(user) => AuditActor::User {
-                user_id: user.user_id,
-            },
-        };
-        let mut input = AuditEventInput::new(actor, AuditSource::Mcp, resource, action, outcome);
+        let mut input = AuditEventInput::new(
+            scope.caller.audit_actor(),
+            AuditSource::Mcp,
+            resource,
+            action,
+            outcome,
+        );
+        input.credential = Some(scope.caller.audit_credential());
         input.project_id = Some(scope.project_id);
         input.resource_id = target.id;
         input.resource_label = target.label;
@@ -809,7 +787,7 @@ pub async fn mcp_handler(
         ClientJsonRpcMessage::Request(mut request) => {
             // Hand the authenticated caller (from `mcp_auth`) to the tools.
             let extensions = request.request.extensions_mut();
-            if let Some(caller) = req.extensions().get::<McpCaller>() {
+            if let Some(caller) = req.extensions().get::<AuthContext>() {
                 extensions.insert(caller.clone());
             }
 
