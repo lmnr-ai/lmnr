@@ -33,3 +33,9 @@ pub const OBSERVATIONS_ROUTING_KEY: &str = "observations_routing_key";
 pub const SPANS_DATA_PLANE_QUEUE: &str = "spans_data_plane_queue";
 pub const SPANS_DATA_PLANE_EXCHANGE: &str = "spans_data_plane_exchange";
 pub const SPANS_DATA_PLANE_ROUTING_KEY: &str = "spans_data_plane_routing_key";
+
+/// Spans of projects with PII redaction on, so the redactor RPC only holds
+/// back those projects (`producer::uses_pii_lane`).
+pub const SPANS_PII_QUEUE: &str = "spans_pii_queue";
+pub const SPANS_PII_EXCHANGE: &str = "spans_pii_exchange";
+pub const SPANS_PII_ROUTING_KEY: &str = "spans_pii_routing_key";

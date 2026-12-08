@@ -66,7 +66,8 @@ use signals::private::{
 use tonic::transport::Server;
 use traces::{
     OBSERVATIONS_EXCHANGE, OBSERVATIONS_QUEUE, OBSERVATIONS_ROUTING_KEY, SPANS_DATA_PLANE_EXCHANGE,
-    SPANS_DATA_PLANE_QUEUE, SPANS_DATA_PLANE_ROUTING_KEY,
+    SPANS_DATA_PLANE_QUEUE, SPANS_DATA_PLANE_ROUTING_KEY, SPANS_PII_EXCHANGE, SPANS_PII_QUEUE,
+    SPANS_PII_ROUTING_KEY,
     consumer::SpanHandler,
     data_plane_consumer::DataPlaneSpanHandler,
     grpc_service::ProcessTracesService,
@@ -388,6 +389,8 @@ fn main() -> anyhow::Result<()> {
         queue.register_queue(OBSERVATIONS_EXCHANGE, OBSERVATIONS_QUEUE);
         // ==== 3.1a Spans data plane message queue ====
         queue.register_queue(SPANS_DATA_PLANE_EXCHANGE, SPANS_DATA_PLANE_QUEUE);
+        // ==== 3.1aa PII-redacted spans message queue ====
+        queue.register_queue(SPANS_PII_EXCHANGE, SPANS_PII_QUEUE);
         // ==== 3.1b Spans indexer message queue ====
         queue.register_queue(SPANS_INDEXER_EXCHANGE, SPANS_INDEXER_QUEUE);
         // ==== 3.2 Browser events message queue ====
@@ -835,6 +838,8 @@ fn main() -> anyhow::Result<()> {
 
         let num_data_plane_spans_workers = env::workers::NUM_DATA_PLANE_SPANS.get();
 
+        let num_pii_spans_workers = env::workers::NUM_PII_SPANS.get();
+
         let num_spans_indexer_workers = env::workers::NUM_SPANS_INDEXER.get();
 
         let num_browser_events_workers = env::workers::NUM_BROWSER_EVENTS.get();
@@ -860,9 +865,10 @@ fn main() -> anyhow::Result<()> {
         let num_input_extraction_workers = env::workers::NUM_INPUT_EXTRACTION.get();
 
         log::info!(
-            "Spans workers: {}, Data plane spans workers: {}, Spans indexer workers: {}, Browser events workers: {}, Notification workers: {}, Notification delivery workers: {}, Clustering batching workers: {}, Clustering workers: {}, Logs workers: {}, Reports workers: {}, Input extraction workers: {}",
+            "Spans workers: {}, Data plane spans workers: {}, PII spans workers: {}, Spans indexer workers: {}, Browser events workers: {}, Notification workers: {}, Notification delivery workers: {}, Clustering batching workers: {}, Clustering workers: {}, Logs workers: {}, Reports workers: {}, Input extraction workers: {}",
             num_spans_workers,
             num_data_plane_spans_workers,
+            num_pii_spans_workers,
             num_spans_indexer_workers,
             num_browser_events_workers,
             num_notification_workers,
@@ -936,6 +942,51 @@ fn main() -> anyhow::Result<()> {
                                 OBSERVATIONS_QUEUE,
                                 OBSERVATIONS_EXCHANGE,
                                 OBSERVATIONS_ROUTING_KEY,
+                            ),
+                        );
+                    }
+
+                    // Same handler as the spans workers, on the queue that
+                    // carries projects with PII redaction on, so a slow
+                    // redactor only backs up that queue.
+                    {
+                        let size = env::batching::PII_SPANS_SIZE.get();
+                        let flush_interval_ms = env::batching::PII_SPANS_FLUSH_INTERVAL_MS.get();
+                        let flush_interval = Duration::from_millis(flush_interval_ms);
+
+                        let db = db_for_consumer.clone();
+                        let cache = cache_for_consumer.clone();
+                        let queue: Arc<MessageQueue> = mq_for_consumer.clone();
+                        let clickhouse = clickhouse_for_consumer.clone();
+                        let pubsub = pubsub_for_consumer.clone();
+                        let pii_redactor = pii_redactor_for_consumer.clone();
+                        let indexer_stream_publisher =
+                            indexer_stream_publisher_for_consumer.clone();
+
+                        let ch_cloud = CloudClickhouse::new(clickhouse.clone());
+
+                        batch_worker_pool_clone.spawn(
+                            BatchWorkerType::PiiSpans,
+                            num_pii_spans_workers,
+                            move || SpanHandler {
+                                db: db.clone(),
+                                cache: cache.clone(),
+                                queue: queue.clone(),
+                                clickhouse: clickhouse.clone(),
+                                ch: ch_cloud.clone(),
+                                pubsub: pubsub.clone(),
+                                pii_redactor: pii_redactor.clone(),
+                                indexer_stream_publisher: indexer_stream_publisher.clone(),
+                                quickwit_indexing_enabled: quickwit_indexing_enabled_for_consumer,
+                                config: BatchingConfig {
+                                    size,
+                                    flush_interval,
+                                },
+                            },
+                            QueueConfig::new(
+                                SPANS_PII_QUEUE,
+                                SPANS_PII_EXCHANGE,
+                                SPANS_PII_ROUTING_KEY,
                             ),
                         );
                     }
