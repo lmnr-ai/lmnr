@@ -62,14 +62,20 @@ WITH
             toString(t.role) AS role,
             t.is_output AS is_output,
             t.position AS position,
-            if(t.is_output AND e.span_id = t.span_id, e.end_time, t.start_time) AS start_time,
+            if(
+                t.is_output AND t.trace_id = {trace_id:UUID} AND e.in_trace,
+                e.end_time,
+                t.start_time
+            ) AS start_time,
             t.trace_id AS trace_id,
             t.span_id AS span_id,
             true AS is_stored
         FROM trajectory_content AS t FINAL
         LEFT JOIN
         (
-            SELECT span_id, end_time
+            -- `in_trace`, not a `span_id` compare: an unmatched row has the
+            -- nil `span_id`, which a malformed exporter can also send.
+            SELECT span_id, end_time, true AS in_trace
             FROM spans
             WHERE project_id = {project_id:UUID} AND trace_id = {trace_id:UUID}
         ) AS e ON t.span_id = e.span_id
