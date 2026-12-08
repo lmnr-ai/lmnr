@@ -1197,11 +1197,11 @@ async fn large_non_llm_payloads_move_to_spans_large_io() {
     assert_eq!(s1["input"], stored);
 }
 
-/// `trajectory_content` mirrors every `unique_content` row, with where and
-/// when its content first appeared, only when enabled and never for data planes.
-/// `input_message_roles` is written either way.
+/// Content goes to `trajectory_content`, with where it first appeared,
+/// instead of `unique_content` when enabled. Flag off and data planes write
+/// `unique_content` only. `input_message_roles` is written either way.
 #[tokio::test]
-async fn trajectory_content_mirrors_unique_content() {
+async fn trajectory_content_replaces_unique_content() {
     let tool_result = json!({
         "role": "user",
         "content": [{ "type": "tool_result", "tool_use_id": "t1", "content": "found" }],
@@ -1234,8 +1234,9 @@ async fn trajectory_content_mirrors_unique_content() {
     h.seed_project(id(P_OFF), PiiMode::Off).await;
     let message = h.produce(first(T1)).await;
     let f = h.flush(vec![message]).await;
-    assert!(!f.rows("unique_content").is_empty());
-    assert!(f.rows("trajectory_content").is_empty(), "off by default");
+    let content = f.rows("unique_content");
+    assert!(!content.is_empty());
+    assert!(f.rows("trajectory_content").is_empty(), "flag off");
     assert_eq!(
         f.span_row(id(T1 + 1))["input_message_roles"],
         json!([1, 2, 3])
@@ -1247,12 +1248,12 @@ async fn trajectory_content_mirrors_unique_content() {
     let message = h.produce(first(T1)).await;
     let f = h.flush(vec![message]).await;
     assert!(
-        f.first_insert_of("unique_content") < f.first_insert_of("trajectory_content")
-            && f.first_insert_of("trajectory_content") < f.first_insert_of("spans"),
+        f.first_insert_of("trajectory_content") < f.first_insert_of("spans"),
         "{:?}",
         f.inserts.iter().map(|(t, _)| t).collect::<Vec<_>>()
     );
-    let content = f.rows("unique_content");
+    // No redaction failed, so `unique_content` gets nothing.
+    assert!(f.rows("unique_content").is_empty());
     let rows = f.rows("trajectory_content");
     assert_eq!(rows.len(), content.len());
     for (row, content) in rows.iter().zip(&content) {
@@ -1300,7 +1301,7 @@ async fn trajectory_content_mirrors_unique_content() {
 
     // The session's next trace stores only what is new to the session: the
     // repeated history, including the first answer re-sent without its
-    // `stop_reason`, is an `s2:` hit in both tables.
+    // `stop_reason`, is an `s2:` hit.
     let mut next = first(T2);
     let mut input = history();
     input.push(msg("assistant", "Calling search."));

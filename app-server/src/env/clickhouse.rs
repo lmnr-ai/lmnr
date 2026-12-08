@@ -37,8 +37,11 @@ pub const LARGE_PAYLOAD_THRESHOLD_BYTES: NumEnv<usize> =
 pub const LARGE_PAYLOAD_PREVIEW_BYTES: NumEnv<usize> =
     NumEnv::new("LARGE_PAYLOAD_PREVIEW_BYTES", 16_384);
 
-/// Mirror every new `unique_content` row into `trajectory_content`, the
-/// session-ordered store trajectory reads (Signals) are built on. Off by
-/// default; the table must exist (ClickHouse migration 90) before turning it on.
+/// Store deduplicated content in `trajectory_content`, the session-ordered
+/// store trajectory reads (Signals) are built on. `unique_content` then gets
+/// only rows whose PII redaction failed. `false` writes everything to
+/// `unique_content` instead, as before ClickHouse migration 90. Readers try
+/// `trajectory_content`, then `unique_content` (migration 92), so either value
+/// reads back the same content.
 pub const TRAJECTORY_CONTENT_WRITE_ENABLED: BoolEnv =
-    BoolEnv::new("TRAJECTORY_CONTENT_WRITE_ENABLED", false);
+    BoolEnv::new("TRAJECTORY_CONTENT_WRITE_ENABLED", true);

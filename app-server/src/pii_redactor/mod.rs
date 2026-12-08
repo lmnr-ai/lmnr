@@ -5,7 +5,7 @@
 //! | text                    | `off`     | `redact`            | `dual`                           |
 //! |-------------------------|-----------|---------------------|----------------------------------|
 //! | whole `input`/`output`  | untouched | spliced into `Span` | raw; text+masks via `PiiOutcome` |
-//! | `unique_content` row    | untouched | spliced in place    | canonical text+masks in place    |
+//! | shared content row      | untouched | spliced in place    | canonical text+masks in place    |
 //! | trace-new search buffer | untouched | spliced in place    | spliced in place                 |
 //! | stored `pii_checked`    | `false`   | `true`              | `true`                           |
 //!
@@ -20,9 +20,10 @@
 //! Failure (RPC error, oversize, unparsable canonical text, malformed masks)
 //! leaves the span or row as it arrived and unchecked (`pii_checked =
 //! false`), which the masked read path renders as unavailable. A failed
-//! `unique_content` row gets no `s2:` mark so the next occurrence re-inserts
-//! it; a failed `dual` span gets no `tn:` marks and no text in its Quickwit
-//! document ([`PiiOutcome::is_indexable`]). A failed `redact` span stays
+//! shared row is written to `unique_content` only, with no `s2:` mark, so the
+//! next occurrence re-inserts it into `trajectory_content`; a failed `dual`
+//! span gets no `tn:` marks and no text in its Quickwit document
+//! ([`PiiOutcome::is_indexable`]). A failed `redact` span stays
 //! indexable: its raw text is stored for every reader anyway. Redactor
 //! failures never block ingestion; a failed *mode lookup* does fail the
 //! batch ([`resolve_project_pii_modes`]), since a span stored on a guessed

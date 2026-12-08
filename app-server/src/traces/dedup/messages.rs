@@ -574,7 +574,7 @@ mod tests {
 
         let mut shared = SharedContentBatch::default();
         let batch = MessageBatch::build(&[&span], &[Some(dedup)], false, &mut shared);
-        assert_eq!(shared.len(), 1);
+        assert_eq!(shared.rows().len(), 1);
         assert_eq!(shared.rows()[0].group_id, "sess");
         assert!(batch.span_content_bytes[0] > 0);
         assert!(
@@ -604,7 +604,7 @@ mod tests {
 
         let mut shared = SharedContentBatch::default();
         let batch = MessageBatch::build(&[&span], &[Some(dedup)], false, &mut shared);
-        assert!(shared.is_empty(), "storage hit — nothing to insert");
+        assert!(shared.rows().is_empty(), "storage hit — nothing to insert");
         assert_eq!(batch.span_content_bytes, vec![0]);
         assert_eq!(batch.span_new_indices[0], vec![0]);
         assert!(batch.span_trace_new_contents[0][0].contains("you are helpful"));
@@ -641,7 +641,7 @@ mod tests {
             false,
             &mut shared,
         );
-        assert_eq!(shared.len(), 1);
+        assert_eq!(shared.rows().len(), 1);
         assert_eq!(shared.rows()[0].group_id, trace_id.to_string());
         assert!(batch.span_content_bytes[0] > 0);
         assert_eq!(batch.span_content_bytes[1], 0);
@@ -664,7 +664,7 @@ mod tests {
 
         let mut shared = SharedContentBatch::default();
         let batch = MessageBatch::build(&[&span], &[Some(dedup)], false, &mut shared);
-        assert!(shared.is_empty());
+        assert!(shared.rows().is_empty());
         assert_eq!(batch.span_hashes[0].len(), 1);
         assert!(batch.span_new_indices[0].is_empty());
         assert!(batch.span_trace_new_contents[0].is_empty());

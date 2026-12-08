@@ -265,14 +265,6 @@ impl SharedContentBatch {
         content.len()
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.rows.is_empty()
-    }
-
-    pub fn len(&self) -> usize {
-        self.rows.len()
-    }
-
     pub fn rows(&self) -> &[CHUniqueContent] {
         &self.rows
     }
@@ -292,7 +284,22 @@ impl SharedContentBatch {
         }
     }
 
-    /// The `trajectory_content` mirror of [`Self::rows`], built after PII
+    /// The `unique_content` rows when `trajectory_content` is written: only
+    /// those whose redaction failed (`failed(row_index)`), which
+    /// [`Self::trajectory_rows`] leaves out. They stay unstamped, and
+    /// `unique_content` keeps the latest copy, so readers see them until
+    /// their next occurrence writes the redacted row to `trajectory_content`,
+    /// which readers try first.
+    pub fn failed_rows(&self, failed: impl Fn(usize) -> bool) -> Vec<CHUniqueContent> {
+        self.rows
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| failed(*i))
+            .map(|(_, row)| row.clone())
+            .collect()
+    }
+
+    /// The `trajectory_content` rows for [`Self::rows`], built after PII
     /// redaction. `skip(row_index)` leaves a row out: the earliest occurrence
     /// wins in that table, so content whose redaction failed must not land
     /// first. It stays unstamped and is written by its next occurrence.
@@ -391,7 +398,7 @@ mod tests {
         assert_eq!(batch.insert(project_id, "g", hash, "abc", origin(now)), 0);
         // Same hash under another group is a different row.
         assert_eq!(batch.insert(project_id, "h", hash, "abc", origin(now)), 3);
-        assert_eq!(batch.len(), 2);
+        assert_eq!(batch.rows().len(), 2);
 
         let mut marks = SeenMarks::default();
         batch.storage_marks(&mut marks, |_| false);
@@ -452,9 +459,14 @@ mod tests {
         assert!(rows[0].pii_checked);
         assert_eq!(rows[1].span_id, later.span_id);
 
-        // A row whose redaction failed waits for its next occurrence.
+        // A row whose redaction failed waits for its next occurrence, and
+        // only it goes to `unique_content`.
         let rows = batch.trajectory_rows(|i| i == 0);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].session_id, "h");
+        let failed = batch.failed_rows(|i| i == 0);
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0].group_id, "g");
+        assert!(batch.failed_rows(|_| false).is_empty());
     }
 }

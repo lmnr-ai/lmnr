@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -20,6 +21,7 @@ use crate::{
         traces_agg::{CHTraceAgg, PATCH_START_TIME_OFFSET_NS},
         traces_static::CHTraceStatic,
         trajectory_content::CHTrajectoryContent,
+        unique_content::CHUniqueContent,
         utils::chrono_to_nanoseconds,
     },
     db::{
@@ -336,13 +338,17 @@ pub async fn process_span_messages(
         .map(|&i| &batch.spans[i])
         .collect();
     let seen_marks = collect_seen_marks(&dedup, &recordable_refs, &pii_outcome);
-    // Data planes have no `trajectory_content` table.
-    let trajectory_rows = if trajectory_content_enabled && config.is_none() {
-        dedup
-            .shared_content
-            .trajectory_rows(|i| pii_outcome.shared_row_failed(i))
+    // Each content row goes to one table. `unique_content` gets only the rows
+    // `trajectory_content` must not take (failed redaction), or every row when
+    // `trajectory_content` is off or absent (data planes).
+    let (unique_rows, trajectory_rows) = if trajectory_content_enabled && config.is_none() {
+        let failed = |i| pii_outcome.shared_row_failed(i);
+        (
+            Cow::Owned(dedup.shared_content.failed_rows(failed)),
+            dedup.shared_content.trajectory_rows(failed),
+        )
     } else {
-        Vec::new()
+        (Cow::Borrowed(dedup.shared_content.rows()), Vec::new())
     };
 
     // The trace tables run in parallel with the span path; the span path
@@ -367,7 +373,7 @@ pub async fn process_span_messages(
     let span_branch = write_span_tables(
         &ch,
         config,
-        &dedup.shared_content,
+        &unique_rows,
         &trajectory_rows,
         &large_io_rows,
         &ch_spans,
@@ -1003,28 +1009,27 @@ fn build_traces_static_rows(
 /// spans -> stamp. `spans` is plain MergeTree, so a retry after a successful
 /// spans insert + failed content insert would duplicate every span row; an
 /// offloaded `spans` row also needs its `spans_large_io` row to exist first.
-/// `trajectory_content` is backed by the same `s2:` keys as `unique_content`.
 /// Stamping runs LAST because the two key axes are backed by different tables:
-/// `s2:` by `unique_content`, `tn:` by `spans.*_new_message_indices` — a `tn:`
+/// `s2:` by the content tables, `tn:` by `spans.*_new_message_indices` — a `tn:`
 /// key stamped before a permanently-dropped spans insert made later spans ship empty
 /// `*_new_message_indices`, so no span recorded the first occurrence. See
 /// `docs/internal/dedup-search.md` "Ingest order".
 async fn write_span_tables(
     ch: &impl ClickhouseTrait,
     config: Option<&WorkspaceDeployment>,
-    shared_content: &SharedContentBatch,
+    unique_rows: &[CHUniqueContent],
     trajectory_rows: &[CHTrajectoryContent],
     large_io_rows: &[CHSpanLargeIo],
     ch_spans: &[CHSpan],
     seen_marks: &SeenMarks,
     cache: &Cache,
 ) -> Result<(), HandlerError> {
-    if !shared_content.is_empty()
-        && let Err(e) = ch.insert_batch(shared_content.rows(), config).await
+    if !unique_rows.is_empty()
+        && let Err(e) = ch.insert_batch(unique_rows, config).await
     {
         log::error!(
             "Failed to insert {} unique_content rows to ClickHouse: {:?}",
-            shared_content.len(),
+            unique_rows.len(),
             e
         );
         return Err(HandlerError::transient(anyhow::anyhow!(
