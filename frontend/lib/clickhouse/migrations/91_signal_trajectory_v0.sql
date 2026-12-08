@@ -16,7 +16,8 @@
 -- occurrence across the stored rows and the trace's own spans: the writer
 -- records the first span *ingested*, and a nested LLM span ends, and so lands,
 -- before the span wrapping it. Output occurrences count from their span's
--- end. Content first seen in another trace of the session has empty span
+-- end; stored outputs of other traces written before the writer did so keep
+-- their span's start. Content first seen in another trace of the session has empty span
 -- columns (`span_type` 0, `span_name` ''), not NULL. The `spans` subqueries
 -- need their own `trace_id` filter because ClickHouse does not push join keys
 -- into the right-hand side.
@@ -48,24 +49,33 @@ WITH
         FROM spans
         WHERE project_id = {project_id:UUID} AND trace_id = {trace_id:UUID}
     ),
+    -- An output written before the writer timed outputs by their span's end
+    -- carries the span's start; this trace's own outputs are re-timed from the
+    -- span so they compare with `referenced` on one clock.
     stored AS (
         SELECT
-            content_hash,
-            session_id,
-            content,
-            content_masks,
-            pii_checked,
-            toString(role) AS role,
-            is_output,
-            position,
-            start_time,
-            trace_id,
-            span_id,
+            t.content_hash AS content_hash,
+            t.session_id AS session_id,
+            t.content AS content,
+            t.content_masks AS content_masks,
+            t.pii_checked AS pii_checked,
+            toString(t.role) AS role,
+            t.is_output AS is_output,
+            t.position AS position,
+            if(t.is_output AND e.span_id = t.span_id, e.end_time, t.start_time) AS start_time,
+            t.trace_id AS trace_id,
+            t.span_id AS span_id,
             true AS is_stored
-        FROM trajectory_content FINAL
-        WHERE project_id = {project_id:UUID}
-            AND session_id IN (SELECT group_id FROM trace_groups)
-            AND start_time <= (
+        FROM trajectory_content AS t FINAL
+        LEFT JOIN
+        (
+            SELECT span_id, end_time
+            FROM spans
+            WHERE project_id = {project_id:UUID} AND trace_id = {trace_id:UUID}
+        ) AS e ON t.span_id = e.span_id
+        WHERE t.project_id = {project_id:UUID}
+            AND t.session_id IN (SELECT group_id FROM trace_groups)
+            AND t.start_time <= (
                 SELECT max(end_time) + INTERVAL 5 MINUTE
                 FROM spans
                 WHERE project_id = {project_id:UUID} AND trace_id = {trace_id:UUID}
