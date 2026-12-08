@@ -16,7 +16,7 @@ export type Evaluation = {
 };
 
 export type EvaluationGroupDay = {
-  /** Calendar day (`YYYY-MM-DD`) in the time zone the groups were requested in. */
+  /** Calendar day (`YYYY-MM-DD`) in the time zone the groups were requested in, or `OLDER_SECTION`. */
   day: string;
   lastEvaluationCreatedAt: string;
   runCount: number;
@@ -27,7 +27,7 @@ export type EvaluationGroup = {
   lastEvaluationCreatedAt: string;
   firstEvaluationCreatedAt: string;
   runCount: number;
-  /** Days with at least one run, latest first. */
+  /** Days with at least one run, latest first (`OLDER_SECTION` last). */
   days: EvaluationGroupDay[];
 };
 

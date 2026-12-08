@@ -4,7 +4,7 @@ import { useMemo } from "react";
 import { cn } from "@/lib/utils";
 
 import GroupTree, { type GroupTreeContext } from "./group-tree";
-import { buildGroupTree, type DaySection, formatDayLabel, type GroupTreeOptions, OLDER_SECTION } from "./tree";
+import { buildGroupTree, type DaySection, formatDayLabel, type GroupTreeOptions } from "./tree";
 
 type Props = {
   sections: DaySection[];
@@ -21,20 +21,21 @@ const DaySections = ({ sections, treeOptions, today, ctx }: Props) => {
   );
 
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex flex-col gap-2">
       {trees.map((section) => {
         const sectionKey = `day:${section.day}`;
-        const expanded = ctx.isExpanded(sectionKey);
+        const expanded = ctx.isExpanded(sectionKey, true);
         return (
           <section key={section.day} className="flex flex-col gap-px">
             <button
               type="button"
-              onClick={() => ctx.onToggle(sectionKey)}
+              onClick={() => ctx.setExpanded(sectionKey, !expanded)}
               aria-expanded={expanded}
               // Same gray as the app sidebar's section labels (`SidebarSectionLabel`).
-              className="group flex items-center gap-1 px-2 py-1 text-left text-xs font-medium text-foreground-400"
+              className="group sticky top-0 z-10 flex items-center gap-1 bg-background px-2 py-1 text-left text-xs font-medium text-foreground-400"
             >
               <span className="truncate">{formatDayLabel(section.day, today)}</span>
+              <span className="ml-1 h-px flex-1 bg-border" />
               <ChevronRight
                 className={cn(
                   "size-3 shrink-0 transition-transform",
@@ -42,14 +43,7 @@ const DaySections = ({ sections, treeOptions, today, ctx }: Props) => {
                 )}
               />
             </button>
-            {expanded && (
-              <GroupTree
-                nodes={section.tree}
-                depth={0}
-                // Older merges many days, so its rows say when the group last ran.
-                ctx={{ ...ctx, sectionKey, day: section.day, showTimestamp: section.day === OLDER_SECTION }}
-              />
-            )}
+            {expanded && <GroupTree nodes={section.tree} depth={0} ctx={{ ...ctx, sectionKey, day: section.day }} />}
           </section>
         );
       })}

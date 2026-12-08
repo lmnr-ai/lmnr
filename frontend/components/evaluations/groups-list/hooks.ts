@@ -8,17 +8,22 @@ import { useLocalStorage } from "@/hooks/use-local-storage";
 import { fetchApi, swrFetcher } from "@/lib/api/fetch-api";
 import { useToast } from "@/lib/hooks/use-toast";
 
-import { browserTimeZone, toDayKey } from "./tree";
+import { browserTimeZone, olderCutoff, toDayKey } from "./tree";
 import type { EvaluationGroup, GroupsSidebarSettings } from "./types";
 
 export const DEFAULT_GROUPS_SIDEBAR_SETTINGS: GroupsSidebarSettings = { groupBy: "date", sortBy: "activity" };
 
-/** Shared by the sidebar and the page so both hit the same SWR key (the request dedupes). */
-export const useEvaluationGroups = (projectId: string | undefined) => {
+/**
+ * Shared by the sidebar and the page so both hit the same SWR key (the request dedupes). `today`
+ * (from `useToday`) moves the Older cutoff at midnight; the previous data shows while it refetches.
+ */
+export const useEvaluationGroups = (projectId: string | undefined, today: Date) => {
   const timeZone = useMemo(() => browserTimeZone(), []);
+  const params = new URLSearchParams({ tz: timeZone, since: olderCutoff(today) });
   return useSWR<EvaluationGroup[]>(
-    projectId ? `/api/projects/${projectId}/evaluation-groups?tz=${encodeURIComponent(timeZone)}` : null,
-    swrFetcher
+    projectId ? `/api/projects/${projectId}/evaluation-groups?${params}` : null,
+    swrFetcher,
+    { keepPreviousData: true }
   );
 };
 

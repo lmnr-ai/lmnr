@@ -11,6 +11,7 @@ import { db } from "@/lib/db/drizzle";
 import { datasetsV2, evaluations } from "@/lib/db/migrations/schema";
 import { filtersToSql } from "@/lib/db/modifiers";
 import { paginatedGet } from "@/lib/db/utils";
+import { compareDaysDesc, OLDER_SECTION } from "@/lib/evaluation/days";
 import { type Evaluation, type EvaluationGroup } from "@/lib/evaluation/types";
 
 export const GetEvaluationsSchema = PaginationFiltersSchema.extend({
@@ -41,6 +42,7 @@ export const TimeZoneSchema = z
 export const GetEvaluationGroupsSchema = z.object({
   projectId: z.guid(),
   timeZone: TimeZoneSchema.default("UTC"),
+  since: z.iso.date().optional(),
 });
 
 export const DeleteEvaluationsSchema = z.object({
@@ -268,13 +270,16 @@ export async function getGroupEvaluationsInfo(
 }
 
 /**
- * Every group in the project with its runs bucketed by calendar day in `timeZone`,
- * latest group first and latest day first within each group.
+ * Every group in the project with its runs bucketed by calendar day in `timeZone`, days before
+ * `since` merged into one `OLDER_SECTION` bucket. Latest group first, latest day first within each.
  */
 export async function getEvaluationGroups(input: z.input<typeof GetEvaluationGroupsSchema>) {
-  const { projectId, timeZone } = GetEvaluationGroupsSchema.parse(input);
+  const { projectId, timeZone, since } = GetEvaluationGroupsSchema.parse(input);
 
-  const day = sql<string>`to_char(${evaluations.createdAt} AT TIME ZONE ${timeZone}, 'YYYY-MM-DD')`;
+  const localDay = sql<string>`to_char(${evaluations.createdAt} AT TIME ZONE ${timeZone}, 'YYYY-MM-DD')`;
+  const day = since
+    ? sql<string>`CASE WHEN ${localDay} >= ${since} THEN ${localDay} ELSE ${OLDER_SECTION} END`
+    : localDay;
   const rows = await db
     .select({
       groupId: evaluations.groupId,
@@ -312,6 +317,6 @@ export async function getEvaluationGroups(input: z.input<typeof GetEvaluationGro
   }
 
   return [...groups.values()]
-    .map((g) => ({ ...g, days: g.days.sort((a, b) => (a.day < b.day ? 1 : a.day > b.day ? -1 : 0)) }))
+    .map((g) => ({ ...g, days: g.days.sort((a, b) => compareDaysDesc(a.day, b.day)) }))
     .sort((a, b) => (a.lastEvaluationCreatedAt < b.lastEvaluationCreatedAt ? 1 : -1));
 }

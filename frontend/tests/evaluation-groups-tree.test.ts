@@ -7,11 +7,11 @@ import {
   dayRange,
   filterGroups,
   formatDayLabel,
-  OLDER_SECTION,
   splitGroupPath,
   toSectionKey,
   type GroupTreeNode,
 } from "@/components/evaluations/groups-list/tree";
+import { OLDER_SECTION } from "@/lib/evaluation/days";
 
 const item = (groupId: string, lastEvaluationCreatedAt: string, runCount = 1) => ({
   groupId,
@@ -127,6 +127,7 @@ describe("evaluation groups by day", () => {
     );
     assert.equal(toSectionKey("2026-12-05", now), "2026-12-05");
     assert.equal(toSectionKey("2026-12-04", now), OLDER_SECTION);
+    assert.equal(toSectionKey(OLDER_SECTION, now), OLDER_SECTION);
   });
 
   it("gives Older an open start that ends where the recent days begin", () => {

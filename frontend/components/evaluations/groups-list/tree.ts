@@ -1,5 +1,7 @@
 import { addDays, format, isValid, parse } from "date-fns";
 
+import { compareDaysDesc, OLDER_SECTION } from "@/lib/evaluation/days";
+
 import type { EvaluationGroup, GroupItem, GroupsSortBy } from "./types";
 
 export type GroupTreeNode = {
@@ -89,6 +91,9 @@ export const buildGroupTree = (items: GroupItem[], { sortBy, nested }: GroupTree
   return finalize(root, sortBy).children;
 };
 
+export const holdsGroup = (node: GroupTreeNode, match: (groupId: string) => boolean): boolean =>
+  node.groups.some((g) => match(g.groupId)) || node.children.some((c) => holdsGroup(c, match));
+
 export const filterGroups = <T extends { groupId: string }>(groups: T[], search: string): T[] => {
   const query = search.trim().toLowerCase();
   if (!query) return groups;
@@ -97,7 +102,6 @@ export const filterGroups = <T extends { groupId: string }>(groups: T[], search:
 
 /** Days that get their own section (today and the 2 before it); everything earlier is one "Older" section. */
 export const RECENT_DAYS = 3;
-export const OLDER_SECTION = "older";
 
 const DAY_FORMAT = "yyyy-MM-dd";
 
@@ -109,11 +113,12 @@ const parseDay = (day: string): Date | null => {
 
 export const toDayKey = (date: Date): string => format(date, DAY_FORMAT);
 
-const olderCutoff = (now: Date): string => toDayKey(addDays(now, -(RECENT_DAYS - 1)));
+/** First day with its own section; earlier days are `older`. */
+export const olderCutoff = (now: Date): string => toDayKey(addDays(now, -(RECENT_DAYS - 1)));
 
 /** The sidebar section a calendar day falls in: the day itself while recent, else `older`. */
 export const toSectionKey = (day: string, now: Date = new Date()): string =>
-  day < olderCutoff(now) ? OLDER_SECTION : day;
+  day === OLDER_SECTION || day < olderCutoff(now) ? OLDER_SECTION : day;
 
 /** Regroups per-group day buckets into sections: one per recent day, latest first, then `older`. */
 export const buildDaySections = (groups: EvaluationGroup[], now: Date = new Date()): DaySection[] => {
@@ -134,10 +139,8 @@ export const buildDaySections = (groups: EvaluationGroup[], now: Date = new Date
       bySection.set(key, items);
     }
   }
-  // `older` ranks below every date, so it comes last.
-  const rank = (key: string) => (key === OLDER_SECTION ? "" : key);
   return [...bySection.entries()]
-    .sort(([a], [b]) => (rank(a) < rank(b) ? 1 : rank(a) > rank(b) ? -1 : 0))
+    .sort(([a], [b]) => compareDaysDesc(a, b))
     .map(([day, items]) => ({ day, items: [...items.values()] }));
 };
 

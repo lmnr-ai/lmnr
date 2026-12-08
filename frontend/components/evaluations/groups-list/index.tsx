@@ -21,17 +21,23 @@ import {
 } from "./hooks";
 import { buildDaySections, buildGroupTree, filterGroups, type GroupTreeOptions, toSectionKey } from "./tree";
 
+type Selection = { groupId: string | null; day: string | null };
+
 export default function GroupsList() {
   const { projectId } = useParams<{ projectId: string }>();
-  const { data: groups, isLoading } = useEvaluationGroups(projectId);
+  const today = useToday();
+  const { data: groups, isLoading } = useEvaluationGroups(projectId, today);
   const [settings, updateSettings] = useGroupsSidebarSettings(projectId);
   const [nested, setNested] = useGroupFolders();
   // nuqs merges into the URL without clobbering the other query params (filters/search/view state).
   const [{ groupId, day }, setSelection] = useGroupSelection();
   const [search, setSearch] = useState("");
-  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+  const [expandedOverrides, setExpandedOverrides] = useState<Map<string, boolean>>(() => new Map());
   const isDateGrouped = settings.groupBy === "date";
-  const today = useToday();
+
+  // Folders start collapsed, except the ones holding the group selected when the page opened.
+  const [landing, setLanding] = useState<Selection | null>(null);
+  if (!landing && groupId && (!isDateGrouped || day)) setLanding({ groupId, day });
 
   useEffect(() => {
     if (!groups || groups.length === 0) return;
@@ -60,22 +66,18 @@ export default function GroupsList() {
   );
 
   const isSearching = search.trim() !== "";
-  const ctx = useMemo<Omit<GroupTreeContext, "sectionKey" | "day">>(
-    () => ({
-      showTimestamp: !isDateGrouped,
-      // An explicit old day (shared link) highlights the group under Older.
-      isSelected: (id, d) => id === groupId && (!isDateGrouped || (!!day && d === toSectionKey(day, today))),
-      isExpanded: (key) => isSearching || !collapsed.has(key),
-      onToggle: (key) =>
-        setCollapsed((prev) => {
-          const next = new Set(prev);
-          if (!next.delete(key)) next.add(key);
-          return next;
-        }),
+  const ctx = useMemo<Omit<GroupTreeContext, "sectionKey" | "day">>(() => {
+    // An explicit old day (shared link) matches the group under Older.
+    const matches = (sel: Selection, id: string, d: string | null) =>
+      id === sel.groupId && (!isDateGrouped || (!!sel.day && d === toSectionKey(sel.day, today)));
+    return {
+      isSelected: (id, d) => matches({ groupId, day }, id, d),
+      isRevealed: (id, d) => !!landing && matches(landing, id, d),
+      isExpanded: (key, byDefault) => isSearching || (expandedOverrides.get(key) ?? byDefault),
+      setExpanded: (key, expanded) => setExpandedOverrides((prev) => new Map(prev).set(key, expanded)),
       onSelect,
-    }),
-    [isDateGrouped, groupId, day, today, isSearching, collapsed, onSelect]
-  );
+    };
+  }, [isDateGrouped, groupId, day, today, landing, isSearching, expandedOverrides, onSelect]);
 
   const filtered = useMemo(() => filterGroups(groups ?? [], search), [groups, search]);
   const treeOptions = useMemo<GroupTreeOptions>(() => ({ sortBy: settings.sortBy, nested }), [settings.sortBy, nested]);
@@ -116,7 +118,7 @@ export default function GroupsList() {
         {isLoading ? (
           <div className="flex flex-col gap-1.5 py-1">
             {[0, 1, 2, 3, 4].map((i) => (
-              <Skeleton key={i} className="h-7 w-full" />
+              <Skeleton key={i} className="h-10 w-full" />
             ))}
           </div>
         ) : !groups || groups.length === 0 ? (
