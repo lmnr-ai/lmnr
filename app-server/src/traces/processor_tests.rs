@@ -41,7 +41,7 @@ use crate::{
     traces::{
         dedup::{
             content_hash,
-            messages::{MessageDedup, build_message_dedup},
+            messages::{MessageDedup, build_message_dedup, build_output_dedup},
             session::resolve_session,
             span_group_id,
             tools::build_tool_dedup,
@@ -184,8 +184,8 @@ impl Harness {
         convert_span_to_provider_format(&mut span);
         resolve_session(&mut span, &self.cache).await;
         let tool_dedup = build_tool_dedup(&mut span, &self.cache).await;
-        let input_dedup = build_message_dedup(&span, span.input.as_ref(), &self.cache).await;
-        let output_dedup = build_message_dedup(&span, span.output.as_ref(), &self.cache).await;
+        let input_dedup = build_message_dedup(&span, span.input.as_ref(), &self.cache, false).await;
+        let output_dedup = build_output_dedup(&mut span, &self.cache).await;
         if input_dedup.is_some() {
             span.input = None;
         }
@@ -1197,8 +1197,8 @@ async fn large_non_llm_payloads_move_to_spans_large_io() {
     assert_eq!(s1["input"], stored);
 }
 
-/// `trajectory_content` mirrors every `unique_content` row, with where its
-/// content first appeared, only when enabled and never for data planes.
+/// `trajectory_content` mirrors every `unique_content` row, with where and
+/// when its content first appeared, only when enabled and never for data planes.
 /// `input_message_roles` is written either way.
 #[tokio::test]
 async fn trajectory_content_mirrors_unique_content() {
@@ -1219,7 +1219,11 @@ async fn trajectory_content_mirrors_unique_content() {
                 "lmnr.association.properties.session_id": "sess",
             })),
             input: Some(json!(history())),
-            output: Some(json!([msg("assistant", "Calling search.")])),
+            output: Some(json!([{
+                "role": "assistant",
+                "content": "Calling search.",
+                "stop_reason": "tool_use",
+            }])),
             start: 10,
             end: 11,
             events: vec![],
@@ -1257,7 +1261,9 @@ async fn trajectory_content_mirrors_unique_content() {
         assert_eq!(row["content"], content["content"]);
         assert_eq!(uuid_of(&row["trace_id"]), id(T1));
         assert_eq!(uuid_of(&row["span_id"]), id(T1 + 1));
-        assert_eq!(row["start_time"], nanos(10));
+        // Outputs appear when the span ends.
+        let appeared = if row["is_output"] == true { 11 } else { 10 };
+        assert_eq!(row["start_time"], nanos(appeared));
     }
     let by_hash = |v: &Value| {
         let hash = serde_json::to_value(content_hash(v)).unwrap();
@@ -1285,9 +1291,16 @@ async fn trajectory_content_mirrors_unique_content() {
         (json!(0), json!(true), json!(3))
     );
     assert!(rows.iter().any(|r| r["role"] == 5), "tool definitions row");
+    let attributes: Value =
+        serde_json::from_str(f.span_row(id(T1 + 1))["attributes"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        attributes["gen_ai.response.finish_reasons"],
+        json!(["tool_use"])
+    );
 
     // The session's next trace stores only what is new to the session: the
-    // repeated history is an `s2:` hit in both tables.
+    // repeated history, including the first answer re-sent without its
+    // `stop_reason`, is an `s2:` hit in both tables.
     let mut next = first(T2);
     let mut input = history();
     input.push(msg("assistant", "Calling search."));

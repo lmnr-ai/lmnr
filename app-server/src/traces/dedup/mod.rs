@@ -192,7 +192,9 @@ async fn stamp_keys(cache: &Cache, keys: &[String], ttl_seconds: u64) {
 }
 
 /// Where a shared row's content appeared: the `trajectory_content` columns
-/// `unique_content` does not have.
+/// `unique_content` does not have. `start_time` is when the content came to
+/// exist: the span's start for its input, its end for its output, so a long
+/// agent-loop span's outputs sort after the spans nested inside it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ContentOrigin {
     pub start_time: DateTime<Utc>,
@@ -207,7 +209,11 @@ pub struct ContentOrigin {
 impl ContentOrigin {
     pub fn new(span: &Span, position: u32, is_output: bool, role: i8) -> Self {
         Self {
-            start_time: span.start_time,
+            start_time: if is_output {
+                span.end_time
+            } else {
+                span.start_time
+            },
             trace_id: span.trace_id,
             span_id: span.span_id,
             position,

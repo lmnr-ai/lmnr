@@ -12,7 +12,10 @@ use super::{
 use crate::{
     cache::Cache,
     db::spans::Span,
-    traces::prompt_hash::{self, Role},
+    traces::{
+        prompt_hash::{self, Role},
+        span_attributes::GEN_AI_RESPONSE_FINISH_REASONS,
+    },
     utils::{estimate_json_size, sanitize_string},
 };
 
@@ -42,13 +45,70 @@ pub struct MessageDedup {
     pub size_bytes: usize,
 }
 
+/// Keys an output message carries that the same turn, re-sent in the next
+/// call's input, does not. Left in, the turn is stored twice under two hashes.
+const RESPONSE_ONLY_KEYS: [&str; 2] = ["finish_reason", "stop_reason"];
+
+/// Output side of [`build_message_dedup`]: first drops what only the response
+/// carries from each output message (`finish_reason` / `stop_reason`, and an
+/// empty `content` next to tool calls), so the turn hashes the same as its copy
+/// in the next input. Only message-shaped items (a top-level `role`) are
+/// touched; OpenAI choices and Gemini candidates never equal an input message
+/// anyway. The dropped reasons move to `gen_ai.response.finish_reasons`
+/// unless the span already sets it.
+pub async fn build_output_dedup(span: &mut Span, cache: &Cache) -> Option<MessageDedup> {
+    if span.is_llm_span() {
+        strip_response_only_keys(span);
+    }
+    build_message_dedup(span, span.output.as_ref(), cache, true).await
+}
+
+fn strip_response_only_keys(span: &mut Span) {
+    let Some(Value::Array(items)) = span.output.as_mut() else {
+        return;
+    };
+    let mut reasons: Vec<Value> = Vec::new();
+    for item in items {
+        let Some(message) = item.as_object_mut().filter(|m| m.contains_key("role")) else {
+            continue;
+        };
+        for key in RESPONSE_ONLY_KEYS {
+            // `shift_remove`: `remove` is `swap_remove` under `preserve_order`.
+            match message.shift_remove(key) {
+                Some(Value::String(reason)) if !reason.is_empty() => {
+                    reasons.push(Value::String(reason))
+                }
+                _ => {}
+            }
+        }
+        let empty_content = message
+            .get("content")
+            .is_some_and(|c| c.is_null() || c.as_str() == Some(""));
+        let has_tool_calls = message
+            .get("tool_calls")
+            .and_then(Value::as_array)
+            .is_some_and(|calls| !calls.is_empty());
+        if empty_content && has_tool_calls {
+            message.shift_remove("content");
+        }
+    }
+    if !reasons.is_empty() {
+        span.attributes
+            .raw_attributes
+            .entry(GEN_AI_RESPONSE_FINISH_REASONS.to_string())
+            .or_insert(Value::Array(reasons));
+    }
+}
+
 /// Producer-side: hash each message and consult both Redis axes. `None` when
 /// the span isn't an LLM span or `value` isn't a non-empty array — an empty
 /// `Some([])` keeps its wire shape so `CHSpan.input/output` round-trips as `[]`.
+/// Outputs go through [`build_output_dedup`].
 pub async fn build_message_dedup(
     span: &Span,
     value: Option<&Value>,
     cache: &Cache,
+    is_output: bool,
 ) -> Option<MessageDedup> {
     if !span.is_llm_span() {
         return None;
@@ -62,7 +122,7 @@ pub async fn build_message_dedup(
     let mut hashes: Vec<ContentHash> = Vec::with_capacity(items.len());
     let roles: Vec<i8> = items
         .iter()
-        .map(|item| prompt_hash::message_role(item) as i8)
+        .map(|item| prompt_hash::message_role(item, is_output) as i8)
         .collect();
     let mut trace_new_indices: Vec<u16> = Vec::new();
     let mut storage_miss_indices: Vec<u16> = Vec::new();
@@ -306,10 +366,108 @@ mod tests {
     async fn returns_none_for_empty_input_array() {
         let span = llm_span(Uuid::new_v4(), Uuid::new_v4(), json!([]));
         assert!(
-            build_message_dedup(&span, span.input.as_ref(), &make_cache())
+            build_message_dedup(&span, span.input.as_ref(), &make_cache(), false)
                 .await
                 .is_none()
         );
+    }
+
+    fn llm_output_span(output: Value) -> Span {
+        let mut span = llm_span(Uuid::new_v4(), Uuid::new_v4(), json!([]));
+        span.output = Some(output);
+        span
+    }
+
+    #[tokio::test]
+    async fn output_turn_hashes_like_its_copy_in_the_next_input() {
+        // OTel GenAI: the output adds `finish_reason` (sometimes `""`).
+        let next_input = json!({"role": "assistant", "parts": [{"type": "text", "content": "a"}]});
+        let mut span = llm_output_span(json!([
+            {"role": "assistant", "parts": [{"type": "text", "content": "a"}], "finish_reason": "stop"},
+            {"role": "assistant", "parts": [{"type": "text", "content": "b"}], "finish_reason": ""},
+        ]));
+        let dedup = build_output_dedup(&mut span, &make_cache()).await.unwrap();
+        assert_eq!(dedup.hashes[0], content_hash(&next_input));
+        assert_eq!(
+            dedup.contents[&0],
+            r#"{"role":"assistant","parts":[{"type":"text","content":"a"}]}"#
+        );
+        assert_eq!(dedup.roles, vec![Role::Assistant as i8; 2]);
+        assert_eq!(
+            span.attributes.raw_attributes[GEN_AI_RESPONSE_FINISH_REASONS],
+            json!(["stop"])
+        );
+    }
+
+    #[tokio::test]
+    async fn stripped_reason_never_overrides_the_span_s_own() {
+        let mut span = llm_output_span(json!([
+            {"role": "assistant", "content": [{"type": "text", "text": "a"}], "stop_reason": "tool_use"},
+        ]));
+        span.attributes.raw_attributes.insert(
+            GEN_AI_RESPONSE_FINISH_REASONS.to_string(),
+            json!(["end_turn"]),
+        );
+        let dedup = build_output_dedup(&mut span, &make_cache()).await.unwrap();
+        assert_eq!(
+            dedup.contents[&0],
+            r#"{"role":"assistant","content":[{"type":"text","text":"a"}]}"#
+        );
+        assert_eq!(
+            span.attributes.raw_attributes[GEN_AI_RESPONSE_FINISH_REASONS],
+            json!(["end_turn"])
+        );
+    }
+
+    #[tokio::test]
+    async fn empty_content_goes_only_next_to_tool_calls() {
+        let mut span = llm_output_span(json!([
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "c"}], "refusal": null},
+            {"role": "assistant", "content": null, "tool_calls": []},
+            {"role": "assistant", "content": ""},
+        ]));
+        let dedup = build_output_dedup(&mut span, &make_cache()).await.unwrap();
+        // Key order is kept: `shift_remove`, not `swap_remove`.
+        assert_eq!(
+            dedup.contents[&0],
+            r#"{"role":"assistant","tool_calls":[{"id":"c"}],"refusal":null}"#
+        );
+        assert_eq!(
+            dedup.contents[&1],
+            r#"{"role":"assistant","content":null,"tool_calls":[]}"#
+        );
+        assert_eq!(dedup.contents[&2], r#"{"role":"assistant","content":""}"#);
+        assert!(
+            !span
+                .attributes
+                .raw_attributes
+                .contains_key(GEN_AI_RESPONSE_FINISH_REASONS)
+        );
+    }
+
+    #[tokio::test]
+    async fn roleless_output_items_are_left_as_sent() {
+        let choice = json!({"finish_reason": "stop", "index": 0, "message": {"role": "assistant", "content": "a"}});
+        let part = json!({"type": "tool_use", "id": "t", "name": "n", "input": {}});
+        let mut span = llm_output_span(json!([choice.clone(), part.clone()]));
+        let dedup = build_output_dedup(&mut span, &make_cache()).await.unwrap();
+        assert_eq!(
+            dedup.hashes,
+            vec![content_hash(&choice), content_hash(&part)]
+        );
+        assert_eq!(dedup.roles, vec![Role::Assistant as i8; 2]);
+    }
+
+    #[tokio::test]
+    async fn input_messages_keep_response_keys_and_roles() {
+        let msg = json!({"role": "assistant", "content": "a", "finish_reason": "stop"});
+        let part = json!({"type": "tool_use", "id": "t"});
+        let span = llm_span(Uuid::new_v4(), Uuid::new_v4(), json!([msg.clone(), part]));
+        let dedup = build_message_dedup(&span, span.input.as_ref(), &make_cache(), false)
+            .await
+            .unwrap();
+        assert_eq!(dedup.hashes[0], content_hash(&msg));
+        assert_eq!(dedup.roles, vec![Role::Assistant as i8, Role::Other as i8]);
     }
 
     #[tokio::test]
@@ -319,7 +477,7 @@ mod tests {
             Uuid::new_v4(),
             json!([{"role": "user", "content": "hi"}]),
         );
-        let dedup = build_message_dedup(&span, span.input.as_ref(), &make_cache())
+        let dedup = build_message_dedup(&span, span.input.as_ref(), &make_cache(), false)
             .await
             .unwrap();
         assert_eq!(dedup.hashes.len(), 1);
@@ -339,7 +497,7 @@ mod tests {
         mark_seen(&cache, &storage_seen_key(project_id, "sess", &hash)).await;
 
         let span = session_span(project_id, Uuid::new_v4(), "sess", json!([msg]));
-        let dedup = build_message_dedup(&span, span.input.as_ref(), &cache)
+        let dedup = build_message_dedup(&span, span.input.as_ref(), &cache, false)
             .await
             .unwrap();
         assert_eq!(dedup.trace_new_indices, vec![0]);
@@ -358,7 +516,7 @@ mod tests {
         mark_seen(&cache, &storage_seen_key(project_id, "other", &hash)).await;
 
         let span = llm_span(project_id, Uuid::new_v4(), json!([msg]));
-        let dedup = build_message_dedup(&span, span.input.as_ref(), &cache)
+        let dedup = build_message_dedup(&span, span.input.as_ref(), &cache, false)
             .await
             .unwrap();
         assert_eq!(dedup.storage_miss_indices, vec![0]);
@@ -379,7 +537,7 @@ mod tests {
         .await;
 
         let span = llm_span(project_id, trace_id, json!([msg.clone(), msg]));
-        let dedup = build_message_dedup(&span, span.input.as_ref(), &cache)
+        let dedup = build_message_dedup(&span, span.input.as_ref(), &cache, false)
             .await
             .unwrap();
         assert_eq!(dedup.hashes.len(), 2);
@@ -407,7 +565,7 @@ mod tests {
         .await;
 
         let span = session_span(project_id, trace_id, "sess", json!([msg]));
-        let dedup = build_message_dedup(&span, span.input.as_ref(), &cache)
+        let dedup = build_message_dedup(&span, span.input.as_ref(), &cache, false)
             .await
             .unwrap();
         assert!(dedup.trace_new_indices.is_empty());
@@ -440,7 +598,7 @@ mod tests {
         .await;
 
         let span = llm_span(project_id, trace_id, json!([msg]));
-        let dedup = build_message_dedup(&span, span.input.as_ref(), &cache)
+        let dedup = build_message_dedup(&span, span.input.as_ref(), &cache, false)
             .await
             .unwrap();
 
@@ -525,7 +683,7 @@ mod tests {
                 {"role": "user", "content": "u"},
             ]),
         );
-        let dedup = build_message_dedup(&span, span.input.as_ref(), &make_cache())
+        let dedup = build_message_dedup(&span, span.input.as_ref(), &make_cache(), false)
             .await
             .unwrap();
         assert_eq!(

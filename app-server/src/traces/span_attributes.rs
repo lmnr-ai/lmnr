@@ -12,6 +12,7 @@ pub const GEN_AI_COMPLETION_TOKENS: &str = "gen_ai.usage.completion_tokens";
 
 pub const GEN_AI_REQUEST_MODEL: &str = "gen_ai.request.model";
 pub const GEN_AI_RESPONSE_MODEL: &str = "gen_ai.response.model";
+pub const GEN_AI_RESPONSE_FINISH_REASONS: &str = "gen_ai.response.finish_reasons";
 // pub const GEN_AI_REQUEST_IS_STREAM: &str = "gen_ai.request.is_stream";
 pub const GEN_AI_SYSTEM: &str = "gen_ai.system";
 // Current semconv name for `gen_ai.system`; read only when `gen_ai.system` is absent.
