@@ -37,9 +37,9 @@
 - `confidence = sigmoid((sim − w·mean − midpoint) / scale)`, where `mean` is the question's mean similarity over all of the project's embedded traces (a second query run in parallel). `AI_SEARCH_CONFIDENCE_*`.
 - **Cosine scales are model-specific and level-specific**: refit the three constants when changing the model, the dimensions, or what gets embedded. See the calibration below.
 
-- **Not refit for traces.** The defaults (`w = 0.5`, `midpoint = 0.33`, `scale = 0.02`) were fitted on step vectors. On the local agent-replay project (604 traces, 11 checks with labeled truth), the best wrong trace outscored the best right trace in 6 of 11 checks, so no threshold separates them and a refit would not help.
-- Same project, step vectors vs trace vectors (average over the 11 checks): average precision 0.47 → 0.36, AUC 0.88 → 0.80. Topic questions hold ("the user wants their most expensive traces" 0.95 → 0.87, "restyle a dashboard with KPI tiles" 0.30 → 0.32); questions about one tool call drop ("ran a bash command" 1.00 → 0.36, "pushed code changes" 0.77 → 0.45): one call is a few tokens out of up to 8,000.
-- 310 of 604 traces filled the budget (mean 5,685 tokens). Of the tokens kept on average: tool results 3,186, system prompts 1,011, user messages 674, tool calls 667, replies 304.
+- **Not refit for traces.** The defaults (`w = 0.5`, `midpoint = 0.33`, `scale = 0.02`) were fitted on step vectors. On the local agent-replay project (604 traces, 11 checks with labeled truth), the best wrong trace outscored the best right trace in 7 of 11 checks, so no threshold separates them and a refit would not help.
+- Same project, step vectors vs trace vectors (average over the 11 checks): average precision 0.47 → 0.36, AUC 0.88 → 0.80. Topic questions hold ("the user wants their most expensive traces" 0.95 → 0.87, "restyle a dashboard with KPI tiles" 0.30 → 0.27); questions about one tool call drop ("ran a bash command" 1.00 → 0.40, "pushed code changes" 0.77 → 0.47): one call is a few tokens out of up to 8,000.
+- 303 of 604 traces filled the budget (mean 5,609 tokens). Of the tokens kept on average: tool results 3,287, system prompts 1,021, user messages 674, tool calls 513, replies 272.
 
 ## SQL `ask()`
 

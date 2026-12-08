@@ -62,7 +62,7 @@ const MIN_TRIMMED_TOKENS: usize = 32;
 const PREVIEW_CHARS: usize = 600;
 
 /// Kinds of item, in the order they fill the budget.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
     User,
     Reply,
@@ -120,7 +120,14 @@ pub struct Compressed {
 
 /// `None` when the trace has nothing to embed.
 pub fn compress(messages: &[Message], budget_tokens: usize) -> Option<Compressed> {
-    let items: Vec<Item> = messages.iter().flat_map(split).collect();
+    // A message often appears twice: as one LLM call's output and in the next
+    // call's input, serialized differently, so `trajectory_content` keeps both.
+    let mut seen = std::collections::HashSet::new();
+    let items: Vec<Item> = messages
+        .iter()
+        .flat_map(split)
+        .filter(|item| seen.insert((item.kind, item.text.clone())))
+        .collect();
     if items.is_empty() {
         return None;
     }
@@ -391,6 +398,22 @@ mod tests {
             items(&msg(content, USER)),
             vec![(Kind::ToolResult, "1".to_string())]
         );
+    }
+
+    #[test]
+    fn keeps_one_copy_of_a_repeated_message() {
+        let output = r#"{"role":"assistant","content":"Done.","tool_calls":[]}"#;
+        let input = r#"{"content":[{"type":"text","text":"Done."}],"role":"assistant"}"#;
+        let out = compress(
+            &[
+                msg("go", USER),
+                msg(output, ASSISTANT),
+                msg(input, ASSISTANT),
+            ],
+            100,
+        )
+        .unwrap();
+        assert_eq!(out.text, "User: go\nAssistant: Done.");
     }
 
     #[test]
