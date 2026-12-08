@@ -28,8 +28,8 @@ pub(super) const MCP_SESSION_ID_HEADER: &str = "Mcp-Session-Id";
 const MCP_PROTOCOL_VERSION_HEADER: &str = "MCP-Protocol-Version";
 const TRACEPARENT_HEADER: &str = "traceparent";
 
-/// Client conversation IDs in `_meta`, in the order one is picked as the span's session.
-const CONVERSATION_META_KEYS: &[&str] = &[
+/// Client conversation, request and call IDs in `_meta`, recorded as they are.
+const ID_META_KEYS: &[&str] = &[
     "threadId",
     "sessionId",
     "vscode.conversationId",
@@ -37,9 +37,10 @@ const CONVERSATION_META_KEYS: &[&str] = &[
     "com.anthropic/session",
     "gen_ai.conversation.id",
     "antigravity.google/root_conversation_id",
+    "callId",
+    "vscode.requestId",
+    "traceparent",
 ];
-/// Other client IDs in `_meta`, recorded as they are.
-const ID_META_KEYS: &[&str] = &["callId", "vscode.requestId", "traceparent"];
 /// `_meta` objects whose listed fields are recorded. Codex sends its turn metadata as an object
 /// or as the same object in a JSON string.
 const NESTED_META_FIELDS: &[(&str, &[&str])] = &[
@@ -148,15 +149,13 @@ impl ToolCallSpan {
             .project(Some(project_id))
             .input(&tool_input(call.params.arguments.as_ref()))
             .metadata_str("auth", auth_kind(&caller));
-        if let Some(session_id) = session_id(&caller, meta) {
-            span = span.session_id(&session_id);
-        }
         if let Some(user_id) = recorded_user_id(&caller) {
             span = span.user_id(&user_id.to_string());
         }
-        if let McpCaller::User(user) = &caller {
-            span = span.metadata_str("oauth_client_id", &user.client_id);
-        }
+        span = match &caller {
+            McpCaller::ApiKey(key) => span.metadata_str("api_key_id", &key.id.to_string()),
+            McpCaller::User(user) => span.metadata_str("oauth_client_id", &user.client_id),
+        };
         if let Some(client) = &client {
             span = span
                 .metadata_str("client_name", &client.name)
@@ -281,22 +280,10 @@ fn record_error(span: &tracing::Span, message: &str) {
     spans::record_error(span, message.to_string());
 }
 
-/// The first client conversation ID, scoped by the caller so two callers never share one.
-fn session_id(caller: &McpCaller, meta: &Map<String, Value>) -> Option<String> {
-    let conversation = CONVERSATION_META_KEYS
-        .iter()
-        .find_map(|key| meta_id(meta.get(*key)))?;
-    let caller = match caller {
-        McpCaller::ApiKey(key) => format!("api_key:{}", key.id),
-        McpCaller::User(user) => format!("user:{}", user.user_id),
-    };
-    Some(format!("{caller}:{conversation}"))
-}
-
 /// Client conversation, turn and call IDs as `mcp.meta.<key>` attributes.
 fn client_meta_ids(meta: &Map<String, Value>) -> Vec<(String, String)> {
     let mut ids = Vec::new();
-    for key in CONVERSATION_META_KEYS.iter().chain(ID_META_KEYS) {
+    for key in ID_META_KEYS {
         if let Some(id) = meta_id(meta.get(*key)) {
             ids.push((format!("mcp.meta.{key}"), id));
         }
@@ -428,17 +415,9 @@ pub(super) fn truncate(value: &str, max_len: usize) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::auth::mcp_oauth::McpUser;
 
     fn meta(value: Value) -> Map<String, Value> {
         value.as_object().cloned().unwrap()
-    }
-
-    fn oauth_caller(user_id: Uuid) -> McpCaller {
-        McpCaller::User(McpUser {
-            user_id,
-            client_id: "client".to_string(),
-        })
     }
 
     #[test]
@@ -453,50 +432,6 @@ mod tests {
             issue_session_id(&Implementation::new("claude-code", "2.1.0"))
         );
         assert!(client_from_session_id("3f2a9c1e-session").is_none());
-    }
-
-    #[test]
-    fn sessions_come_from_client_conversation_ids_scoped_by_caller() {
-        let user = Uuid::new_v4();
-        let caller = oauth_caller(user);
-        let cases = [
-            (
-                json!({ "threadId": "t-1", "vscode.conversationId": "c-1" }),
-                "t-1",
-            ),
-            (
-                json!({ "vscode.conversationId": "c-1", "vscode.requestId": "r-1" }),
-                "c-1",
-            ),
-            (json!({ "openai/session": "o-1" }), "o-1"),
-            (json!({ "com.anthropic/session": "a-1" }), "a-1"),
-            (json!({ "gen_ai.conversation.id": 42 }), "42"),
-            (
-                json!({ "antigravity.google/root_conversation_id": "g-1" }),
-                "g-1",
-            ),
-        ];
-        for (meta_value, conversation) in cases {
-            assert_eq!(
-                session_id(&caller, &meta(meta_value)),
-                Some(format!("user:{user}:{conversation}"))
-            );
-        }
-        assert_ne!(
-            session_id(
-                &oauth_caller(Uuid::new_v4()),
-                &meta(json!({ "threadId": "t-1" }))
-            ),
-            session_id(&caller, &meta(json!({ "threadId": "t-1" })))
-        );
-        // No client conversation ID, no session: turn and call IDs don't make one.
-        let turn_only = json!({
-            "vscode.requestId": "r-1",
-            "traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
-            "io.modelcontextprotocol/aiInvocation": { "turnId": "turn-1" },
-            "threadId": "",
-        });
-        assert_eq!(session_id(&caller, &meta(turn_only)), None);
     }
 
     #[test]
