@@ -160,14 +160,24 @@ pub fn compress(messages: &[Message], budget_tokens: usize) -> Option<Compressed
 }
 
 /// What the UI shows for a matched trace: the first user message of its
-/// compressed text, else its first line.
+/// compressed text, else its first item, on one line.
 pub fn preview(text: &str) -> String {
-    let line = text
-        .lines()
-        .find(|l| l.starts_with(Kind::User.label()))
-        .or_else(|| text.lines().next())
-        .unwrap_or_default();
-    take_chars(line, PREVIEW_CHARS).to_string()
+    // An item spans several lines when its text does; it ends where the next
+    // labeled line starts.
+    let is_item_start = |l: &str| Kind::FILL_ORDER.iter().any(|k| l.starts_with(k.label()));
+    let lines: Vec<&str> = text.lines().collect();
+    let start = lines
+        .iter()
+        .position(|l| l.starts_with(Kind::User.label()))
+        .unwrap_or(0);
+    let end = lines
+        .iter()
+        .skip(start + 1)
+        .position(|l| is_item_start(l))
+        .map_or(lines.len(), |i| start + 1 + i);
+    let item = lines.get(start..end).unwrap_or_default().join(" ");
+    let item = item.split_whitespace().collect::<Vec<_>>().join(" ");
+    take_chars(&item, PREVIEW_CHARS).to_string()
 }
 
 fn fill(bpe: &CoreBPE, items: &[Item], budget_tokens: usize) -> Vec<Fate> {
@@ -454,6 +464,16 @@ mod tests {
         assert_eq!(lines.len(), 4);
         assert!(out.tokens <= 300);
         assert_eq!(preview(&out.text), "User: fix the failing test");
+    }
+
+    #[test]
+    fn preview_keeps_a_multi_line_user_message_on_one_line() {
+        let text =
+            "System: be brief\nUser: User:\nWhat are my\n  most expensive traces?\nAssistant: Here";
+        assert_eq!(
+            preview(text),
+            "User: User: What are my most expensive traces?"
+        );
     }
 
     #[test]
