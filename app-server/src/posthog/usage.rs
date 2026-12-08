@@ -169,7 +169,7 @@ mod tests {
     use rmcp::model::ClientJsonRpcMessage;
 
     use super::*;
-    use crate::auth::{Credential, mcp_oauth::McpUser};
+    use crate::auth::{Credential, Surface, mcp_oauth::McpUser};
 
     fn call(message: Value) -> Option<McpCall> {
         match serde_json::from_value::<ClientJsonRpcMessage>(message).unwrap() {
@@ -215,10 +215,13 @@ mod tests {
     fn oauth_project_counts_only_when_the_tool_accepted_it() {
         let user_id = Uuid::new_v4();
         let project_id = Uuid::new_v4();
-        let caller = AuthContext::new(Credential::McpOAuth(McpUser {
-            user_id,
-            client_id: "client".to_string(),
-        }));
+        let caller = AuthContext::new(
+            Credential::McpOAuth(McpUser {
+                user_id,
+                client_id: "client".to_string(),
+            }),
+            Surface::Mcp,
+        );
 
         let (actor, project, auth) = mcp_scope(&caller, Some(project_id), true);
         assert!(matches!(actor, UsageActor::User(id) if id == user_id));

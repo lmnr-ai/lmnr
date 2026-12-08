@@ -7,9 +7,10 @@ use uuid::Uuid;
 
 use crate::{
     audit,
+    auth::{Auth, require},
     cache::Cache,
     datasets::service::{self, CreateDatapointsOutcome, DatasetIdentifier, NewDatapoint},
-    db::{self, DB, project_api_keys::ProjectApiKey},
+    db::{self, DB},
     query_engine::QueryEngine,
     routes::{PaginatedResponse, types::ResponseResult},
     sql::ClickhouseReadonlyClient,
@@ -30,33 +31,33 @@ pub(crate) struct DatasetNameRequest {
 pub async fn create_dataset(
     req: HttpRequest,
     db: web::Data<DB>,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::DatasetsWrite>,
     body: web::Json<DatasetNameRequest>,
 ) -> actix_web::Result<HttpResponse> {
-    Ok(handlers::create(&req, &db, project_api_key.project_id, body.into_inner()).await)
+    Ok(handlers::create(&req, &db, auth.project_id, body.into_inner()).await)
 }
 
 #[get("/datasets/{dataset_id}")]
 pub async fn get_dataset(
     db: web::Data<DB>,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::DatasetsRead>,
     path: web::Path<Uuid>,
 ) -> actix_web::Result<HttpResponse> {
-    Ok(handlers::get(&db, project_api_key.project_id, path.into_inner()).await)
+    Ok(handlers::get(&db, auth.project_id, path.into_inner()).await)
 }
 
 #[patch("/datasets/{dataset_id}")]
 pub async fn update_dataset(
     req: HttpRequest,
     db: web::Data<DB>,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::DatasetsWrite>,
     path: web::Path<Uuid>,
     body: web::Json<DatasetNameRequest>,
 ) -> actix_web::Result<HttpResponse> {
     Ok(handlers::update(
         &req,
         &db,
-        project_api_key.project_id,
+        auth.project_id,
         path.into_inner(),
         body.into_inner(),
     )
@@ -68,17 +69,10 @@ pub async fn delete_dataset(
     req: HttpRequest,
     db: web::Data<DB>,
     clickhouse: web::Data<clickhouse::Client>,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::DatasetsWrite>,
     path: web::Path<Uuid>,
 ) -> actix_web::Result<HttpResponse> {
-    Ok(handlers::delete(
-        &req,
-        &db,
-        &clickhouse,
-        project_api_key.project_id,
-        path.into_inner(),
-    )
-    .await)
+    Ok(handlers::delete(&req, &db, &clickhouse, auth.project_id, path.into_inner()).await)
 }
 
 /// Auth-agnostic CRUD handlers shared by the project-key and CLI routes.
@@ -154,10 +148,10 @@ pub(crate) struct GetDatasetsRequest {
 #[get("/datasets")]
 pub async fn get_datasets(
     db: web::Data<DB>,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::DatasetsRead>,
     req: web::Query<GetDatasetsRequest>,
 ) -> ResponseResult {
-    let project_id = project_api_key.project_id;
+    let project_id = auth.project_id;
     let db = db.into_inner();
     let request = req.into_inner();
     let datasets =
@@ -181,11 +175,11 @@ pub async fn get_datapoints(
     db: web::Data<DB>,
     clickhouse_ro: web::Data<Option<Arc<ClickhouseReadonlyClient>>>,
     query_engine: web::Data<Arc<QueryEngine>>,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::DatasetsRead>,
     http_client: web::Data<reqwest::Client>,
     cache: web::Data<Cache>,
 ) -> ResponseResult {
-    let project_id = project_api_key.project_id;
+    let project_id = auth.project_id;
     let clickhouse_ro = match clickhouse_ro.as_ref() {
         Some(client) => client.clone(),
         None => {
@@ -242,9 +236,9 @@ pub async fn create_datapoints(
     body: web::Json<CreateDatapointsRequest>,
     db: web::Data<DB>,
     clickhouse: web::Data<clickhouse::Client>,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::DatasetsWrite>,
 ) -> ResponseResult {
-    let project_id = project_api_key.project_id;
+    let project_id = auth.project_id;
     let request = body.into_inner();
 
     let outcome = service::create_datapoints(
@@ -334,14 +328,14 @@ pub async fn get_parquet(
     path: web::Path<(String, String)>,
     db: web::Data<DB>,
     storage: web::Data<Arc<Storage>>,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::DatasetsRead>,
 ) -> ResponseResult {
     let (dataset_id_str, name) = path.into_inner();
     let dataset_id =
         Uuid::parse_str(&dataset_id_str).map_err(|_| anyhow::anyhow!("Invalid dataset ID"))?;
     audit::target(&req, [dataset_id]).await;
 
-    let project_id = project_api_key.project_id;
+    let project_id = auth.project_id;
     let db = db.into_inner();
 
     let parquet_path =

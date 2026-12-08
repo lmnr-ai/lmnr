@@ -12,7 +12,7 @@ use crate::{
         handle_create_upload, handle_get_run_logs, handle_get_sandbox, handle_missing_layers,
         handle_start_run, handle_upload_index, handle_upload_layer,
     },
-    auth::cli_user::CliProjectAuth,
+    auth::{Auth, require},
     cache::Cache,
     db::DB,
     hosted_evals::RunRequest,
@@ -21,12 +21,12 @@ use crate::{
 };
 
 // CLI user-token twins of the `/v1/hosted-evals` routes the CLI itself calls;
-// only the auth extractor (`CliProjectAuth`) differs. The other sandbox routes
+// only the surface (CLI user token) differs. The other sandbox routes
 // are key-only: Harbor's environment class authenticates with a project key.
 
 #[post("/hosted-evals/images/layers/missing")]
 pub async fn missing_layers(
-    auth: CliProjectAuth,
+    auth: Auth<require::EvalsRead>,
     req: Json<LayersRequest>,
     hosted: HostedEvalsData,
     cache: web::Data<Cache>,
@@ -37,7 +37,7 @@ pub async fn missing_layers(
 #[put("/hosted-evals/images/layers/{diff_id}")]
 pub async fn upload_layer(
     path: web::Path<String>,
-    auth: CliProjectAuth,
+    auth: Auth<require::EvalsWrite>,
     payload: web::Payload,
     hosted: HostedEvalsData,
     cache: web::Data<Cache>,
@@ -47,7 +47,7 @@ pub async fn upload_layer(
 
 #[post("/hosted-evals/images")]
 pub async fn create_image(
-    auth: CliProjectAuth,
+    auth: Auth<require::EvalsWrite>,
     req: Json<CreateImageRequest>,
     hosted: HostedEvalsData,
     cache: web::Data<Cache>,
@@ -57,7 +57,7 @@ pub async fn create_image(
 
 #[post("/hosted-evals/uploads")]
 pub async fn create_upload(
-    auth: CliProjectAuth,
+    auth: Auth<require::EvalsWrite>,
     payload: web::Payload,
     hosted: HostedEvalsData,
     storage: web::Data<Arc<Storage>>,
@@ -68,7 +68,7 @@ pub async fn create_upload(
 #[put("/hosted-evals/uploads/{upload_id}/index")]
 pub async fn upload_index(
     path: web::Path<Uuid>,
-    auth: CliProjectAuth,
+    auth: Auth<require::EvalsWrite>,
     payload: web::Payload,
     hosted: HostedEvalsData,
     storage: web::Data<Arc<Storage>>,
@@ -79,7 +79,7 @@ pub async fn upload_index(
 #[post("/hosted-evals/runs")]
 pub async fn start_run(
     req: HttpRequest,
-    auth: CliProjectAuth,
+    auth: Auth<require::EvalsWrite>,
     body: Json<RunRequest>,
     hosted: HostedEvalsData,
     db: web::Data<DB>,
@@ -103,7 +103,7 @@ pub async fn start_run(
 pub async fn get_run_logs(
     path: web::Path<Uuid>,
     query: web::Query<LogsFrom>,
-    auth: CliProjectAuth,
+    auth: Auth<require::EvalsRead>,
     hosted: HostedEvalsData,
     clickhouse: web::Data<clickhouse::Client>,
 ) -> ResponseResult {
@@ -114,7 +114,7 @@ pub async fn get_run_logs(
 #[get("/hosted-evals/sandboxes/{sandbox_id}")]
 pub async fn get_sandbox(
     path: web::Path<String>,
-    auth: CliProjectAuth,
+    auth: Auth<require::EvalsRead>,
     hosted: HostedEvalsData,
     cache: web::Data<Cache>,
 ) -> ResponseResult {

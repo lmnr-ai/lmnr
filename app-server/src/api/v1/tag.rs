@@ -1,6 +1,5 @@
 use crate::{
     ch::{spans::get_trace_id_by_span_id, trace_tags::add_trace_tags},
-    db::project_api_keys::ProjectApiKey,
     routes::types::ResponseResult,
 };
 use actix_web::{
@@ -9,6 +8,7 @@ use actix_web::{
 };
 use serde::Deserialize;
 
+use crate::auth::{Auth, require};
 use uuid::Uuid;
 
 #[derive(Deserialize)]
@@ -38,13 +38,13 @@ pub enum TagRequest {
 pub async fn tag_trace(
     req: Json<TagRequest>,
     clickhouse: web::Data<clickhouse::Client>,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::TracesAnnotate>,
 ) -> ResponseResult {
-    handle_tag_trace(project_api_key.project_id, req, clickhouse).await
+    handle_tag_trace(auth.project_id, req, clickhouse).await
 }
 
 /// Shared body of `/v1/tag` and its CLI twin `/v1/cli/tag`, which differ only
-/// in auth (project API key vs `CliProjectAuth`).
+/// in auth (project API key vs CLI user token).
 pub async fn handle_tag_trace(
     project_id: Uuid,
     req: Json<TagRequest>,

@@ -14,8 +14,9 @@ use uuid::Uuid;
 
 use super::payload::{self, IndexError, MAX_ARCHIVE_BYTES, body_error_response, forward_payload};
 use crate::{
+    auth::{Auth, require},
     datasets_v2::{self, VersionRef, is_dataset_name, is_task_name, is_version_hash},
-    db::{self, DB, datasets_v2::TaskHash, project_api_keys::ProjectApiKey},
+    db::{self, DB, datasets_v2::TaskHash},
     env,
     features::{Feature, is_feature_enabled},
     routes::types::ResponseResult,
@@ -73,16 +74,10 @@ impl VersionPath {
 pub async fn missing_versions(
     path: web::Path<DatasetPath>,
     body: Json<MissingVersionsRequest>,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::DatasetsRead>,
     db: web::Data<DB>,
 ) -> ResponseResult {
-    handle_missing_versions(
-        &project_api_key.project_id,
-        &path.dataset(),
-        body.into_inner(),
-        &db,
-    )
-    .await
+    handle_missing_versions(&auth.project_id, &path.dataset(), body.into_inner(), &db).await
 }
 
 /// Body: the version's archive (`.tar.gz`), streamed to S3. Postgres learns
@@ -91,16 +86,10 @@ pub async fn missing_versions(
 pub async fn upload_version(
     path: web::Path<VersionPath>,
     payload: web::Payload,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::DatasetsWrite>,
     storage: web::Data<Arc<Storage>>,
 ) -> ResponseResult {
-    handle_upload_version(
-        &project_api_key.project_id,
-        &path.version(),
-        payload,
-        &storage,
-    )
-    .await
+    handle_upload_version(&auth.project_id, &path.version(), payload, &storage).await
 }
 
 /// Body: the archive's file index. Registers the version (and its dataset and
@@ -109,28 +98,21 @@ pub async fn upload_version(
 pub async fn upload_version_index(
     path: web::Path<VersionPath>,
     payload: web::Payload,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::DatasetsWrite>,
     db: web::Data<DB>,
     storage: web::Data<Arc<Storage>>,
 ) -> ResponseResult {
-    handle_upload_version_index(
-        &project_api_key.project_id,
-        &path.version(),
-        payload,
-        &db,
-        &storage,
-    )
-    .await
+    handle_upload_version_index(&auth.project_id, &path.version(), payload, &db, &storage).await
 }
 
 #[get("/eval-datasets/{org}/{name}/tasks/{task_org}/{task_name}/versions/{hash}")]
 pub async fn download_version(
     path: web::Path<VersionPath>,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::DatasetsRead>,
     db: web::Data<DB>,
     storage: web::Data<Arc<Storage>>,
 ) -> ResponseResult {
-    handle_download_version(&project_api_key.project_id, &path.version(), &db, &storage).await
+    handle_download_version(&auth.project_id, &path.version(), &db, &storage).await
 }
 
 // Shared by the project-API-key routes above and their CLI twins

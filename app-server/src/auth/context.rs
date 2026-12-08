@@ -2,17 +2,28 @@
 //! tokens, MCP OAuth tokens) verifies into one [`AuthContext`], which decides who the caller is,
 //! which project a call may act on, and how the caller is recorded in the audit log.
 
+use std::{fmt::Display, sync::LazyLock};
+
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{cli_user::is_user_member_of_project, mcp_oauth::McpUser};
+use super::{
+    Surface,
+    cli_user::is_user_member_of_project,
+    mcp_oauth::McpUser,
+    scope::{Scope, Scopes},
+};
 use crate::{
     access_policy::Actor,
     audit::AuditActor,
     cache::Cache,
     db::{DB, project_api_keys::ProjectApiKey},
+    env,
     posthog::UsageActor,
 };
+
+/// Read once: [`AuthContext::authorize`] runs on every request, ingestion included.
+static SCOPES_ENFORCED: LazyLock<bool> = LazyLock::new(|| env::auth::SCOPES_ENFORCED.get());
 
 /// A verified credential.
 #[derive(Clone, Debug)]
@@ -47,6 +58,7 @@ impl CredentialKind {
 #[derive(Clone, Debug)]
 pub struct AuthContext {
     credential: Credential,
+    surface: Surface,
 }
 
 /// The project a user's call was authorized for, inserted into request extensions once the
@@ -68,8 +80,54 @@ pub enum ProjectAccessError {
 }
 
 impl AuthContext {
-    pub fn new(credential: Credential) -> Self {
-        Self { credential }
+    pub fn new(credential: Credential, surface: Surface) -> Self {
+        Self {
+            credential,
+            surface,
+        }
+    }
+
+    /// Ingest-only keys hold `traces:ingest` alone; every other credential holds every scope.
+    pub fn scopes(&self) -> Scopes {
+        match &self.credential {
+            Credential::ApiKey(key) if key.is_ingest_only => Scopes::of(&[Scope::TracesIngest]),
+            _ => Scopes::all(),
+        }
+    }
+
+    /// The rule scopes replace: an ingest-only key may use ingestion and nothing else.
+    pub(super) fn surface_allows(&self) -> bool {
+        match &self.credential {
+            Credential::ApiKey(key) => !key.is_ingest_only || self.surface == Surface::Ingest,
+            Credential::CliToken { .. } | Credential::McpOAuth(_) => true,
+        }
+    }
+
+    /// Whether the caller may use `target` (a route pattern or MCP tool), which needs `scope`.
+    /// Until `AUTH_SCOPES_ENFORCED` is on the surface rule decides, and any call where the
+    /// scope check disagrees with it is logged.
+    /// `target` is only built for the log, off the hot path.
+    pub fn authorize<T: Display>(&self, scope: Scope, target: impl FnOnce() -> T) -> bool {
+        let by_scope = self.scopes().contains(scope);
+        let by_surface = self.surface_allows();
+        if by_scope != by_surface {
+            log::warn!(
+                "auth scope disagreement on {}: needs {}, {} credential {} on {:?} is {} by scope and {} by surface (decided by {})",
+                target(),
+                scope.as_str(),
+                self.kind().as_str(),
+                self.credential_id().unwrap_or_default(),
+                self.surface,
+                verdict(by_scope),
+                verdict(by_surface),
+                if *SCOPES_ENFORCED { "scope" } else { "surface" },
+            );
+        }
+        if *SCOPES_ENFORCED {
+            by_scope
+        } else {
+            by_surface
+        }
     }
 
     pub fn credential(&self) -> &Credential {
@@ -187,6 +245,10 @@ impl AuthContext {
     }
 }
 
+fn verdict(allowed: bool) -> &'static str {
+    if allowed { "allowed" } else { "denied" }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -207,7 +269,7 @@ pub(crate) mod tests {
     #[test]
     fn credential_kind_and_id() {
         let key = api_key(Uuid::new_v4(), false);
-        let context = AuthContext::new(Credential::ApiKey(key.clone()));
+        let context = AuthContext::new(Credential::ApiKey(key.clone()), Surface::Api);
         assert_eq!(
             context.audit_credential(),
             json!({ "kind": "api_key", "id": key.id.to_string() })
@@ -217,19 +279,78 @@ pub(crate) mod tests {
         assert_eq!(context.person(), key.user_id);
 
         let user_id = Uuid::new_v4();
-        let cli = AuthContext::new(Credential::CliToken { user_id });
+        let cli = AuthContext::new(Credential::CliToken { user_id }, Surface::Cli);
         assert_eq!(cli.audit_credential(), json!({ "kind": "cli_token" }));
         assert_eq!(cli.audit_actor(), AuditActor::User { user_id });
         assert_eq!(cli.key_project(), None);
 
-        let mcp = AuthContext::new(Credential::McpOAuth(McpUser {
-            user_id,
-            client_id: "client-1".to_string(),
-        }));
+        let mcp = AuthContext::new(
+            Credential::McpOAuth(McpUser {
+                user_id,
+                client_id: "client-1".to_string(),
+            }),
+            Surface::Mcp,
+        );
         assert_eq!(
             mcp.audit_credential(),
             json!({ "kind": "mcp_oauth", "id": "client-1" })
         );
         assert_eq!(mcp.user_id(), Some(user_id));
+    }
+
+    /// On every route a surface serves, scopes decide as the surface rule does, so log-only
+    /// mode logs nothing. Ingestion routes need `traces:ingest`, which no other route does
+    /// (checked by the route coverage test).
+    #[test]
+    fn scopes_agree_with_the_surface_rule() {
+        let project_id = Uuid::new_v4();
+        let user_id = Uuid::new_v4();
+        let key = |is_ingest_only| Credential::ApiKey(api_key(project_id, is_ingest_only));
+        let oauth = Credential::McpOAuth(McpUser {
+            user_id,
+            client_id: "c".to_string(),
+        });
+        let callers = [
+            AuthContext::new(key(false), Surface::Api),
+            AuthContext::new(key(true), Surface::Api),
+            AuthContext::new(key(false), Surface::Ingest),
+            AuthContext::new(key(true), Surface::Ingest),
+            AuthContext::new(key(false), Surface::Mcp),
+            AuthContext::new(Credential::CliToken { user_id }, Surface::Cli),
+            AuthContext::new(oauth, Surface::Mcp),
+        ];
+        for caller in &callers {
+            let served: &[Scope] = match caller.surface {
+                Surface::Ingest => &[Scope::TracesIngest],
+                _ => &Scope::ALL[1..],
+            };
+            assert_eq!(Scope::ALL[0], Scope::TracesIngest);
+            for scope in served {
+                assert_eq!(
+                    caller.scopes().contains(*scope),
+                    caller.surface_allows(),
+                    "{caller:?} {scope:?}"
+                );
+            }
+        }
+    }
+
+    /// Where the two disagree (a mis-scoped route), log-only mode keeps today's answer.
+    #[test]
+    fn log_only_follows_the_surface_rule() {
+        assert!(!*SCOPES_ENFORCED);
+        let ingest_only = AuthContext::new(
+            Credential::ApiKey(api_key(Uuid::new_v4(), true)),
+            Surface::Api,
+        );
+        // Scope says yes, surface says no: an Api route wrongly declaring `traces:ingest`.
+        assert!(!ingest_only.authorize(Scope::TracesIngest, || "POST /v1/mis-scoped"));
+
+        let ingesting = AuthContext::new(
+            Credential::ApiKey(api_key(Uuid::new_v4(), true)),
+            Surface::Ingest,
+        );
+        // Scope says no, surface says yes: an ingestion route wrongly declaring another scope.
+        assert!(ingesting.authorize(Scope::TracesRead, || "POST /v1/mis-scoped"));
     }
 }

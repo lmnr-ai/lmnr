@@ -7,7 +7,7 @@ use crate::{
         CreateDatapointsRequest, DatasetNameRequest, GetDatapointsRequestParams,
         GetDatasetsRequest, create_datapoints_response, handlers, target_datapoints,
     },
-    auth::cli_user::CliProjectAuth,
+    auth::{Auth, require},
     cache::Cache,
     datasets::service,
     db::{self, DB},
@@ -18,12 +18,12 @@ use crate::{
 
 // CLI user-token twins of the `/v1/datasets` handlers. Thin: same request types
 // and the same `datasets::service` functions as the project-API-key handlers;
-// only the auth extractor (`CliProjectAuth`) differs.
+// only the surface (CLI user token) differs.
 
 #[post("/datasets")]
 pub async fn create_dataset(
     req: HttpRequest,
-    auth: CliProjectAuth,
+    auth: Auth<require::DatasetsWrite>,
     body: web::Json<DatasetNameRequest>,
     db: web::Data<DB>,
 ) -> actix_web::Result<HttpResponse> {
@@ -32,7 +32,7 @@ pub async fn create_dataset(
 
 #[get("/datasets/{dataset_id}")]
 pub async fn get_dataset(
-    auth: CliProjectAuth,
+    auth: Auth<require::DatasetsRead>,
     path: web::Path<uuid::Uuid>,
     db: web::Data<DB>,
 ) -> actix_web::Result<HttpResponse> {
@@ -42,7 +42,7 @@ pub async fn get_dataset(
 #[patch("/datasets/{dataset_id}")]
 pub async fn update_dataset(
     req: HttpRequest,
-    auth: CliProjectAuth,
+    auth: Auth<require::DatasetsWrite>,
     path: web::Path<uuid::Uuid>,
     body: web::Json<DatasetNameRequest>,
     db: web::Data<DB>,
@@ -60,7 +60,7 @@ pub async fn update_dataset(
 #[delete("/datasets/{dataset_id}")]
 pub async fn delete_dataset(
     req: HttpRequest,
-    auth: CliProjectAuth,
+    auth: Auth<require::DatasetsWrite>,
     path: web::Path<uuid::Uuid>,
     db: web::Data<DB>,
     clickhouse: web::Data<clickhouse::Client>,
@@ -71,7 +71,7 @@ pub async fn delete_dataset(
 /// `GET /v1/cli/datasets`
 #[get("/datasets")]
 pub async fn get_datasets(
-    auth: CliProjectAuth,
+    auth: Auth<require::DatasetsRead>,
     req: web::Query<GetDatasetsRequest>,
     db: web::Data<DB>,
 ) -> ResponseResult {
@@ -86,7 +86,7 @@ pub async fn get_datasets(
 /// `GET /v1/cli/datasets/datapoints`
 #[get("/datasets/datapoints")]
 pub async fn get_datapoints(
-    auth: CliProjectAuth,
+    auth: Auth<require::DatasetsRead>,
     params: web::Query<GetDatapointsRequestParams>,
     db: web::Data<DB>,
     clickhouse_ro: web::Data<Option<Arc<ClickhouseReadonlyClient>>>,
@@ -137,7 +137,7 @@ pub async fn get_datapoints(
 #[post("/datasets/datapoints")]
 pub async fn create_datapoints(
     req: HttpRequest,
-    auth: CliProjectAuth,
+    auth: Auth<require::DatasetsWrite>,
     body: web::Json<CreateDatapointsRequest>,
     db: web::Data<DB>,
     clickhouse: web::Data<clickhouse::Client>,

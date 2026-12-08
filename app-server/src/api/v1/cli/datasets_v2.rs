@@ -10,19 +10,19 @@ use crate::{
         DatasetPath, MissingVersionsRequest, VersionPath, handle_download_version,
         handle_missing_versions, handle_upload_version, handle_upload_version_index,
     },
-    auth::cli_user::CliProjectAuth,
+    auth::{Auth, require},
     db::DB,
     routes::types::ResponseResult,
     storage::Storage,
 };
 
-// CLI user-token twins of every `/v1/eval-datasets` route; only the auth
-// extractor (`CliProjectAuth`) differs.
+// CLI user-token twins of every `/v1/eval-datasets` route; only the surface
+// (CLI user token) differs.
 
 #[post("/eval-datasets/{org}/{name}/versions/missing")]
 pub async fn missing_versions(
     path: web::Path<DatasetPath>,
-    auth: CliProjectAuth,
+    auth: Auth<require::DatasetsRead>,
     body: Json<MissingVersionsRequest>,
     db: web::Data<DB>,
 ) -> ResponseResult {
@@ -32,7 +32,7 @@ pub async fn missing_versions(
 #[put("/eval-datasets/{org}/{name}/tasks/{task_org}/{task_name}/versions/{hash}")]
 pub async fn upload_version(
     path: web::Path<VersionPath>,
-    auth: CliProjectAuth,
+    auth: Auth<require::DatasetsWrite>,
     payload: web::Payload,
     storage: web::Data<Arc<Storage>>,
 ) -> ResponseResult {
@@ -42,7 +42,7 @@ pub async fn upload_version(
 #[put("/eval-datasets/{org}/{name}/tasks/{task_org}/{task_name}/versions/{hash}/index")]
 pub async fn upload_version_index(
     path: web::Path<VersionPath>,
-    auth: CliProjectAuth,
+    auth: Auth<require::DatasetsWrite>,
     payload: web::Payload,
     db: web::Data<DB>,
     storage: web::Data<Arc<Storage>>,
@@ -53,7 +53,7 @@ pub async fn upload_version_index(
 #[get("/eval-datasets/{org}/{name}/tasks/{task_org}/{task_name}/versions/{hash}")]
 pub async fn download_version(
     path: web::Path<VersionPath>,
-    auth: CliProjectAuth,
+    auth: Auth<require::DatasetsRead>,
     db: web::Data<DB>,
     storage: web::Data<Arc<Storage>>,
 ) -> ResponseResult {

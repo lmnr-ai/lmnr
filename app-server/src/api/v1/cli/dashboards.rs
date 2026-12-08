@@ -1,4 +1,4 @@
-//! CLI dashboard and chart writes. Auth via `CliProjectAuth`; writes go through `crate::dashboards`
+//! CLI dashboard and chart writes. CLI user token; writes go through `crate::dashboards`
 //! to the frontend, which the UI writes through too. Charts are raw SQL, checked and test-run there
 //! (`lib/actions/dashboard/chart-query.ts`) before anything is saved. Reads go through
 //! `lmnr-cli sql query` (`dashboards` / `dashboard_charts`).
@@ -8,9 +8,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::access_policy::Actor;
 use crate::audit;
-use crate::auth::cli_user::CliProjectAuth;
+use crate::auth::{Auth, require};
 use crate::dashboards::{self, Dashboard};
 use crate::routes::types::ResponseResult;
 use crate::utils::frontend_url_with_default;
@@ -75,7 +74,7 @@ fn dashboard_response(req: &HttpRequest, dashboard: Dashboard) -> HttpResponse {
 #[post("dashboards")]
 pub async fn create_dashboard(
     req: HttpRequest,
-    auth: CliProjectAuth,
+    auth: Auth<require::DashboardsWrite>,
     body: web::Json<DashboardNameInput>,
     http_client: web::Data<reqwest::Client>,
 ) -> ResponseResult {
@@ -89,7 +88,7 @@ pub async fn create_dashboard(
 #[patch("dashboards/{dashboard_id}")]
 pub async fn rename_dashboard(
     req: HttpRequest,
-    auth: CliProjectAuth,
+    auth: Auth<require::DashboardsWrite>,
     path: web::Path<Uuid>,
     body: web::Json<DashboardNameInput>,
     http_client: web::Data<reqwest::Client>,
@@ -106,7 +105,7 @@ pub async fn rename_dashboard(
 #[delete("dashboards/{dashboard_id}")]
 pub async fn delete_dashboard(
     req: HttpRequest,
-    auth: CliProjectAuth,
+    auth: Auth<require::DashboardsWrite>,
     path: web::Path<Uuid>,
     http_client: web::Data<reqwest::Client>,
 ) -> ResponseResult {
@@ -124,7 +123,7 @@ pub async fn delete_dashboard(
 #[put("dashboards/{dashboard_id}/charts")]
 pub async fn upsert_charts(
     req: HttpRequest,
-    auth: CliProjectAuth,
+    auth: Auth<require::DashboardsWrite>,
     path: web::Path<Uuid>,
     body: web::Json<UpsertChartsInput>,
     http_client: web::Data<reqwest::Client>,
@@ -135,7 +134,7 @@ pub async fn upsert_charts(
         auth.project_id,
         dashboard_id,
         body.into_inner().charts,
-        Actor::Cli,
+        auth.caller.policy_actor(),
     )
     .await;
 
@@ -167,7 +166,7 @@ pub async fn upsert_charts(
 #[delete("dashboards/{dashboard_id}/charts")]
 pub async fn delete_charts(
     req: HttpRequest,
-    auth: CliProjectAuth,
+    auth: Auth<require::DashboardsWrite>,
     path: web::Path<Uuid>,
     body: web::Json<DeleteChartsInput>,
     http_client: web::Data<reqwest::Client>,

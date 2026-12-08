@@ -7,10 +7,9 @@ use uuid::Uuid;
 
 use crate::alerts;
 use crate::audit;
-use crate::auth::cli_user::CliProjectAuth;
-use crate::next_api::NextApiError;
+use crate::auth::{Auth, require};
 
-type AlertResult = Result<HttpResponse, NextApiError>;
+type AlertResult = actix_web::Result<HttpResponse>;
 
 /// The frontend answers with the alert row.
 fn target_alert(req: &HttpRequest, alert: &Value) {
@@ -26,14 +25,14 @@ fn target_alert(req: &HttpRequest, alert: &Value) {
 #[post("alerts")]
 pub async fn create_alert(
     req: HttpRequest,
-    auth: CliProjectAuth,
+    auth: Auth<require::AlertsWrite>,
     body: web::Json<Value>,
     http_client: web::Data<reqwest::Client>,
 ) -> AlertResult {
     let alert = alerts::create_alert(
         &http_client,
         auth.project_id,
-        auth.user_id,
+        auth.user_id()?,
         body.into_inner(),
     )
     .await?;
@@ -44,7 +43,7 @@ pub async fn create_alert(
 #[patch("alerts/{alert_id}")]
 pub async fn update_alert(
     req: HttpRequest,
-    auth: CliProjectAuth,
+    auth: Auth<require::AlertsWrite>,
     path: web::Path<Uuid>,
     body: web::Json<Value>,
     http_client: web::Data<reqwest::Client>,
@@ -52,7 +51,7 @@ pub async fn update_alert(
     let alert = alerts::update_alert(
         &http_client,
         auth.project_id,
-        auth.user_id,
+        auth.user_id()?,
         path.into_inner(),
         body.into_inner(),
     )
@@ -64,12 +63,12 @@ pub async fn update_alert(
 #[delete("alerts/{alert_id}")]
 pub async fn delete_alert(
     req: HttpRequest,
-    auth: CliProjectAuth,
+    auth: Auth<require::AlertsWrite>,
     path: web::Path<Uuid>,
     http_client: web::Data<reqwest::Client>,
 ) -> AlertResult {
     let alert_id = path.into_inner();
     audit::target(&req, [alert_id]).await;
-    alerts::delete_alert(&http_client, auth.project_id, auth.user_id, alert_id).await?;
+    alerts::delete_alert(&http_client, auth.project_id, auth.user_id()?, alert_id).await?;
     Ok(HttpResponse::Ok().json(json!({ "id": alert_id, "deleted": true })))
 }

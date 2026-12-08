@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     agent_versioning::ingest::AgentPrompt,
-    db::{DB, project_api_keys::ProjectApiKey, spans::Span},
+    auth::{Auth, require},
+    db::{DB, spans::Span},
     features::{Feature, is_feature_enabled},
     mq::{MessageQueue, stream::StreamPublisher},
     opentelemetry_proto::opentelemetry::proto::collector::trace::v1::ExportTraceServiceRequest,
@@ -58,7 +59,7 @@ pub struct RabbitMqSpanMessage {
 pub async fn process_traces(
     req: HttpRequest,
     body: Bytes,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::TracesIngest>,
     cache: web::Data<crate::cache::Cache>,
     spans_message_queue: web::Data<Arc<MessageQueue>>,
     spans_stream_publisher: web::Data<Option<Arc<StreamPublisher>>>,
@@ -74,7 +75,7 @@ pub async fn process_traces(
     // rate-limited caller doesn't cost us the protobuf/JSON parse.
     if let Some(limiter) = rate_limiter.get_ref() {
         if !limiter
-            .check(&cache, project_api_key.project_id, IngestionTransport::Http)
+            .check(&cache, auth.project_id, IngestionTransport::Http)
             .await
         {
             return Ok(HttpResponse::TooManyRequests().finish());
@@ -96,7 +97,7 @@ pub async fn process_traces(
             clickhouse.into_inner().as_ref().clone(),
             cache.clone(),
             spans_message_queue.clone(),
-            project_api_key.project_id,
+            auth.project_id,
         )
         .await
         .map_err(|e| {
@@ -110,7 +111,7 @@ pub async fn process_traces(
 
     let response = push_spans_to_queue(
         request,
-        project_api_key.project_id,
+        auth.project_id,
         spans_message_queue,
         db,
         cache,
