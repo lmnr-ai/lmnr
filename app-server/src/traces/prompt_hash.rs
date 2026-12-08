@@ -183,7 +183,8 @@ pub fn normalize_role(msg: &Value) -> Role {
             "user" | "human" => Role::User,
             "assistant" | "ai" | "model" | "chatbot" | "agent" | "bot" => Role::Assistant,
             "system" | "developer" => Role::System,
-            "tool" | "function" | "ipython" => Role::Tool,
+            // `toolresult`: pi-ai's camelCase `toolResult`.
+            "tool" | "function" | "ipython" | "toolresult" => Role::Tool,
             _ => Role::Other,
         },
     }
@@ -192,17 +193,34 @@ pub fn normalize_role(msg: &Value) -> Role {
 /// The role a message plays in the conversation, for storage. On top of
 /// [`normalize_role`]: a user message carrying only tool results (Anthropic
 /// `tool_result`, OTel GenAI `tool_call_response`, Gemini `functionResponse`)
-/// is a [`Role::Tool`], and an OpenAI
-/// Responses item with no `role` is classified by its `type`. User-task
-/// extraction keeps the role-only form, since its "last turn" starts after the
-/// latest assistant message.
-pub fn message_role(msg: &Value) -> Role {
+/// is a [`Role::Tool`], a roleless wrapper (OpenAI choice `message`, Gemini
+/// candidate `content`) takes its inner message's role, and an OpenAI
+/// Responses item with no `role` is classified by its `type`. Whatever an
+/// output item still leaves unclassified (bare content parts like `tool_use`,
+/// `role: "unknown"`) is the model's, so it is a [`Role::Assistant`].
+/// User-task extraction keeps the role-only form, since its "last turn" starts
+/// after the latest assistant message.
+pub fn message_role(msg: &Value, is_output: bool) -> Role {
+    match item_role(msg) {
+        Role::Other if is_output => Role::Assistant,
+        role => role,
+    }
+}
+
+fn item_role(msg: &Value) -> Role {
     if msg.get("role").is_some() {
         let role = normalize_role(msg);
         if role == Role::User && is_tool_result_only(msg) {
             return Role::Tool;
         }
         return role;
+    }
+    if let Some(inner) = msg
+        .get("message")
+        .or_else(|| msg.get("content"))
+        .filter(|inner| inner.get("role").is_some())
+    {
+        return item_role(inner);
     }
     match msg.get("type").and_then(Value::as_str) {
         Some(
@@ -833,12 +851,50 @@ Do not fabricate data.
                 json!({"type": "message", "role": "assistant"}),
                 Role::Assistant,
             ),
+            (json!({"role": "toolResult", "content": "r"}), Role::Tool),
+            // OpenAI choice and Gemini candidate wrappers.
+            (
+                json!({"finish_reason": "stop", "message": {"role": "assistant", "content": "a"}}),
+                Role::Assistant,
+            ),
+            (
+                json!({"content": {"role": "model", "parts": [{"text": "g"}]}, "finishReason": "STOP"}),
+                Role::Assistant,
+            ),
+            (
+                json!({"message": {"role": "user", "content": [{"type": "tool_result"}]}}),
+                Role::Tool,
+            ),
             (json!({"content": "no role"}), Role::Other),
+            (json!({"content": {"text": "no role"}}), Role::Other),
+            (json!({"type": "tool_use", "id": "t"}), Role::Other),
             (json!("bare string"), Role::Other),
         ];
         for (message, role) in cases {
-            assert_eq!(message_role(&message), role, "{message}");
+            assert_eq!(message_role(&message, false), role, "{message}");
         }
+    }
+
+    #[test]
+    fn unclassified_output_items_are_the_assistant_s() {
+        use serde_json::json;
+
+        let cases = [
+            json!({"type": "tool_use", "id": "t", "name": "n", "input": {}}),
+            json!({"type": "text", "text": "a"}),
+            json!({"type": "tool-call", "toolCallId": "c"}),
+            json!({"type": "toolCall", "id": "c"}),
+            json!({"role": "unknown", "content": "a"}),
+            json!("bare string"),
+        ];
+        for message in cases {
+            assert_eq!(message_role(&message, true), Role::Assistant, "{message}");
+        }
+        // An explicit role still wins on the output side.
+        assert_eq!(
+            message_role(&json!({"role": "tool", "content": "r"}), true),
+            Role::Tool
+        );
     }
 
     #[test]
