@@ -128,7 +128,7 @@ POST traces_metadata::update_trace_metadata traces:ingest
 const EXEMPT: &[(&str, &str)] = &[
     (
         "mcp::mcp_handler",
-        "one route for every MCP tool; each tool call is checked against its own scope",
+        "one route for every MCP tool; each call is checked against `mcp::tool_scope`",
     ),
     (
         "rystic::download",

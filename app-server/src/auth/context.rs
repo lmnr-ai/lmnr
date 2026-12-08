@@ -96,7 +96,7 @@ impl AuthContext {
     }
 
     /// The rule scopes replace: an ingest-only key may use ingestion and nothing else.
-    pub(super) fn surface_allows(&self) -> bool {
+    pub(crate) fn surface_allows(&self) -> bool {
         match &self.credential {
             Credential::ApiKey(key) => !key.is_ingest_only || self.surface == Surface::Ingest,
             Credential::CliToken { .. } | Credential::McpOAuth(_) => true,
