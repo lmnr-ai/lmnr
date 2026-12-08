@@ -20,6 +20,7 @@ import {
   useToday,
 } from "./hooks";
 import { buildDaySections, buildGroupTree, filterGroups, type GroupTreeOptions, toSectionKey } from "./tree";
+import type { GroupsGroupBy } from "./types";
 
 type Selection = { groupId: string | null; day: string | null };
 
@@ -35,9 +36,13 @@ export default function GroupsList() {
   const [expandedOverrides, setExpandedOverrides] = useState<Map<string, boolean>>(() => new Map());
   const isDateGrouped = settings.groupBy === "date";
 
-  // Folders start collapsed, except the ones holding the group selected when the page opened.
-  const [landing, setLanding] = useState<Selection | null>(null);
-  if (!landing && groupId && (!isDateGrouped || day)) setLanding({ groupId, day });
+  // Folders start collapsed, except the ones holding the group selected when this grouping was first
+  // shown. Captured per grouping: a None-mode capture has no day, so it can't reveal anything by date.
+  const [landings, setLandings] = useState<Partial<Record<GroupsGroupBy, Selection>>>({});
+  const landing = landings[settings.groupBy] ?? null;
+  if (!landing && groupId && (!isDateGrouped || day)) {
+    setLandings((prev) => ({ ...prev, [settings.groupBy]: { groupId, day } }));
+  }
 
   useEffect(() => {
     if (!groups || groups.length === 0) return;
