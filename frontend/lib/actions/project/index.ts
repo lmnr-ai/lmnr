@@ -137,6 +137,7 @@ async function deleteProjectDataFromClickHouse(
     "default.browser_session_events",
     "default.unique_content",
     "default.trajectory_content",
+    "default.trace_embeddings",
     "default.deduped_content",
     "default.llm_messages",
     "default.logs",

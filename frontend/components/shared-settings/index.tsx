@@ -31,6 +31,7 @@ import ProjectApiKeys from "@/components/settings/project-api-keys";
 import RenameProject from "@/components/settings/rename-project";
 import RenderTemplates from "@/components/settings/render-templates";
 import { SettingsSectionHeader } from "@/components/settings/settings-section";
+import TraceEndTrigger from "@/components/settings/trace-end-trigger";
 import { ThemeToggle } from "@/components/theme/theme-toggle";
 import { Badge } from "@/components/ui/badge";
 import Header from "@/components/ui/header";
@@ -264,6 +265,7 @@ const SharedSettings = ({
             <SettingsSectionHeader title="General" description="Manage your project settings and preferences" />
             <div className="flex flex-col gap-8">
               <RenameProject />
+              <TraceEndTrigger />
               <DeleteProject />
             </div>
           </>

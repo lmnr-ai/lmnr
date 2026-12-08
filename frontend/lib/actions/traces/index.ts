@@ -128,7 +128,7 @@ export async function getTraces(input: z.infer<typeof GetTracesSchema>): Promise
       item.snippetsCount = snippetsCountMap.get(item.id) ?? 0;
       const aiMatch = aiMatchMap.get(item.id);
       if (aiMatch) {
-        item.aiMatch = { confidence: aiMatch.confidence, step: aiMatch.step ?? undefined };
+        item.aiMatch = { confidence: aiMatch.confidence, preview: aiMatch.preview ?? undefined };
       }
     }
   }

@@ -1,10 +1,10 @@
-//! AI search (`src/ai_search`): step embeddings on `trajectory_content` and the
-//! search / SQL `ask()` built on them.
+//! AI search (`src/ai_search`): one embedding per trace (`trace_embeddings`)
+//! and the search / SQL `ask()` built on them.
 
 use super::{BoolEnv, NumEnv, StringEnv};
 
-/// Embed every new `trajectory_content` step after it is written. Needs
-/// `TRAJECTORY_CONTENT_WRITE_ENABLED` (nothing to embed otherwise) and an API key.
+/// Embed a trace when its project's trace-end trigger fires. Needs
+/// `TRAJECTORY_CONTENT_WRITE_ENABLED` (the text comes from it) and an API key.
 pub const EMBEDDINGS_ENABLED: BoolEnv = BoolEnv::new("TRAJECTORY_EMBEDDINGS_ENABLED", false);
 /// OpenAI-compatible `/embeddings` endpoint base.
 pub const EMBEDDINGS_BASE_URL: StringEnv = StringEnv::new(
@@ -18,15 +18,16 @@ pub const EMBEDDINGS_MODEL: StringEnv =
 /// Sent as `dimensions`. Changing it (or the model) moves every vector into a
 /// new space: rows of another length are skipped by search until re-embedded.
 pub const EMBEDDINGS_DIMENSIONS: NumEnv<u32> = NumEnv::new("TRAJECTORY_EMBEDDINGS_DIMENSIONS", 512);
-/// Characters of a step's rendered text that get embedded.
-pub const EMBEDDINGS_MAX_INPUT_CHARS: NumEnv<usize> =
-    NumEnv::new("TRAJECTORY_EMBEDDINGS_MAX_INPUT_CHARS", 6000);
+/// `cl100k_base` tokens of a trace's compressed text (`ai_search::trace_text`).
+/// OpenAI's embedding models accept 8,192.
+pub const EMBEDDINGS_TRACE_TOKEN_BUDGET: NumEnv<usize> =
+    NumEnv::new("TRAJECTORY_EMBEDDINGS_TRACE_TOKEN_BUDGET", 8000);
 /// Inputs per `/embeddings` request.
 pub const EMBEDDINGS_BATCH_SIZE: NumEnv<usize> =
     NumEnv::new("TRAJECTORY_EMBEDDINGS_BATCH_SIZE", 256);
 pub const NUM_EMBEDDING_WORKERS: NumEnv<usize> = NumEnv::new("NUM_TRAJECTORY_EMBEDDING_WORKERS", 2);
 
-/// Calibration of a step's cosine similarity into a confidence (see
+/// Calibration of a trace's cosine similarity into a confidence (see
 /// `ai_search::search::confidence`). Fitted on t2-bench / Terminal-Bench with
 /// `text-embedding-3-small` at 512 dimensions; cosine scales are
 /// model-specific, so refit all three when the model changes. How much of the

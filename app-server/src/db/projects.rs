@@ -51,6 +51,9 @@ pub struct ProjectSettings {
     /// Per-project eval-score direction overrides (score name -> isHigherBetter).
     /// Frontend-only concern; mirrored here so the JSONB round-trips losslessly.
     pub score_direction_overrides: std::collections::HashMap<String, bool>,
+    /// When a trace counts as finished and is embedded for AI search. The
+    /// signal trigger shape; defaults to the root span finishing.
+    pub trace_end_trigger: crate::signals::service::Trigger,
 }
 
 impl ProjectSettings {
@@ -79,6 +82,19 @@ mod pii_mode_tests {
             PiiMode::Off
         );
         assert_eq!(settings(r#"{"piiMode":"dual"}"#).pii_mode(), PiiMode::Dual);
+    }
+
+    #[test]
+    fn trace_end_trigger_defaults_to_the_root_span_and_reads_span_names() {
+        use crate::signals::service::Trigger;
+        assert_eq!(settings("{}").trace_end_trigger, Trigger::RootSpanFinished);
+        assert_eq!(
+            settings(r#"{"traceEndTrigger":{"type":"spanName","spanNames":["agent.run"]}}"#)
+                .trace_end_trigger,
+            Trigger::SpanName {
+                span_names: vec!["agent.run".to_string()]
+            }
+        );
     }
 
     #[test]

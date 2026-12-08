@@ -33,7 +33,7 @@ pub struct AiSearchRequest {
     pub limit: Option<usize>,
     pub min_confidence: Option<f64>,
     #[serde(default)]
-    pub include_steps: bool,
+    pub include_previews: bool,
     pub actor: Actor,
 }
 
@@ -51,7 +51,7 @@ fn not_configured() -> HttpResponse {
     HttpResponse::ServiceUnavailable().json(json!({ "error": NOT_CONFIGURED }))
 }
 
-/// Traces whose best step scores at least `minConfidence`, best first.
+/// Traces that score at least `minConfidence`, best first.
 #[post("ai-search")]
 pub async fn search_traces(
     project_id: web::Path<Uuid>,
@@ -70,8 +70,8 @@ pub async fn search_traces(
         return Ok(HttpResponse::BadRequest().json(json!({ "error": "query is empty" })));
     }
 
-    // Step text is raw `trajectory_content`, so under a masking policy it is
-    // withheld rather than masked, as with full-text search snippets.
+    // Previews are raw `trajectory_content` text, so under a masking policy
+    // they are withheld rather than masked, as with full-text search snippets.
     let policy = access_policy::for_actor_or_masked(
         &request.actor,
         project_id,
@@ -94,8 +94,8 @@ pub async fn search_traces(
         .filter(|m| m.confidence >= min_confidence)
         .cloned()
         .collect();
-    if request.include_steps && !policy.mask_pii {
-        search::attach_steps(ai, project_id, &mut matches).await?;
+    if request.include_previews && !policy.mask_pii {
+        search::attach_previews(ai, project_id, &mut matches).await?;
     }
 
     Ok(HttpResponse::Ok().json(AiSearchResponse {
@@ -104,7 +104,7 @@ pub async fn search_traces(
     }))
 }
 
-/// Queue the project's steps that have no embedding yet.
+/// Queue the project's traces that have no embedding yet.
 #[post("ai-search/backfill")]
 pub async fn backfill_embeddings(
     project_id: web::Path<Uuid>,

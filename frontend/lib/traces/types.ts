@@ -154,8 +154,8 @@ export type TraceRow = {
   outputSnippet?: { text: string; highlight: [number, number] };
   attributesSnippet?: { text: string; highlight: [number, number] };
   snippetsCount?: number;
-  // Set on AI search results: the trace's best step and its confidence.
-  aiMatch?: { confidence: number; step?: string };
+  // Set on AI search results: the trace's first user message and the match confidence.
+  aiMatch?: { confidence: number; preview?: string };
 };
 
 // Wire shape of one trace in a `trace_update` SSE event — mirrors the Rust

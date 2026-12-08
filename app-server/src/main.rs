@@ -22,7 +22,7 @@ use api::v1::browser_sessions::{
 };
 use ai_search::{
     AiSearch, TRAJECTORY_EMBEDDINGS_EXCHANGE, TRAJECTORY_EMBEDDINGS_QUEUE,
-    TRAJECTORY_EMBEDDINGS_ROUTING_KEY, worker::TrajectoryEmbeddingHandler,
+    TRAJECTORY_EMBEDDINGS_ROUTING_KEY, worker::TraceEmbeddingHandler,
 };
 use audit::{AUDIT_EXCHANGE, AUDIT_QUEUE, AUDIT_ROUTING_KEY, consumer::AuditEventHandler};
 use aws_config::BehaviorVersion;
@@ -1524,7 +1524,7 @@ fn main() -> anyhow::Result<()> {
                         worker_pool_clone.spawn(
                             WorkerType::TrajectoryEmbeddings,
                             env::ai_search::NUM_EMBEDDING_WORKERS.get(),
-                            move || TrajectoryEmbeddingHandler {
+                            move || TraceEmbeddingHandler {
                                 ai_search: ai_search.clone(),
                             },
                             QueueConfig::new(

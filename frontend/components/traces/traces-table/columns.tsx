@@ -27,7 +27,7 @@ export const PREVIEW_COLUMN: ColumnDef<TraceRow, any> = {
   size: 420,
   cell: (row) =>
     row.row.original.aiMatch ? (
-      <AiMatchPreview confidence={row.row.original.aiMatch.confidence} step={row.row.original.aiMatch.step} />
+      <AiMatchPreview confidence={row.row.original.aiMatch.confidence} preview={row.row.original.aiMatch.preview} />
     ) : (
       <SnippetPreview
         inputSnippet={row.row.original.inputSnippet}

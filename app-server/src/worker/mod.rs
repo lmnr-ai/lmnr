@@ -187,7 +187,7 @@ impl std::fmt::Display for WorkerType {
             WorkerType::SpVersioning => write!(f, "sp_versioning"),
             WorkerType::UserTemplateVersioning => write!(f, "user_template_versioning"),
             WorkerType::SpRegexExtraction => write!(f, "sp_regex_extraction"),
-            WorkerType::TrajectoryEmbeddings => write!(f, "trajectory_embeddings"),
+            WorkerType::TrajectoryEmbeddings => write!(f, "trace_embeddings"),
         }
     }
 }

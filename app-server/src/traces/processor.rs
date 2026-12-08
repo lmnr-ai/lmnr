@@ -377,8 +377,17 @@ pub async fn process_span_messages(
     let ((), span_result) = tokio::join!(trace_branch, span_branch);
     span_result?;
 
-    if *ai_search::EMBEDDINGS_ENABLED && !trajectory_rows.is_empty() {
-        ai_search::publish_for_embedding(&trajectory_rows, &queue).await;
+    // After the spans insert, like signals: the worker reads the trace's
+    // `trajectory_content` back. Data planes have no such table.
+    if config.is_none() {
+        ai_search::trigger::publish_finished_traces(
+            &trace_aggregations,
+            &batch.spans,
+            db.clone(),
+            cache.clone(),
+            &queue,
+        )
+        .await;
     }
 
     if let Err(e) = insert_agent_prompts(&clickhouse, &agent_prompts).await {

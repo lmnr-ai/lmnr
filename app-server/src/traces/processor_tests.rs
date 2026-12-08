@@ -159,6 +159,7 @@ impl Harness {
                 pii_mode: Some(mode),
                 remove_pii: false,
                 score_direction_overrides: Default::default(),
+                trace_end_trigger: Default::default(),
             },
         };
         self.cache

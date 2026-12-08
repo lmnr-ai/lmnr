@@ -1,7 +1,11 @@
+import { eq } from "drizzle-orm";
 import { z } from "zod/v4";
 
+import { parseStoredProjectSettings } from "@/lib/actions/project/settings";
 import { executeQuery } from "@/lib/actions/sql";
 import { clickhouseClient } from "@/lib/clickhouse/client";
+import { db } from "@/lib/db/drizzle";
+import { projects } from "@/lib/db/migrations/schema";
 import {
   TRACE_HEALTH_MAX_LINKED_IDS,
   TRACE_HEALTH_SAMPLE_SIZE,
@@ -39,6 +43,11 @@ const recentTracesQuery = (days: number | null) => `
 
 const MAX_IDS = TRACE_HEALTH_MAX_LINKED_IDS;
 
+// A span the project's trace end trigger fires on (`projects.settings.traceEndTrigger`).
+const IS_TRIGGER = `if({triggerOnRoot: UInt8} = 1, ${IS_ROOT}, has({triggerNames: Array(String)}, name))`;
+// The trigger never fired, or a span ended after the last span it fired on.
+const AFTER_TRACE_END = "n_trigger = 0 OR last_end > trigger_end";
+
 // Raw `spans`, not the query engine's view: see RAW_LLM_NO_INPUT. Bypassing the engine means scoping
 // to the project here; the trace ids come from the engine-scoped lookup above.
 // Per-trace counts first, so the root-span check (a per-trace property) shares the scan with the span checks.
@@ -60,7 +69,9 @@ const SPAN_CHECKS_QUERY = `
     sum(n_llm_no_cost) AS llmNoCost,
     count() AS traces,
     countIf(n_roots > 1) AS multiRoot,
-    groupArrayIf(${MAX_IDS})(trace_id, n_roots > 1) AS multiRootIds
+    groupArrayIf(${MAX_IDS})(trace_id, n_roots > 1) AS multiRootIds,
+    countIf(${AFTER_TRACE_END}) AS afterTraceEnd,
+    groupArrayIf(${MAX_IDS})(trace_id, ${AFTER_TRACE_END}) AS afterTraceEndIds
   FROM (
     SELECT
       trace_id,
@@ -77,7 +88,10 @@ const SPAN_CHECKS_QUERY = `
       countIf(${RAW_LLM_NO_MODEL}) AS n_llm_no_model,
       countIf(${RAW_LLM_NO_USAGE}) AS n_llm_no_usage,
       countIf(${RAW_LLM_NO_COST}) AS n_llm_no_cost,
-      countIf(${IS_ROOT}) AS n_roots
+      countIf(${IS_ROOT}) AS n_roots,
+      countIf(${IS_TRIGGER}) AS n_trigger,
+      maxIf(end_time, ${IS_TRIGGER}) AS trigger_end,
+      max(end_time) AS last_end
     FROM spans
     WHERE project_id = {projectId: UUID}
       AND trace_id IN ({traceIds: Array(UUID)})
@@ -111,6 +125,8 @@ interface SpanChecksRow {
   traces: Num;
   multiRoot: Num;
   multiRootIds: string[];
+  afterTraceEnd: Num;
+  afterTraceEndIds: string[];
 }
 
 const result = (
@@ -155,11 +171,23 @@ const getRecentTraces = async (projectId: string) => {
   return traces;
 };
 
+const getTraceEndTrigger = async (projectId: string) => {
+  const [row] = await db
+    .select({ settings: projects.settings })
+    .from(projects)
+    .where(eq(projects.id, projectId))
+    .limit(1);
+  const trigger = parseStoredProjectSettings(row?.settings).traceEndTrigger;
+  return trigger.type === "spanName"
+    ? { triggerOnRoot: 0, triggerNames: trigger.spanNames }
+    : { triggerOnRoot: 1, triggerNames: [] };
+};
+
 const getSpanChecks = async (projectId: string, traceIds: string[], oldestStart: string) => {
   const result = await clickhouseClient.query({
     query: SPAN_CHECKS_QUERY,
     format: "JSONEachRow",
-    query_params: { projectId, traceIds, oldestStart },
+    query_params: { projectId, traceIds, oldestStart, ...(await getTraceEndTrigger(projectId)) },
     // Reads `length(input)` from the column's size subcolumn, so only the empty-value match touches
     // payloads. Prod pins `compatibility = 24.6`, which turns this off.
     clickhouse_settings: { optimize_functions_to_subcolumns: 1 },
@@ -189,7 +217,8 @@ export async function getTraceHealth(input: z.infer<typeof GetTraceHealthSchema>
       result("llm-missing-model", s.llmSpans, s.llmNoModel),
       result("llm-missing-usage", s.llmOkSpans, s.llmNoUsage),
       result("llm-missing-cost", s.llmSpansWithTokens, s.llmNoCost),
-      result("multiple-root-spans", s.traces, s.multiRoot, s.multiRootIds)
+      result("multiple-root-spans", s.traces, s.multiRoot, s.multiRootIds),
+      result("spans-after-trace-end", s.traces, s.afterTraceEnd, s.afterTraceEndIds)
     );
   }
 

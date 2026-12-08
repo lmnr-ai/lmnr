@@ -123,6 +123,7 @@ uuid = {version = "1.19.0", features = ["v4", "v5", "fast-rng", "macro-diagnosti
 zstd = "0.13"
 grep-regex = "0.1.14"
 grep-matcher = "0.1.9"
+tiktoken-rs = "0.12.1"
 
 [build-dependencies]
 tonic-prost-build = "0.14"

@@ -10,6 +10,7 @@ export const TRACE_HEALTH_CHECK_IDS = [
   "llm-missing-usage",
   "llm-missing-cost",
   "traces-missing-session",
+  "spans-after-trace-end",
 ] as const;
 
 export type TraceHealthCheckId = (typeof TRACE_HEALTH_CHECK_IDS)[number];
@@ -154,6 +155,18 @@ export const TRACE_HEALTH_CHECKS: TraceHealthCheck[] = [
         { column: "total_cost", operator: Operator.Eq, value: 0, dataType: "number" },
       ],
     },
+  },
+  {
+    id: "spans-after-trace-end",
+    name: "Trace end trigger",
+    category: "evals",
+    title: "Traces get spans after the trace end trigger",
+    impact:
+      "AI search embeds a trace when the trace end trigger fires, so spans that end later, or traces where it never fires, are missing from search.",
+    fix: "End the root span last (await background work before it closes), or set the trace end trigger to the span that closes your run.",
+    link: { label: "Open trace end settings", path: "settings?tab=general" },
+    unit: "traces",
+    table: { view: "traces", idColumn: "id" },
   },
   {
     id: "traces-missing-session",

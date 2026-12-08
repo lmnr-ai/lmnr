@@ -1,5 +1,5 @@
 //! SQL `ask('question')`: the AI-search confidence (0..1) that the row's trace
-//! contains a step matching the question (`ai_search::search`).
+//! matches the question (`ai_search::search`).
 //!
 //! ClickHouse cannot embed a question, so `ask` never reaches it. The engine
 //! first collects the questions (`collect_questions`), resolves each one to

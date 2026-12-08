@@ -19,7 +19,7 @@ import { db } from "@/lib/db/drizzle";
 import { projects, subscriptionTiers, workspaces } from "@/lib/db/migrations/schema";
 import { Feature, isFeatureEnabled } from "@/lib/features/features";
 
-import { PII_MODES } from "./types";
+import { DEFAULT_TRACE_END_TRIGGER, PII_MODES } from "./types";
 
 const ProjectSettingsSchema = z
   .object({
@@ -38,6 +38,15 @@ const ProjectSettingsSchema = z
     /// the parse and reset every other setting to its default. Write the FULL
     /// list, for the same `||` reason as `scoreDirectionOverrides`.
     hiddenTraceHealthChecks: z.array(z.string().max(64)).max(100),
+    /// When a trace counts as finished and is embedded for AI search. Read by
+    /// the app-server; the "spans after trace end" health check reads it too.
+    traceEndTrigger: z.discriminatedUnion("type", [
+      z.object({ type: z.literal("rootSpanFinished") }),
+      z.object({
+        type: z.literal("spanName"),
+        spanNames: z.array(z.string().trim().min(1).max(256)).min(1).max(20),
+      }),
+    ]),
   })
   // `.strict()` rejects unknown keys — a typo in the UI surfaces as 400
   // rather than silently dropping into the JSONB row.
@@ -51,6 +60,7 @@ const DEFAULT_PROJECT_SETTINGS: ProjectSettings = {
   piiMode: "off",
   scoreDirectionOverrides: {},
   hiddenTraceHealthChecks: [],
+  traceEndTrigger: DEFAULT_TRACE_END_TRIGGER,
 };
 
 /**

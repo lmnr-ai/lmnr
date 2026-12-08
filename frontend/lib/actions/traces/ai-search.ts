@@ -4,7 +4,7 @@ import { callAppServer } from "@/lib/api/backend";
 import { type SpanSearchType } from "@/lib/clickhouse/types";
 import { type TimeRange } from "@/lib/clickhouse/utils";
 
-// A trace matches when its best step reaches this confidence. App-server
+// A trace matches when its embedding reaches this confidence. App-server
 // calibrates confidence so 0.5 is the same bar SQL `ask(...) > 0.5` uses.
 export const AI_SEARCH_MIN_CONFIDENCE = 0.5;
 
@@ -12,11 +12,10 @@ export interface AiSearchMatch {
   traceId: string;
   // The session id, or the trace id when the trace has no session.
   sessionId: string;
-  spanId: string;
   confidence: number;
   similarity: number;
-  // Rendered text of the best-matching step; withheld under PII masking.
-  step?: string | null;
+  // The trace's first user message; withheld under PII masking.
+  preview?: string | null;
 }
 
 // Best first. Throws when AI search is unavailable so the table shows why,
@@ -25,12 +24,12 @@ export const aiSearchTraces = async ({
   projectId,
   query,
   timeRange,
-  includeSteps,
+  includePreviews,
 }: {
   projectId: string;
   query: string;
   timeRange?: TimeRange;
-  includeSteps?: boolean;
+  includePreviews?: boolean;
 }): Promise<AiSearchMatch[]> => {
   const trimmed = query.trim();
   if (!trimmed) return [];
@@ -40,7 +39,7 @@ export const aiSearchTraces = async ({
       query: trimmed,
       ...timeRangeToIso(timeRange),
       minConfidence: AI_SEARCH_MIN_CONFIDENCE,
-      includeSteps: includeSteps ?? false,
+      includePreviews: includePreviews ?? false,
       actor: await resolveSqlActor(),
     },
   });
@@ -75,7 +74,7 @@ export const resolveTraceSearch = async ({
   if (!search) return { traceIds: [], noMatches: false, spanHits: [], aiMatches: [] };
 
   if (searchMode === "ai") {
-    const aiMatches = await aiSearchTraces({ projectId, query: search, timeRange, includeSteps: getSnippets });
+    const aiMatches = await aiSearchTraces({ projectId, query: search, timeRange, includePreviews: getSnippets });
     const traceIds = aiMatches.map((m) => m.traceId);
     return { traceIds, noMatches: traceIds.length === 0, spanHits: [], aiMatches };
   }
