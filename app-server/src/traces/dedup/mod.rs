@@ -194,7 +194,9 @@ async fn stamp_keys(cache: &Cache, keys: &[String], ttl_seconds: u64) {
 /// Where a shared row's content appeared: the `trajectory_content` columns
 /// `unique_content` does not have. `start_time` is when the content came to
 /// exist: the span's start for its input, its end for its output, so a long
-/// agent-loop span's outputs sort after the spans nested inside it.
+/// agent-loop span's outputs sort after the spans nested inside it. The end is
+/// clamped to the start: an unset OTLP end (epoch) or a skewed one would
+/// otherwise win earliest-wins for good.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ContentOrigin {
     pub start_time: DateTime<Utc>,
@@ -210,7 +212,7 @@ impl ContentOrigin {
     pub fn new(span: &Span, position: u32, is_output: bool, role: i8) -> Self {
         Self {
             start_time: if is_output {
-                span.end_time
+                span.end_time.max(span.start_time)
             } else {
                 span.start_time
             },
@@ -399,6 +401,26 @@ mod tests {
         let mut marks = SeenMarks::default();
         batch.storage_marks(&mut marks, |i| i == 0);
         assert_eq!(marks.storage_keys.len(), 1);
+    }
+
+    #[test]
+    fn output_origin_is_the_span_end_never_before_its_start() {
+        let start = Utc::now();
+        let mut span = Span {
+            start_time: start,
+            end_time: start + chrono::Duration::seconds(5),
+            ..Default::default()
+        };
+        assert_eq!(ContentOrigin::new(&span, 0, false, 2).start_time, start);
+        assert_eq!(
+            ContentOrigin::new(&span, 0, true, 3).start_time,
+            span.end_time
+        );
+        // Unset OTLP end (epoch) and a skewed end both fall back to the start.
+        for end_time in [DateTime::UNIX_EPOCH, start - chrono::Duration::seconds(1)] {
+            span.end_time = end_time;
+            assert_eq!(ContentOrigin::new(&span, 0, true, 3).start_time, start);
+        }
     }
 
     #[test]
