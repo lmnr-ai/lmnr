@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use super::{
     OBSERVATIONS_EXCHANGE, OBSERVATIONS_ROUTING_KEY, SPANS_DATA_PLANE_EXCHANGE,
-    SPANS_DATA_PLANE_ROUTING_KEY,
+    SPANS_DATA_PLANE_ROUTING_KEY, SPANS_PII_EXCHANGE, SPANS_PII_ROUTING_KEY,
     dedup::{
         messages::{MessageDedup, build_message_dedup},
         session::resolve_session,
@@ -30,7 +30,8 @@ use crate::{
     api::v1::traces::RabbitMqSpanMessage,
     cache::Cache,
     data_plane::get_workspace_deployment,
-    db::{DB, spans::Span, workspaces::DeploymentMode},
+    db::{DB, projects::PiiMode, spans::Span, workspaces::DeploymentMode},
+    env,
     mq::{MessageQueue, MessageQueueTrait, stream::StreamPublisher, utils::mq_max_payload},
     opentelemetry_proto::opentelemetry::proto::collector::trace::v1::{
         ExportTracePartialSuccess, ExportTraceServiceRequest, ExportTraceServiceResponse,
@@ -43,6 +44,7 @@ use crate::{
         },
         span_attributes::{SPAN_AGENT_HASH, SPAN_PROMPT_HASH},
     },
+    utils::limits::get_workspace_info_for_project_id,
 };
 
 /// System prompt of an LLM span with its hashes: the agent identity (`None`
@@ -243,6 +245,7 @@ pub async fn publish_span_messages(
 
     match workspace_deployment.mode {
         DeploymentMode::CLOUD => {
+            let pii_lane = uses_pii_lane(&db, &cache, project_id).await;
             // Streams when configured, else the quorum queue. Routing key is the
             // FIRST span's trace_id: a batch from one export call is
             // overwhelmingly single-trace, and keeping the whole batch on one
@@ -250,7 +253,7 @@ pub async fn publish_span_messages(
             // upsert. Splitting per-trace would multiply small records for no
             // gain.
             let stream_published = match spans_stream_publisher.as_ref() {
-                Some(publisher) => {
+                Some(publisher) if !pii_lane => {
                     let key = messages
                         .first()
                         .map(|m| m.span.trace_id.to_string())
@@ -268,10 +271,14 @@ pub async fn publish_span_messages(
                         }
                     }
                 }
-                None => false,
+                _ => false,
             };
 
-            if !stream_published {
+            if pii_lane {
+                queue
+                    .publish(&mq_message, SPANS_PII_EXCHANGE, SPANS_PII_ROUTING_KEY, None)
+                    .await?;
+            } else if !stream_published {
                 queue
                     .publish(
                         &mq_message,
@@ -332,6 +339,23 @@ pub async fn publish_span_messages(
     .await;
 
     Ok(0)
+}
+
+/// Whether a project's spans go to `spans_pii_queue`. Routing only: the
+/// consumer resolves PII modes itself and redacts on either queue, so a span
+/// that lands on the main path (lookup failure, a mode flipped in flight) is
+/// still redacted, just without the isolation.
+async fn uses_pii_lane(db: &Arc<DB>, cache: &Arc<Cache>, project_id: Uuid) -> bool {
+    if !env::mq::PII_SPANS_QUEUE_ENABLED.get() {
+        return false;
+    }
+    match get_workspace_info_for_project_id(db.clone(), cache.clone(), project_id).await {
+        Ok(info) => info.is_some_and(|info| info.settings.pii_mode() != PiiMode::Off),
+        Err(e) => {
+            log::warn!("[SPANS] PII mode lookup for project [{project_id}] failed: {e:#}");
+            false
+        }
+    }
 }
 
 // TODO: Implement partial_success

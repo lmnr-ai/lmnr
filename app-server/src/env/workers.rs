@@ -6,6 +6,9 @@ use super::NumEnv;
 
 pub const NUM_SPANS: NumEnv<usize> = NumEnv::new("NUM_SPANS_WORKERS", 4);
 pub const NUM_DATA_PLANE_SPANS: NumEnv<usize> = NumEnv::new("NUM_DATA_PLANE_SPANS_WORKERS", 0);
+/// Consumers of `spans_pii_queue`. Their throughput is bounded by the
+/// pii-redactor, so size them against its capacity, not span volume.
+pub const NUM_PII_SPANS: NumEnv<usize> = NumEnv::new("NUM_PII_SPANS_WORKERS", 2);
 pub const NUM_SPANS_INDEXER: NumEnv<usize> = NumEnv::new("NUM_SPANS_INDEXER_WORKERS", 4);
 pub const NUM_BROWSER_EVENTS: NumEnv<usize> = NumEnv::new("NUM_BROWSER_EVENTS_WORKERS", 4);
 pub const NUM_LOGS: NumEnv<usize> = NumEnv::new("NUM_LOGS_WORKERS", 4);
