@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -337,19 +336,15 @@ pub async fn process_span_messages(
         .iter()
         .map(|&i| &batch.spans[i])
         .collect();
-    let seen_marks = collect_seen_marks(&dedup, &recordable_refs, &pii_outcome);
-    // Each content row goes to one table. `unique_content` gets only the rows
-    // `trajectory_content` must not take (failed redaction), or every row when
-    // `trajectory_content` is off or absent (data planes).
-    let (unique_rows, trajectory_rows) = if trajectory_content_enabled && config.is_none() {
-        let failed = |i| pii_outcome.shared_row_failed(i);
-        (
-            Cow::Owned(dedup.shared_content.failed_rows(failed)),
-            dedup.shared_content.trajectory_rows(failed),
-        )
+    // Content goes to `trajectory_content`, or to the legacy `unique_content`
+    // when that is off or absent (data planes), never to both.
+    let write_trajectory = trajectory_content_enabled && config.is_none();
+    let (unique_rows, trajectory_rows) = if write_trajectory {
+        (&[][..], dedup.shared_content.trajectory_rows())
     } else {
-        (Cow::Borrowed(dedup.shared_content.rows()), Vec::new())
+        (dedup.shared_content.rows(), Vec::new())
     };
+    let seen_marks = collect_seen_marks(&dedup, &recordable_refs, &pii_outcome, !write_trajectory);
 
     // The trace tables run in parallel with the span path; the span path
     // itself is strictly ordered (see `write_span_tables`).
@@ -373,7 +368,7 @@ pub async fn process_span_messages(
     let span_branch = write_span_tables(
         &ch,
         config,
-        &unique_rows,
+        unique_rows,
         &trajectory_rows,
         &large_io_rows,
         &ch_spans,
@@ -869,20 +864,24 @@ fn offload_large_io(
 
 /// Storage marks for content presence, trace-new marks for the search "first
 /// occurrence per trace" semantic; stamped ONLY after both inserts (see
-/// `write_span_tables`). Rows whose redaction failed get no storage mark, so
-/// the next occurrence is a storage miss and re-inserts them (RMT keeps the
-/// latest), healing the row once the redactor is back. A span whose text was
-/// kept out of the index likewise gets no trace-new marks: its messages stay
-/// trace-new so a later span in the trace carries them to Quickwit.
+/// `write_span_tables`). With `heal_failed_rows` (writes go to
+/// `unique_content`), rows whose redaction failed get no storage mark, so the
+/// next occurrence is a storage miss and re-inserts them (RMT keeps the
+/// latest), healing the row once the redactor is back. `trajectory_content`
+/// keeps the earliest row, so a re-insert could not heal it there. A span
+/// whose text was kept out of the index likewise gets no trace-new marks: its
+/// messages stay trace-new so a later span in the trace carries them to
+/// Quickwit.
 fn collect_seen_marks(
     dedup: &DedupBatches,
     recordable: &[&Span],
     pii_outcome: &PiiOutcome,
+    heal_failed_rows: bool,
 ) -> SeenMarks {
     let mut marks = SeenMarks::default();
-    dedup
-        .shared_content
-        .storage_marks(&mut marks, |i| pii_outcome.shared_row_failed(i));
+    dedup.shared_content.storage_marks(&mut marks, |i| {
+        heal_failed_rows && pii_outcome.shared_row_failed(i)
+    });
     let unindexable = |dedup_idx: usize| !pii_outcome.is_indexable(dedup_idx);
     dedup
         .input

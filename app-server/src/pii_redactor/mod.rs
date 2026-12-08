@@ -20,8 +20,10 @@
 //! Failure (RPC error, oversize, unparsable canonical text, malformed masks)
 //! leaves the span or row as it arrived and unchecked (`pii_checked =
 //! false`), which the masked read path renders as unavailable. A failed
-//! shared row is written to `unique_content` only, with no `s2:` mark, so the
-//! next occurrence re-inserts it into `trajectory_content`; a failed `dual`
+//! shared row is written to `trajectory_content` unchecked and stamped, and
+//! stays unchecked: that table keeps the earliest row (an accepted risk). On
+//! the legacy `unique_content` path it gets no `s2:` mark, so the next
+//! occurrence re-inserts it and latest-wins heals it; a failed `dual`
 //! span gets no `tn:` marks and no text in its Quickwit document
 //! ([`PiiOutcome::is_indexable`]). A failed `redact` span stays
 //! indexable: its raw text is stored for every reader anyway. Redactor

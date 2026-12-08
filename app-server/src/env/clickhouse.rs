@@ -38,9 +38,9 @@ pub const LARGE_PAYLOAD_PREVIEW_BYTES: NumEnv<usize> =
     NumEnv::new("LARGE_PAYLOAD_PREVIEW_BYTES", 16_384);
 
 /// Store deduplicated content in `trajectory_content`, the session-ordered
-/// store trajectory reads (Signals) are built on. `unique_content` then gets
-/// only rows whose PII redaction failed. `false` writes everything to
-/// `unique_content` instead, as before ClickHouse migration 90. Readers try
+/// store trajectory reads (Signals) are built on, and nothing to the legacy
+/// `unique_content`. `false` writes everything to `unique_content` instead,
+/// as before ClickHouse migration 90. Readers try
 /// `trajectory_content`, then `unique_content` (migration 92), so either value
 /// reads back the same content.
 pub const TRAJECTORY_CONTENT_WRITE_ENABLED: BoolEnv =

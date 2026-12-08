@@ -744,7 +744,7 @@ mod tests {
             vec![vec![user_role, assistant_role], vec![user_role]]
         );
 
-        let rows = shared.trajectory_rows(|_| false);
+        let rows = shared.trajectory_rows();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].content_hash, content_hash(&user));
         assert_eq!(rows[0].span_id, first.span_id);
@@ -762,7 +762,7 @@ mod tests {
             true,
             &mut shared,
         );
-        assert!(shared.trajectory_rows(|_| false)[0].is_output);
+        assert!(shared.trajectory_rows()[0].is_output);
     }
 
     #[test]
@@ -781,7 +781,7 @@ mod tests {
         let mut shared = SharedContentBatch::default();
         let batch = MessageBatch::build(&[&span], &[Some(dedup)], false, &mut shared);
         assert_eq!(batch.span_roles[0], vec![Role::Other as i8]);
-        assert_eq!(shared.trajectory_rows(|_| false)[0].role, Role::Other as i8);
+        assert_eq!(shared.trajectory_rows()[0].role, Role::Other as i8);
     }
 
     #[test]
@@ -800,6 +800,6 @@ mod tests {
         let mut shared = SharedContentBatch::default();
         let batch = MessageBatch::build(&[&span], &[Some(dedup)], false, &mut shared);
         assert!(batch.span_roles[0].is_empty());
-        assert_eq!(shared.trajectory_rows(|_| false)[0].role, Role::Other as i8);
+        assert_eq!(shared.trajectory_rows()[0].role, Role::Other as i8);
     }
 }
