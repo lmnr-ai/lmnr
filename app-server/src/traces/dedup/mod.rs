@@ -17,6 +17,7 @@
 //! the `unique_content` and `spans` inserts are both durable. The one
 //! producer-side write is the trace→session hint in [`session`].
 
+mod ai_sdk_turn;
 pub mod messages;
 pub mod session;
 pub mod tool_normalize;

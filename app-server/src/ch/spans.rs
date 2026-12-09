@@ -326,6 +326,9 @@ pub async fn get_trace_id_by_span_id(
 
 /// One LLM/CACHED span of a replay trace, with the reconstructed input and the
 /// raw output-bearing attributes needed by the debugger warmup (LAM-1715).
+/// `debug_input_hash` is the producer's replay key for the input as sent, set
+/// only when turn normalisation changed the stored input; otherwise the key is
+/// computed from `input`.
 ///
 /// `input` is the reconstructed message-array JSON from `spans_v1` (dedup'd
 /// spans store an empty `spans.input`; the view rebuilds it from
@@ -352,6 +355,8 @@ pub struct DebugCacheSpanRow {
     pub finish_reasons: String,
     /// `gen_ai.response.model` attribute. Empty if absent.
     pub model: String,
+    /// `lmnr.span.debug_input_hash` attribute. Empty if absent.
+    pub debug_input_hash: String,
 }
 
 /// Fetch one page of a trace's LLM + CACHED spans in `start_time` ASC order,
@@ -378,7 +383,8 @@ pub async fn query_debug_cache_spans_page(
                 JSONExtractRaw(attributes, 'gen_ai.output.messages') AS gen_ai_output,
                 JSONExtractRaw(attributes, 'gen_ai.response.finish_reason') AS finish_reason,
                 JSONExtractRaw(attributes, 'gen_ai.response.finish_reasons') AS finish_reasons,
-                JSONExtractString(attributes, 'gen_ai.response.model') AS model
+                JSONExtractString(attributes, 'gen_ai.response.model') AS model,
+                JSONExtractString(attributes, 'lmnr.span.debug_input_hash') AS debug_input_hash
             FROM spans_v1(project_id={project_id:UUID}, policy='{}')
             WHERE trace_id = {trace_id:UUID}
               AND span_type IN ('LLM', 'CACHED')
