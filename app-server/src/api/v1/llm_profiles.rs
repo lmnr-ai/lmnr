@@ -6,41 +6,42 @@
 use actix_web::{HttpRequest, HttpResponse, delete, get, patch, post, web};
 use uuid::Uuid;
 
+use crate::auth::{Auth, require};
 use crate::cache::Cache;
-use crate::db::{DB, project_api_keys::ProjectApiKey};
+use crate::db::DB;
 use crate::llm::profiles::service::{CreateLlmProfileInput, UpdateLlmProfileInput};
 
 #[get("llm-profiles")]
 pub async fn list_llm_profiles(
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::LlmProfilesRead>,
     db: web::Data<DB>,
 ) -> actix_web::Result<HttpResponse> {
-    Ok(handlers::list(&db, project_api_key.project_id).await)
+    Ok(handlers::list(&db, auth.project_id).await)
 }
 
 #[get("llm-profiles/{profile_id}")]
 pub async fn get_llm_profile(
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::LlmProfilesRead>,
     path: web::Path<Uuid>,
     db: web::Data<DB>,
 ) -> actix_web::Result<HttpResponse> {
-    Ok(handlers::get(&db, project_api_key.project_id, path.into_inner()).await)
+    Ok(handlers::get(&db, auth.project_id, path.into_inner()).await)
 }
 
 #[post("llm-profiles")]
 pub async fn create_llm_profile(
     req: HttpRequest,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::LlmProfilesWrite>,
     body: web::Json<CreateLlmProfileInput>,
     db: web::Data<DB>,
 ) -> actix_web::Result<HttpResponse> {
-    Ok(handlers::create(&req, &db, project_api_key.project_id, body.into_inner()).await)
+    Ok(handlers::create(&req, &db, auth.project_id, body.into_inner()).await)
 }
 
 #[patch("llm-profiles/{profile_id}")]
 pub async fn update_llm_profile(
     req: HttpRequest,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::LlmProfilesWrite>,
     path: web::Path<Uuid>,
     body: web::Json<UpdateLlmProfileInput>,
     db: web::Data<DB>,
@@ -50,7 +51,7 @@ pub async fn update_llm_profile(
         &req,
         &db,
         &cache,
-        project_api_key.project_id,
+        auth.project_id,
         path.into_inner(),
         body.into_inner(),
     )
@@ -60,19 +61,12 @@ pub async fn update_llm_profile(
 #[delete("llm-profiles/{profile_id}")]
 pub async fn delete_llm_profile(
     req: HttpRequest,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::LlmProfilesWrite>,
     path: web::Path<Uuid>,
     db: web::Data<DB>,
     cache: web::Data<Cache>,
 ) -> actix_web::Result<HttpResponse> {
-    Ok(handlers::delete(
-        &req,
-        &db,
-        &cache,
-        project_api_key.project_id,
-        path.into_inner(),
-    )
-    .await)
+    Ok(handlers::delete(&req, &db, &cache, auth.project_id, path.into_inner()).await)
 }
 
 /// Auth-agnostic bodies: resolve the project's workspace, run the service, map errors.

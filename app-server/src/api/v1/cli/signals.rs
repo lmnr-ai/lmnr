@@ -1,11 +1,11 @@
-//! CLI signal CRUD. Auth via `CliProjectAuth`; writes go through `signals::service`.
+//! CLI signal CRUD. CLI user token; writes go through `signals::service`.
 
 use actix_web::{HttpRequest, HttpResponse, delete, get, patch, post, web};
 use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::audit;
-use crate::auth::cli_user::CliProjectAuth;
+use crate::auth::{Auth, require};
 use crate::cache::Cache;
 use crate::db::{self, DB};
 use crate::features::{Feature, is_feature_enabled};
@@ -14,13 +14,13 @@ use crate::signals::service::{self, SignalInput, UpdateSignalInput};
 #[post("signals")]
 pub async fn create_signal(
     req: HttpRequest,
-    auth: CliProjectAuth,
+    auth: Auth<require::SignalsWrite>,
     body: web::Json<SignalInput>,
     db: web::Data<DB>,
     cache: web::Data<Cache>,
 ) -> actix_web::Result<HttpResponse> {
     // CLI JWT has no email; subscribe the creator like the drawer does.
-    let email = db::users::get_user_email(&db.pool, auth.user_id)
+    let email = db::users::get_user_email(&db.pool, auth.user_id()?)
         .await
         .map_err(actix_web::error::ErrorInternalServerError)?;
 
@@ -51,7 +51,7 @@ pub struct ListSignalsQuery {
 
 #[get("signals")]
 pub async fn list_signals(
-    auth: CliProjectAuth,
+    auth: Auth<require::SignalsRead>,
     query: web::Query<ListSignalsQuery>,
     db: web::Data<DB>,
 ) -> actix_web::Result<HttpResponse> {
@@ -66,7 +66,7 @@ pub async fn list_signals(
 
 #[get("signals/{signal_id}")]
 pub async fn get_signal(
-    auth: CliProjectAuth,
+    auth: Auth<require::SignalsRead>,
     path: web::Path<Uuid>,
     db: web::Data<DB>,
 ) -> actix_web::Result<HttpResponse> {
@@ -80,7 +80,7 @@ pub async fn get_signal(
 
 #[get("signals/{signal_id}/versions")]
 pub async fn list_signal_versions(
-    auth: CliProjectAuth,
+    auth: Auth<require::SignalsRead>,
     path: web::Path<Uuid>,
     db: web::Data<DB>,
 ) -> actix_web::Result<HttpResponse> {
@@ -95,7 +95,7 @@ pub async fn list_signal_versions(
 #[patch("signals/{signal_id}")]
 pub async fn update_signal(
     req: HttpRequest,
-    auth: CliProjectAuth,
+    auth: Auth<require::SignalsWrite>,
     path: web::Path<Uuid>,
     body: web::Json<UpdateSignalInput>,
     db: web::Data<DB>,
@@ -122,7 +122,7 @@ pub async fn update_signal(
 #[delete("signals/{signal_id}")]
 pub async fn delete_signal(
     req: HttpRequest,
-    auth: CliProjectAuth,
+    auth: Auth<require::SignalsWrite>,
     path: web::Path<Uuid>,
     db: web::Data<DB>,
     cache: web::Data<Cache>,

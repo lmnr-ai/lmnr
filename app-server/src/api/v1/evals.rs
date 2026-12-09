@@ -3,9 +3,10 @@ use std::{collections::HashMap, sync::Arc};
 use super::debugger;
 use crate::{
     audit,
+    auth::{Auth, require},
     cache::Cache,
     datasets_v2,
-    db::{self, DB, project_api_keys::ProjectApiKey},
+    db::{self, DB},
     evaluations::{
         EvaluationTrialResult, UpdatedTrialStrings, insert_evaluation_trials,
         realtime::{
@@ -49,7 +50,7 @@ pub async fn init_eval(
     db: web::Data<DB>,
     name_generator: web::Data<Arc<NameGenerator>>,
     pubsub: web::Data<Arc<PubSub>>,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::EvalsWrite>,
 ) -> ResponseResult {
     let body = body.into_inner();
     if let Some(dataset) = body
@@ -63,7 +64,7 @@ pub async fn init_eval(
         })));
     }
     let group_name = body.group_name.unwrap_or("default".to_string());
-    let project_id = project_api_key.project_id;
+    let project_id = auth.project_id;
     let metadata = body.metadata;
     let name = if let Some(name) = body.name {
         name
@@ -124,11 +125,11 @@ pub async fn update_eval(
     eval_id: web::Path<Uuid>,
     req: Json<UpdateEvalRequest>,
     db: web::Data<DB>,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::EvalsWrite>,
 ) -> ResponseResult {
     let eval_id = eval_id.into_inner();
     let req = req.into_inner();
-    let project_id = project_api_key.project_id;
+    let project_id = auth.project_id;
 
     let evaluation =
         db::evaluations::update_evaluation(&db.pool, eval_id, project_id, &req.name, &req.metadata)
@@ -155,11 +156,11 @@ pub async fn save_eval_trials(
     clickhouse: web::Data<clickhouse::Client>,
     cache: web::Data<Cache>,
     pubsub: web::Data<Arc<PubSub>>,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::EvalsWrite>,
 ) -> ResponseResult {
     let eval_id = eval_id.into_inner();
     let req = req.into_inner();
-    let project_id = project_api_key.project_id;
+    let project_id = auth.project_id;
     let points = req.points;
     let group_name = req.group_name.unwrap_or("default".to_string());
     let clickhouse = clickhouse.into_inner().as_ref().clone();
@@ -207,12 +208,12 @@ pub async fn update_eval_trial(
     clickhouse: web::Data<clickhouse::Client>,
     cache: web::Data<Cache>,
     pubsub: web::Data<Arc<PubSub>>,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::EvalsWrite>,
 ) -> ResponseResult {
     let (eval_id, trial_id) = path.into_inner();
     let req = req.into_inner();
     let clickhouse = clickhouse.into_inner().as_ref().clone();
-    let project_id = project_api_key.project_id;
+    let project_id = auth.project_id;
 
     let group_id = db::evaluations::get_evaluation_group_id(&db.pool, eval_id, project_id).await?;
 

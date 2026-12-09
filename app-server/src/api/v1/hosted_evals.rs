@@ -15,9 +15,10 @@ use super::payload::{
 };
 use crate::{
     audit,
+    auth::{Auth, require},
     cache::Cache,
     ch::evaluation_logs::{self, CHEvaluationLog, LogState},
-    db::{DB, project_api_keys::ProjectApiKey},
+    db::DB,
     env,
     features::{Feature, is_feature_enabled},
     hosted_evals::{
@@ -115,44 +116,32 @@ pub struct CreateImageRequest {
 #[post("/hosted-evals/images/layers/missing")]
 pub async fn missing_layers(
     req: Json<LayersRequest>,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::EvalsRead>,
     hosted: HostedEvalsData,
     cache: web::Data<Cache>,
 ) -> ResponseResult {
-    handle_missing_layers(
-        project_api_key.project_id,
-        req.into_inner(),
-        &hosted,
-        &cache,
-    )
-    .await
+    handle_missing_layers(auth.project_id, req.into_inner(), &hosted, &cache).await
 }
 
 #[put("/hosted-evals/images/layers/{diff_id}")]
 pub async fn upload_layer(
     path: web::Path<String>,
     payload: web::Payload,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::EvalsWrite>,
     hosted: HostedEvalsData,
     cache: web::Data<Cache>,
 ) -> ResponseResult {
-    handle_upload_layer(project_api_key.project_id, &path, payload, &hosted, &cache).await
+    handle_upload_layer(auth.project_id, &path, payload, &hosted, &cache).await
 }
 
 #[post("/hosted-evals/images")]
 pub async fn create_image(
     req: Json<CreateImageRequest>,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::EvalsWrite>,
     hosted: HostedEvalsData,
     cache: web::Data<Cache>,
 ) -> ResponseResult {
-    handle_create_image(
-        project_api_key.project_id,
-        req.into_inner(),
-        &hosted,
-        &cache,
-    )
-    .await
+    handle_create_image(auth.project_id, req.into_inner(), &hosted, &cache).await
 }
 
 /// `{diffIds}` → `{missing}`: the layers the project hasn't uploaded yet.
@@ -253,7 +242,7 @@ pub async fn handle_create_image(
 #[post("/hosted-evals/images/snapshots")]
 pub async fn ensure_snapshot(
     req: Json<ImageRequest>,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::EvalsWrite>,
     hosted: HostedEvalsData,
 ) -> ResponseResult {
     let Some(hosted) = hosted.get_ref() else {
@@ -263,7 +252,7 @@ pub async fn ensure_snapshot(
         return Ok(invalid_image());
     }
     Ok(
-        match sandboxes::prepare_image(hosted, &project_api_key.project_id, &req).await {
+        match sandboxes::prepare_image(hosted, &auth.project_id, &req).await {
             Ok(state) => HttpResponse::Ok().json(state),
             Err(e) => upstream_error("image preparation", e),
         },
@@ -276,7 +265,7 @@ pub async fn ensure_snapshot(
 #[post("/hosted-evals/sandboxes")]
 pub async fn create_sandbox(
     req: Json<ImageRequest>,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::EvalsWrite>,
     hosted: HostedEvalsData,
     cache: web::Data<Cache>,
 ) -> ResponseResult {
@@ -287,9 +276,7 @@ pub async fn create_sandbox(
         return Ok(invalid_image());
     }
     Ok(
-        match sandboxes::create_trial(&hosted.provider, &cache, &project_api_key.project_id, &req)
-            .await
-        {
+        match sandboxes::create_trial(&hosted.provider, &cache, &auth.project_id, &req).await {
             Ok(sandbox_id) => HttpResponse::Created().json(json!({ "sandboxId": sandbox_id })),
             Err(e) => create_error_response(e),
         },
@@ -300,11 +287,11 @@ pub async fn create_sandbox(
 #[get("/hosted-evals/sandboxes/{sandbox_id}")]
 pub async fn get_sandbox(
     path: web::Path<String>,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::EvalsRead>,
     hosted: HostedEvalsData,
     cache: web::Data<Cache>,
 ) -> ResponseResult {
-    handle_get_sandbox(&project_api_key.project_id, &path, &hosted, &cache).await
+    handle_get_sandbox(&auth.project_id, &path, &hosted, &cache).await
 }
 
 /// Shared by the project-API-key and CLI (`api::v1::cli::hosted_evals`) routes;
@@ -330,15 +317,15 @@ pub async fn handle_get_sandbox(
 #[delete("/hosted-evals/sandboxes/{sandbox_id}")]
 pub async fn delete_sandbox(
     path: web::Path<String>,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::EvalsWrite>,
     hosted: HostedEvalsData,
     cache: web::Data<Cache>,
 ) -> ResponseResult {
-    let project_id = project_api_key.project_id;
+    let project_id = auth.project_id;
     Ok(with_sandbox(
         &hosted,
         &cache,
-        &project_api_key.project_id,
+        &auth.project_id,
         &path,
         async |provider, sandbox| {
             sandboxes::delete(provider, &cache, &project_id, &sandbox.id).await?;
@@ -357,14 +344,14 @@ pub struct StartCommand {
 pub async fn start_command(
     path: web::Path<String>,
     req: Json<StartCommand>,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::EvalsWrite>,
     hosted: HostedEvalsData,
     cache: web::Data<Cache>,
 ) -> ResponseResult {
     Ok(with_sandbox(
         &hosted,
         &cache,
-        &project_api_key.project_id,
+        &auth.project_id,
         &path,
         async |provider, sandbox| {
             let command_id = provider.start_command(&sandbox, &req.command).await?;
@@ -378,7 +365,7 @@ pub async fn start_command(
 #[get("/hosted-evals/sandboxes/{sandbox_id}/commands/{command_id}")]
 pub async fn get_command(
     path: web::Path<(String, String)>,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::EvalsRead>,
     hosted: HostedEvalsData,
     cache: web::Data<Cache>,
 ) -> ResponseResult {
@@ -386,7 +373,7 @@ pub async fn get_command(
     Ok(with_sandbox(
         &hosted,
         &cache,
-        &project_api_key.project_id,
+        &auth.project_id,
         &sandbox_id,
         async |provider, sandbox| {
             Ok(
@@ -406,7 +393,7 @@ pub async fn upload_file(
     path: web::Path<String>,
     query: web::Query<FilePath>,
     payload: web::Payload,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::EvalsWrite>,
     hosted: HostedEvalsData,
     cache: web::Data<Cache>,
 ) -> ResponseResult {
@@ -416,7 +403,7 @@ pub async fn upload_file(
     Ok(with_sandbox(
         &hosted,
         &cache,
-        &project_api_key.project_id,
+        &auth.project_id,
         &path,
         async move |provider, sandbox| {
             let content = match collect_payload(payload, MAX_FILE_BYTES).await {
@@ -434,7 +421,7 @@ pub async fn upload_file(
 pub async fn download_file(
     path: web::Path<String>,
     query: web::Query<FilePath>,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::EvalsRead>,
     hosted: HostedEvalsData,
     cache: web::Data<Cache>,
 ) -> ResponseResult {
@@ -444,7 +431,7 @@ pub async fn download_file(
     Ok(with_sandbox(
         &hosted,
         &cache,
-        &project_api_key.project_id,
+        &auth.project_id,
         &path,
         async |provider, sandbox| {
             Ok(match provider.download_file(&sandbox, &query.path).await? {
@@ -464,25 +451,25 @@ pub async fn download_file(
 #[post("/hosted-evals/uploads")]
 pub async fn create_upload(
     payload: web::Payload,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::EvalsWrite>,
     hosted: HostedEvalsData,
     storage: web::Data<Arc<Storage>>,
 ) -> ResponseResult {
-    handle_create_upload(project_api_key.project_id, payload, &hosted, &storage).await
+    handle_create_upload(auth.project_id, payload, &hosted, &storage).await
 }
 
 /// The orchestrator sandbox downloads its run's archive here with the run key.
 #[get("/hosted-evals/uploads/{upload_id}")]
 pub async fn download_upload(
     path: web::Path<Uuid>,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::EvalsRead>,
     hosted: HostedEvalsData,
     storage: web::Data<Arc<Storage>>,
 ) -> ResponseResult {
     let Some(bucket) = uploads_bucket(&hosted) else {
         return Ok(not_enabled());
     };
-    let key = hosted_evals::archive_key(&project_api_key.project_id, &path);
+    let key = hosted_evals::archive_key(&auth.project_id, &path);
     let stream = match storage.exists(&bucket, &key).await {
         Ok(true) => storage.get_stream(&bucket, &key).await,
         Ok(false) => {
@@ -503,18 +490,11 @@ pub async fn download_upload(
 pub async fn upload_index(
     path: web::Path<Uuid>,
     payload: web::Payload,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::EvalsWrite>,
     hosted: HostedEvalsData,
     storage: web::Data<Arc<Storage>>,
 ) -> ResponseResult {
-    handle_upload_index(
-        project_api_key.project_id,
-        &path,
-        payload,
-        &hosted,
-        &storage,
-    )
-    .await
+    handle_upload_index(auth.project_id, &path, payload, &hosted, &storage).await
 }
 
 /// Body: one suite's Harbor job output (`.tar.gz` of its trial dirs, packed like
@@ -524,7 +504,7 @@ pub async fn upload_job(
     path: web::Path<Uuid>,
     query: web::Query<JobSuite>,
     payload: web::Payload,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::EvalsWrite>,
     hosted: HostedEvalsData,
     storage: web::Data<Arc<Storage>>,
 ) -> ResponseResult {
@@ -534,7 +514,7 @@ pub async fn upload_job(
     if !hosted_evals::is_suite_name(&query.suite) {
         return Ok(invalid_suite());
     }
-    let project_id = project_api_key.project_id;
+    let project_id = auth.project_id;
     // Only a run's own upload gets job output.
     match storage
         .exists(&bucket, &hosted_evals::archive_key(&project_id, &path))
@@ -568,7 +548,7 @@ pub async fn upload_job_index(
     path: web::Path<Uuid>,
     query: web::Query<JobSuite>,
     payload: web::Payload,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::EvalsWrite>,
     hosted: HostedEvalsData,
     storage: web::Data<Arc<Storage>>,
 ) -> ResponseResult {
@@ -578,7 +558,7 @@ pub async fn upload_job_index(
     if !hosted_evals::is_suite_name(&query.suite) {
         return Ok(invalid_suite());
     }
-    let project_id = project_api_key.project_id;
+    let project_id = auth.project_id;
     store_index(
         &storage,
         &bucket,
@@ -593,7 +573,7 @@ pub async fn upload_job_index(
 pub async fn start_run(
     req: HttpRequest,
     body: Json<RunRequest>,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::EvalsWrite>,
     hosted: HostedEvalsData,
     db: web::Data<DB>,
     cache: web::Data<Cache>,
@@ -601,7 +581,7 @@ pub async fn start_run(
 ) -> ResponseResult {
     handle_start_run(
         &req,
-        project_api_key.project_id,
+        auth.project_id,
         body.into_inner(),
         &hosted,
         &db,
@@ -617,7 +597,7 @@ pub async fn start_run(
 pub async fn append_run_logs(
     path: web::Path<Uuid>,
     body: Json<RunLogBatch>,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::EvalsWrite>,
     hosted: HostedEvalsData,
     clickhouse: web::Data<clickhouse::Client>,
 ) -> ResponseResult {
@@ -634,7 +614,7 @@ pub async fn append_run_logs(
         .iter()
         .map(|line| {
             log_row(
-                project_api_key.project_id,
+                auth.project_id,
                 *path,
                 line.seq,
                 line.time.saturating_mul(1_000_000),
@@ -662,7 +642,7 @@ pub async fn end_run_logs(
     path: web::Path<Uuid>,
     query: web::Query<RunEnd>,
     payload: web::Payload,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::EvalsWrite>,
     hosted: HostedEvalsData,
     clickhouse: web::Data<clickhouse::Client>,
 ) -> ResponseResult {
@@ -673,7 +653,7 @@ pub async fn end_run_logs(
         Ok(body) => body,
         Err(e) => return Ok(body_error_response(e)),
     };
-    let project_id = project_api_key.project_id;
+    let project_id = auth.project_id;
     let mut seq = match evaluation_logs::log_state(&clickhouse, &project_id, &path).await {
         Ok(LogState::Open { next_seq }) => next_seq,
         // A curl retry of a request that was stored.
@@ -708,18 +688,11 @@ pub async fn end_run_logs(
 pub async fn get_run_logs(
     path: web::Path<Uuid>,
     query: web::Query<LogsFrom>,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::EvalsRead>,
     hosted: HostedEvalsData,
     clickhouse: web::Data<clickhouse::Client>,
 ) -> ResponseResult {
-    handle_get_run_logs(
-        &project_api_key.project_id,
-        &path,
-        query.from,
-        &hosted,
-        &clickhouse,
-    )
-    .await
+    handle_get_run_logs(&auth.project_id, &path, query.from, &hosted, &clickhouse).await
 }
 
 /// Shared by the project-API-key and CLI (`api::v1::cli::hosted_evals`) log reads.

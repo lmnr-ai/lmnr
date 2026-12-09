@@ -1,32 +1,41 @@
-//! Authentication for the public API. Every credential goes through [`authenticate`], which
-//! verifies it into an [`AuthContext`]; the per-surface middlewares below only decide which
-//! credentials a surface accepts and how a failure is answered.
+//! Authentication and authorization for the public API. Every credential goes through
+//! [`authenticate`], which verifies it into an [`AuthContext`]; the per-surface middlewares
+//! below decide which credentials a surface accepts and how a failure is answered. Handlers
+//! get the caller from [`Auth`] / [`CallerAuth`], which carry the scope the route needs.
 
 use anyhow::Result;
 use sqlx::PgPool;
-use std::future::{Ready, ready};
 use std::sync::Arc;
 
-use actix_web::Error;
-use actix_web::dev::Payload;
-use actix_web::dev::ServiceRequest;
-use actix_web::web;
-use actix_web::{FromRequest, HttpMessage, HttpRequest};
+use actix_web::{
+    Error, FromRequest, HttpMessage, HttpRequest, HttpResponse,
+    body::{EitherBody, MessageBody},
+    dev::{ServiceRequest, ServiceResponse},
+    middleware::Next,
+    web,
+};
 use actix_web_httpauth::extractors::AuthenticationError;
 use actix_web_httpauth::extractors::bearer::{BearerAuth, Config};
 use tonic::Status;
-use uuid::Uuid;
 
 use crate::api::utils::get_api_key_from_raw_value;
 use crate::cache::Cache;
 use crate::db::DB;
-use crate::db::project_api_keys::ProjectApiKey;
 
 pub mod cli_user;
 pub mod context;
+mod extract;
 pub mod mcp_oauth;
+#[cfg(test)]
+mod route_scopes;
+pub mod scope;
 
 pub use context::{AuthContext, AuthorizedProject, Credential, CredentialKind};
+pub use extract::{Auth, CallerAuth};
+pub use scope::require;
+
+use extract::ScopeCheck;
+use scope::Scope;
 
 use cli_user::JwksCache;
 use mcp_oauth::McpOAuthConfig;
@@ -49,9 +58,9 @@ pub enum AuthError {
     /// The credential did not verify, or this surface does not take it.
     #[error("{0}")]
     Invalid(String),
-    /// An ingest-only key outside ingestion.
-    #[error("ingest-only project API keys cannot use this endpoint")]
-    IngestOnly { project_id: Uuid },
+    /// An ingest-only key on MCP.
+    #[error("ingest-only project API keys cannot use MCP")]
+    IngestOnly,
     /// A verifier this surface needs is not registered: a server misconfiguration.
     #[error("{0} unavailable")]
     Unavailable(&'static str),
@@ -93,15 +102,15 @@ pub async fn authenticate(
         }
         Surface::Mcp => api_key(token, verifiers).await?,
     };
+    // MCP refuses ingest-only keys at the door: its scopes are per tool call, after
+    // `initialize`. `/v1` lets them through to the route's scope check.
     if let Credential::ApiKey(key) = &credential
         && key.is_ingest_only
-        && surface != Surface::Ingest
+        && surface == Surface::Mcp
     {
-        return Err(AuthError::IngestOnly {
-            project_id: key.project_id,
-        });
+        return Err(AuthError::IngestOnly);
     }
-    Ok(AuthContext::new(credential))
+    Ok(AuthContext::new(credential, surface))
 }
 
 async fn api_key(token: &str, verifiers: &Verifiers<'_>) -> Result<Credential, AuthError> {
@@ -118,90 +127,134 @@ pub(crate) fn request_verifiers(req: &HttpRequest) -> Option<(Arc<DB>, Arc<Cache
     Some((db, cache))
 }
 
-impl FromRequest for ProjectApiKey {
-    type Error = Error;
-    type Future = Ready<Result<Self, Self::Error>>;
-
-    fn from_request(req: &HttpRequest, _payload: &mut Payload) -> Self::Future {
-        match req
-            .extensions()
-            .get::<AuthContext>()
-            .map(AuthContext::credential)
-        {
-            Some(Credential::ApiKey(key)) => ready(Ok(key.clone())),
-            _ => ready(Err(actix_web::error::ParseError::Incomplete.into())),
-        }
-    }
+/// Auth middleware of the `/v1` SDK routes (`Surface::Api`).
+pub async fn api_auth<B: MessageBody>(
+    req: ServiceRequest,
+    next: Next<B>,
+) -> Result<ServiceResponse<EitherBody<B>>, Error> {
+    route_auth(req, next, Surface::Api).await
 }
 
-async fn validate_project_api_key(
+/// Auth middleware of the HTTP ingestion routes (`Surface::Ingest`).
+pub async fn ingest_auth<B: MessageBody>(
     req: ServiceRequest,
-    credentials: BearerAuth,
-    surface: Surface,
-) -> Result<ServiceRequest, (Error, ServiceRequest)> {
-    let config = req
-        .app_data::<Config>()
-        .map(|data| data.clone())
-        .unwrap_or_else(Default::default);
+    next: Next<B>,
+) -> Result<ServiceResponse<EitherBody<B>>, Error> {
+    route_auth(req, next, Surface::Ingest).await
+}
 
-    let Some((db, cache)) = request_verifiers(req.request()) else {
-        log::error!("DB or cache not registered in app_data; project API keys cannot be verified");
-        return Err((
-            actix_web::error::ErrorInternalServerError("auth unavailable"),
-            req,
-        ));
+/// Auth middleware of the whole `/v1/cli` scope (`Surface::Cli`). Identity only: the project
+/// comes from each handler's [`Auth`] extractor.
+pub async fn cli_auth<B: MessageBody>(
+    req: ServiceRequest,
+    next: Next<B>,
+) -> Result<ServiceResponse<EitherBody<B>>, Error> {
+    route_auth(req, next, Surface::Cli).await
+}
+
+/// Verifies the bearer credential into an [`AuthContext`], then answers a request its route's
+/// scope check (or, for a route that declares none, the surface rule) denied. Failures are
+/// responses, not errors, as with `actix_web_httpauth`, so outer middlewares still see them.
+async fn route_auth<B: MessageBody>(
+    req: ServiceRequest,
+    next: Next<B>,
+    surface: Surface,
+) -> Result<ServiceResponse<EitherBody<B>>, Error> {
+    let credentials = match BearerAuth::extract(req.request()).await {
+        Ok(credentials) => credentials,
+        Err(e) => return Ok(req.error_response(e).map_into_right_body()),
     };
+    let caller = match verify_route_credential(&req, credentials.token(), surface).await {
+        Ok(caller) => caller,
+        Err(e) => return Ok(req.error_response(e).map_into_right_body()),
+    };
+    req.extensions_mut().insert(caller);
+    let res = next.call(req).await?;
+
+    let check = res.request().extensions().get::<ScopeCheck>().copied();
+    let allowed = match check {
+        Some(check) => check.allowed,
+        None => {
+            let request = res.request();
+            if let Some(route) = request.match_pattern() {
+                log::error!(
+                    "{} {route} declares no scope; take auth::Auth in its handler",
+                    request.method()
+                );
+            }
+            let caller = request.extensions().get::<AuthContext>().cloned();
+            caller.is_none_or(|caller| caller.surface_allows())
+        }
+    };
+    if allowed {
+        return Ok(res.map_into_left_body());
+    }
+    let (request, _) = res.into_parts();
+    // Unattributed, as when the middleware rejected the key outright: audit and usage skip it.
+    let caller = request.extensions_mut().remove::<AuthContext>();
+    if let Some(project_id) = caller.and_then(|caller| caller.key_project()) {
+        log::warn!(
+            "Ingest-only API key attempted to access restricted endpoint: project_id={project_id}"
+        );
+    }
+    let response = HttpResponse::NotFound().finish();
+    Ok(ServiceResponse::new(request, response).map_into_right_body())
+}
+
+async fn verify_route_credential(
+    req: &ServiceRequest,
+    token: &str,
+    surface: Surface,
+) -> Result<AuthContext, Error> {
+    // A missing verifier is a server misconfiguration, not a client auth failure: a 401 would
+    // send the CLI into a re-login loop against a server that can never verify tokens.
+    let unavailable = || {
+        let message = match surface {
+            Surface::Cli => "CLI auth unavailable",
+            _ => "auth unavailable",
+        };
+        actix_web::error::ErrorInternalServerError(message)
+    };
+    let Some((db, cache)) = request_verifiers(req.request()) else {
+        log::error!(
+            "DB or cache not registered in app_data; {surface:?} credentials cannot be verified"
+        );
+        return Err(unavailable());
+    };
+    let jwks = req.app_data::<web::Data<Arc<JwksCache>>>();
     let verifiers = Verifiers {
         pool: &db.pool,
         cache,
-        jwks: None,
+        jwks: jwks.map(|jwks| jwks.as_ref().as_ref()),
         mcp_oauth: None,
     };
-
-    match authenticate(credentials.token(), surface, &verifiers).await {
-        Ok(context) => {
-            req.extensions_mut().insert(context);
-            Ok(req)
-        }
-        Err(AuthError::IngestOnly { project_id }) => {
-            log::warn!(
-                "Ingest-only API key attempted to access restricted endpoint: project_id={project_id}"
-            );
-            // Return a blank 404 to match default actix web behavior
-            let response = actix_web::HttpResponse::NotFound().finish();
-            Err((
-                actix_web::error::InternalError::from_response("", response).into(),
-                req,
-            ))
-        }
-        Err(e) => {
-            log::error!("Error validating project_token: {}", e);
-            Err((AuthenticationError::from(config).into(), req))
-        }
-    }
+    authenticate(token, surface, &verifiers)
+        .await
+        .map_err(|e| match e {
+            AuthError::Unavailable(what) => {
+                log::error!(
+                    "{what} not registered in app_data; {surface:?} credentials cannot be verified"
+                );
+                unavailable()
+            }
+            e => {
+                match surface {
+                    Surface::Cli => log::warn!("CLI user JWT verification failed: {e}"),
+                    _ => log::error!("Error validating project_token: {e}"),
+                }
+                let config = req.app_data::<Config>().cloned().unwrap_or_default();
+                AuthenticationError::from(config).into()
+            }
+        })
 }
 
-/// Standard project validator - blocks ingest-only keys
-pub async fn project_validator(
-    req: ServiceRequest,
-    credentials: BearerAuth,
-) -> Result<ServiceRequest, (Error, ServiceRequest)> {
-    validate_project_api_key(req, credentials, Surface::Api).await
-}
-
-/// Ingestion validator - allows ingest-only keys for trace ingestion endpoints
-pub async fn project_ingestion_validator(
-    req: ServiceRequest,
-    credentials: BearerAuth,
-) -> Result<ServiceRequest, (Error, ServiceRequest)> {
-    validate_project_api_key(req, credentials, Surface::Ingest).await
-}
-
-/// Authenticates gRPC trace and log ingestion, which accepts ingest-only keys.
+/// Authenticates gRPC trace and log ingestion (`service` names it in logs), which needs
+/// `traces:ingest`.
 pub async fn authenticate_request(
     metadata: &tonic::metadata::MetadataMap,
     pool: &PgPool,
     cache: Arc<Cache>,
+    service: &str,
 ) -> anyhow::Result<AuthContext> {
     let token = extract_bearer_token(metadata)?;
     let verifiers = Verifiers {
@@ -210,7 +263,11 @@ pub async fn authenticate_request(
         jwks: None,
         mcp_oauth: None,
     };
-    Ok(authenticate(&token, Surface::Ingest, &verifiers).await?)
+    let caller = authenticate(&token, Surface::Ingest, &verifiers).await?;
+    if !caller.authorize(Scope::TracesIngest, || format!("gRPC {service} export")) {
+        anyhow::bail!("credential may not use gRPC {service} export");
+    }
+    Ok(caller)
 }
 
 fn extract_bearer_token(metadata: &tonic::metadata::MetadataMap) -> anyhow::Result<String> {
@@ -228,4 +285,160 @@ fn extract_bearer_token(metadata: &tonic::metadata::MetadataMap) -> anyhow::Resu
         }
     }
     Err(anyhow::anyhow!("No bearer token found"))
+}
+
+#[cfg(test)]
+mod tests {
+    use actix_web::{
+        App, HttpResponse,
+        body::MessageBody,
+        dev::{ServiceRequest, ServiceResponse},
+        http::StatusCode,
+        middleware::{Next, from_fn},
+        test, web,
+    };
+    use sqlx::postgres::PgPoolOptions;
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::{
+        cache::{CacheTrait, in_memory::InMemoryCache, keys::PROJECT_API_KEY_CACHE_KEY},
+        project_api_keys::hash_api_key,
+    };
+
+    const KEY: &str = "default-key";
+    const INGEST_ONLY_KEY: &str = "ingest-only-key";
+
+    /// Per request, so tests running in parallel can't see each other's handlers.
+    #[derive(Clone, Copy)]
+    struct HandlerRan;
+
+    async fn datasets(req: HttpRequest, _auth: Auth<require::DatasetsRead>) -> HttpResponse {
+        req.extensions_mut().insert(HandlerRan);
+        HttpResponse::Ok().finish()
+    }
+
+    async fn traces(_auth: Auth<require::TracesIngest>) -> HttpResponse {
+        HttpResponse::Ok().finish()
+    }
+
+    async fn unscoped() -> HttpResponse {
+        HttpResponse::Ok().finish()
+    }
+
+    /// Stands in for the audit and usage middlewares, which run outside auth.
+    async fn caller_header(
+        req: ServiceRequest,
+        next: Next<impl MessageBody>,
+    ) -> Result<ServiceResponse<impl MessageBody>, Error> {
+        let mut res = next.call(req).await?;
+        let extensions = res.request().extensions();
+        let seen = extensions.get::<AuthContext>().is_some();
+        let ran = extensions.get::<HandlerRan>().is_some();
+        drop(extensions);
+        res.headers_mut().insert(
+            actix_web::http::header::HeaderName::from_static("x-caller-seen"),
+            actix_web::http::header::HeaderValue::from_static(if seen { "1" } else { "0" }),
+        );
+        res.headers_mut().insert(
+            actix_web::http::header::HeaderName::from_static("x-handler-ran"),
+            actix_web::http::header::HeaderValue::from_static(if ran { "1" } else { "0" }),
+        );
+        Ok(res)
+    }
+
+    async fn cache_with_keys() -> Cache {
+        let cache = Cache::InMemory(InMemoryCache::new(None));
+        for (raw, is_ingest_only) in [(KEY, false), (INGEST_ONLY_KEY, true)] {
+            let key = context::tests::api_key(Uuid::new_v4(), is_ingest_only);
+            let cache_key = format!("{PROJECT_API_KEY_CACHE_KEY}:{}", hash_api_key(raw));
+            cache.insert(&cache_key, key).await.unwrap();
+        }
+        cache
+    }
+
+    async fn call(path: &str, token: Option<&str>) -> ServiceResponse {
+        let db = DB {
+            // Never reached: keys come from the cache, and an unknown one fails fast.
+            pool: PgPoolOptions::new()
+                .acquire_timeout(std::time::Duration::from_millis(100))
+                .connect_lazy("postgres://unused@127.0.0.1:1/unused")
+                .unwrap(),
+        };
+        let app = test::init_service(
+            App::new()
+                .wrap(from_fn(caller_header))
+                .app_data(web::Data::new(db))
+                .app_data(web::Data::new(cache_with_keys().await))
+                .service(
+                    web::scope("/v1/traces")
+                        .wrap(from_fn(ingest_auth))
+                        .route("", web::post().to(traces)),
+                )
+                .service(
+                    web::scope("/v1")
+                        .wrap(from_fn(api_auth))
+                        .route("/datasets", web::get().to(datasets))
+                        .route("/unscoped", web::get().to(unscoped)),
+                ),
+        )
+        .await;
+        let method = if path == "/v1/traces" {
+            actix_web::http::Method::POST
+        } else {
+            actix_web::http::Method::GET
+        };
+        let mut req = test::TestRequest::default().method(method).uri(path);
+        if let Some(token) = token {
+            req = req.insert_header(("Authorization", format!("Bearer {token}")));
+        }
+        test::call_service(&app, req.to_request())
+            .await
+            .map_into_boxed_body()
+    }
+
+    fn caller_seen(res: &ServiceResponse) -> bool {
+        res.headers().get("x-caller-seen").unwrap() == "1"
+    }
+
+    #[actix_web::test]
+    async fn keys_reach_routes_their_scopes_cover() {
+        let res = call("/v1/datasets", Some(KEY)).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(caller_seen(&res));
+        assert_eq!(res.headers().get("x-handler-ran").unwrap(), "1");
+
+        let res = call("/v1/traces", Some(INGEST_ONLY_KEY)).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(caller_seen(&res));
+    }
+
+    /// The answer an ingest-only key got from the middleware before scopes: a blank 404,
+    /// the handler never runs, and nothing outside auth sees a caller to audit.
+    #[actix_web::test]
+    async fn ingest_only_keys_get_a_blank_404_outside_ingestion() {
+        let res = call("/v1/datasets", Some(INGEST_ONLY_KEY)).await;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        assert!(!caller_seen(&res));
+        assert_eq!(res.headers().get("x-handler-ran").unwrap(), "0");
+        let body = test::read_body(res).await;
+        assert!(body.is_empty());
+
+        // A route without a scope falls back to the surface rule.
+        let res = call("/v1/unscoped", Some(INGEST_ONLY_KEY)).await;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        assert!(!caller_seen(&res));
+    }
+
+    #[actix_web::test]
+    async fn missing_or_unknown_credentials_are_401() {
+        assert_eq!(
+            call("/v1/datasets", None).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            call("/v1/datasets", Some("unknown")).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
 }

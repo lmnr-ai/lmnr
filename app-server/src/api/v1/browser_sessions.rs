@@ -5,8 +5,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 
 use crate::{
+    auth::{Auth, require},
     browser_events::QueueBrowserEventMessage,
-    db::{DB, project_api_keys::ProjectApiKey},
+    db::DB,
     features::{Feature, is_feature_enabled},
     mq::{MessageQueue, MessageQueueTrait, utils::mq_max_payload},
     routes::types::ResponseResult,
@@ -64,7 +65,7 @@ pub struct EventBatch {
 #[post("events")]
 async fn create_session_event(
     batch: web::Json<EventBatch>,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::TracesIngest>,
     queue: web::Data<Arc<MessageQueue>>,
     db: web::Data<DB>,
     cache: web::Data<crate::cache::Cache>,
@@ -85,7 +86,7 @@ async fn create_session_event(
             clickhouse.into_inner().as_ref().clone(),
             cache.into_inner(),
             queue.as_ref().clone(),
-            project_api_key.project_id,
+            auth.project_id,
         )
         .await
         .map_err(|e| {
@@ -101,7 +102,7 @@ async fn create_session_event(
 
     let message = QueueBrowserEventMessage {
         batch: filtered_batch,
-        project_id: project_api_key.project_id,
+        project_id: auth.project_id,
     };
 
     let mq_message = serde_json::to_vec(&message).unwrap();
@@ -109,7 +110,7 @@ async fn create_session_event(
     if mq_message.len() >= mq_max_payload() {
         log::warn!(
             "[BROWSER SESSIONS] MQ payload limit exceeded. Project ID: [{}], payload size: [{}]. Event count: [{}]",
-            project_api_key.project_id,
+            auth.project_id,
             mq_message.len(),
             events_count
         );

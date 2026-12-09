@@ -26,7 +26,7 @@ use uuid::Uuid;
 
 use crate::{
     auth::{
-        self, AuthContext, AuthError, Surface, Verifiers,
+        self, AuthContext, Surface, Verifiers,
         cli_user::{JwksCache, VerifyError},
         request_verifiers,
     },
@@ -208,12 +208,7 @@ async fn authenticate(req: &ServiceRequest, token: &str) -> Result<AuthContext, 
     };
     auth::authenticate(token, Surface::Mcp, &verifiers)
         .await
-        .map_err(|e| match e {
-            AuthError::IngestOnly { .. } => {
-                "ingest-only project API keys cannot use MCP".to_string()
-            }
-            e => e.to_string(),
-        })
+        .map_err(|e| e.to_string())
 }
 
 /// Auth middleware for the `/v1/mcp` scope. A 401 carries the RFC 9728 challenge so MCP clients

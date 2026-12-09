@@ -3,9 +3,8 @@ use std::sync::Arc;
 use actix_web::{HttpRequest, HttpResponse, get, post, web};
 
 use crate::{
-    access_policy::Actor,
     api::v1::sql::{SqlQueryRequest, SqlRateLimiter, handle_sql_query},
-    auth::cli_user::CliProjectAuth,
+    auth::{Auth, require},
     cache::Cache,
     db::DB,
     query_engine::QueryEngine,
@@ -25,18 +24,18 @@ use crate::{
 /// Static per build, so it takes no project scope and hits neither the DB nor
 /// ClickHouse; auth exists only to keep the surface consistent with `query`.
 #[get("schema")]
-pub async fn get_sql_schema(_auth: CliProjectAuth) -> ResponseResult {
+pub async fn get_sql_schema(_auth: Auth<require::TracesRead>) -> ResponseResult {
     Ok(HttpResponse::Ok().json(crate::query_engine::schema::schema_payload()))
 }
 
 /// `POST /v1/cli/sql/query` — CLI twin of `/v1/sql/query`. Delegates to the
 /// shared `handle_sql_query` (rate limit + policy + span + response); differs
-/// only in auth (`CliProjectAuth` user token vs project API key) and hence in
+/// only in auth (CLI user token vs project API key) and hence in
 /// the actor.
 #[post("query")]
 pub async fn execute_sql_query(
     http_req: HttpRequest,
-    auth: CliProjectAuth,
+    auth: Auth<require::TracesRead>,
     limiter: Option<web::Data<SqlRateLimiter>>,
     req: web::Json<SqlQueryRequest>,
     db: web::Data<DB>,
@@ -48,7 +47,7 @@ pub async fn execute_sql_query(
     handle_sql_query(
         &http_req,
         auth.project_id,
-        Actor::Cli,
+        auth.caller.policy_actor(),
         req,
         limiter,
         db,

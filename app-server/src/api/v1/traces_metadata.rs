@@ -6,9 +6,10 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::{
+    auth::{Auth, require},
     cache::Cache,
     ch::traces_agg::trace_exists,
-    db::{DB, project_api_keys::ProjectApiKey},
+    db::DB,
     mq::{MessageQueue, stream::StreamPublisher},
     routes::types::ResponseResult,
     traces::metadata::publish_trace_metadata_patch,
@@ -37,7 +38,7 @@ pub struct UpdateTraceMetadataRequest {
 #[post("metadata")]
 pub async fn update_trace_metadata(
     req: web::Json<UpdateTraceMetadataRequest>,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::TracesIngest>,
     spans_message_queue: web::Data<Arc<MessageQueue>>,
     spans_stream_publisher: web::Data<Option<Arc<StreamPublisher>>>,
     db: web::Data<DB>,
@@ -45,7 +46,7 @@ pub async fn update_trace_metadata(
     clickhouse: web::Data<clickhouse::Client>,
 ) -> ResponseResult {
     handle_trace_metadata(
-        project_api_key.project_id,
+        auth.project_id,
         req,
         spans_message_queue,
         spans_stream_publisher,

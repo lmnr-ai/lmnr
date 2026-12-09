@@ -5,8 +5,8 @@ use uuid::Uuid;
 use super::debugger::{AddBlockRequest, handle_add_block, handle_list_blocks};
 use crate::{
     audit,
+    auth::{Auth, require},
     cache::Cache,
-    db::project_api_keys::ProjectApiKey,
     db::{
         DB,
         debugger_sessions::{create_or_update_debugger_session, delete_debugger_session},
@@ -32,13 +32,13 @@ pub struct RegisterSessionRequest {
 pub async fn register_session(
     req: HttpRequest,
     path: web::Path<Uuid>,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::EvalsWrite>,
     body: web::Json<RegisterSessionRequest>,
     db: web::Data<DB>,
 ) -> ResponseResult {
     let db = db.into_inner();
     let session_id = path.into_inner();
-    let project_id = project_api_key.project_id;
+    let project_id = auth.project_id;
     let name = body.into_inner().name;
 
     let session =
@@ -69,12 +69,12 @@ pub struct CacheLookupRequest {
 #[post("rollouts/{session_id}/cache")]
 pub async fn lookup_cache(
     _path: web::Path<Uuid>,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::TracesRead>,
     body: web::Json<CacheLookupRequest>,
     cache: web::Data<Cache>,
     clickhouse: web::Data<clickhouse::Client>,
 ) -> ResponseResult {
-    let project_id = project_api_key.project_id;
+    let project_id = auth.project_id;
     let body = body.into_inner();
 
     let outcome = debugger::lookup(
@@ -96,10 +96,10 @@ pub async fn lookup_cache(
 #[get("rollouts/{session_id}/blocks")]
 pub async fn list_blocks(
     path: web::Path<Uuid>,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::EvalsRead>,
     db: web::Data<DB>,
 ) -> ResponseResult {
-    handle_list_blocks(project_api_key.project_id, path.into_inner(), &db).await
+    handle_list_blocks(auth.project_id, path.into_inner(), &db).await
 }
 
 /// `POST /v1/rollouts/{session_id}/blocks` — append a block to a session,
@@ -109,13 +109,13 @@ pub async fn list_blocks(
 #[post("rollouts/{session_id}/blocks")]
 pub async fn add_block(
     path: web::Path<Uuid>,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::EvalsWrite>,
     body: web::Json<AddBlockRequest>,
     db: web::Data<DB>,
     pubsub: web::Data<Arc<PubSub>>,
 ) -> ResponseResult {
     handle_add_block(
-        project_api_key.project_id,
+        auth.project_id,
         path.into_inner(),
         body.into_inner(),
         &db,
@@ -128,14 +128,14 @@ pub async fn add_block(
 pub async fn delete(
     req: HttpRequest,
     path: web::Path<String>,
-    project_api_key: ProjectApiKey,
+    auth: Auth<require::EvalsWrite>,
     db: web::Data<DB>,
     pubsub: web::Data<Arc<PubSub>>,
 ) -> ResponseResult {
     let db = db.into_inner();
     let session_id =
         Uuid::parse_str(&path.into_inner()).map_err(|_| anyhow::anyhow!("Invalid session ID"))?;
-    let project_id = project_api_key.project_id;
+    let project_id = auth.project_id;
 
     audit::target(&req, [session_id]).await;
     delete_debugger_session(&db.pool, &session_id, &project_id).await?;
