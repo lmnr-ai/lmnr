@@ -70,6 +70,11 @@ pub fn provider_request_to_responses_body(
         if let Some(m) = gc.max_output_tokens {
             body["max_output_tokens"] = json!(m);
         }
+        if let Some(schema) = gc.response_json_schema.as_ref() {
+            body["text"] = json!({
+                "format": {"type": "json_schema", "name": "response", "schema": schema, "strict": true},
+            });
+        }
         // Responses accepts reasoning + function tools together, so forward the
         // effort unconditionally (the Chat Completions no-tools guard doesn't apply).
         if let Some(effort) = gc
@@ -533,6 +538,27 @@ mod tests {
         assert_eq!(body["reasoning"]["summary"], "auto");
         assert_eq!(body["max_output_tokens"], 100);
         assert!(body.get("temperature").is_none());
+    }
+
+    #[test]
+    fn response_schema_becomes_strict_text_format() {
+        let schema = json!({"type": "object", "properties": {"a": {"type": "string"}},
+                            "required": ["a"], "additionalProperties": false});
+        let mut req = request(vec![user("hi")]);
+        req.generation_config = Some(ProviderGenerationConfig {
+            response_json_schema: Some(schema.clone()),
+            thinking_config: Some(ProviderThinkingConfig {
+                include_thoughts: None,
+                thinking_level: Some(ProviderThinkingLevel::Low),
+            }),
+            ..Default::default()
+        });
+        let body = provider_request_to_responses_body("gpt-6-luna", &req).unwrap();
+        assert_eq!(body["text"]["format"]["type"], "json_schema");
+        assert_eq!(body["text"]["format"]["strict"], true);
+        assert_eq!(body["text"]["format"]["schema"], schema);
+        assert_eq!(body["reasoning"]["effort"], "low");
+        assert!(body.get("tools").is_none());
     }
 
     #[test]

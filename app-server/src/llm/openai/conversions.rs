@@ -80,6 +80,13 @@ pub fn provider_request_to_openai_body(model: &str, request: &ProviderRequest) -
         // OpenAI direct and some OpenAI-compatible gateways (LAM-1771: Signals),
         // so only forward `reasoning_effort` when no tools are present, unless the
         // endpoint is known to support the combination.
+        if let Some(schema) = gc.response_json_schema.as_ref() {
+            body["response_format"] = json!({
+                "type": "json_schema",
+                "json_schema": {"name": "response", "schema": schema, "strict": true},
+            });
+        }
+
         let allow_reasoning_with_tools = crate::env::llm::OPENAI_ALLOW_REASONING_WITH_TOOLS.get();
         if !has_tools || allow_reasoning_with_tools {
             if let Some(tc) = gc.thinking_config.as_ref() {
@@ -542,6 +549,34 @@ mod tests {
         // We never forward sampling params — see provider_request_to_openai_body.
         assert!(body.get("temperature").is_none());
         assert!(body.get("top_p").is_none());
+    }
+
+    #[test]
+    fn response_schema_becomes_strict_response_format_and_keeps_reasoning() {
+        let schema = json!({"type": "object", "properties": {"a": {"type": "string"}},
+                            "required": ["a"], "additionalProperties": false});
+        let req = ProviderRequest {
+            contents: vec![user("hi")],
+            system_instruction: None,
+            tools: None,
+            generation_config: Some(ProviderGenerationConfig {
+                response_json_schema: Some(schema.clone()),
+                thinking_config: Some(ProviderThinkingConfig {
+                    include_thoughts: None,
+                    thinking_level: Some(ProviderThinkingLevel::Low),
+                }),
+                ..Default::default()
+            }),
+            service_tier: None,
+            affinity_key: None,
+            route: LlmRoute::default(),
+        };
+        let body = provider_request_to_openai_body("gpt-6-luna", &req);
+        assert_eq!(body["response_format"]["type"], "json_schema");
+        assert_eq!(body["response_format"]["json_schema"]["strict"], true);
+        assert_eq!(body["response_format"]["json_schema"]["schema"], schema);
+        // No tools, so the effort is forwarded.
+        assert_eq!(body["reasoning_effort"], "low");
     }
 
     #[test]

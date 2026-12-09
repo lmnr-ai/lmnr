@@ -1295,7 +1295,7 @@ fn main() -> anyhow::Result<()> {
                                 build_runner_from_env(clickhouse_for_consumer.clone(), llm).await
                             }
                             None => Err(anyhow::anyhow!(
-                                "LlmClient unavailable; clustering naming requires it",
+                                "LlmClient unavailable; clustering requires it",
                             )),
                         };
                         match runner_build {
@@ -1326,6 +1326,16 @@ fn main() -> anyhow::Result<()> {
                                         ),
                                     );
                                 }
+
+                                // Switches the signals the organic clusterer built,
+                                // once each; returns when none is left.
+                                tokio::spawn(clustering::private::migration::run(
+                                    db_for_consumer.clone(),
+                                    clickhouse_for_consumer.clone(),
+                                    cache_for_consumer.clone(),
+                                    mq_for_consumer.clone(),
+                                    runner.clone(),
+                                ));
 
                                 let cache = cache_for_consumer.clone();
                                 let db = db_for_consumer.clone();

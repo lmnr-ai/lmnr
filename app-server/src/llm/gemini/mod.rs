@@ -64,6 +64,22 @@ impl GeminiErrorStatus {
 mod tests {
     use super::*;
 
+    /// The Gemini request is the shared one round-tripped through serde, which
+    /// drops any field `GenerationConfig` lacks: structured output must survive.
+    #[test]
+    fn response_schema_survives_the_round_trip() {
+        let shared = super::super::ProviderGenerationConfig {
+            response_json_schema: Some(serde_json::json!({"type": "object"})),
+            response_mime_type: Some("application/json".to_string()),
+            ..Default::default()
+        };
+        let gemini: GenerationConfig =
+            serde_json::from_value(serde_json::to_value(&shared).unwrap()).unwrap();
+        let wire = serde_json::to_value(&gemini).unwrap();
+        assert_eq!(wire["responseJsonSchema"], serde_json::json!({"type": "object"}));
+        assert_eq!(wire["responseMimeType"], "application/json");
+    }
+
     #[test]
     fn http_499_maps_to_cancelled_and_is_retryable() {
         let status = GeminiErrorStatus::from_http(499, "Cancelled");
@@ -284,6 +300,12 @@ pub struct GenerationConfig {
     pub stop_sequences: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_config: Option<ThinkingConfig>,
+    /// Structured output, carried over from `ProviderGenerationConfig` by the
+    /// serde round trip (a field missing here would be dropped silently).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_json_schema: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_mime_type: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

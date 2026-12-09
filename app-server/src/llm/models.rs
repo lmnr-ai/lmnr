@@ -57,6 +57,18 @@ pub struct ProviderGenerationConfig {
     pub max_output_tokens: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_config: Option<ProviderThinkingConfig>,
+    /// Structured output: the answer is one JSON object following this JSON
+    /// Schema, written as the reply's text. Forwarded by the OpenAI (Chat
+    /// Completions and Responses, strict) and Gemini providers; the Anthropic
+    /// ones (Bedrock, Azure Anthropic) ignore it, so callers still parse the
+    /// text defensively. For OpenAI's strict mode every object in the schema
+    /// must list all its properties as required and set
+    /// `additionalProperties: false`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_json_schema: Option<serde_json::Value>,
+    /// Gemini's companion to `response_json_schema`: `application/json`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_mime_type: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
