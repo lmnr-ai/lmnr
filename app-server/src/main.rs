@@ -1327,16 +1327,6 @@ fn main() -> anyhow::Result<()> {
                                     );
                                 }
 
-                                // Switches the signals the organic clusterer built,
-                                // once each; returns when none is left.
-                                tokio::spawn(clustering::private::migration::run(
-                                    db_for_consumer.clone(),
-                                    clickhouse_for_consumer.clone(),
-                                    cache_for_consumer.clone(),
-                                    mq_for_consumer.clone(),
-                                    runner.clone(),
-                                ));
-
                                 let cache = cache_for_consumer.clone();
                                 let db = db_for_consumer.clone();
                                 let clickhouse = clickhouse_for_consumer.clone();

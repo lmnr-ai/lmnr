@@ -1,0 +1,26 @@
+-- The LLM clusterer (LAM-2609) keeps the organic clusterer's visible clusters (L1)
+-- and nothing else: an L1 gets its definition the next time a finding joins it.
+-- The organic hidden clusters (L0) and parents (L2+) are deleted, not re-clustered:
+-- their findings stay unclustered, and new findings form new clusters. Only in
+-- signals the LLM clusterer has not defined a cluster in yet.
+--
+-- Deletes by key, every version: a tombstone needs `is_deleted`, which the table
+-- lacks until rebuild-signal-clusters swaps it in, after migrations run.
+DELETE FROM signal_event_clusters
+WHERE (project_id, signal_id, id) IN (
+    SELECT project_id, signal_id, id
+    FROM signal_event_clusters FINAL
+    WHERE level != 1
+      AND signal_id NOT IN (SELECT signal_id FROM signal_event_clusters FINAL WHERE definition != '')
+);
+
+-- The L1s lost their parents above.
+INSERT INTO signal_event_clusters
+SELECT * REPLACE (
+    toUUID('00000000-0000-0000-0000-000000000000') AS parent_id,
+    greatest(src.updated_at + toIntervalNanosecond(1), now64(9, 'UTC')) AS updated_at
+)
+FROM signal_event_clusters AS src FINAL
+WHERE src.level = 1
+  AND src.parent_id != toUUID('00000000-0000-0000-0000-000000000000')
+  AND src.signal_id NOT IN (SELECT signal_id FROM signal_event_clusters FINAL WHERE definition != '');

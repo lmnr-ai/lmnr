@@ -393,33 +393,6 @@ export const signalClusterReports = pgTable(
   ]
 );
 
-// Signals still to switch from the organic clusterer to the LLM clusterer (LAM-2609): filled
-// with every signal by the migration that created it; the app-server deletes a row once that
-// signal is switched. Signals created later never get one. dissolved_at and republished_until
-// record the switch's progress, so a restarted switch resumes instead of repeating work.
-export const signalClusteringMigrations = pgTable(
-  "signal_clustering_migrations",
-  {
-    signalId: uuid("signal_id").primaryKey().notNull(),
-    projectId: uuid("project_id").notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
-    dissolvedAt: timestamp("dissolved_at", { withTimezone: true, mode: "string" }),
-    republishedUntil: timestamp("republished_until", { withTimezone: true, mode: "string" }),
-  },
-  (table) => [
-    foreignKey({
-      columns: [table.projectId],
-      foreignColumns: [projects.id],
-      name: "signal_clustering_migrations_project_id_fkey",
-    }).onDelete("cascade"),
-    foreignKey({
-      columns: [table.signalId],
-      foreignColumns: [signals.id],
-      name: "signal_clustering_migrations_signal_id_fkey",
-    }).onDelete("cascade"),
-  ]
-);
-
 export const tracesAgentMessages = pgTable(
   "traces_agent_messages",
   {

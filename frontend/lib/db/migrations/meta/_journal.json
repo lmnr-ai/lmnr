@@ -1002,6 +1002,13 @@
       "when": 1796810037433,
       "tag": "0142_signal_clustering_migrations",
       "breakpoints": true
+    },
+    {
+      "idx": 143,
+      "version": "7",
+      "when": 1796852641211,
+      "tag": "0143_drop_signal_clustering_migrations",
+      "breakpoints": true
     }
   ]
 }
