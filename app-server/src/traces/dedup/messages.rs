@@ -96,12 +96,7 @@ pub async fn build_output_dedup(span: &mut Span, cache: &Cache) -> Option<Messag
 /// - top-level `finish_reason` / `stop_reason`;
 /// - an empty `content` (`""` / `null`) next to non-empty `tool_calls`;
 /// - `caller: {"type": "direct"}` on Anthropic `tool_use` parts, the default
-///   a programmatic (code-execution) caller is distinguished from;
-/// - on AI SDK assistant parts, the prompt's `providerOptions` becomes the
-///   response's `providerMetadata` (the SDK renames it when it builds the next
-///   prompt; replay rebuilds the response from the stored output, so the output
-///   keeps its name), and a tool call loses `title`, `toolMetadata` and
-///   `dynamic`, which come from the tool definition and never reach the model.
+///   a programmatic (code-execution) caller is distinguished from.
 ///
 /// Only message-shaped items (a top-level `role`) are touched; OpenAI choices
 /// and Gemini candidates never equal an input message anyway. Returns the
@@ -123,27 +118,10 @@ fn normalize_turn(item: &mut Value) -> Vec<Value> {
     if empty_content_next_to_tool_calls(message) {
         message.shift_remove("content");
     }
-    let assistant = is_assistant(message);
     if let Some(Value::Array(parts)) = message.get_mut("content") {
-        for part in parts
-            .iter_mut()
-            .filter(|p| part_needs_normalizing(p, assistant))
-        {
-            let Some(part) = part.as_object_mut() else {
-                continue;
-            };
-            if is_direct_tool_use(part) {
+        for part in parts.iter_mut().filter(|p| is_direct_tool_use(p)) {
+            if let Some(part) = part.as_object_mut() {
                 part.shift_remove("caller");
-            }
-            if assistant {
-                if let Some(options) = part.shift_remove("providerOptions") {
-                    part.insert("providerMetadata".to_string(), options);
-                }
-                if is_ai_sdk_tool_call(part) {
-                    for key in AI_SDK_TOOL_DISPLAY_KEYS {
-                        part.shift_remove(key);
-                    }
-                }
             }
         }
     }
@@ -155,40 +133,12 @@ fn needs_normalizing(item: &Value) -> bool {
     let Some(message) = item.as_object().filter(|m| m.contains_key("role")) else {
         return false;
     };
-    let assistant = is_assistant(message);
     TURN_END_KEYS.iter().any(|key| message.contains_key(*key))
         || empty_content_next_to_tool_calls(message)
         || message
             .get("content")
             .and_then(Value::as_array)
-            .is_some_and(|parts| parts.iter().any(|p| part_needs_normalizing(p, assistant)))
-}
-
-/// AI SDK tool-call fields derived from the tool definition for UIs.
-const AI_SDK_TOOL_DISPLAY_KEYS: [&str; 3] = ["title", "toolMetadata", "dynamic"];
-
-fn part_needs_normalizing(part: &Value, assistant: bool) -> bool {
-    let Some(part) = part.as_object() else {
-        return false;
-    };
-    is_direct_tool_use(part)
-        || (assistant
-            && (part.contains_key("providerOptions")
-                || (is_ai_sdk_tool_call(part)
-                    && AI_SDK_TOOL_DISPLAY_KEYS
-                        .iter()
-                        .any(|key| part.contains_key(*key)))))
-}
-
-fn is_assistant(message: &Map<String, Value>) -> bool {
-    message
-        .get("role")
-        .and_then(Value::as_str)
-        .is_some_and(|role| prompt_hash::role_from_name(role) == Role::Assistant)
-}
-
-fn is_ai_sdk_tool_call(part: &Map<String, Value>) -> bool {
-    part.get("type").and_then(Value::as_str) == Some("tool-call") && part.contains_key("toolCallId")
+            .is_some_and(|parts| parts.iter().any(is_direct_tool_use))
 }
 
 fn empty_content_next_to_tool_calls(message: &Map<String, Value>) -> bool {
@@ -201,7 +151,7 @@ fn empty_content_next_to_tool_calls(message: &Map<String, Value>) -> bool {
             .is_some_and(|calls| !calls.is_empty())
 }
 
-fn is_direct_tool_use(part: &Map<String, Value>) -> bool {
+fn is_direct_tool_use(part: &Value) -> bool {
     part.get("type").and_then(Value::as_str) == Some("tool_use")
         && part
             .get("caller")
@@ -601,49 +551,6 @@ mod tests {
         // The debugger still keys the replay by the input as the SDK sent it.
         assert_eq!(
             attributes[SPAN_DEBUG_INPUT_HASH],
-            json!(debug_input_hash(&input))
-        );
-    }
-
-    /// AI SDK v7 (111d5aa8): the output is the step's content parts, the next
-    /// input the prompt the SDK built from them (`toResponseMessages`).
-    #[tokio::test]
-    async fn ai_sdk_turn_hashes_like_its_next_prompt() {
-        let metadata = json!({"anthropic": {"caller": {"type": "direct"}}});
-        let output = json!([{"role": "assistant", "content": [
-            {"type": "text", "text": "Looking.", "providerMetadata": {"anthropic": {}}},
-            {"type": "tool-call", "toolCallId": "c1", "toolName": "get_components",
-                "input": {"q": "x"}, "providerMetadata": metadata, "title": "Get components",
-                "toolMetadata": {"source": "mcp"}, "dynamic": true},
-        ]}]);
-        let input = json!([
-            {"role": "user", "content": [{"type": "text", "text": "hi"}]},
-            {"role": "assistant", "content": [
-                {"type": "text", "text": "Looking.", "providerOptions": {"anthropic": {}}},
-                {"type": "tool-call", "toolCallId": "c1", "toolName": "get_components",
-                    "input": {"q": "x"}, "providerOptions": metadata},
-            ]},
-            {"role": "tool", "content": [{"type": "tool-result", "toolCallId": "c1",
-                "toolName": "get_components", "output": {"type": "json", "value": []},
-                "providerOptions": metadata}]},
-        ]);
-        let mut out_span = llm_output_span(output);
-        let out = build_output_dedup(&mut out_span, &make_cache())
-            .await
-            .unwrap();
-        let mut in_span = llm_span(Uuid::new_v4(), Uuid::new_v4(), input.clone());
-        let dedup = build_input_dedup(&mut in_span, &make_cache())
-            .await
-            .unwrap();
-        assert_eq!(dedup.hashes[1], out.hashes[0]);
-        // The output keeps `providerMetadata`, which replay rebuilds from.
-        let stored: Value = serde_json::from_str(&out.contents[&0]).unwrap();
-        assert_eq!(stored["content"][1]["providerMetadata"], metadata);
-        assert!(stored["content"][1].get("title").is_none());
-        // Tool results are never an output, so their prompt stays as sent.
-        assert_eq!(dedup.hashes[2], content_hash(&input.as_array().unwrap()[2]));
-        assert_eq!(
-            in_span.attributes.raw_attributes[SPAN_DEBUG_INPUT_HASH],
             json!(debug_input_hash(&input))
         );
     }
