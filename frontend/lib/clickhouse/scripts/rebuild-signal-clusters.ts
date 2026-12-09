@@ -17,7 +17,11 @@ import { acquireBackfillLock } from "@/lib/clickhouse/scripts/backfill-lock";
 //   1. Scale the clustering consumers to 0.
 //   2. Run copy + delta by hand (bodies below; one INSERT per large project if
 //      the session times out).
-//   3. EXCHANGE TABLES signal_event_clusters AND signal_event_clusters_v2;
+//   3. Add every ADDED_COLUMNS entry the live table already has to
+//      signal_event_clusters_v2 (ALTER TABLE ... ADD COLUMN IF NOT EXISTS, same
+//      type), then EXCHANGE TABLES signal_event_clusters AND
+//      signal_event_clusters_v2; the script's own swap does this in
+//      carryAddedColumns.
 //   4. Deploy the new app-server, then scale the consumers back up. The next
 //      frontend boot runs delta2 (nothing to copy on a quiet table) and renames
 //      the old table to old_unpartitioned_signal_event_clusters.
