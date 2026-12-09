@@ -525,7 +525,7 @@ WITH
             t.position AS position,
             if(
                 t.is_output AND t.trace_id = {trace_id:UUID} AND e.in_trace,
-                e.end_time,
+                greatest(e.end_time, t.start_time),
                 t.start_time
             ) AS start_time,
             t.trace_id AS trace_id,
@@ -560,7 +560,8 @@ WITH
             item.4 AS role,
             item.3 AS is_output,
             item.2 AS position,
-            if(item.3, end_time, start_time) AS start_time,
+            -- Clamped: an unset OTLP end is the epoch, as on the write side.
+            if(item.3, greatest(end_time, start_time), start_time) AS start_time,
             trace_id,
             span_id,
             false AS is_stored
@@ -572,22 +573,23 @@ WITH
                 end_time,
                 trace_id,
                 span_id,
+                -- Zip the arrays: `arr[i]` inside a lambda over
+                -- `arrayEnumerate(arr)` copies the whole array per element,
+                -- O(n^2) memory (1.78 GB for one 40-call prod trace).
                 arrayJoin(arrayConcat(
                     arrayMap(
-                        i -> (
-                            input_message_hashes[i],
-                            toUInt32(i - 1),
-                            false,
-                            if(
-                                length(input_message_roles) = length(input_message_hashes),
-                                toString(input_message_roles[i]),
-                                ''
-                            )
-                        ),
-                        arrayEnumerate(input_message_hashes)
+                        (h, i, r) -> (h, toUInt32(i - 1), false, r),
+                        input_message_hashes,
+                        arrayEnumerate(input_message_hashes),
+                        if(
+                            length(input_message_roles) = length(input_message_hashes),
+                            arrayMap(x -> toString(x), input_message_roles),
+                            arrayResize([''], length(input_message_hashes), '')
+                        )
                     ),
                     arrayMap(
-                        i -> (output_message_hashes[i], toUInt32(i - 1), true, ''),
+                        (h, i) -> (h, toUInt32(i - 1), true, ''),
+                        output_message_hashes,
                         arrayEnumerate(output_message_hashes)
                     ),
                     if(
