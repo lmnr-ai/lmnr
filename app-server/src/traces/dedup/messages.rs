@@ -3,18 +3,18 @@
 use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::{
-    ContentHash, ContentOrigin, SeenMarks, SharedContentBatch, content_hash, is_seen,
-    span_group_id, storage_seen_key, trace_new_key,
+    ContentHash, ContentOrigin, SeenMarks, SharedContentBatch, content_hash, debug_input_hash,
+    is_seen, span_group_id, storage_seen_key, trace_new_key,
 };
 use crate::{
     cache::Cache,
     db::spans::Span,
     traces::{
         prompt_hash::{self, Role},
-        span_attributes::GEN_AI_RESPONSE_FINISH_REASONS,
+        span_attributes::{GEN_AI_RESPONSE_FINISH_REASONS, SPAN_DEBUG_INPUT_HASH},
     },
     utils::{estimate_json_size, sanitize_string},
 };
@@ -45,65 +45,176 @@ pub struct MessageDedup {
     pub size_bytes: usize,
 }
 
-/// Keys an output message carries that the same turn, re-sent in the next
-/// call's input, does not. Left in, the turn is stored twice under two hashes.
-const RESPONSE_ONLY_KEYS: [&str; 2] = ["finish_reason", "stop_reason"];
+/// Keys that end a turn: a response puts them on its message, and some
+/// instrumentations keep them when they re-send that turn in the next call's
+/// input, others don't.
+const TURN_END_KEYS: [&str; 2] = ["finish_reason", "stop_reason"];
 
-/// Output side of [`build_message_dedup`]: first drops what only the response
-/// carries from each output message (`finish_reason` / `stop_reason`, and an
-/// empty `content` next to tool calls), so the turn hashes the same as its copy
-/// in the next input. Only message-shaped items (a top-level `role`) are
-/// touched; OpenAI choices and Gemini candidates never equal an input message
-/// anyway. The dropped reasons move to `gen_ai.response.finish_reasons`
-/// unless the span already sets it.
+/// [`build_message_dedup`] for an LLM span's input, after [`normalize_turn`]
+/// on each message. When that changed a message, the stored input no longer
+/// hashes to the debugger replay key the SDK computes from the input as sent,
+/// so that key is stamped on the span first (`lmnr.span.debug_input_hash`).
+pub async fn build_input_dedup(span: &mut Span, cache: &Cache) -> Option<MessageDedup> {
+    if span.is_llm_span()
+        && let Some(input) = span.input.as_mut()
+        && let Value::Array(items) = &*input
+        && items.iter().any(needs_normalizing)
+    {
+        span.attributes.raw_attributes.insert(
+            SPAN_DEBUG_INPUT_HASH.to_string(),
+            Value::String(debug_input_hash(input)),
+        );
+        if let Value::Array(items) = input {
+            for item in items {
+                normalize_turn(item);
+            }
+        }
+    }
+    build_message_dedup(span, span.input.as_ref(), cache, false).await
+}
+
+/// [`build_message_dedup`] for an LLM span's output, after [`normalize_turn`]
+/// on each message. The turn-end reasons it drops move to
+/// `gen_ai.response.finish_reasons` unless the span already sets it.
 pub async fn build_output_dedup(span: &mut Span, cache: &Cache) -> Option<MessageDedup> {
-    if span.is_llm_span() {
-        strip_response_only_keys(span);
+    if span.is_llm_span()
+        && let Some(Value::Array(items)) = span.output.as_mut()
+    {
+        let reasons: Vec<Value> = items.iter_mut().flat_map(normalize_turn).collect();
+        if !reasons.is_empty() {
+            span.attributes
+                .raw_attributes
+                .entry(GEN_AI_RESPONSE_FINISH_REASONS.to_string())
+                .or_insert(Value::Array(reasons));
+        }
     }
     build_message_dedup(span, span.output.as_ref(), cache, true).await
 }
 
-fn strip_response_only_keys(span: &mut Span) {
-    let Some(Value::Array(items)) = span.output.as_mut() else {
-        return;
+/// Drops what instrumentations disagree on between a turn as returned and the
+/// same turn re-sent as history, so both hash and store the same:
+/// - top-level `finish_reason` / `stop_reason`;
+/// - an empty `content` (`""` / `null`) next to non-empty `tool_calls`;
+/// - `caller: {"type": "direct"}` on Anthropic `tool_use` parts, the default
+///   a programmatic (code-execution) caller is distinguished from;
+/// - on AI SDK assistant parts, the prompt's `providerOptions` becomes the
+///   response's `providerMetadata` (the SDK renames it when it builds the next
+///   prompt; replay rebuilds the response from the stored output, so the output
+///   keeps its name), and a tool call loses `title`, `toolMetadata` and
+///   `dynamic`, which come from the tool definition and never reach the model.
+///
+/// Only message-shaped items (a top-level `role`) are touched; OpenAI choices
+/// and Gemini candidates never equal an input message anyway. Returns the
+/// non-empty turn-end reasons it dropped.
+fn normalize_turn(item: &mut Value) -> Vec<Value> {
+    let mut reasons = Vec::new();
+    let Some(message) = item.as_object_mut().filter(|m| m.contains_key("role")) else {
+        return reasons;
     };
-    let mut reasons: Vec<Value> = Vec::new();
-    for item in items {
-        let Some(message) = item.as_object_mut().filter(|m| m.contains_key("role")) else {
-            continue;
-        };
-        for key in RESPONSE_ONLY_KEYS {
-            // `shift_remove`: `remove` is `swap_remove` under `preserve_order`.
-            match message.shift_remove(key) {
-                Some(Value::String(reason)) if !reason.is_empty() => {
-                    reasons.push(Value::String(reason))
+    for key in TURN_END_KEYS {
+        // `shift_remove`: `remove` is `swap_remove` under `preserve_order`.
+        match message.shift_remove(key) {
+            Some(Value::String(reason)) if !reason.is_empty() => {
+                reasons.push(Value::String(reason))
+            }
+            _ => {}
+        }
+    }
+    if empty_content_next_to_tool_calls(message) {
+        message.shift_remove("content");
+    }
+    let assistant = is_assistant(message);
+    if let Some(Value::Array(parts)) = message.get_mut("content") {
+        for part in parts
+            .iter_mut()
+            .filter(|p| part_needs_normalizing(p, assistant))
+        {
+            let Some(part) = part.as_object_mut() else {
+                continue;
+            };
+            if is_direct_tool_use(part) {
+                part.shift_remove("caller");
+            }
+            if assistant {
+                if let Some(options) = part.shift_remove("providerOptions") {
+                    part.insert("providerMetadata".to_string(), options);
                 }
-                _ => {}
+                if is_ai_sdk_tool_call(part) {
+                    for key in AI_SDK_TOOL_DISPLAY_KEYS {
+                        part.shift_remove(key);
+                    }
+                }
             }
         }
-        let empty_content = message
+    }
+    reasons
+}
+
+/// Whether [`normalize_turn`] would change `item`.
+fn needs_normalizing(item: &Value) -> bool {
+    let Some(message) = item.as_object().filter(|m| m.contains_key("role")) else {
+        return false;
+    };
+    let assistant = is_assistant(message);
+    TURN_END_KEYS.iter().any(|key| message.contains_key(*key))
+        || empty_content_next_to_tool_calls(message)
+        || message
             .get("content")
-            .is_some_and(|c| c.is_null() || c.as_str() == Some(""));
-        let has_tool_calls = message
+            .and_then(Value::as_array)
+            .is_some_and(|parts| parts.iter().any(|p| part_needs_normalizing(p, assistant)))
+}
+
+/// AI SDK tool-call fields derived from the tool definition for UIs.
+const AI_SDK_TOOL_DISPLAY_KEYS: [&str; 3] = ["title", "toolMetadata", "dynamic"];
+
+fn part_needs_normalizing(part: &Value, assistant: bool) -> bool {
+    let Some(part) = part.as_object() else {
+        return false;
+    };
+    is_direct_tool_use(part)
+        || (assistant
+            && (part.contains_key("providerOptions")
+                || (is_ai_sdk_tool_call(part)
+                    && AI_SDK_TOOL_DISPLAY_KEYS
+                        .iter()
+                        .any(|key| part.contains_key(*key)))))
+}
+
+fn is_assistant(message: &Map<String, Value>) -> bool {
+    message
+        .get("role")
+        .and_then(Value::as_str)
+        .is_some_and(|role| prompt_hash::role_from_name(role) == Role::Assistant)
+}
+
+fn is_ai_sdk_tool_call(part: &Map<String, Value>) -> bool {
+    part.get("type").and_then(Value::as_str) == Some("tool-call") && part.contains_key("toolCallId")
+}
+
+fn empty_content_next_to_tool_calls(message: &Map<String, Value>) -> bool {
+    message
+        .get("content")
+        .is_some_and(|c| c.is_null() || c.as_str() == Some(""))
+        && message
             .get("tool_calls")
             .and_then(Value::as_array)
-            .is_some_and(|calls| !calls.is_empty());
-        if empty_content && has_tool_calls {
-            message.shift_remove("content");
-        }
-    }
-    if !reasons.is_empty() {
-        span.attributes
-            .raw_attributes
-            .entry(GEN_AI_RESPONSE_FINISH_REASONS.to_string())
-            .or_insert(Value::Array(reasons));
-    }
+            .is_some_and(|calls| !calls.is_empty())
+}
+
+fn is_direct_tool_use(part: &Map<String, Value>) -> bool {
+    part.get("type").and_then(Value::as_str) == Some("tool_use")
+        && part
+            .get("caller")
+            .and_then(Value::as_object)
+            .is_some_and(|caller| {
+                caller.len() == 1 && caller.get("type").and_then(Value::as_str) == Some("direct")
+            })
 }
 
 /// Producer-side: hash each message and consult both Redis axes. `None` when
 /// the span isn't an LLM span or `value` isn't a non-empty array — an empty
 /// `Some([])` keeps its wire shape so `CHSpan.input/output` round-trips as `[]`.
-/// Outputs go through [`build_output_dedup`].
+/// LLM spans go through [`build_input_dedup`] / [`build_output_dedup`].
 pub async fn build_message_dedup(
     span: &Span,
     value: Option<&Value>,
@@ -458,16 +569,105 @@ mod tests {
         assert_eq!(dedup.roles, vec![Role::Assistant as i8; 2]);
     }
 
+    /// Some instrumentations keep the turn-end keys when they re-send a turn,
+    /// others drop them, so both sides normalise (4375159e re-sends
+    /// `finish_reason`, c5fce4c7 `content: null`, c11e9ede adds `caller`).
     #[tokio::test]
-    async fn input_messages_keep_response_keys_and_roles() {
-        let msg = json!({"role": "assistant", "content": "a", "finish_reason": "stop"});
-        let part = json!({"type": "tool_use", "id": "t"});
-        let span = llm_span(Uuid::new_v4(), Uuid::new_v4(), json!([msg.clone(), part]));
-        let dedup = build_message_dedup(&span, span.input.as_ref(), &make_cache(), false)
+    async fn input_turns_hash_like_the_normalised_output() {
+        let output = json!([
+            {"role": "assistant", "parts": [{"type": "text", "content": "a"}], "finish_reason": "stop"},
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {}}]},
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "c"}]},
+        ]);
+        let input = json!([
+            {"role": "assistant", "parts": [{"type": "text", "content": "a"}], "finish_reason": "stop"},
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {}, "caller": {"type": "direct"}}]},
+            {"role": "assistant", "content": null, "tool_calls": [{"id": "c"}]},
+        ]);
+        let mut out_span = llm_output_span(output);
+        let out = build_output_dedup(&mut out_span, &make_cache())
             .await
             .unwrap();
+        let mut in_span = llm_span(Uuid::new_v4(), Uuid::new_v4(), input.clone());
+        let dedup = build_input_dedup(&mut in_span, &make_cache())
+            .await
+            .unwrap();
+        assert_eq!(dedup.hashes, out.hashes);
+        assert_eq!(dedup.contents, out.contents);
+        assert_eq!(dedup.roles, vec![Role::Assistant as i8; 3]);
+        // Input reasons are history, not this span's response.
+        let attributes = &in_span.attributes.raw_attributes;
+        assert!(!attributes.contains_key(GEN_AI_RESPONSE_FINISH_REASONS));
+        // The debugger still keys the replay by the input as the SDK sent it.
+        assert_eq!(
+            attributes[SPAN_DEBUG_INPUT_HASH],
+            json!(debug_input_hash(&input))
+        );
+    }
+
+    /// AI SDK v7 (111d5aa8): the output is the step's content parts, the next
+    /// input the prompt the SDK built from them (`toResponseMessages`).
+    #[tokio::test]
+    async fn ai_sdk_turn_hashes_like_its_next_prompt() {
+        let metadata = json!({"anthropic": {"caller": {"type": "direct"}}});
+        let output = json!([{"role": "assistant", "content": [
+            {"type": "text", "text": "Looking.", "providerMetadata": {"anthropic": {}}},
+            {"type": "tool-call", "toolCallId": "c1", "toolName": "get_components",
+                "input": {"q": "x"}, "providerMetadata": metadata, "title": "Get components",
+                "toolMetadata": {"source": "mcp"}, "dynamic": true},
+        ]}]);
+        let input = json!([
+            {"role": "user", "content": [{"type": "text", "text": "hi"}]},
+            {"role": "assistant", "content": [
+                {"type": "text", "text": "Looking.", "providerOptions": {"anthropic": {}}},
+                {"type": "tool-call", "toolCallId": "c1", "toolName": "get_components",
+                    "input": {"q": "x"}, "providerOptions": metadata},
+            ]},
+            {"role": "tool", "content": [{"type": "tool-result", "toolCallId": "c1",
+                "toolName": "get_components", "output": {"type": "json", "value": []},
+                "providerOptions": metadata}]},
+        ]);
+        let mut out_span = llm_output_span(output);
+        let out = build_output_dedup(&mut out_span, &make_cache())
+            .await
+            .unwrap();
+        let mut in_span = llm_span(Uuid::new_v4(), Uuid::new_v4(), input.clone());
+        let dedup = build_input_dedup(&mut in_span, &make_cache())
+            .await
+            .unwrap();
+        assert_eq!(dedup.hashes[1], out.hashes[0]);
+        // The output keeps `providerMetadata`, which replay rebuilds from.
+        let stored: Value = serde_json::from_str(&out.contents[&0]).unwrap();
+        assert_eq!(stored["content"][1]["providerMetadata"], metadata);
+        assert!(stored["content"][1].get("title").is_none());
+        // Tool results are never an output, so their prompt stays as sent.
+        assert_eq!(dedup.hashes[2], content_hash(&input.as_array().unwrap()[2]));
+        assert_eq!(
+            in_span.attributes.raw_attributes[SPAN_DEBUG_INPUT_HASH],
+            json!(debug_input_hash(&input))
+        );
+    }
+
+    #[tokio::test]
+    async fn untouched_inputs_get_no_debug_stamp_and_other_callers_stay() {
+        // A programmatic caller is information, not a serialisation default.
+        let msg = json!({"role": "assistant", "content": [
+            {"type": "tool_use", "id": "t", "caller": {"type": "code_execution_20250825", "tool_id": "x"}},
+        ]});
+        let mut span = llm_span(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            json!([msg.clone(), {"type": "tool_use", "id": "t"}]),
+        );
+        let dedup = build_input_dedup(&mut span, &make_cache()).await.unwrap();
         assert_eq!(dedup.hashes[0], content_hash(&msg));
         assert_eq!(dedup.roles, vec![Role::Assistant as i8, Role::Other as i8]);
+        assert!(
+            !span
+                .attributes
+                .raw_attributes
+                .contains_key(SPAN_DEBUG_INPUT_HASH)
+        );
     }
 
     #[tokio::test]

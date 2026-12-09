@@ -41,7 +41,7 @@ use crate::{
     traces::{
         dedup::{
             content_hash,
-            messages::{MessageDedup, build_message_dedup, build_output_dedup},
+            messages::{MessageDedup, build_input_dedup, build_output_dedup},
             session::resolve_session,
             span_group_id,
             tools::build_tool_dedup,
@@ -184,7 +184,7 @@ impl Harness {
         convert_span_to_provider_format(&mut span);
         resolve_session(&mut span, &self.cache).await;
         let tool_dedup = build_tool_dedup(&mut span, &self.cache).await;
-        let input_dedup = build_message_dedup(&span, span.input.as_ref(), &self.cache, false).await;
+        let input_dedup = build_input_dedup(&mut span, &self.cache).await;
         let output_dedup = build_output_dedup(&mut span, &self.cache).await;
         if input_dedup.is_some() {
             span.input = None;

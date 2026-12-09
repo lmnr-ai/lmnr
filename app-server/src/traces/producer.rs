@@ -19,7 +19,7 @@ use super::{
     OBSERVATIONS_EXCHANGE, OBSERVATIONS_ROUTING_KEY, SPANS_DATA_PLANE_EXCHANGE,
     SPANS_DATA_PLANE_ROUTING_KEY, SPANS_PII_EXCHANGE, SPANS_PII_ROUTING_KEY,
     dedup::{
-        messages::{MessageDedup, build_message_dedup, build_output_dedup},
+        messages::{MessageDedup, build_input_dedup, build_output_dedup},
         session::resolve_session,
         tools::{ToolDedup, build_tool_dedup},
     },
@@ -132,7 +132,7 @@ async fn preprocess_for_queue(
     // Tool dedup runs next so its source attributes are stripped before
     // anything else looks at `raw_attributes`.
     let tools = build_tool_dedup(span, &cache).await;
-    let input = build_message_dedup(span, span.input.as_ref(), &cache, false).await;
+    let input = build_input_dedup(span, &cache).await;
     let output = build_output_dedup(span, &cache).await;
 
     // Output-candidate capture runs AFTER the output dedup verdict exists —

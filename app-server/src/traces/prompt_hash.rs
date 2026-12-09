@@ -177,16 +177,20 @@ pub enum Role {
 /// Map a message's `role` onto [`Role`], case-insensitively (Cohere v1 sends
 /// `CHATBOT` / `USER`), folding provider aliases.
 pub fn normalize_role(msg: &Value) -> Role {
-    match msg.get("role").and_then(Value::as_str) {
-        None => Role::Other,
-        Some(s) => match s.to_lowercase().as_str() {
-            "user" | "human" => Role::User,
-            "assistant" | "ai" | "model" | "chatbot" | "agent" | "bot" => Role::Assistant,
-            "system" | "developer" => Role::System,
-            // `toolresult`: pi-ai's camelCase `toolResult`.
-            "tool" | "function" | "ipython" | "toolresult" => Role::Tool,
-            _ => Role::Other,
-        },
+    msg.get("role")
+        .and_then(Value::as_str)
+        .map_or(Role::Other, role_from_name)
+}
+
+/// [`normalize_role`] for a `role` value already read.
+pub fn role_from_name(name: &str) -> Role {
+    match name.to_lowercase().as_str() {
+        "user" | "human" => Role::User,
+        "assistant" | "ai" | "model" | "chatbot" | "agent" | "bot" => Role::Assistant,
+        "system" | "developer" => Role::System,
+        // `toolresult`: pi-ai's camelCase `toolResult`.
+        "tool" | "function" | "ipython" | "toolresult" => Role::Tool,
+        _ => Role::Other,
     }
 }
 
