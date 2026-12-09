@@ -14,13 +14,15 @@ WHERE (project_id, signal_id, id) IN (
       AND signal_id NOT IN (SELECT signal_id FROM signal_event_clusters FINAL WHERE definition != '')
 );
 
--- The L1s lost their parents above.
+-- The L1s lost their parents and their children (the L0s under them) above. Their
+-- findings are their own rows, so `num_signal_events` stays.
 INSERT INTO signal_event_clusters
 SELECT * REPLACE (
     toUUID('00000000-0000-0000-0000-000000000000') AS parent_id,
+    toUInt16(0) AS num_children_clusters,
     greatest(src.updated_at + toIntervalNanosecond(1), now64(9, 'UTC')) AS updated_at
 )
 FROM signal_event_clusters AS src FINAL
 WHERE src.level = 1
-  AND src.parent_id != toUUID('00000000-0000-0000-0000-000000000000')
+  AND (src.parent_id != toUUID('00000000-0000-0000-0000-000000000000') OR src.num_children_clusters > 0)
   AND src.signal_id NOT IN (SELECT signal_id FROM signal_event_clusters FINAL WHERE definition != '');
