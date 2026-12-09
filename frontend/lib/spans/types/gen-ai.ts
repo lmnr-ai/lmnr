@@ -29,6 +29,11 @@ const GenAIThinkingPartSchema = z.object({
   content: z.string().optional(),
 });
 
+const GenAIReasoningPartSchema = z.object({
+  type: z.literal("reasoning"),
+  content: z.string().optional(),
+});
+
 const GenAIToolCallPartSchema = z.object({
   type: z.literal("tool_call"),
   id: z.string().optional(),
@@ -41,6 +46,7 @@ const GenAIToolCallResponsePartSchema = z.object({
   id: z.string().optional(),
   name: z.string().optional(),
   result: z.unknown().optional(),
+  response: z.unknown().optional(),
 });
 
 const GenAIUriPartSchema = z.object({
@@ -86,7 +92,7 @@ export const GenAIMessagesSchema = z.array(GenAIMessageSchema);
  * `type` discriminator, so we don't accidentally swallow OpenAI/Anthropic/
  * LangChain payloads that happen to have a `parts` field.
  */
-const GENAI_PART_TYPES = new Set(["text", "thinking", "tool_call", "tool_call_response", "uri", "blob"]);
+const GENAI_PART_TYPES = new Set([   "text",   "thinking",   "reasoning",   "tool_call",   "tool_call_response",   "uri",   "blob", ]);
 
 // Bare strings are a valid *part* shape (the Zod schema accepts them), but they
 // are NOT a reliable detection signal — any emitter with `{role, parts: ["..."]}`
@@ -158,7 +164,7 @@ const convertOne = (
         const tr = part as z.infer<typeof GenAIToolCallResponsePartSchema>;
         const toolCallId = tr.id ?? "";
         const toolName = tr.name ?? toolNames.get(toolCallId) ?? "";
-        const result = tr.result;
+        const result = tr.response !== undefined ? tr.response : tr.result;
         const output =
           typeof result === "string"
             ? { type: "text", value: result }

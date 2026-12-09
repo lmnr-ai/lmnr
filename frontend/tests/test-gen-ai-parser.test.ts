@@ -72,6 +72,42 @@ describe("parseGenAIMessages", () => {
     assert.strictEqual(content[0].output.value, JSON.stringify({ temp_f: 65 }));
   });
 
+  it("decodes spec-compliant tool_call_response parts with response field", () => {
+  const input = [
+    {
+      role: "tool",
+      parts: [
+        {
+          type: "tool_call_response",
+          id: "c1",
+          response: "rainy, 57F",
+        },
+        {
+          type: "tool_call_response",
+          id: "c2",
+          name: "get_weather",
+          response: { temp_f: 65 },
+        },
+      ],
+    },
+  ];
+
+  const result = parseGenAIMessages(input);
+  assert.ok(result);
+  const content = result[0].content as any[];
+  assert.strictEqual(content[0].type, "tool-result");
+  assert.strictEqual(content[0].toolCallId, "c1");
+  assert.strictEqual(content[0].output.type, "text");
+  assert.strictEqual(content[0].output.value, "rainy, 57F");
+
+  assert.strictEqual(content[1].type, "tool-result");
+  assert.strictEqual(content[1].toolCallId, "c2");
+  assert.strictEqual(content[1].toolName, "get_weather");
+  assert.strictEqual(content[1].output.type, "json");
+  assert.strictEqual(content[1].output.value, JSON.stringify({ temp_f: 65 }));
+});
+
+
   it("treats bare-string parts as implicit text when mixed with typed parts", () => {
     // Detection requires at least one object part with a known GenAI `type`
     // (otherwise `{role, parts: ["..."]}` emitters from other instrumentations
@@ -165,6 +201,25 @@ describe("parseGenAIMessages", () => {
       { type: "text", text: "The answer is 42." },
     ]);
   });
+
+  it("maps spec-compliant reasoning parts to ModelMessage reasoning parts", () => {
+  const input = [
+    {
+      role: "assistant",
+      parts: [
+        { type: "reasoning", content: "Let me think." },
+        { type: "text", content: "Done." },
+      ],
+    },
+  ];
+
+  const result = parseGenAIMessages(input);
+  assert.ok(result);
+  assert.deepStrictEqual(result[0].content, [
+    { type: "reasoning", text: "Let me think." },
+    { type: "text", text: "Done." },
+  ]);
+});
 
   it("decodes uri/blob parts as image or file depending on modality/mime", () => {
     const input = [

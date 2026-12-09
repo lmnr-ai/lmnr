@@ -65,7 +65,7 @@ const collectGenAIParts = (parts: GenAIPart[]): { text: string[]; thinking: stri
     const obj = part as { type?: string; content?: unknown };
     if (typeof obj.content !== "string" || obj.content.length === 0) continue;
     if (obj.type === "text") text.push(obj.content);
-    else if (obj.type === "thinking") thinking.push(obj.content);
+    else if (obj.type === "thinking" || obj.type === "reasoning") thinking.push(obj.content);
   }
   return { text, thinking };
 };
