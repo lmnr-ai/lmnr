@@ -688,6 +688,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ai_sdk_v4_parts_keep_their_fields() {
+        // v4 prompts carry tool-call arguments in `args` and Anthropic thinking
+        // signatures on the reasoning part; the SDK re-sends both unchanged.
+        let msg = json!({"role": "assistant", "content": [
+            {"type": "reasoning", "text": "think", "signature": "sig"},
+            {"type": "tool-call", "toolCallId": "c1", "toolName": "search", "args": {"q": "x"}},
+        ]});
+        let mut span = llm_span(Uuid::new_v4(), Uuid::new_v4(), json!([msg.clone()]));
+        let dedup = build_input_dedup(&mut span, &make_cache()).await.unwrap();
+        assert_eq!(dedup.hashes[0], content_hash(&msg));
+        assert!(
+            !span
+                .attributes
+                .raw_attributes
+                .contains_key(SPAN_DEBUG_INPUT_HASH)
+        );
+    }
+
+    #[tokio::test]
     async fn non_ai_sdk_parts_keep_their_fields() {
         // Anthropic text with citations, and an OTel GenAI reasoning part:
         // no AI SDK marker, so nothing is allowlisted away.

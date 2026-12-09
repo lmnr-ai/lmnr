@@ -63,6 +63,19 @@ pub(super) fn normalize(parts: &mut Vec<Value>) {
         .collect();
 }
 
+/// Fields of a v5+ response part the prompt never re-sends: tool-call display
+/// and parse-failure fields from `parseToolCall`, and text citations. A
+/// denylist, not the prompt's allowlist, so parts the SDK never reshapes
+/// (v4 `args`, a reasoning `signature`) pass through whole.
+const RESPONSE_ONLY_KEYS: [&str; 6] = [
+    "title",
+    "toolMetadata",
+    "dynamic",
+    "invalid",
+    "error",
+    "citations",
+];
+
 /// The part as the next prompt carries it; `None` when the prompt leaves it
 /// out.
 fn prompt_part(mut part: Map<String, Value>) -> Option<Map<String, Value>> {
@@ -80,11 +93,10 @@ fn prompt_part(mut part: Map<String, Value>) -> Option<Map<String, Value>> {
         {
             None
         }
-        "text" | "reasoning" => Some(pick(part, &["type", "text", "providerOptions"])),
-        "custom" => Some(pick(part, &["type", "kind", "providerOptions"])),
-        "tool-call" => {
+        "text" | "reasoning" | "custom" | "tool-call" => {
             // `typeof` is `"object"` for `null` and arrays too, so those stay.
-            if part.get("invalid") == Some(&Value::Bool(true))
+            if kind == "tool-call"
+                && part.get("invalid") == Some(&Value::Bool(true))
                 && !matches!(
                     part.get("input"),
                     Some(Value::Object(_) | Value::Array(_) | Value::Null)
@@ -92,17 +104,10 @@ fn prompt_part(mut part: Map<String, Value>) -> Option<Map<String, Value>> {
             {
                 part.insert("input".to_string(), json!({}));
             }
-            Some(pick(
-                part,
-                &[
-                    "type",
-                    "toolCallId",
-                    "toolName",
-                    "input",
-                    "providerExecuted",
-                    "providerOptions",
-                ],
-            ))
+            for key in RESPONSE_ONLY_KEYS {
+                part.shift_remove(key);
+            }
+            Some(part)
         }
         // A serialized `GeneratedFile`, re-sent as base64 inline data. One
         // holding raw bytes has no `base64Data` and stays as is.
