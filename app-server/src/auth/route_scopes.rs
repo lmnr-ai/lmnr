@@ -2,127 +2,173 @@
 //! test until its handler takes `Auth<require::…>` or `CallerAuth<require::…>` and the route is
 //! added to [`ROUTES`], so a scope change is always visible in review.
 
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
 
 use regex::Regex;
 
 use super::scope::Scope;
 
-/// `METHOD handler scope`, handlers relative to `api::v1`, in file order.
-const ROUTES: &str = "
-POST browser_sessions::create_session_event traces:ingest
-POST cli::alerts::create_alert alerts:write
-PATCH cli::alerts::update_alert alerts:write
-DELETE cli::alerts::delete_alert alerts:write
-POST cli::dashboards::create_dashboard dashboards:write
-PATCH cli::dashboards::rename_dashboard dashboards:write
-DELETE cli::dashboards::delete_dashboard dashboards:write
-PUT cli::dashboards::upsert_charts dashboards:write
-DELETE cli::dashboards::delete_charts dashboards:write
-POST cli::datasets::create_dataset datasets:write
-GET cli::datasets::get_dataset datasets:read
-PATCH cli::datasets::update_dataset datasets:write
-DELETE cli::datasets::delete_dataset datasets:write
-GET cli::datasets::get_datasets datasets:read
-GET cli::datasets::get_datapoints datasets:read
-POST cli::datasets::create_datapoints datasets:write
-POST cli::datasets_v2::missing_versions datasets:read
-PUT cli::datasets_v2::upload_version datasets:write
-PUT cli::datasets_v2::upload_version_index datasets:write
-GET cli::datasets_v2::download_version datasets:read
-POST cli::hosted_evals::missing_layers evals:read
-PUT cli::hosted_evals::upload_layer evals:write
-POST cli::hosted_evals::create_image evals:write
-POST cli::hosted_evals::create_upload evals:write
-PUT cli::hosted_evals::upload_index evals:write
-POST cli::hosted_evals::start_run evals:write
-GET cli::hosted_evals::get_run_logs evals:read
-GET cli::hosted_evals::get_sandbox evals:read
-GET cli::llm_profiles::list_llm_profiles llm_profiles:read
-GET cli::llm_profiles::get_llm_profile llm_profiles:read
-POST cli::llm_profiles::create_llm_profile llm_profiles:write
-PATCH cli::llm_profiles::update_llm_profile llm_profiles:write
-DELETE cli::llm_profiles::delete_llm_profile llm_profiles:write
-GET cli::list_projects projects:read
-POST cli::resolve_project projects:read
-POST cli::rollouts::register_session evals:write
-GET cli::rollouts::list_blocks evals:read
-POST cli::rollouts::add_block evals:write
-PATCH cli::rollouts::update_name evals:write
-POST cli::signals::create_signal signals:write
-GET cli::signals::list_signals signals:read
-GET cli::signals::get_signal signals:read
-GET cli::signals::list_signal_versions signals:read
-PATCH cli::signals::update_signal signals:write
-DELETE cli::signals::delete_signal signals:write
-GET cli::sql::get_sql_schema traces:read
-POST cli::sql::execute_sql_query traces:read
-POST cli::table_views::create_view dashboards:write
-PATCH cli::table_views::update_view dashboards:write
-DELETE cli::table_views::delete_view dashboards:write
-POST cli::tag::tag_trace traces:annotate
-POST datasets::create_dataset datasets:write
-GET datasets::get_dataset datasets:read
-PATCH datasets::update_dataset datasets:write
-DELETE datasets::delete_dataset datasets:write
-GET datasets::get_datasets datasets:read
-GET datasets::get_datapoints datasets:read
-POST datasets::create_datapoints datasets:write
-GET datasets::get_parquet datasets:read
-POST datasets_v2::missing_versions datasets:read
-PUT datasets_v2::upload_version datasets:write
-PUT datasets_v2::upload_version_index datasets:write
-GET datasets_v2::download_version datasets:read
-POST evals::init_eval evals:write
-POST evals::update_eval evals:write
-POST evals::save_eval_trials evals:write
-POST evals::update_eval_trial evals:write
-POST hosted_evals::missing_layers evals:read
-PUT hosted_evals::upload_layer evals:write
-POST hosted_evals::create_image evals:write
-POST hosted_evals::ensure_snapshot evals:write
-POST hosted_evals::create_sandbox evals:write
-GET hosted_evals::get_sandbox evals:read
-DELETE hosted_evals::delete_sandbox evals:write
-POST hosted_evals::start_command evals:write
-GET hosted_evals::get_command evals:read
-PUT hosted_evals::upload_file evals:write
-GET hosted_evals::download_file evals:read
-POST hosted_evals::create_upload evals:write
-GET hosted_evals::download_upload evals:read
-PUT hosted_evals::upload_index evals:write
-PUT hosted_evals::upload_job evals:write
-PUT hosted_evals::upload_job_index evals:write
-POST hosted_evals::start_run evals:write
-POST hosted_evals::append_run_logs evals:write
-POST hosted_evals::end_run_logs evals:write
-GET hosted_evals::get_run_logs evals:read
-POST labeling_queues::create_labeling_queues_items traces:ingest
-GET llm_profiles::list_llm_profiles llm_profiles:read
-GET llm_profiles::get_llm_profile llm_profiles:read
-POST llm_profiles::create_llm_profile llm_profiles:write
-PATCH llm_profiles::update_llm_profile llm_profiles:write
-DELETE llm_profiles::delete_llm_profile llm_profiles:write
-POST logs::process_logs traces:ingest
-POST metrics::process_metrics traces:ingest
-GET projects::get_current_project projects:read
-POST rollouts::register_session evals:write
-POST rollouts::lookup_cache traces:read
-GET rollouts::list_blocks evals:read
-POST rollouts::add_block evals:write
-DELETE rollouts::delete evals:write
-POST signals::create_signal signals:write
-GET signals::list_signals signals:read
-GET signals::get_signal signals:read
-GET signals::list_signal_versions signals:read
-PATCH signals::update_signal signals:write
-DELETE signals::delete_signal signals:write
-POST spans::create_spans traces:ingest
-POST sql::execute_sql_query traces:read
-POST tag::tag_trace traces:annotate
-POST traces::process_traces traces:ingest
-POST traces_metadata::update_trace_metadata traces:ingest
-";
+/// Handlers, relative to `api::v1`, under the scope each declares. Every entry names the handler
+/// (actix turns it into a unit struct), so a renamed or deleted one fails to compile. Put
+/// `#[cfg(...)]` on an entry whose handler exists only behind a feature.
+macro_rules! route_scopes {
+    ($($scope:ident => [$($(#[$attr:meta])* $handler:path),* $(,)?]),+ $(,)?) => {
+        const ROUTES: &[(&str, Scope)] =
+            &[$($($(#[$attr])* (stringify!($handler), Scope::$scope),)*)+];
+
+        const _: () = {
+            use crate::api::v1::*;
+            $($($(#[$attr])* let _ = $handler;)*)+
+        };
+    };
+}
+
+route_scopes! {
+    TracesIngest => [
+        browser_sessions::create_session_event,
+        labeling_queues::create_labeling_queues_items,
+        logs::process_logs,
+        metrics::process_metrics,
+        spans::create_spans,
+        traces::process_traces,
+        traces_metadata::update_trace_metadata,
+    ],
+    TracesRead => [
+        rollouts::lookup_cache,
+        sql::execute_sql_query,
+        cli::sql::get_sql_schema,
+        cli::sql::execute_sql_query,
+    ],
+    TracesAnnotate => [
+        tag::tag_trace,
+        cli::tag::tag_trace,
+    ],
+    EvalsRead => [
+        hosted_evals::missing_layers,
+        hosted_evals::get_sandbox,
+        hosted_evals::get_command,
+        hosted_evals::download_file,
+        hosted_evals::download_upload,
+        hosted_evals::get_run_logs,
+        rollouts::list_blocks,
+        cli::hosted_evals::missing_layers,
+        cli::hosted_evals::get_run_logs,
+        cli::hosted_evals::get_sandbox,
+        cli::rollouts::list_blocks,
+    ],
+    EvalsWrite => [
+        evals::init_eval,
+        evals::update_eval,
+        evals::save_eval_trials,
+        evals::update_eval_trial,
+        hosted_evals::upload_layer,
+        hosted_evals::create_image,
+        hosted_evals::ensure_snapshot,
+        hosted_evals::create_sandbox,
+        hosted_evals::delete_sandbox,
+        hosted_evals::start_command,
+        hosted_evals::upload_file,
+        hosted_evals::create_upload,
+        hosted_evals::upload_index,
+        hosted_evals::upload_job,
+        hosted_evals::upload_job_index,
+        hosted_evals::start_run,
+        hosted_evals::append_run_logs,
+        hosted_evals::end_run_logs,
+        rollouts::register_session,
+        rollouts::add_block,
+        rollouts::delete,
+        cli::hosted_evals::upload_layer,
+        cli::hosted_evals::create_image,
+        cli::hosted_evals::create_upload,
+        cli::hosted_evals::upload_index,
+        cli::hosted_evals::start_run,
+        cli::rollouts::register_session,
+        cli::rollouts::add_block,
+        cli::rollouts::update_name,
+    ],
+    DatasetsRead => [
+        datasets::get_dataset,
+        datasets::get_datasets,
+        datasets::get_datapoints,
+        datasets::get_parquet,
+        datasets_v2::missing_versions,
+        datasets_v2::download_version,
+        cli::datasets::get_dataset,
+        cli::datasets::get_datasets,
+        cli::datasets::get_datapoints,
+        cli::datasets_v2::missing_versions,
+        cli::datasets_v2::download_version,
+    ],
+    DatasetsWrite => [
+        datasets::create_dataset,
+        datasets::update_dataset,
+        datasets::delete_dataset,
+        datasets::create_datapoints,
+        datasets_v2::upload_version,
+        datasets_v2::upload_version_index,
+        cli::datasets::create_dataset,
+        cli::datasets::update_dataset,
+        cli::datasets::delete_dataset,
+        cli::datasets::create_datapoints,
+        cli::datasets_v2::upload_version,
+        cli::datasets_v2::upload_version_index,
+    ],
+    SignalsRead => [
+        signals::list_signals,
+        signals::get_signal,
+        signals::list_signal_versions,
+        cli::signals::list_signals,
+        cli::signals::get_signal,
+        cli::signals::list_signal_versions,
+    ],
+    SignalsWrite => [
+        signals::create_signal,
+        signals::update_signal,
+        signals::delete_signal,
+        cli::signals::create_signal,
+        cli::signals::update_signal,
+        cli::signals::delete_signal,
+    ],
+    DashboardsWrite => [
+        cli::dashboards::create_dashboard,
+        cli::dashboards::rename_dashboard,
+        cli::dashboards::delete_dashboard,
+        cli::dashboards::upsert_charts,
+        cli::dashboards::delete_charts,
+        cli::table_views::create_view,
+        cli::table_views::update_view,
+        cli::table_views::delete_view,
+    ],
+    AlertsWrite => [
+        cli::alerts::create_alert,
+        cli::alerts::update_alert,
+        cli::alerts::delete_alert,
+    ],
+    LlmProfilesRead => [
+        llm_profiles::list_llm_profiles,
+        llm_profiles::get_llm_profile,
+        cli::llm_profiles::list_llm_profiles,
+        cli::llm_profiles::get_llm_profile,
+    ],
+    LlmProfilesWrite => [
+        llm_profiles::create_llm_profile,
+        llm_profiles::update_llm_profile,
+        llm_profiles::delete_llm_profile,
+        cli::llm_profiles::create_llm_profile,
+        cli::llm_profiles::update_llm_profile,
+        cli::llm_profiles::delete_llm_profile,
+    ],
+    ProjectsRead => [
+        projects::get_current_project,
+        cli::list_projects,
+        cli::resolve_project,
+    ],
+}
 
 /// Routes outside the scope system, with the reason.
 const EXEMPT: &[(&str, &str)] = &[
@@ -141,9 +187,8 @@ const EXEMPT: &[(&str, &str)] = &[
 ];
 
 struct Route {
-    method: String,
     handler: String,
-    scope: Option<String>,
+    scope: Option<Scope>,
 }
 
 fn handler_files(dir: &Path, files: &mut Vec<std::path::PathBuf>) {
@@ -196,7 +241,7 @@ fn routes() -> Vec<Route> {
     handler_files(&root, &mut files);
 
     let attribute =
-        Regex::new(r#"#\[(?:actix_web::)?(get|post|put|patch|delete)\("[^"]*"\)\]"#).unwrap();
+        Regex::new(r#"#\[(?:actix_web::)?(?:get|post|put|patch|delete)\("[^"]*"\)\]"#).unwrap();
     let function = Regex::new(r"fn\s+(\w+)\s*(?:<[^>]*>)?\s*\(").unwrap();
     let extractor = Regex::new(r"\b(?:Auth|CallerAuth)\s*<\s*require::(\w+)\s*>").unwrap();
 
@@ -210,9 +255,8 @@ fn routes() -> Vec<Route> {
             let open = end + function.get(0).unwrap().end() - 1;
             let scope = extractor
                 .captures(parameters(&source, open))
-                .map(|scope| scope[1].to_string());
+                .map(|scope| scope_of(&scope[1]));
             routes.push(Route {
-                method: attr[1].to_uppercase(),
                 handler: format!("{module}::{}", &function[1]),
                 scope,
             });
@@ -221,13 +265,33 @@ fn routes() -> Vec<Route> {
     routes
 }
 
-/// Marker names are the `Scope` variant names; the listing shows the wire names.
-fn scope_name(marker: &str) -> &'static str {
-    Scope::ALL
+/// Marker names are the `Scope` variant names.
+fn scope_of(marker: &str) -> Scope {
+    *Scope::ALL
         .iter()
         .find(|scope| format!("{scope:?}") == marker)
         .unwrap_or_else(|| panic!("unknown scope marker {marker}"))
-        .as_str()
+}
+
+/// One line per fix that turns `listed` into `declared`.
+fn fixes(declared: &BTreeMap<&str, Scope>, listed: &BTreeMap<&str, Scope>) -> Vec<String> {
+    let mut fixes = Vec::new();
+    for (handler, scope) in declared {
+        match listed.get(handler) {
+            None => fixes.push(format!("add {handler} under {scope:?}")),
+            Some(listed) if listed != scope => {
+                fixes.push(format!("move {handler} from {listed:?} to {scope:?}"))
+            }
+            Some(_) => {}
+        }
+    }
+    for handler in listed
+        .keys()
+        .filter(|handler| !declared.contains_key(*handler))
+    {
+        fixes.push(format!("remove {handler}: not a scoped route"));
+    }
+    fixes
 }
 
 #[test]
@@ -253,22 +317,22 @@ fn every_route_declares_its_scope() {
         );
     }
 
-    let listing: Vec<String> = routes
+    let mut listed = BTreeMap::new();
+    for (handler, scope) in ROUTES {
+        assert!(
+            listed.insert(*handler, *scope).is_none(),
+            "{handler} is listed twice in `ROUTES`"
+        );
+    }
+    let declared: BTreeMap<&str, Scope> = routes
         .iter()
-        .filter_map(|route| {
-            let scope = scope_name(route.scope.as_deref()?);
-            Some(format!("{} {} {scope}", route.method, route.handler))
-        })
+        .filter_map(|route| Some((route.handler.as_str(), route.scope?)))
         .collect();
-    let expected: Vec<&str> = ROUTES
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect();
+    let fixes = fixes(&declared, &listed);
     assert!(
-        listing == expected,
-        "route scopes changed; update `ROUTES` to:\n{}",
-        listing.join("\n")
+        fixes.is_empty(),
+        "`ROUTES` disagrees with the handlers:\n{}",
+        fixes.join("\n")
     );
 }
 
@@ -286,10 +350,9 @@ fn ingest_scope_matches_the_ingest_surface() {
         .collect();
     assert!(!mounted.is_empty(), "no ingestion scope found in main.rs");
 
-    let ingest = format!("{:?}", Scope::TracesIngest);
     let declared: BTreeSet<String> = routes()
         .into_iter()
-        .filter(|route| route.scope.as_deref() == Some(ingest.as_str()))
+        .filter(|route| route.scope == Some(Scope::TracesIngest))
         .map(|route| route.handler)
         .collect();
     assert_eq!(declared, mounted);
