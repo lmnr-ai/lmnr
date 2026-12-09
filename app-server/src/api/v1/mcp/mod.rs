@@ -4,10 +4,15 @@ use actix_web::{HttpMessage, HttpRequest, HttpResponse, http::header, web};
 use bytes::Bytes;
 use rmcp::{
     ErrorData as McpError, RoleServer, ServerHandler,
-    handler::server::{router::tool::ToolRouter, tool::schema_for_output, wrapper::Parameters},
+    handler::server::{
+        router::tool::ToolRouter,
+        tool::{ToolCallContext, schema_for_output},
+        wrapper::Parameters,
+    },
     model::{
-        CallToolResponse, CallToolResult, ClientJsonRpcMessage, ClientRequest, ContentBlock,
-        GetExtensions, Icon, Implementation, ServerCapabilities, ServerConfig,
+        CallToolRequestParams, CallToolResponse, CallToolResult, ClientJsonRpcMessage,
+        ClientRequest, ContentBlock, GetExtensions, Icon, Implementation, ServerCapabilities,
+        ServerConfig,
     },
     schemars,
     service::{RequestContext, serve_directly},
@@ -21,7 +26,7 @@ use uuid::Uuid;
 use crate::{
     access_policy::{self, AccessPolicy},
     audit::{self, AuditAction, AuditEventInput, AuditOutcome, AuditResource, AuditSource},
-    auth::{AuthContext, context::ProjectAccessError, mcp_oauth::McpOAuthConfig},
+    auth::{AuthContext, context::ProjectAccessError, mcp_oauth::McpOAuthConfig, scope::Scope},
     cache::Cache,
     db::{self, DB},
     env::connections::MCP_INTERNAL_PROJECT_ID,
@@ -668,6 +673,59 @@ impl ServerHandler for LaminarMcpServer {
             .with_server_info(server_info())
             .with_instructions(SERVER_INSTRUCTIONS)
     }
+
+    /// The router's own dispatch, after the tool's scope check.
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, McpError> {
+        if !self.tool_allowed(&request.name, &context) {
+            return Ok(tool_error(format!(
+                "This connection may not use `{}`.",
+                request.name
+            )));
+        }
+        let call = ToolCallContext::new(self, request, context);
+        self.tool_router.call(call).await
+    }
+}
+
+/// The scope each tool needs: one place, checked before any tool runs, so a tool cannot skip
+/// it. A registered tool missing here logs an error on every call, and
+/// `every_tool_declares_a_scope` fails.
+fn tool_scope(tool: &str) -> Option<Scope> {
+    let scope = match tool {
+        "query_laminar_sql" | "get_sql_schema" | "get_trace_context" => Scope::TracesRead,
+        "add_trace_tags" => Scope::TracesAnnotate,
+        "list_projects" => Scope::ProjectsRead,
+        "list_signals" | "get_signal" | "list_signal_versions" => Scope::SignalsRead,
+        "create_signal" | "update_signal" | "delete_signal" => Scope::SignalsWrite,
+        "list_llm_profiles" | "get_llm_profile" => Scope::LlmProfilesRead,
+        "create_llm_profile" | "update_llm_profile" | "delete_llm_profile" => {
+            Scope::LlmProfilesWrite
+        }
+        "ask_agent" => Scope::AgentUse,
+        _ => return None,
+    };
+    Some(scope)
+}
+
+impl LaminarMcpServer {
+    /// Unknown tool names pass through to the router, which answers them.
+    fn tool_allowed(&self, tool: &str, context: &RequestContext<RoleServer>) -> bool {
+        let Some(caller) = context.extensions.get::<AuthContext>() else {
+            return true;
+        };
+        match tool_scope(tool) {
+            Some(scope) => caller.authorize(scope, || format!("MCP tool {tool}")),
+            None if self.tool_router.has_route(tool) => {
+                log::error!("MCP tool {tool} declares no scope; add it to mcp::tool_scope");
+                caller.surface_allows()
+            }
+            None => true,
+        }
+    }
 }
 
 /// Sent on `initialize` and in the server card. The card caps `description` at 100 characters.
@@ -931,6 +989,43 @@ mod tests {
             names, expected,
             "unexpected MCP tool set (list_all is sorted by name)"
         );
+    }
+
+    /// Every tool with the scope it needs; a new tool fails until it is added to `tool_scope`
+    /// and here.
+    #[test]
+    fn every_tool_declares_a_scope() {
+        let scopes: Vec<String> = LaminarMcpServer::all_tools()
+            .list_all()
+            .into_iter()
+            .map(|t| {
+                let scope =
+                    tool_scope(&t.name).unwrap_or_else(|| panic!("{} has no scope", t.name));
+                format!("{} {}", t.name, scope.as_str())
+            })
+            .collect();
+        let mut expected = vec![
+            "add_trace_tags traces:annotate",
+            "create_llm_profile llm_profiles:write",
+            "create_signal signals:write",
+            "delete_llm_profile llm_profiles:write",
+            "delete_signal signals:write",
+            "get_llm_profile llm_profiles:read",
+            "get_signal signals:read",
+            "get_sql_schema traces:read",
+            "list_llm_profiles llm_profiles:read",
+            "list_projects projects:read",
+            "list_signal_versions signals:read",
+            "list_signals signals:read",
+            "query_laminar_sql traces:read",
+            "update_llm_profile llm_profiles:write",
+            "update_signal signals:write",
+        ];
+        if cfg!(feature = "signals") {
+            expected.extend(["ask_agent agent:use", "get_trace_context traces:read"]);
+            expected.sort();
+        }
+        assert_eq!(scopes, expected);
     }
 
     /// Claude's connector directory requires a title and an explicit read/destructive hint on every
