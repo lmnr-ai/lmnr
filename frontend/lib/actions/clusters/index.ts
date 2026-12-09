@@ -4,7 +4,7 @@ import { TimeRangeSchema } from "@/lib/actions/common/types";
 import { executeQuery } from "@/lib/actions/sql";
 
 import { type EventCluster } from "./types";
-import { shownClusterIdsQuery } from "./visibility";
+import { outsideShownClustersCondition, shownClusterIdsQuery } from "./visibility";
 
 export { type EventCluster } from "./types";
 
@@ -85,7 +85,7 @@ export async function getEventClusters(
     SELECT count() as count
     FROM signal_events
     WHERE signal_id = {signalId: UUID}
-      AND empty(clusters)
+      AND ${outsideShownClustersCondition("signal_id = {signalId: UUID}")}
       ${timeClause}
   `;
 
@@ -267,6 +267,7 @@ export async function getClusterEventCounts(
     FROM signal_events
     ARRAY JOIN leaf_clusters AS cluster_id
     WHERE signal_id = {signalId: UUID}
+      AND cluster_id IN (${shownClusterIdsQuery("signal_id = {signalId: UUID}")})
       ${timeClause}
     GROUP BY cluster_id, timestamp
     ORDER BY cluster_id, timestamp ASC ${withFillClause}
@@ -278,7 +279,7 @@ export async function getClusterEventCounts(
       count() as count
     FROM signal_events
     WHERE signal_id = {signalId: UUID}
-      AND empty(clusters)
+      AND ${outsideShownClustersCondition("signal_id = {signalId: UUID}")}
       ${timeClause}
     GROUP BY timestamp
     ORDER BY timestamp ASC

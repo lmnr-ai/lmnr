@@ -3,6 +3,7 @@ import { and, eq, inArray, isNull } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod/v4";
 
+import { isShownCluster, outsideShownClustersCondition } from "@/lib/actions/clusters/visibility";
 import { executeQuery } from "@/lib/actions/sql";
 import { ApiError, AuthorizationError } from "@/lib/api/errors";
 import { getServerSession } from "@/lib/auth-session";
@@ -87,7 +88,7 @@ async function lastIngestedByCluster(projectId: string, signalIds: string[] = []
   return rows.map((r) => ({ ...r, lastIngested: chToIso(r.lastIngested) }));
 }
 
-/** A signal's L1 clusters (the finest named level), with resolution and read state. */
+/** A signal's shown L1 clusters (the finest named level, `clusters/visibility.ts`), with resolution and read state. */
 export async function getSignalClusters(input: z.infer<typeof SignalScopeSchema>): Promise<SignalClustersResponse> {
   const { projectId, signalId } = SignalScopeSchema.parse(input);
   const userId = await requireUserId();
@@ -160,7 +161,7 @@ export async function getSignalClusters(input: z.infer<typeof SignalScopeSchema>
         query: `
         SELECT count() AS total, formatDateTime(max(timestamp), '%Y-%m-%d %H:%i:%S.%f') AS lastSeen
         FROM signal_events
-        WHERE signal_id = {signalId: UUID} AND empty(clusters)
+        WHERE signal_id = {signalId: UUID} AND ${outsideShownClustersCondition("signal_id = {signalId: UUID}")}
       `,
         parameters: { signalId },
         projectId,
@@ -169,7 +170,7 @@ export async function getSignalClusters(input: z.infer<typeof SignalScopeSchema>
         query: `
         SELECT toString(toDate(timestamp)) AS day, count() AS count
         FROM signal_events
-        WHERE signal_id = {signalId: UUID} AND empty(clusters) AND timestamp >= toDateTime64({from: String}, 9, 'UTC')
+        WHERE signal_id = {signalId: UUID} AND ${outsideShownClustersCondition("signal_id = {signalId: UUID}")} AND timestamp >= toDateTime64({from: String}, 9, 'UTC')
         GROUP BY day
       `,
         parameters: { signalId, from: `${days[0]} 00:00:00` },
@@ -204,7 +205,7 @@ export async function getSignalClusters(input: z.infer<typeof SignalScopeSchema>
 
   const items = clusters.flatMap((cluster): SignalCluster[] => {
     const s = statsById.get(cluster.id);
-    if (!s) return [];
+    if (!s || !isShownCluster(Number(s.total), Number(s.severity))) return [];
     const lastSeen = chToIso(s.lastSeen);
     const ingested = ingestedById.get(cluster.id);
     const history: ClusterResolution[] = (resolutionsById.get(cluster.id) ?? []).map((r) => ({

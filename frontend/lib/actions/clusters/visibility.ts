@@ -22,3 +22,10 @@ export const shownClusterIdsQuery = (signalCondition: string): string => `
   WHERE ${signalCondition}
   GROUP BY cluster_id
   HAVING ${shownClusterHaving()}`;
+
+/**
+ * Over `signal_events`: the event is in no shown L1, so the UI counts it as unclustered. Events of
+ * hidden clusters land here too, which keeps the clusters plus unclustered covering every event.
+ */
+export const outsideShownClustersCondition = (signalCondition: string): string =>
+  `NOT hasAny(leaf_clusters, (SELECT groupArray(cluster_id) FROM (${shownClusterIdsQuery(signalCondition)})))`;
