@@ -3,6 +3,7 @@ import { and, eq, inArray, isNull } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod/v4";
 
+import { getShownClusterIds } from "@/lib/actions/clusters";
 import { isShownCluster, outsideShownClustersCondition } from "@/lib/actions/clusters/visibility";
 import { executeQuery } from "@/lib/actions/sql";
 import { ApiError, AuthorizationError } from "@/lib/api/errors";
@@ -253,7 +254,7 @@ export async function getSignalClusters(input: z.infer<typeof SignalScopeSchema>
   };
 }
 
-/** Unread L1 clusters per signal in the project, for the sidebar badges. */
+/** Unread shown L1 clusters per signal in the project, for the sidebar badges. */
 export async function getUnreadClusterCounts(input: { projectId: string }): Promise<Record<string, number>> {
   const { projectId } = z.object({ projectId: z.guid() }).parse(input);
   const userId = await requireUserId();
@@ -273,11 +274,18 @@ export async function getUnreadClusterCounts(input: { projectId: string }): Prom
 
   const viewedAt = new Map(views.map((v) => [v.clusterId, v.lastViewedAt]));
   const archived = new Set(archives.map((a) => a.clusterId));
+  const unread = ingested.filter(
+    (row) => !archived.has(row.clusterId) && isUnread(row.lastIngested, viewedAt.get(row.clusterId))
+  );
+  // Visibility reads the clusters' events, so only for the few that would count.
+  const shown = await getShownClusterIds({
+    projectId,
+    signalIds: [...new Set(unread.map((row) => row.signalId))],
+    clusterIds: unread.map((row) => row.clusterId),
+  });
   const counts: Record<string, number> = {};
-  for (const row of ingested) {
-    if (!archived.has(row.clusterId) && isUnread(row.lastIngested, viewedAt.get(row.clusterId))) {
-      counts[row.signalId] = (counts[row.signalId] ?? 0) + 1;
-    }
+  for (const row of unread.filter((r) => shown.has(r.clusterId))) {
+    counts[row.signalId] = (counts[row.signalId] ?? 0) + 1;
   }
   return counts;
 }
