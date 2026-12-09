@@ -6,6 +6,11 @@
 --
 -- Deletes by key, every version: a tombstone needs `is_deleted`, which the table
 -- lacks until rebuild-signal-clusters swaps it in, after migrations run.
+-- The DELETE must be done before the migration returns: rebuild-signal-clusters
+-- starts right after and copies whatever rows are still there. That is ClickHouse's
+-- default; pinned here in case a server profile changes it.
+SET lightweight_deletes_sync = 2;
+
 DELETE FROM signal_event_clusters
 WHERE (project_id, signal_id, id) IN (
     SELECT project_id, signal_id, id
