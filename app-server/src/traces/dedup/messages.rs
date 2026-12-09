@@ -635,6 +635,58 @@ mod tests {
         }
     }
 
+    /// Recorded the same way, with a generated file, a reasoning file, and the
+    /// results of a provider-run tool (one success, one error).
+    #[tokio::test]
+    async fn ai_sdk_files_and_provider_results_hash_like_their_next_prompt() {
+        let as_returned = json!([{"role": "assistant", "content": [
+            {"type": "file", "file": {"base64Data": "aGVsbG8=", "mediaType": "image/png"},
+                "providerMetadata": {"anthropic": {"k": "f"}}},
+            {"type": "reasoning-file", "file": {"base64Data": "aGVsbG8=", "mediaType": "image/png"}},
+            {"type": "tool-call", "toolCallId": "ws1", "toolName": "web_search",
+                "input": {"query": "q"}, "providerExecuted": true},
+            {"type": "tool-result", "toolCallId": "ws1", "toolName": "web_search",
+                "input": {"query": "q"}, "output": [{"url": "u"}], "providerExecuted": true,
+                "providerMetadata": {"anthropic": {"k": "r"}}},
+            {"type": "tool-error", "toolCallId": "ws2", "toolName": "web_search",
+                "input": {"query": "q2"}, "error": {"error": "boom"}, "providerExecuted": true},
+            {"type": "tool-result", "toolCallId": "c0", "toolName": "local",
+                "input": {}, "output": "ran locally"},
+        ]}]);
+        let as_resent = json!({"role": "assistant", "content": [
+            {"type": "file", "data": {"type": "data", "data": "aGVsbG8="}, "mediaType": "image/png",
+                "providerOptions": {"anthropic": {"k": "f"}}},
+            {"type": "reasoning-file", "data": {"type": "data", "data": "aGVsbG8="}, "mediaType": "image/png"},
+            {"type": "tool-call", "toolCallId": "ws1", "toolName": "web_search",
+                "input": {"query": "q"}, "providerExecuted": true},
+            {"type": "tool-result", "toolCallId": "ws1", "toolName": "web_search",
+                "output": {"type": "json", "value": [{"url": "u"}]},
+                "providerOptions": {"anthropic": {"k": "r"}}},
+            {"type": "tool-result", "toolCallId": "ws2", "toolName": "web_search",
+                "output": {"type": "error-json", "value": {"error": "boom"}}},
+        ]});
+        let mut in_span = llm_span(Uuid::new_v4(), Uuid::new_v4(), json!([as_resent.clone()]));
+        let dedup = build_input_dedup(&mut in_span, &make_cache())
+            .await
+            .unwrap();
+        assert_eq!(dedup.hashes[0], content_hash(&as_resent));
+        assert!(
+            !in_span
+                .attributes
+                .raw_attributes
+                .contains_key(SPAN_DEBUG_INPUT_HASH)
+        );
+        for output in [as_returned, json!([as_resent.clone()])] {
+            let mut out_span = llm_output_span(output);
+            let out = build_output_dedup(&mut out_span, &make_cache())
+                .await
+                .unwrap();
+            assert_eq!(out.hashes[0], dedup.hashes[0]);
+            let stored: Value = serde_json::from_str(&out.contents[&0]).unwrap();
+            assert_eq!(stored, as_resent);
+        }
+    }
+
     #[tokio::test]
     async fn non_ai_sdk_parts_keep_their_fields() {
         // Anthropic text with citations, and an OTel GenAI reasoning part:

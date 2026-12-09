@@ -3,30 +3,14 @@
 //! An LLM span's output is the step's content parts as returned; the next
 //! step's prompt is built from them by `toResponseMessages` and
 //! `convertToLanguageModelPrompt`, which keep a fixed set of fields per part
-//! type, rename `providerMetadata` to `providerOptions`, and drop sources and
-//! empty text. Rewriting both sides to the prompt shape lets a turn and its
-//! copy in the next input hash the same. lmnr-ts records outputs in this shape
-//! already; this covers SDKs that record the parts as returned.
+//! type, rename `providerMetadata` to `providerOptions`, re-encode files and
+//! provider-run tool results, and drop sources and empty text. Rewriting both
+//! sides to the prompt shape lets a turn and its copy in the next input hash
+//! the same. lmnr-ts records outputs in this shape already
+//! (`buildLlmOutputMessages`); this covers SDKs that record the parts as
+//! returned. Keep the two in step.
 
-use serde_json::{Map, Value};
-
-/// Fields the prompt keeps, per part type. Other types (files, provider-run
-/// tool results) only get the `providerOptions` rename.
-fn prompt_keys(part_type: &str) -> Option<&'static [&'static str]> {
-    match part_type {
-        "text" | "reasoning" => Some(&["type", "text", "providerOptions"]),
-        "custom" => Some(&["type", "kind", "providerOptions"]),
-        "tool-call" => Some(&[
-            "type",
-            "toolCallId",
-            "toolName",
-            "input",
-            "providerExecuted",
-            "providerOptions",
-        ]),
-        _ => None,
-    }
-}
+use serde_json::{Map, Value, json};
 
 fn part_type(part: &Map<String, Value>) -> &str {
     part.get("type").and_then(Value::as_str).unwrap_or_default()
@@ -43,71 +27,138 @@ pub(super) fn is_ai_sdk_assistant(message: &Map<String, Value>) -> bool {
                 parts.iter().filter_map(Value::as_object).any(|part| {
                     part.contains_key("providerMetadata")
                         || part.contains_key("providerOptions")
-                        || matches!(
-                            part_type(part),
-                            "tool-call" | "source" | "custom" | "tool-approval-request"
-                        )
-                        || (part_type(part) == "reasoning" && part.contains_key("text"))
+                        || match part_type(part) {
+                            "tool-call"
+                            | "tool-error"
+                            | "source"
+                            | "custom"
+                            | "reasoning-file"
+                            | "tool-approval-request" => true,
+                            "reasoning" => part.contains_key("text"),
+                            "file" => part.get("file").is_some_and(Value::is_object),
+                            "tool-result" => part.contains_key("toolCallId"),
+                            _ => false,
+                        }
                 })
             })
 }
 
-/// Sources and approval requests never reach the model; neither does empty
-/// text without provider data.
-fn is_response_only(part: &Map<String, Value>) -> bool {
-    match part_type(part) {
-        "source" | "tool-approval-request" => true,
-        "text" => {
-            part.get("text").and_then(Value::as_str) == Some("")
-                && !part.contains_key("providerMetadata")
-                && !part.contains_key("providerOptions")
-        }
-        _ => false,
-    }
-}
-
-/// `toResponseMessages` sends an invalid call's unparsable input as `{}`.
-/// `typeof` is `"object"` for `null` and arrays too, so those stay.
-fn has_unsendable_input(part: &Map<String, Value>) -> bool {
-    part_type(part) == "tool-call"
-        && part.get("invalid") == Some(&Value::Bool(true))
-        && !matches!(
-            part.get("input"),
-            Some(Value::Object(_) | Value::Array(_) | Value::Null)
-        )
-}
-
-/// Whether [`normalize`] would change an [`is_ai_sdk_assistant`] message.
+/// Whether [`normalize`] would change an [`is_ai_sdk_assistant`] message's
+/// parts. Key order is ignored, as by the content hash.
 pub(super) fn needs_normalizing(parts: &[Value]) -> bool {
-    parts.iter().filter_map(Value::as_object).any(|part| {
-        is_response_only(part)
-            || part.contains_key("providerMetadata")
-            || has_unsendable_input(part)
-            || prompt_keys(part_type(part))
-                .is_some_and(|keys| part.keys().any(|key| !keys.contains(&key.as_str())))
+    parts.iter().any(|part| match part {
+        Value::Object(part) => prompt_part(part.clone()).as_ref() != Some(part),
+        _ => false,
     })
 }
 
 /// Rewrites the parts of an [`is_ai_sdk_assistant`] message to the prompt shape.
 pub(super) fn normalize(parts: &mut Vec<Value>) {
-    parts.retain(|part| !part.as_object().is_some_and(is_response_only));
-    for part in parts.iter_mut().filter_map(Value::as_object_mut) {
-        if has_unsendable_input(part) {
-            part.insert("input".to_string(), Value::Object(Map::new()));
-        }
-        if let Some(metadata) = part.shift_remove("providerMetadata")
-            && !part.contains_key("providerOptions")
-        {
-            part.insert("providerOptions".to_string(), metadata);
-        }
-        if let Some(keys) = prompt_keys(part_type(part)) {
-            let mut kept = Map::new();
-            for key in keys {
-                if let Some(value) = part.shift_remove(*key) {
-                    kept.insert(key.to_string(), value);
-                }
-            }
-            *part = kept;
-        }
+    *parts = std::mem::take(parts)
+        .into_iter()
+        .filter_map(|part| match part {
+            Value::Object(part) => prompt_part(part).map(Value::Object),
+            other => Some(other),
+        })
+        .collect();
+}
+
+/// The part as the next prompt carries it; `None` when the prompt leaves it
+/// out.
+fn prompt_part(mut part: Map<String, Value>) -> Option<Map<String, Value>> {
+    if let Some(metadata) = part.shift_remove("providerMetadata")
+        && !part.contains_key("providerOptions")
+    {
+        part.insert("providerOptions".to_string(), metadata);
     }
+    let kind = part_type(&part).to_string();
+    match kind.as_str() {
+        "source" | "tool-approval-request" => None,
+        "text"
+            if part.get("text").and_then(Value::as_str) == Some("")
+                && !part.contains_key("providerOptions") =>
+        {
+            None
+        }
+        "text" | "reasoning" => Some(pick(part, &["type", "text", "providerOptions"])),
+        "custom" => Some(pick(part, &["type", "kind", "providerOptions"])),
+        "tool-call" => {
+            // `typeof` is `"object"` for `null` and arrays too, so those stay.
+            if part.get("invalid") == Some(&Value::Bool(true))
+                && !matches!(
+                    part.get("input"),
+                    Some(Value::Object(_) | Value::Array(_) | Value::Null)
+                )
+            {
+                part.insert("input".to_string(), json!({}));
+            }
+            Some(pick(
+                part,
+                &[
+                    "type",
+                    "toolCallId",
+                    "toolName",
+                    "input",
+                    "providerExecuted",
+                    "providerOptions",
+                ],
+            ))
+        }
+        // A serialized `GeneratedFile`, re-sent as base64 inline data. One
+        // holding raw bytes has no `base64Data` and stays as is.
+        "file" | "reasoning-file" => {
+            let Some(Value::Object(file)) = part.get("file") else {
+                return Some(part);
+            };
+            let Some(data) = file.get("base64Data").filter(|d| d.is_string()).cloned() else {
+                return Some(part);
+            };
+            let media_type = file.get("mediaType").cloned().unwrap_or(Value::Null);
+            part.insert("data".to_string(), json!({"type": "data", "data": data}));
+            part.insert("mediaType".to_string(), media_type);
+            Some(pick(
+                part,
+                &["type", "data", "mediaType", "providerOptions"],
+            ))
+        }
+        // Response-shaped results (the call's `input` next to the raw output)
+        // stay in the turn only when the provider ran the tool. A tool's own
+        // `toModelOutput` is not applied.
+        "tool-error" | "tool-result" if kind == "tool-error" || part.contains_key("input") => {
+            if part.get("providerExecuted") != Some(&Value::Bool(true)) {
+                return None;
+            }
+            let output = if kind == "tool-error" {
+                json!({"type": "error-json", "value": part.shift_remove("error").unwrap_or(Value::Null)})
+            } else {
+                match part.shift_remove("output") {
+                    Some(Value::String(text)) => json!({"type": "text", "value": text}),
+                    other => json!({"type": "json", "value": other.unwrap_or(Value::Null)}),
+                }
+            };
+            part.insert("type".to_string(), json!("tool-result"));
+            part.insert("output".to_string(), output);
+            Some(pick(
+                part,
+                &[
+                    "type",
+                    "toolCallId",
+                    "toolName",
+                    "output",
+                    "providerOptions",
+                ],
+            ))
+        }
+        _ => Some(part),
+    }
+}
+
+/// `keys` of `part`, in that order; the rest are dropped.
+fn pick(mut part: Map<String, Value>, keys: &[&str]) -> Map<String, Value> {
+    keys.iter()
+        .filter_map(|key| {
+            part.shift_remove(*key)
+                .map(|value| (key.to_string(), value))
+        })
+        .collect()
 }
