@@ -1,3 +1,5 @@
+import { Cpu } from "lucide-react";
+
 import {
   IconAmazonBedrock,
   IconAnthropic,
@@ -10,12 +12,13 @@ import {
 import { type LlmProfileProvider, type LlmProviderFamily, providerFamily } from "@/lib/actions/llm-profiles/schema";
 import { cn } from "@/lib/utils";
 
-const FAMILY_ICONS: Record<LlmProviderFamily, typeof IconOpenAI> = {
+const FAMILY_ICONS: Record<LlmProviderFamily, React.ElementType> = {
   openai: IconOpenAI,
   anthropic: IconAnthropic,
   gemini: IconGemini,
   groq: IconGroq,
   mistral: IconMistral,
+  minimax: Cpu,
   bedrock: IconAmazonBedrock,
   azure: IconAzure,
 };

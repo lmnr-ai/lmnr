@@ -62,6 +62,24 @@ describe("languageModelFromProfile (custom gateway)", () => {
     globalThis.fetch = realFetch;
   });
 
+  for (const [provider, root] of [
+    ["minimax", "https://api.minimax.io/v1"],
+    ["minimax_cn", "https://api.minimaxi.com/v1"],
+  ] as const) {
+    it(`sends M4 to the ${provider} profile endpoint`, async () => {
+      const calls = stubFetch(CHAT_REPLY);
+      const profile = LlmProfileConfigSchema.parse({ provider, config: { auth: { type: "api_key" } } });
+      await generateText({
+        model: languageModelFromProfile(profile, { apiKey: "test-key" }, "MiniMax-M4"),
+        prompt: "Hello",
+      });
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].url, `${root}/chat/completions`);
+      assert.equal(calls[0].headers.get("authorization"), "Bearer test-key");
+      assert.equal(calls[0].body.model, "MiniMax-M4");
+    });
+  }
+
   it("custom_responses posts to /responses with store disabled", async () => {
     const calls = stubFetch(RESPONSES_REPLY);
     const { text } = await generateText({

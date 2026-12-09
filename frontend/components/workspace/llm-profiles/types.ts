@@ -25,6 +25,8 @@ export const UI_PROVIDER_OPTIONS: Array<{ value: UiProvider; label: string }> = 
   { value: "gemini", label: "Google Gemini" },
   { value: "groq", label: "Groq" },
   { value: "mistral", label: "Mistral" },
+  { value: "minimax", label: "MiniMax" },
+  { value: "minimax_cn", label: "MiniMax (China)" },
   { value: "bedrock", label: "AWS Bedrock" },
   { value: "azure", label: "Azure AI Foundry" },
   { value: "custom", label: "Custom (OpenAI-compatible)" },

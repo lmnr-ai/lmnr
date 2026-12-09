@@ -35,6 +35,11 @@ export function languageModelFromProfile(
       return createGoogleGenerativeAI({ apiKey: apiKey() })(model);
     case "groq":
       return createGroq({ apiKey: apiKey() })(model);
+    case "minimax":
+    case "minimax_cn": {
+      const baseURL = profile.provider === "minimax" ? "https://api.minimax.io/v1" : "https://api.minimaxi.com/v1";
+      return createOpenAI({ apiKey: apiKey(), baseURL }).chat(model);
+    }
     case "mistral":
       return createMistral({ apiKey: apiKey() })(model);
     case "bedrock": {

@@ -43,11 +43,16 @@ pub(super) fn build_client(profile: &LlmProfile) -> ProviderResult<ProviderClien
             required_secret(profile, &secrets.api_key, "API key")?,
         )?),
         // OpenAI-compatible Chat Completions hosts with fixed roots and bearer auth.
-        LlmProfileProvider::Groq | LlmProfileProvider::Mistral => {
-            let api_base_url = if profile.provider == LlmProfileProvider::Groq {
-                "https://api.groq.com/openai/v1"
-            } else {
-                "https://api.mistral.ai/v1"
+        provider @ (LlmProfileProvider::Groq
+        | LlmProfileProvider::Mistral
+        | LlmProfileProvider::Minimax
+        | LlmProfileProvider::MinimaxCn) => {
+            let api_base_url = match provider {
+                LlmProfileProvider::Groq => "https://api.groq.com/openai/v1",
+                LlmProfileProvider::Mistral => "https://api.mistral.ai/v1",
+                LlmProfileProvider::Minimax => "https://api.minimax.io/v1",
+                LlmProfileProvider::MinimaxCn => "https://api.minimaxi.com/v1",
+                _ => unreachable!(),
             };
             ProviderClient::OpenAI(OpenAIClient::from_config(OpenAIExplicitConfig {
                 api_key: required_secret(profile, &secrets.api_key, "API key")?,
@@ -254,6 +259,20 @@ mod tests {
                 build_client(&p).unwrap(),
                 ProviderClient::OpenAI(_)
             ));
+        }
+    }
+
+    #[test]
+    fn minimax_profiles_use_the_selected_region() {
+        for (provider, endpoint) in [
+            (LlmProfileProvider::Minimax, "https://api.minimax.io/v1"),
+            (LlmProfileProvider::MinimaxCn, "https://api.minimaxi.com/v1"),
+        ] {
+            let p = profile(provider, ProfileConfig::default(), r#"{"apiKey":"test"}"#);
+            let ProviderClient::OpenAI(client) = build_client(&p).unwrap() else {
+                panic!("expected Chat Completions")
+            };
+            assert_eq!(client.api_base_url(), endpoint);
         }
     }
 

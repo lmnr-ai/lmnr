@@ -20,6 +20,8 @@ describe("LlmProfileConfigSchema", () => {
       "gemini",
       "groq",
       "mistral",
+      "minimax",
+      "minimax_cn",
     ] as const) {
       const parsed = LlmProfileConfigSchema.parse({ provider, config: { auth: { type: "api_key" } } });
       assert.equal(requiredSecretKey(parsed), "apiKey");

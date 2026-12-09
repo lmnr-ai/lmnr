@@ -18,6 +18,7 @@ export function ModelsList({
   onChange,
   statuses = {},
   hint,
+  suggestedModel,
   error,
 }: {
   models: string[];
@@ -25,6 +26,7 @@ export function ModelsList({
   /** Per-model connection test results; missing entries render as untested. */
   statuses?: Record<string, ModelTestStatus>;
   hint?: string;
+  suggestedModel?: string;
   error?: string;
 }) {
   const [adding, setAdding] = useState(false);
@@ -38,10 +40,18 @@ export function ModelsList({
       <div className="flex flex-col gap-1.5">
         <div className="flex items-center justify-between">
           <Label className="text-xs text-secondary-foreground">Models</Label>
-          <Button type="button" variant="ghost" size="sm" onClick={() => setAdding(true)} disabled={adding}>
-            <Plus size={12} className="mr-1" />
-            Add
-          </Button>
+          <div className="flex items-center gap-1">
+            {suggestedModel && !models.includes(suggestedModel) && (
+              <Button type="button" variant="ghost" size="sm" onClick={() => add(suggestedModel)}>
+                <Plus size={12} className="mr-1" />
+                {suggestedModel}
+              </Button>
+            )}
+            <Button type="button" variant="ghost" size="sm" onClick={() => setAdding(true)} disabled={adding}>
+              <Plus size={12} className="mr-1" />
+              Add
+            </Button>
+          </div>
         </div>
         {models.length > 0 || adding ? (
           <ul className="flex flex-col">

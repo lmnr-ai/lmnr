@@ -8,6 +8,8 @@ export const LLM_PROFILE_PROVIDERS = [
   "gemini",
   "groq",
   "mistral",
+  "minimax",
+  "minimax_cn",
   "bedrock",
   "azure_chat_completions",
   "azure_responses",
@@ -29,7 +31,16 @@ const CUSTOM_PROVIDERS = ["custom", "custom_responses"] as const;
 export type CustomProvider = (typeof CUSTOM_PROVIDERS)[number];
 
 /** Providers whose whole config is an API key. */
-const API_KEY_PROVIDERS = ["openai_completions", "openai_responses", "anthropic", "gemini", "groq", "mistral"] as const;
+const API_KEY_PROVIDERS = [
+  "openai_completions",
+  "openai_responses",
+  "anthropic",
+  "gemini",
+  "groq",
+  "mistral",
+  "minimax",
+  "minimax_cn",
+] as const;
 
 // RFC 7230 token: the characters allowed in an HTTP header name.
 const HEADER_NAME_RE = /^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/;
@@ -167,6 +178,8 @@ export const PROVIDER_LABELS: Record<LlmProfileProvider, string> = {
   gemini: "Google Gemini",
   groq: "Groq",
   mistral: "Mistral",
+  minimax: "MiniMax",
+  minimax_cn: "MiniMax (China)",
   bedrock: "AWS Bedrock",
   azure_chat_completions: "Azure AI Foundry (Chat Completions)",
   azure_responses: "Azure AI Foundry (Responses)",
@@ -176,7 +189,15 @@ export const PROVIDER_LABELS: Record<LlmProfileProvider, string> = {
 };
 
 /** Vendor family: the icon to show and the `gen_ai.system` value the playground reports. */
-export type LlmProviderFamily = "openai" | "anthropic" | "gemini" | "groq" | "mistral" | "bedrock" | "azure";
+export type LlmProviderFamily =
+  | "openai"
+  | "anthropic"
+  | "gemini"
+  | "groq"
+  | "mistral"
+  | "minimax"
+  | "bedrock"
+  | "azure";
 
 export function providerFamily(provider: LlmProfileProvider): LlmProviderFamily {
   switch (provider) {
@@ -189,6 +210,8 @@ export function providerFamily(provider: LlmProfileProvider): LlmProviderFamily 
     case "azure_responses":
     case "azure_anthropic":
       return "azure";
+    case "minimax_cn":
+      return "minimax";
     default:
       return provider;
   }

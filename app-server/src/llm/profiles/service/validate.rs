@@ -73,7 +73,8 @@ pub(super) fn normalize_config(
 
     reject_unused_fields(provider, &config)?;
     match provider {
-        OpenaiCompletions | OpenaiResponses | Anthropic | Gemini | Groq | Mistral => {
+        OpenaiCompletions | OpenaiResponses | Anthropic | Gemini | Groq | Mistral | Minimax
+        | MinimaxCn => {
             require_api_key_auth(&config.auth)?;
             Ok(ProfileConfig::default())
         }

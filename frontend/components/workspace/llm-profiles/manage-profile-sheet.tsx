@@ -65,6 +65,7 @@ function ProfileForm({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const form = useForm<LlmProfileFormValues>({ defaultValues: buildDefaultValues(profile), mode: "onChange" });
   const { control, handleSubmit, formState } = form;
+  const uiProvider = form.watch("uiProvider");
   const connection = useTestConnection(form, workspaceId, profile);
 
   const onSubmit = async (values: LlmProfileFormValues) => {
@@ -118,6 +119,7 @@ function ProfileForm({
                   models={field.value}
                   onChange={field.onChange}
                   statuses={connection.statuses}
+                  suggestedModel={uiProvider === "minimax" || uiProvider === "minimax_cn" ? "MiniMax-M4" : undefined}
                   hint="Model ids as the provider expects them."
                   error={fieldState.error?.message}
                 />

@@ -52,7 +52,8 @@ fn used_fields(provider: LlmProfileProvider) -> &'static [ConfigField] {
     use ConfigField::*;
     use LlmProfileProvider::*;
     match provider {
-        OpenaiCompletions | OpenaiResponses | Anthropic | Gemini | Groq | Mistral => &[],
+        OpenaiCompletions | OpenaiResponses | Anthropic | Gemini | Groq | Mistral | Minimax
+        | MinimaxCn => &[],
         Bedrock => &[Region],
         AzureChatCompletions | AzureResponses | AzureAnthropic => {
             &[ResourceId, ApiVersion, BaseUrl]

@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 
 import { buildDefaultValues, buildRequestBody } from "@/components/workspace/llm-profiles/build-values";
 import { sameProviderFamily } from "@/components/workspace/llm-profiles/types";
-import { type LlmProfile } from "@/lib/actions/llm-profiles/schema";
+import { type LlmProfile, LlmProfileConfigSchema } from "@/lib/actions/llm-profiles/schema";
 
 const gateway = (provider: "custom" | "custom_responses"): LlmProfile => ({
   id: "p1",
@@ -41,3 +41,14 @@ describe("custom gateway profile form", () => {
     assert.equal(buildRequestBody(values).profile.provider, "custom_responses");
   });
 });
+
+for (const uiProvider of ["minimax", "minimax_cn"] as const) {
+  it(`saves an M4 model on the ${uiProvider} workspace profile`, () => {
+    const values = { ...buildDefaultValues(), uiProvider, name: "MiniMax", apiKey: "example", models: ["MiniMax-M4"] };
+    const body = buildRequestBody(values);
+    assert.equal(body.profile.provider, uiProvider);
+    assert.deepEqual(body.models, ["MiniMax-M4"]);
+    assert.deepEqual(body.secrets, { apiKey: "example" });
+    assert.equal(LlmProfileConfigSchema.parse(body.profile).provider, uiProvider);
+  });
+}
