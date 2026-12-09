@@ -16,8 +16,6 @@ const articleRedirects: Record<string, string[]> = {
     "langfuse-alternative",
     "langfuse-altern-2026",
     "laminar-sh/article/langfuse-alternatives-2026",
-    "laminar-vs-langfuse",
-    "laminar-vs-langfuse-2026",
   ],
   "langsmith-alternatives-2026": [
     "langsmith-alternatives",
@@ -31,7 +29,6 @@ const articleRedirects: Record<string, string[]> = {
     "type-6-agent-observability-platforms",
     "top-agent-observability-platforms",
     "top-agent-observability-platforms-2026-a-developer-ranking",
-    "laminar-alternatives-2026",
   ],
   "best-ai-agent-evaluation-platforms": [
     "best-agent-evaluation-platforms-2026-9-tools-compared",
