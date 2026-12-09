@@ -4,14 +4,11 @@ import { TimeRangeSchema } from "@/lib/actions/common/types";
 import { executeQuery } from "@/lib/actions/sql";
 
 import { type EventCluster } from "./types";
-import { outsideShownClustersCondition, shownClusterIdsQuery } from "./visibility";
+import { outsideShownClustersCondition, SHOWN_CLUSTER_CONDITION, shownClusterIdsQuery } from "./visibility";
 
 export { type EventCluster } from "./types";
 
-/**
- * The L1 clusters users see (`visibility.ts`) among the given signals' clusters, judged on all of
- * their events. `clusterIds` narrows the result, not the scan.
- */
+/** The shown clusters (`visibility.ts`) among the given signals' clusters, or among `clusterIds`. */
 export async function getShownClusterIds({
   projectId,
   signalIds,
@@ -23,14 +20,14 @@ export async function getShownClusterIds({
 }): Promise<Set<string>> {
   if (signalIds.length === 0 || clusterIds?.length === 0) return new Set();
   const condition = clusterIds
-    ? "signal_id IN {signalIds: Array(UUID)} AND cluster_id IN {clusterIds: Array(UUID)}"
+    ? "signal_id IN {signalIds: Array(UUID)} AND id IN {clusterIds: Array(UUID)}"
     : "signal_id IN {signalIds: Array(UUID)}";
-  const rows = await executeQuery<{ cluster_id: string }>({
+  const rows = await executeQuery<{ id: string }>({
     query: shownClusterIdsQuery(condition),
     parameters: { signalIds, ...(clusterIds ? { clusterIds } : {}) },
     projectId,
   });
-  return new Set(rows.map((r) => r.cluster_id));
+  return new Set(rows.map((r) => r.id));
 }
 
 export const GetEventClustersSchema = z.object({
@@ -63,7 +60,7 @@ export async function getEventClusters(
       formatDateTime(updated_at, '%Y-%m-%dT%H:%i:%S.%fZ') as updatedAt
     FROM clusters
     WHERE signal_id = {signalId: UUID}
-      AND level = 1
+      AND ${SHOWN_CLUSTER_CONDITION}
       AND id IN (
         SELECT DISTINCT cluster_id
         FROM signal_events
@@ -89,7 +86,7 @@ export async function getEventClusters(
       ${timeClause}
   `;
 
-  const [rows, countResult, unclusteredCountResult, shownIds] = await Promise.all([
+  const [rows, countResult, unclusteredCountResult] = await Promise.all([
     executeQuery<{
       id: string;
       name: string;
@@ -113,21 +110,18 @@ export async function getEventClusters(
       parameters: { signalId, ...timeParams },
       projectId,
     }),
-    getShownClusterIds({ projectId, signalIds: [signalId] }),
   ]);
 
-  const items: EventCluster[] = rows
-    .filter((row) => shownIds.has(row.id))
-    .map((row) => ({
-      id: row.id,
-      name: row.name,
-      parentId: null,
-      level: row.level,
-      numChildrenClusters: row.numChildrenClusters,
-      numEvents: row.numEvents,
-      createdAt: row.createdAt,
-      updatedAt: row.updatedAt,
-    }));
+  const items: EventCluster[] = rows.map((row) => ({
+    id: row.id,
+    name: row.name,
+    parentId: null,
+    level: row.level,
+    numChildrenClusters: row.numChildrenClusters,
+    numEvents: row.numEvents,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  }));
 
   const totalEventCount = Number(countResult[0]?.count ?? 0);
   const unclusteredEventCount = Number(unclusteredCountResult[0]?.count ?? 0);
@@ -350,8 +344,7 @@ export async function getNewClusterStats(
       count() AS count
     FROM clusters
     WHERE signal_id = {signalId: UUID}
-      AND level = 1
-      AND id IN (${shownClusterIdsQuery("signal_id = {signalId: UUID}")})
+      AND ${SHOWN_CLUSTER_CONDITION}
       ${timeClause}
     GROUP BY timestamp
     ORDER BY timestamp ASC

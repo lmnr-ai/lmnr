@@ -4,7 +4,7 @@ import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod/v4";
 
 import { getShownClusterIds } from "@/lib/actions/clusters";
-import { isShownCluster, outsideShownClustersCondition } from "@/lib/actions/clusters/visibility";
+import { outsideShownClustersCondition, SHOWN_CLUSTER_CONDITION } from "@/lib/actions/clusters/visibility";
 import { executeQuery } from "@/lib/actions/sql";
 import { ApiError, AuthorizationError } from "@/lib/api/errors";
 import { getServerSession } from "@/lib/auth-session";
@@ -98,7 +98,7 @@ export async function getSignalClusters(input: z.infer<typeof SignalScopeSchema>
   const [clusters, stats, daily, resolutions, views, unclustered, unclusteredDaily, archives, ingested] =
     await Promise.all([
       executeQuery<{ id: string; name: string; createdAt: string }>({
-        query: `SELECT id, name, formatDateTime(created_at, '%Y-%m-%d %H:%i:%S.%f') AS createdAt FROM clusters WHERE signal_id = {signalId: UUID} AND level = 1`,
+        query: `SELECT id, name, formatDateTime(created_at, '%Y-%m-%d %H:%i:%S.%f') AS createdAt FROM clusters WHERE signal_id = {signalId: UUID} AND ${SHOWN_CLUSTER_CONDITION}`,
         parameters: { signalId },
         projectId,
       }),
@@ -206,7 +206,7 @@ export async function getSignalClusters(input: z.infer<typeof SignalScopeSchema>
 
   const items = clusters.flatMap((cluster): SignalCluster[] => {
     const s = statsById.get(cluster.id);
-    if (!s || !isShownCluster(Number(s.total), Number(s.severity))) return [];
+    if (!s) return [];
     const lastSeen = chToIso(s.lastSeen);
     const ingested = ingestedById.get(cluster.id);
     const history: ClusterResolution[] = (resolutionsById.get(cluster.id) ?? []).map((r) => ({
