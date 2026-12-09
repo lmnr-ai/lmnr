@@ -110,6 +110,15 @@ pub const WORKSPACE_BYTES_USAGE_CACHE_KEY: &str = "workspace_bytes_usage";
 pub const WORKSPACE_SIGNAL_COST_CACHE_KEY: &str = "workspace_signal_cost";
 #[cfg_attr(not(feature = "signals"), allow(dead_code))]
 pub const CLUSTERING_LOCK_CACHE_KEY: &str = "clustering_lock";
+/// `clustering_migration_lock-{signal_id}`: one replica switches a signal to
+/// the LLM clusterer at a time (`clustering/private/migration.rs`).
+#[cfg_attr(not(feature = "signals"), allow(dead_code))]
+pub const CLUSTERING_MIGRATION_LOCK_CACHE_KEY: &str = "clustering_migration_lock";
+/// `clustering_signal_kind:{project_id}:{signal_id}:{version}` → the
+/// `SignalKind` that picks a signal's clustering prompts. Keyed by version, so
+/// an edited signal is classified again; never invalidated.
+#[cfg_attr(not(feature = "signals"), allow(dead_code))]
+pub const CLUSTERING_SIGNAL_KIND_CACHE_KEY: &str = "clustering_signal_kind";
 /// `agent_versioning_lock:{project_id}:{agent_hash}`: one versioning run per
 /// agent per interval across replicas. Expires instead of being released.
 pub const AGENT_VERSIONING_LOCK_CACHE_KEY: &str = "agent_versioning_lock";
