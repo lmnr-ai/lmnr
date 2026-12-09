@@ -3,9 +3,8 @@ import { z } from "zod/v4";
 import { TimeRangeSchema } from "@/lib/actions/common/types";
 import { executeQuery } from "@/lib/actions/sql";
 
-import { getStandaloneLevels, hideStandaloneLevels, MIN_HIDEABLE_LEVEL } from "./standalone-levels";
 import { type EventCluster } from "./types";
-import { hideUnshownClusters, shownClusterIdsQuery } from "./visibility";
+import { shownClusterIdsQuery } from "./visibility";
 
 export { type EventCluster } from "./types";
 
@@ -40,6 +39,7 @@ export const GetEventClustersSchema = z.object({
   signalId: z.guid(),
 });
 
+/** The signal's shown L1 clusters with events in the range. Parents (L2+) are not shown. */
 export async function getEventClusters(
   input: z.infer<typeof GetEventClustersSchema>
 ): Promise<{ items: EventCluster[]; totalEventCount: number; clusteredEventCount: number }> {
@@ -56,7 +56,6 @@ export async function getEventClusters(
     SELECT
       id,
       name,
-      parent_id as parentId,
       level,
       num_children_clusters as numChildrenClusters,
       num_signal_events as numEvents,
@@ -64,15 +63,15 @@ export async function getEventClusters(
       formatDateTime(updated_at, '%Y-%m-%dT%H:%i:%S.%fZ') as updatedAt
     FROM clusters
     WHERE signal_id = {signalId: UUID}
-      AND level != 0
+      AND level = 1
       AND id IN (
         SELECT DISTINCT cluster_id
         FROM signal_events
-        ARRAY JOIN clusters AS cluster_id
+        ARRAY JOIN leaf_clusters AS cluster_id
         WHERE signal_id = {signalId: UUID}
           ${timeClause}
       )
-    ORDER BY num_signal_events DESC, level ASC, created_at ASC
+    ORDER BY num_signal_events DESC, created_at ASC
   `;
 
   const countQuery = `
@@ -90,21 +89,10 @@ export async function getEventClusters(
       ${timeClause}
   `;
 
-  // Deliberately not time-scoped: whether a level has siblings is a property of
-  // the signal's whole hierarchy, not of the selected window.
-  const levelCountsQuery = `
-    SELECT level, count() as count
-    FROM clusters
-    WHERE signal_id = {signalId: UUID}
-      AND level >= {minLevel: UInt8}
-    GROUP BY level
-  `;
-
-  const [rows, countResult, unclusteredCountResult, levelCounts, shownIds] = await Promise.all([
+  const [rows, countResult, unclusteredCountResult, shownIds] = await Promise.all([
     executeQuery<{
       id: string;
       name: string;
-      parentId: string | null;
       level: number;
       numChildrenClusters: number;
       numEvents: number;
@@ -125,28 +113,21 @@ export async function getEventClusters(
       parameters: { signalId, ...timeParams },
       projectId,
     }),
-    executeQuery<{ level: number; count: number }>({
-      query: levelCountsQuery,
-      parameters: { signalId, minLevel: MIN_HIDEABLE_LEVEL },
-      projectId,
-    }),
     getShownClusterIds({ projectId, signalIds: [signalId] }),
   ]);
 
-  const clusters: EventCluster[] = rows.map((row) => ({
-    id: row.id,
-    name: row.name,
-    parentId: row.parentId && row.parentId !== "00000000-0000-0000-0000-000000000000" ? row.parentId : null,
-    level: row.level,
-    numChildrenClusters: row.numChildrenClusters,
-    numEvents: row.numEvents,
-    createdAt: row.createdAt,
-    updatedAt: row.updatedAt,
-  }));
-  const standaloneLevels = getStandaloneLevels(
-    levelCounts.map((row) => ({ level: Number(row.level), count: Number(row.count) }))
-  );
-  const items = hideStandaloneLevels(hideUnshownClusters(clusters, shownIds), standaloneLevels);
+  const items: EventCluster[] = rows
+    .filter((row) => shownIds.has(row.id))
+    .map((row) => ({
+      id: row.id,
+      name: row.name,
+      parentId: null,
+      level: row.level,
+      numChildrenClusters: row.numChildrenClusters,
+      numEvents: row.numEvents,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+    }));
 
   const totalEventCount = Number(countResult[0]?.count ?? 0);
   const unclusteredEventCount = Number(unclusteredCountResult[0]?.count ?? 0);
@@ -284,7 +265,7 @@ export async function getClusterEventCounts(
       toStartOfInterval(timestamp, toInterval({intervalValue: UInt32}, {intervalUnit: String})) as timestamp,
       count() as count
     FROM signal_events
-    ARRAY JOIN clusters AS cluster_id
+    ARRAY JOIN leaf_clusters AS cluster_id
     WHERE signal_id = {signalId: UUID}
       ${timeClause}
     GROUP BY cluster_id, timestamp
@@ -361,14 +342,15 @@ export async function getNewClusterStats(
     ...timeParams,
   };
 
-  // A new-cluster alert fires for an L1 only once it is shown, so the hidden ones never would.
+  // New-cluster alerts fire only for L1s, once shown.
   const query = `
     SELECT
       toStartOfInterval(created_at, toInterval({intervalValue:UInt32}, {intervalUnit:String})) AS timestamp,
       count() AS count
     FROM clusters
     WHERE signal_id = {signalId: UUID}
-      AND (level >= 2 OR id IN (${shownClusterIdsQuery("signal_id = {signalId: UUID}")}))
+      AND level = 1
+      AND id IN (${shownClusterIdsQuery("signal_id = {signalId: UUID}")})
       ${timeClause}
     GROUP BY timestamp
     ORDER BY timestamp ASC

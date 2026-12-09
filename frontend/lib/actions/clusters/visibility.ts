@@ -1,6 +1,6 @@
-// Which clusters users see. Same rule as the app-server's `clustering/private/visibility.rs`,
-// which alerts on a cluster when it is first shown; change both together.
-import { type EventCluster } from "./types";
+// Which clusters users see. Only L1s are ever shown; parents (L2+) are not. Same rule as the
+// app-server's `clustering/private/visibility.rs`, which alerts on a cluster when it is first
+// shown; change both together.
 
 /** Distinct events from which an L1 cluster is shown whatever their severity. */
 export const MIN_SHOWN_EVENTS = 5;
@@ -22,19 +22,3 @@ export const shownClusterIdsQuery = (signalCondition: string): string => `
   WHERE ${signalCondition}
   GROUP BY cluster_id
   HAVING ${shownClusterHaving()}`;
-
-/** Keeps the shown L1s and the clusters above them; a parent with no shown L1 below goes too. */
-export const hideUnshownClusters = (clusters: EventCluster[], shownL1: Set<string>): EventCluster[] => {
-  const byId = new Map(clusters.map((c) => [c.id, c]));
-  const kept = new Set<string>();
-  for (const leaf of clusters) {
-    if (leaf.level !== 1 || !shownL1.has(leaf.id)) continue;
-    // `kept` doubles as the guard against a cyclic parent chain.
-    let current: EventCluster | undefined = leaf;
-    while (current && !kept.has(current.id)) {
-      kept.add(current.id);
-      current = current.parentId ? byId.get(current.parentId) : undefined;
-    }
-  }
-  return clusters.filter((c) => kept.has(c.id));
-};
