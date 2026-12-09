@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::{
-    ContentHash, ContentOrigin, SeenMarks, SharedContentBatch, content_hash, debug_input_hash,
-    is_seen, span_group_id, storage_seen_key, trace_new_key,
+    ContentHash, ContentOrigin, SeenMarks, SharedContentBatch, ai_sdk_turn, content_hash,
+    debug_input_hash, is_seen, span_group_id, storage_seen_key, trace_new_key,
 };
 use crate::{
     cache::Cache,
@@ -95,7 +95,10 @@ pub async fn build_output_dedup(span: &mut Span, cache: &Cache) -> Option<Messag
 /// same turn re-sent as history, so both hash and store the same:
 /// - top-level `finish_reason` / `stop_reason`;
 /// - an empty `content` (`""` / `null`) next to non-empty `tool_calls`;
-/// - the part-level rules in [`normalize_part`].
+/// - `caller: {"type": "direct"}` on Anthropic `tool_use` parts, the default
+///   a programmatic (code-execution) caller is distinguished from;
+/// - AI SDK assistant parts take the shape the SDK re-sends them in
+///   ([`ai_sdk_turn`]).
 ///
 /// Only message-shaped items (a top-level `role`) are touched; OpenAI choices
 /// and Gemini candidates never equal an input message anyway. Returns the
@@ -117,39 +120,18 @@ fn normalize_turn(item: &mut Value) -> Vec<Value> {
     if empty_content_next_to_tool_calls(message) {
         message.shift_remove("content");
     }
+    let ai_sdk = ai_sdk_turn::is_ai_sdk_assistant(message);
     if let Some(Value::Array(parts)) = message.get_mut("content") {
         for part in parts.iter_mut().filter_map(Value::as_object_mut) {
-            normalize_part(part);
+            if is_direct_tool_use(part) {
+                part.shift_remove("caller");
+            }
+        }
+        if ai_sdk {
+            ai_sdk_turn::normalize(parts);
         }
     }
     reasons
-}
-
-/// AI SDK tool-call fields `parseToolCall` copies from the tool definition (or
-/// sets on a parse failure); `toResponseMessages` never sends them back.
-const AI_SDK_RESPONSE_ONLY_KEYS: [&str; 5] =
-    ["title", "toolMetadata", "dynamic", "invalid", "error"];
-
-/// - `caller: {"type": "direct"}` on Anthropic `tool_use` parts, the default
-///   a programmatic (code-execution) caller is distinguished from;
-/// - AI SDK parts take the shape the SDK re-sends them in: `providerMetadata`
-///   becomes `providerOptions`, and tool calls lose
-///   [`AI_SDK_RESPONSE_ONLY_KEYS`]. Debug replay (lmnr-ts) maps
-///   `providerOptions` back.
-fn normalize_part(part: &mut Map<String, Value>) {
-    if is_direct_tool_use(part) {
-        part.shift_remove("caller");
-    }
-    if !part.contains_key("providerOptions")
-        && let Some(metadata) = part.shift_remove("providerMetadata")
-    {
-        part.insert("providerOptions".to_string(), metadata);
-    }
-    if is_ai_sdk_tool_call(part) {
-        for key in AI_SDK_RESPONSE_ONLY_KEYS {
-            part.shift_remove(key);
-        }
-    }
 }
 
 /// Whether [`normalize_turn`] would change `item`.
@@ -157,26 +139,18 @@ fn needs_normalizing(item: &Value) -> bool {
     let Some(message) = item.as_object().filter(|m| m.contains_key("role")) else {
         return false;
     };
+    let parts = message
+        .get("content")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
     TURN_END_KEYS.iter().any(|key| message.contains_key(*key))
         || empty_content_next_to_tool_calls(message)
-        || message
-            .get("content")
-            .and_then(Value::as_array)
-            .is_some_and(|parts| {
-                parts
-                    .iter()
-                    .filter_map(Value::as_object)
-                    .any(part_needs_normalizing)
-            })
-}
-
-fn part_needs_normalizing(part: &Map<String, Value>) -> bool {
-    is_direct_tool_use(part)
-        || (part.contains_key("providerMetadata") && !part.contains_key("providerOptions"))
-        || (is_ai_sdk_tool_call(part)
-            && AI_SDK_RESPONSE_ONLY_KEYS
-                .iter()
-                .any(|key| part.contains_key(*key)))
+        || parts
+            .iter()
+            .filter_map(Value::as_object)
+            .any(is_direct_tool_use)
+        || (ai_sdk_turn::is_ai_sdk_assistant(message) && ai_sdk_turn::needs_normalizing(parts))
 }
 
 fn empty_content_next_to_tool_calls(message: &Map<String, Value>) -> bool {
@@ -197,10 +171,6 @@ fn is_direct_tool_use(part: &Map<String, Value>) -> bool {
             .is_some_and(|caller| {
                 caller.len() == 1 && caller.get("type").and_then(Value::as_str) == Some("direct")
             })
-}
-
-fn is_ai_sdk_tool_call(part: &Map<String, Value>) -> bool {
-    part.get("type").and_then(Value::as_str) == Some("tool-call") && part.contains_key("toolCallId")
 }
 
 /// Producer-side: hash each message and consult both Redis axes. `None` when
@@ -597,51 +567,85 @@ mod tests {
         );
     }
 
-    /// AI SDK v7 (111d5aa8): the output is the step's content parts, the next
-    /// input the prompt the SDK built from them (`toResponseMessages`). An
-    /// output already in the prompt's shape stays as is.
+    /// AI SDK v7 (111d5aa8), recorded from a real two-step `generateText` by
+    /// lmnr-ts before it shaped outputs: the output is the step's content parts
+    /// as returned, the next input the prompt the SDK built from them. Covers
+    /// the `providerOptions` rename, tool-call display fields, sources, empty
+    /// text, and an invalid call's unparsable input. An output already in the
+    /// prompt shape (later lmnr-ts) stays as is.
     #[tokio::test]
     async fn ai_sdk_turns_hash_like_their_next_prompt() {
-        let metadata = json!({"anthropic": {"caller": {"type": "direct"}}});
-        let as_returned = json!([{"role": "assistant", "content": [
-            {"type": "text", "text": "Looking.", "providerMetadata": {"anthropic": {}}},
-            {"type": "tool-call", "toolCallId": "c1", "toolName": "get_components",
-                "input": {"q": "x"}, "providerMetadata": metadata, "title": "Get components",
-                "toolMetadata": {"source": "mcp"}, "dynamic": true},
-        ]}]);
-        let as_resent = json!({"role": "assistant", "content": [
-            {"type": "text", "text": "Looking.", "providerOptions": {"anthropic": {}}},
-            {"type": "tool-call", "toolCallId": "c1", "toolName": "get_components",
-                "input": {"q": "x"}, "providerOptions": metadata},
-        ]});
-        let input = json!([
-            {"role": "user", "content": [{"type": "text", "text": "hi"}]},
-            as_resent.clone(),
-            {"role": "tool", "content": [{"type": "tool-result", "toolCallId": "c1",
-                "toolName": "get_components", "output": {"type": "json", "value": []},
-                "providerOptions": metadata}]},
-        ]);
-        let mut in_span = llm_span(Uuid::new_v4(), Uuid::new_v4(), input);
-        let dedup = build_input_dedup(&mut in_span, &make_cache())
-            .await
-            .unwrap();
-        assert_eq!(dedup.hashes[1], content_hash(&as_resent));
-        // The prompt is already in the canonical shape.
-        assert!(
-            !in_span
-                .attributes
-                .raw_attributes
-                .contains_key(SPAN_DEBUG_INPUT_HASH)
-        );
-        for output in [as_returned, json!([as_resent.clone()])] {
-            let mut out_span = llm_output_span(output);
-            let out = build_output_dedup(&mut out_span, &make_cache())
+        let reasoning = json!({"type": "reasoning", "text": "think", "providerMetadata": {"anthropic": {"k": "sig"}}});
+        let text = json!({"type": "text", "text": "Looking.", "providerMetadata": {"anthropic": {"k": "t"}}});
+        let response_only = [
+            json!({"type": "text", "text": ""}),
+            json!({"type": "source", "sourceType": "url", "id": "s1", "url": "https://example.com", "title": "Example"}),
+        ];
+        let calls = [
+            (
+                json!({"type": "tool-call", "toolCallId": "c1", "toolName": "get_components",
+                    "input": {"q": "x"}, "providerMetadata": {"anthropic": {"k": "caller"}},
+                    "toolMetadata": {"source": "mcp"}, "title": "Get components"}),
+                json!({"type": "tool-call", "toolCallId": "c1", "toolName": "get_components",
+                    "input": {"q": "x"}, "providerOptions": {"anthropic": {"k": "caller"}}}),
+            ),
+            (
+                json!({"type": "tool-call", "toolCallId": "c1", "toolName": "nope",
+                    "input": "not json", "dynamic": true, "invalid": true,
+                    "error": {"name": "AI_NoSuchToolError", "toolName": "nope"},
+                    "providerMetadata": {"anthropic": {"k": "caller"}}}),
+                json!({"type": "tool-call", "toolCallId": "c1", "toolName": "nope",
+                    "input": {}, "providerOptions": {"anthropic": {"k": "caller"}}}),
+            ),
+        ];
+        for (returned_call, resent_call) in calls {
+            let as_returned = json!([{"role": "assistant", "content": [
+                reasoning, response_only[0], text, response_only[1], returned_call,
+            ]}]);
+            let as_resent = json!({"role": "assistant", "content": [
+                {"type": "reasoning", "text": "think", "providerOptions": {"anthropic": {"k": "sig"}}},
+                {"type": "text", "text": "Looking.", "providerOptions": {"anthropic": {"k": "t"}}},
+                resent_call,
+            ]});
+            let input = json!([
+                {"role": "user", "content": [{"type": "text", "text": "hi"}]},
+                as_resent.clone(),
+            ]);
+            let mut in_span = llm_span(Uuid::new_v4(), Uuid::new_v4(), input);
+            let dedup = build_input_dedup(&mut in_span, &make_cache())
                 .await
                 .unwrap();
-            assert_eq!(out.hashes[0], dedup.hashes[1]);
-            let stored: Value = serde_json::from_str(&out.contents[&0]).unwrap();
-            assert_eq!(stored, as_resent);
+            assert_eq!(dedup.hashes[1], content_hash(&as_resent));
+            // The prompt is already in the canonical shape.
+            assert!(
+                !in_span
+                    .attributes
+                    .raw_attributes
+                    .contains_key(SPAN_DEBUG_INPUT_HASH)
+            );
+            for output in [as_returned, json!([as_resent.clone()])] {
+                let mut out_span = llm_output_span(output);
+                let out = build_output_dedup(&mut out_span, &make_cache())
+                    .await
+                    .unwrap();
+                assert_eq!(out.hashes[0], dedup.hashes[1]);
+                let stored: Value = serde_json::from_str(&out.contents[&0]).unwrap();
+                assert_eq!(stored, as_resent);
+            }
         }
+    }
+
+    #[tokio::test]
+    async fn non_ai_sdk_parts_keep_their_fields() {
+        // Anthropic text with citations, and an OTel GenAI reasoning part:
+        // no AI SDK marker, so nothing is allowlisted away.
+        let msg = json!({"role": "assistant", "content": [
+            {"type": "text", "text": "", "citations": [{"url": "u"}]},
+            {"type": "reasoning", "content": "think", "signature": "s"},
+        ]});
+        let mut span = llm_output_span(json!([msg.clone()]));
+        let out = build_output_dedup(&mut span, &make_cache()).await.unwrap();
+        assert_eq!(out.hashes[0], content_hash(&msg));
     }
 
     #[tokio::test]
