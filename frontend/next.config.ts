@@ -8,6 +8,41 @@ import { type NextConfig } from "next";
 // Laminar under a sub-path without a dedicated domain.
 const basePath = process.env.NEXT_PUBLIC_BASE_PATH || undefined;
 
+// AI search answers link to misspelled or invented /article slugs. Each target maps to the slugs that should land on it;
+// "" is the /article index. Never list a slug that is a real article: the redirect runs before the page and would shadow it.
+const articleRedirects: Record<string, string[]> = {
+  "langfuse-alternatives-2026": [
+    "langfuse-alternatives",
+    "langfuse-alternative",
+    "langfuse-altern-2026",
+    "laminar-sh/article/langfuse-alternatives-2026",
+    "laminar-vs-langfuse",
+    "laminar-vs-langfuse-2026",
+  ],
+  "langsmith-alternatives-2026": [
+    "langsmith-alternatives",
+    "langsmith-alternativ-2026",
+    "langsmith_alternatives-2026",
+    "langsmith-alternatives-agent-observability",
+  ],
+  "top-6-agent-observability-platforms": [
+    "top-6-agent-observability-platform",
+    "top-6-agent-observability-tools",
+    "type-6-agent-observability-platforms",
+    "top-agent-observability-platforms",
+    "top-agent-observability-platforms-2026-a-developer-ranking",
+    "laminar-alternatives-2026",
+  ],
+  "best-ai-agent-evaluation-platforms": [
+    "best-agent-evaluation-platforms-2026-9-tools-compared",
+    "best-ai-agent-evaluation-platforms-9-tools-compared",
+    "best-ai-agent-evaluation-platforms-in-2026-9-Tools-Compared",
+  ],
+  "braintrust-alternatives-2026": ["braintrust-alternatives"],
+  "arize-phoenix-alternatives-2026": ["arize-phoenix-alternatives"],
+  "": ["last-article-or-similar", "link_prompt_content"],
+};
+
 const nextConfig: NextConfig = {
   basePath,
   deploymentId: process.env.NEXT_DEPLOYMENT_ID || undefined,
@@ -37,6 +72,15 @@ const nextConfig: NextConfig = {
     // Key is a minimatch glob over route names; "[slug]" would parse as a
     // character class, so match the whole segment with a wildcard.
     "/policies/*": ["./lib/policies/content/*.md"],
+  },
+  async redirects() {
+    return Object.entries(articleRedirects).flatMap(([target, sources]) =>
+      sources.map((source) => ({
+        source: `/article/${source}`,
+        destination: target ? `/article/${target}` : "/article",
+        permanent: true,
+      }))
+    );
   },
   async rewrites() {
     // Forward LEGACY NextAuth callbacks whose ids differ from Better Auth's so
