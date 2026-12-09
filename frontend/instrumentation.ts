@@ -132,9 +132,20 @@ export async function register() {
         source: { table: string } | { query: string };
         layout: "cache" | "direct";
       }[] = [
-        // Content dedup, current: group-scoped (session, else trace) so one
-        // trace's lookups land in adjacent granules. `content_masks` /
-        // `pii_checked` feed the masked branch of `spans_v1` (migration 66).
+        // Content readers go trajectory_content -> unique_content ->
+        // deduped_content (migration 92), each only when the one before has
+        // no row. Same key as `unique_content_dict`: `session_id` is the
+        // dedup group (session, else trace).
+        {
+          name: "trajectory_content_dict",
+          keyColumns: ["project_id UUID", "session_id String", "content_hash String"],
+          attrColumns: ["content String", "content_masks Array(Tuple(UInt32, UInt32, String))", "pii_checked Bool"],
+          source: { table: "trajectory_content" },
+          layout: "cache",
+        },
+        // Content dedup, group-scoped (session, else trace) so one trace's
+        // lookups land in adjacent granules. `content_masks` / `pii_checked`
+        // feed the masked branch of `spans_v1` (migration 66).
         {
           name: "unique_content_dict",
           keyColumns: ["project_id UUID", "group_id String", "content_hash String"],
