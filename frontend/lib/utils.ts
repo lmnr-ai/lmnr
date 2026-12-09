@@ -1,11 +1,7 @@
 import { type ClassValue, clsx } from "clsx";
 import { twMerge } from "tailwind-merge";
 import { v4 as uuidv4, v7 as uuidv7 } from "uuid";
-
-import { GroupByInterval } from "./clickhouse/modifiers";
-
-export const TIME_MILLISECONDS_FORMAT = "timeMilliseconds";
-export const TIME_SECONDS_FORMAT = "timeSeconds";
+const TIME_SECONDS_FORMAT = "timeSeconds";
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -68,130 +64,6 @@ export function sanitizeCallbackUrl(raw: string | string[] | undefined, defaultU
   }
 }
 
-export async function fetcherRealTime(url: string, init: any): Promise<Response> {
-  const res = await fetch(`${process.env.BACKEND_RT_URL}/api/v1${url}`, {
-    ...init,
-    cache: "no-store",
-  });
-
-  if (!res.ok) {
-    const text = await res.text();
-
-    throw new Error(text);
-  }
-
-  return res;
-}
-
-export async function fetcherJSON<JSON = any>(url: string, init: any): Promise<JSON> {
-  const res = await fetch(`${process.env.BACKEND_URL}/api/v1${url}`, {
-    ...init,
-    cache: "no-store",
-  });
-
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(text);
-  }
-
-  return (await res.json()) as JSON;
-}
-
-// Thrown when an API call is rejected for a missing/expired session (proxy.ts
-// returns `{ code: "UNAUTHENTICATED" }` with a 401). Kept distinct from generic
-// errors so callers can recognise an auth failure if they need to.
-export class UnauthenticatedError extends Error {
-  constructor() {
-    super("Unauthenticated");
-    this.name = "UnauthenticatedError";
-  }
-}
-
-// Module-scoped single-flight guard: a burst of concurrent SWR failures (a
-// dashboard firing many hooks at once) triggers exactly one redirect per tab.
-let isRedirectingToSignIn = false;
-
-// Force the browser to the sign-in page, preserving where the user was. Triggered
-// straight from swrFetcher at the moment a 401 is detected, so re-auth does NOT
-// depend on SWRConfig.onError — which any hook can override with its own onError.
-// `window.location.assign` is a browser API (no React router/context needed); a
-// hard navigation is intentional so middleware re-runs and stale client state is
-// dropped. Guarded on `window` because this module is also imported server-side.
-const redirectToSignIn = () => {
-  if (typeof window === "undefined") return;
-  if (isRedirectingToSignIn) return;
-  // Loop guard: never bounce a request that originated on the sign-in page.
-  // pathname carries BASE_PATH under a sub-path deploy, so compare against the
-  // prefixed form.
-  if (window.location.pathname.startsWith(withBasePath("/sign-in"))) return;
-  isRedirectingToSignIn = true;
-  // callbackUrl must be prefix-free: the sign-in page re-prefixes it (router.push
-  // auto-adds BASE_PATH), so strip the prefix off the observed pathname first.
-  const callbackUrl = encodeURIComponent(stripBasePath(window.location.pathname) + window.location.search);
-  window.location.assign(withBasePath(`/sign-in?callbackUrl=${callbackUrl}`));
-  // A successful navigation tears this module down, so this timer only fires if
-  // the navigation was blocked (e.g. a beforeunload prompt the user cancels) —
-  // release the guard so a later 401 can retry instead of no-opping forever.
-  window.setTimeout(() => {
-    isRedirectingToSignIn = false;
-  }, 10_000);
-};
-
-export const swrFetcher = async (url: string) => {
-  const res = await fetch(url);
-
-  if (!res.ok) {
-    // Parse once, tolerating a non-JSON error body.
-    const body = (await res.json().catch(() => null)) as { error?: string; code?: string } | null;
-    if (res.status === 401 && body?.code === "UNAUTHENTICATED") {
-      // Redirect at the detection point so it fires regardless of whether the
-      // calling hook supplied its own onError. Still throw so the hook's
-      // loading/error state settles before the navigation completes.
-      redirectToSignIn();
-      throw new UnauthenticatedError();
-    }
-    throw new Error(body?.error ?? "Request failed");
-  }
-
-  return res.json();
-};
-
-// return string such as 0319 for March 19 or 1201 for December 1
-// Note that the date is calculated for local time
-export function getCurrentMonthDayStr() {
-  const date = new Date();
-  const month = date.getMonth() + 1;
-  const day = date.getDate();
-  if (month < 10) {
-    if (day < 10) {
-      return `0${month}0${day}`;
-    }
-    return `0${month}${day}`;
-  }
-  if (day < 10) {
-    return `${month}0${day}`;
-  }
-  return `${month}${day}`;
-}
-
-export function formatDate(input: string | number | Date): string {
-  const date = new Date(input);
-  return date.toLocaleDateString("en-US", {
-    month: "long",
-    day: "numeric",
-    year: "numeric",
-  });
-}
-
-export function formatShortDate(input: string | number | Date): string {
-  const date = new Date(input);
-  return date.toLocaleDateString("en-US", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  });
-}
-
 export function formatRelativeTime(dateStr: string | null): string {
   if (!dateStr) return "Never";
   const date = new Date(dateStr);
@@ -217,18 +89,6 @@ export const formatUTCDate = (date: string) => {
   });
 };
 
-// E.g. 2024-09-04T20:18:58.330355+00:00 -> 13:18:58.330
-export function convertToLocalTimeWithMillis(isoDateString: string): string {
-  const date = new Date(isoDateString);
-
-  const hours = String(date.getHours()).padStart(2, "0");
-  const minutes = String(date.getMinutes()).padStart(2, "0");
-  const seconds = String(date.getSeconds()).padStart(2, "0");
-  const milliseconds = String(date.getMilliseconds()).padStart(3, "0");
-
-  return `${hours}:${minutes}:${seconds}.${milliseconds}`;
-}
-
 export function formatTimestamp(timestampStr: string): string {
   const date = new Date(timestampStr);
   return innerFormatTimestamp(date);
@@ -237,42 +97,6 @@ export function formatTimestamp(timestampStr: string): string {
 export function formatTimestampWithSeconds(timestampStr: string): string {
   const date = new Date(timestampStr);
   return innerFormatTimestamp(date, TIME_SECONDS_FORMAT);
-}
-
-export function formatTimestampFromSeconds(seconds: number): string {
-  const date = new Date(seconds * 1000);
-  return innerFormatTimestamp(date);
-}
-
-export function formatTimestampWithInterval(timestampStr: string, interval: GroupByInterval): string {
-  const date = new Date(`${timestampStr}Z`);
-  return innerFormatTimestampWithInterval(date, interval);
-}
-
-export function formatTimestampFromSecondsWithInterval(seconds: number, interval: GroupByInterval): string {
-  const date = new Date(seconds * 1000);
-  return innerFormatTimestampWithInterval(date, interval);
-}
-
-function innerFormatTimestampWithInterval(date: Date, interval: GroupByInterval): string {
-  if (interval === GroupByInterval.Day) {
-    return date.toLocaleDateString("en-US", {
-      day: "2-digit",
-      month: "numeric",
-    });
-  } else if (interval === GroupByInterval.Hour) {
-    return date.toLocaleTimeString("en-US", {
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false,
-    });
-  } else {
-    return date.toLocaleTimeString("en-US", {
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false,
-    });
-  }
 }
 
 // Note that the formatted time is calculated for local time
@@ -318,7 +142,7 @@ export function formatDuration(ms: number | undefined): string | null {
   return h === 0 ? `${days}d` : `${days}d ${h}h`;
 }
 
-export function deep<T>(value: T): T {
+function deep<T>(value: T): T {
   if (typeof value !== "object" || value === null) {
     return value;
   }
@@ -400,20 +224,6 @@ export const isGroupByIntervalAvailable = (
   return false;
 };
 
-const numberFormatter = new Intl.NumberFormat("en-US", {
-  maximumFractionDigits: 3,
-});
-
-export const toFixedIfFloat = (value: number) => {
-  if (value % 1 === 0) {
-    // For integers, show with thousand separators
-    return numberFormatter.format(value);
-  } else {
-    // For decimals, format with up to 3 decimal places and thousand separators
-    return numberFormatter.format(parseFloat(value.toFixed(3)));
-  }
-};
-
 export const isValidJsonObject = (value: any): boolean =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 
@@ -463,16 +273,6 @@ export const pluralize = (count: number, singular: string, plural: string) => {
 
 export const isValidNumber = (value?: number): value is number => typeof value === "number" && !isNaN(value);
 
-export function generateRandomKey(length: number): string {
-  const chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-  const randomValues = new Uint8Array(length);
-  crypto.getRandomValues(randomValues);
-
-  return Array.from(randomValues)
-    .map((value) => chars[value % chars.length])
-    .join("");
-}
-
 // Convert URL-safe base64 (RFC 4648 §5) to standard base64 for data URIs.
 export const toStandardBase64 = (s: string) => s.replace(/-/g, "+").replace(/_/g, "/");
 
@@ -489,51 +289,6 @@ export const inferImageType = (base64: string): `image/${string}` | null => {
     return "image/svg+xml";
   }
   return null;
-};
-export function formatTimeRange(start: Date, end: Date): string {
-  const sameDay = start.toDateString() === end.toDateString();
-
-  const startHours = start.getHours();
-  const startMinutes = String(start.getMinutes()).padStart(2, "0");
-  const startAmPm = startHours >= 12 ? "PM" : "AM";
-  const startH = startHours % 12 || 12;
-  const startTimeStr = `${startH}:${startMinutes} ${startAmPm}`;
-
-  const endHours = end.getHours();
-  const endMinutes = String(end.getMinutes()).padStart(2, "0");
-  const endAmPm = endHours >= 12 ? "PM" : "AM";
-  const endH = endHours % 12 || 12;
-  const endTimeStr = `${endH}:${endMinutes} ${endAmPm}`;
-
-  const isToday = start.toDateString() === new Date().toDateString();
-
-  if (isToday && sameDay) {
-    return `${startTimeStr} – ${endTimeStr}`;
-  }
-
-  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  const startDateStr = `${months[start.getMonth()]} ${start.getDate()}`;
-
-  if (sameDay) {
-    return `${startDateStr}, ${startTimeStr} – ${endTimeStr}`;
-  }
-
-  const endDateStr = `${months[end.getMonth()]} ${end.getDate()}`;
-  return `${startDateStr}, ${startTimeStr} – ${endDateStr}, ${endTimeStr}`;
-}
-
-export const getDurationString = (startTime: string, endTime: string) => {
-  const start = new Date(startTime);
-  const end = new Date(endTime);
-  const duration = end.getTime() - start.getTime();
-
-  return `${(duration / 1000).toFixed(2)}s`;
-};
-
-export const getDuration = (startTime: string, endTime: string) => {
-  const start = new Date(startTime);
-  const end = new Date(endTime);
-  return Math.max(end.getTime() - start.getTime(), 0);
 };
 
 export const tryParseJson = (value: string) => {

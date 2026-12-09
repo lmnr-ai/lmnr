@@ -9,28 +9,32 @@ import { useCallback, useMemo, useState } from "react";
 import useSWR from "swr";
 import { shallow } from "zustand/shallow";
 
-import fullLogo from "@/assets/logo/logo.svg";
+import fullLogo from "@/assets/logo/laminar-wordmark.svg";
 import { useAdvancedSearchUrlValue } from "@/components/common/advanced-search/use-url-value";
 import Chart from "@/components/evaluation/chart";
-import EvaluationDatapointsTable from "@/components/evaluation/evaluation-datapoints-table";
+import EvaluationTrialsTable from "@/components/evaluation/evaluation-trials-table";
 import ScoreCard from "@/components/evaluation/score-card";
 import {
   buildColumnDefs,
   buildFetchParams,
   buildStatsParams,
+  BASE_COLUMN_ORDER,
+  EVAL_LOCKED_COLUMNS,
   EvalStoreProvider,
   selectVisibleColumnDefs,
   useEvalStore,
 } from "@/components/evaluation/store";
 import { type EvaluationStatsPayload } from "@/components/evaluation/utils";
 import SharedEvalTraceView from "@/components/shared/evaluation/shared-eval-trace-view";
+import { navigateTracePanel } from "@/components/traces/trace-view/trace-panel-url";
 import { useInfiniteScroll } from "@/components/ui/infinite-datatable/hooks";
 import { useTableConfigStore } from "@/components/ui/infinite-datatable/model/table-config-store";
 import { InfiniteDataTableProvider } from "@/components/ui/infinite-datatable/model/table-store";
 import { Skeleton } from "@/components/ui/skeleton";
+import { swrFetcher } from "@/lib/api/fetch-api";
+import { groupTrialsIntoTasks, isTaskGroupRow } from "@/lib/evaluation/task-groups";
 import { type EvalRow, type EvaluationResultsInfo } from "@/lib/evaluation/types";
 import { useResizableTraceViewWidth } from "@/lib/hooks/use-resizable-trace-view-width";
-import { swrFetcher } from "@/lib/utils";
 
 interface SharedEvaluationProps {
   evaluationId: string;
@@ -39,7 +43,6 @@ interface SharedEvaluationProps {
 }
 
 const PAGE_SIZE = 50;
-const BASE_COLUMN_ORDER = ["status", "index", "data", "target", "metadata", "output", "duration", "cost"];
 
 function SharedEvaluationContent({ evaluationId, evaluationName }: SharedEvaluationProps) {
   const searchParams = useSearchParams();
@@ -79,7 +82,7 @@ function SharedEvaluationContent({ evaluationId, evaluationName }: SharedEvaluat
 
   const columnSqls = useMemo(() => columnDefs.map((c) => c.meta?.sql).filter(Boolean), [columnDefs]);
 
-  const fetchDatapoints = useCallback(
+  const fetchTrials = useCallback(
     async (pageNumber: number) => {
       const urlParams = buildFetchParams(
         { search, filter, sortBy, sortDirection, pageNumber, pageSize: PAGE_SIZE },
@@ -87,7 +90,7 @@ function SharedEvaluationContent({ evaluationId, evaluationName }: SharedEvaluat
       );
       const url = `/api/shared/evals/${evaluationId}?${urlParams.toString()}`;
       const response = await fetch(url);
-      if (!response.ok) throw new Error("Failed to fetch datapoints.");
+      if (!response.ok) throw new Error("Failed to fetch trials.");
       const data: EvaluationResultsInfo = await response.json();
       return { items: data.results, count: 0 };
     },
@@ -95,36 +98,34 @@ function SharedEvaluationContent({ evaluationId, evaluationName }: SharedEvaluat
   );
 
   const {
-    data: allDatapoints,
+    data: allTrials,
     hasMore,
     isFetching,
-    isLoading: isLoadingDatapoints,
+    isLoading: isLoadingTrials,
     fetchNextPage,
   } = useInfiniteScroll<EvalRow>({
-    fetchFn: fetchDatapoints,
+    fetchFn: fetchTrials,
     enabled: !isStatsLoading,
     deps: [search, filter, evaluationId, sortBy, sortDirection, columnSqls],
   });
 
   // Score-range heatmap input — derived from current data, no storage needed.
   const scoreRanges = useMemo(() => {
-    if (!allDatapoints) return {};
+    if (!allTrials) return {};
     const isValidNumber = (value: unknown): value is number => typeof value === "number" && !isNaN(value);
     return scoreNames.reduce(
       (acc, scoreName) => {
-        const values = allDatapoints.map((row) => row[`score:${scoreName}`]).filter(isValidNumber);
+        const values = allTrials.map((row) => row[`score:${scoreName}`]).filter(isValidNumber);
         if (values.length === 0) return acc;
         return { ...acc, [scoreName]: { min: Math.min(...values), max: Math.max(...values) } };
       },
       {} as Record<string, { min: number; max: number }>
     );
-  }, [allDatapoints, scoreNames]);
+  }, [allTrials, scoreNames]);
 
   const [selectedScore, setSelectedScore] = useState<string | undefined>(() => scoreNames[0]);
   const [traceId, setTraceId] = useState<string | undefined>(() => searchParams.get("traceId") ?? undefined);
-  const [datapointId, setDatapointId] = useState<string | undefined>(
-    () => searchParams.get("datapointId") ?? undefined
-  );
+  const [trialId, setTrialId] = useState<string | undefined>(() => searchParams.get("trialId") ?? undefined);
 
   if (!selectedScore && scoreNames.length > 0) {
     setSelectedScore(scoreNames[0]);
@@ -132,24 +133,27 @@ function SharedEvaluationContent({ evaluationId, evaluationName }: SharedEvaluat
 
   const onClose = useCallback(() => {
     setTraceId(undefined);
-    setDatapointId(undefined);
-    const next = new URLSearchParams(searchParams.toString());
-    next.delete("traceId");
-    next.delete("datapointId");
-    next.delete("spanId");
-    push(`${pathName}?${next}`);
-  }, [searchParams, pathName, push]);
+    setTrialId(undefined);
+    navigateTracePanel({ type: "close" }, { trialId: null });
+  }, []);
+
+  const taskRows = useMemo(() => (allTrials ? groupTrialsIntoTasks(allTrials) : undefined), [allTrials]);
 
   const handleRowClick = useCallback((row: Row<EvalRow>) => {
+    if (isTaskGroupRow(row.original)) {
+      row.toggleExpanded();
+      return;
+    }
     setTraceId(row.original["traceId"] as string);
-    setDatapointId(row.original["id"] as string);
+    setTrialId(row.original["id"] as string);
   }, []);
 
   const getRowHref = useCallback(
     (row: Row<EvalRow>) => {
+      if (isTaskGroupRow(row.original)) return undefined;
       const next = new URLSearchParams(searchParams.toString());
       next.set("traceId", row.original["traceId"] as string);
-      next.set("datapointId", row.original["id"] as string);
+      next.set("trialId", row.original["id"] as string);
       return `${pathName}?${next.toString()}`;
     },
     [pathName, searchParams]
@@ -170,14 +174,14 @@ function SharedEvaluationContent({ evaluationId, evaluationName }: SharedEvaluat
     [searchParams, push, pathName]
   );
 
-  const visibleColumnDefs = useMemo(() => selectVisibleColumnDefs(columnDefs, false), [columnDefs]);
+  const visibleColumnDefs = useMemo(() => selectVisibleColumnDefs(columnDefs), [columnDefs]);
   const { width: defaultTraceViewWidth, handleResizeStop } = useResizableTraceViewWidth();
 
   return (
     <div className="flex flex-col h-screen w-full overflow-hidden relative">
       <div className="flex flex-none items-center border-b px-6 py-3.5 gap-2">
         <Link className="mr-2" href="/projects">
-          <Image alt="Laminar logo" src={fullLogo} width={100} height={20} />
+          <Image alt="Laminar logo" src={fullLogo} className="w-[100px] h-auto" />
         </Link>
         <span className="flex gap-2 items-center pt-0.5">
           <span className="text-secondary-foreground">/</span>
@@ -224,9 +228,9 @@ function SharedEvaluationContent({ evaluationId, evaluationName }: SharedEvaluat
             </>
           )}
         </div>
-        <EvaluationDatapointsTable
-          data={allDatapoints}
-          isLoading={isStatsLoading || isLoadingDatapoints}
+        <EvaluationTrialsTable
+          data={taskRows}
+          isLoading={isStatsLoading || isLoadingTrials}
           isFetching={isFetching}
           hasMore={hasMore}
           fetchNextPage={fetchNextPage}
@@ -234,7 +238,7 @@ function SharedEvaluationContent({ evaluationId, evaluationName }: SharedEvaluat
           visibleColumnDefs={visibleColumnDefs}
           isComparison={false}
           scoreRanges={scoreRanges}
-          datapointId={datapointId}
+          trialId={trialId}
           handleRowClick={handleRowClick}
           getRowHref={getRowHref}
           sortBy={sortBy ?? undefined}
@@ -265,7 +269,7 @@ export default function SharedEvaluation(props: SharedEvaluationProps) {
 
   return (
     <EvalStoreProvider key={props.evaluationId} initialScoreNames={props.initialScoreNames} isShared>
-      <InfiniteDataTableProvider defaults={{ columnOrder: defaultColumnOrder }}>
+      <InfiniteDataTableProvider defaults={{ columnOrder: defaultColumnOrder }} lockedColumns={EVAL_LOCKED_COLUMNS}>
         <SharedEvaluationContent {...props} />
       </InfiniteDataTableProvider>
     </EvalStoreProvider>

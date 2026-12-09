@@ -9,16 +9,144 @@
 use sqlparser::ast::{
     BinaryOperator, Expr, Function, FunctionArg, FunctionArgExpr, FunctionArguments, GroupByExpr,
     LimitClause, ObjectName, ObjectNamePart, OrderByExpr, OrderByKind, Query, Select, SelectItem,
-    SetExpr, Statement, Value,
+    SetExpr, Statement, Value, VisitMut, VisitorMut,
 };
-use std::collections::HashSet;
+use std::{collections::HashSet, ops::ControlFlow};
 
-use super::types::{Filter, FilterValue, Metric, OrderBy, QueryStructure, TimeRange};
+use super::{
+    json_to_sql::convert_json_to_sql,
+    types::{Filter, FilterValue, Metric, OrderBy, QueryStructure, TimeRange},
+};
 
 const DEFAULT_START_TIME: &str = "{start_time:DateTime64}";
 const DEFAULT_END_TIME: &str = "{end_time:DateTime64}";
 
+/// Parse `sql` into the builder's structure, or fail if the builder would regenerate a
+/// different query: the editor shows (and re-saves) the regenerated SQL, so a structure
+/// that silently lost a clause would overwrite the chart's query.
 pub fn convert_sql_to_json(sql: &str) -> Result<QueryStructure, String> {
+    let structure = parse_query_structure(sql)?;
+    let regenerated = convert_json_to_sql(&structure)?;
+    if canonical_statement(sql)? != canonical_statement(&regenerated)? {
+        return Err("Query can't be represented in the visual builder".to_string());
+    }
+    Ok(structure)
+}
+
+/// Parsed statement with differences that don't change the query normalized away, so
+/// the user's SQL and the builder's regeneration of it compare equal.
+fn canonical_statement(sql: &str) -> Result<Statement, String> {
+    let mut statements = super::validator::parse_clickhouse_sql(sql)
+        .map_err(|e| format!("Failed to parse SQL: {e}"))?;
+    if statements.len() != 1 {
+        return Err("Only SELECT queries supported".to_string());
+    }
+    let mut statement = statements.remove(0);
+    let _ = statement.visit(&mut Canonicalizer);
+    Ok(statement)
+}
+
+struct Canonicalizer;
+
+impl VisitorMut for Canonicalizer {
+    type Break = ();
+
+    fn post_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<()> {
+        match expr {
+            // The tree already encodes precedence, so explicit parens are redundant.
+            Expr::Nested(inner) => {
+                let inner = (**inner).clone();
+                *expr = inner;
+            }
+            Expr::Identifier(ident) => ident.quote_style = None,
+            Expr::CompoundIdentifier(parts) => {
+                parts.iter_mut().for_each(|part| part.quote_style = None);
+            }
+            Expr::Function(f) => {
+                // The builder lowercases aggregate names; ClickHouse resolves those case-insensitively.
+                for part in &mut f.name.0 {
+                    if let ObjectNamePart::Identifier(ident) = part {
+                        ident.quote_style = None;
+                        ident.value = ident.value.to_lowercase();
+                    }
+                }
+                let is_count = function_name(f) == "count";
+                if let FunctionArguments::List(list) = &mut f.args {
+                    if list.args.is_empty() && is_count {
+                        list.args
+                            .push(FunctionArg::Unnamed(FunctionArgExpr::Wildcard));
+                    }
+                }
+            }
+            _ => {}
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn post_visit_relation(&mut self, relation: &mut ObjectName) -> ControlFlow<()> {
+        for part in &mut relation.0 {
+            if let ObjectNamePart::Identifier(ident) = part {
+                ident.quote_style = None;
+            }
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn post_visit_select(&mut self, select: &mut Select) -> ControlFlow<()> {
+        for item in &mut select.projection {
+            if let SelectItem::ExprWithAlias { expr, alias } = item {
+                alias.quote_style = None;
+                // `col AS col` is just `col`.
+                if matches!(expr, Expr::Identifier(ident) if ident.value == alias.value) {
+                    *item = SelectItem::UnnamedExpr(expr.clone());
+                }
+            }
+        }
+        // AND-ed WHERE conditions and GROUP BY keys are order-insensitive.
+        if let Some(selection) = select.selection.take() {
+            let mut conditions = Vec::new();
+            split_conjunction(selection, &mut conditions);
+            conditions.sort_by_cached_key(ToString::to_string);
+            select.selection = conditions.into_iter().reduce(|left, right| Expr::BinaryOp {
+                left: Box::new(left),
+                op: BinaryOperator::And,
+                right: Box::new(right),
+            });
+        }
+        if let GroupByExpr::Expressions(exprs, _) = &mut select.group_by {
+            exprs.sort_by_cached_key(ToString::to_string);
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn post_visit_query(&mut self, query: &mut Query) -> ControlFlow<()> {
+        // The builder writes an explicit `ASC`.
+        if let Some(order_by) = &mut query.order_by {
+            if let OrderByKind::Expressions(exprs) = &mut order_by.kind {
+                for order in exprs {
+                    order.options.asc.get_or_insert(true);
+                }
+            }
+        }
+        ControlFlow::Continue(())
+    }
+}
+
+fn split_conjunction(expr: Expr, conditions: &mut Vec<Expr>) {
+    match expr {
+        Expr::BinaryOp {
+            left,
+            op: BinaryOperator::And,
+            right,
+        } => {
+            split_conjunction(*left, conditions);
+            split_conjunction(*right, conditions);
+        }
+        other => conditions.push(other),
+    }
+}
+
+fn parse_query_structure(sql: &str) -> Result<QueryStructure, String> {
     // Use the shared parse helper (not `Parser::parse_sql` directly) to work
     // around a sqlparser bug where a bare single-expression RHS after `IN`
     // (`col IN {placeholder}`, `col IN 5`, ...) is rejected without surrounding
@@ -45,7 +173,7 @@ pub fn convert_sql_to_json(sql: &str) -> Result<QueryStructure, String> {
 
     let (metrics, dimensions, time_range) =
         parse_select_expressions(select, &query, &grouped_columns);
-    let filters = parse_where_clause(select, time_range.as_ref());
+    let filters = parse_where_clause(select, time_range.as_ref())?;
     let order_by = parse_order_by_clause(&query);
     let limit = parse_limit_clause(&query);
 
@@ -150,7 +278,17 @@ fn parse_select_expressions(
             }
             SelectItem::UnnamedExpr(expr) => {
                 if let Some(name) = column_name(expr) {
-                    dimensions.push(name);
+                    // Ungrouped, a bare column is a table row value: the builder's raw metric.
+                    if grouped_columns.is_empty() {
+                        metrics.push(Metric {
+                            r#fn: "raw".to_string(),
+                            column: name.clone(),
+                            args: vec![],
+                            alias: Some(name),
+                        });
+                    } else {
+                        dimensions.push(name);
+                    }
                 }
             }
             _ => {}
@@ -382,14 +520,17 @@ fn walk_time_bounds(expr: &Expr, time_col: &str, from_val: &mut String, to_val: 
     }
 }
 
-fn parse_where_clause(select: &Select, time_range: Option<&TimeRange>) -> Vec<Filter> {
+fn parse_where_clause(
+    select: &Select,
+    time_range: Option<&TimeRange>,
+) -> Result<Vec<Filter>, String> {
     let Some(selection) = &select.selection else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let time_col = time_range.map(|t| t.column.clone());
     let mut filters = Vec::new();
-    walk_filters(selection, time_col.as_deref(), &mut filters);
-    filters
+    walk_filters(selection, time_col.as_deref(), &mut filters)?;
+    Ok(filters)
 }
 
 fn comparison_op(op: &BinaryOperator) -> Option<&'static str> {
@@ -417,55 +558,65 @@ fn extract_rhs_value(expr: &Expr) -> (String, bool) {
     }
 }
 
-fn walk_filters(expr: &Expr, time_col: Option<&str>, filters: &mut Vec<Filter>) {
+/// The builder only emits an AND of `col <op> value` / `has(col, value)`, so any other
+/// predicate is an error: dropping it would show (and re-save) a wider query.
+fn walk_filters(
+    expr: &Expr,
+    time_col: Option<&str>,
+    filters: &mut Vec<Filter>,
+) -> Result<(), String> {
+    let unsupported = || Err(format!("Unsupported WHERE condition: {expr}"));
     match expr {
+        Expr::Nested(inner) => walk_filters(inner, time_col, filters),
         Expr::BinaryOp { left, op, right } => {
-            if matches!(op, BinaryOperator::And | BinaryOperator::Or) {
-                walk_filters(left, time_col, filters);
-                walk_filters(right, time_col, filters);
-                return;
+            if matches!(op, BinaryOperator::And) {
+                walk_filters(left, time_col, filters)?;
+                return walk_filters(right, time_col, filters);
             }
-            if let Some(op_str) = comparison_op(op) {
-                let Some(col) = column_name(left) else {
-                    return;
-                };
-                if time_col == Some(col.as_str()) {
-                    return;
-                }
-                let (val, is_placeholder) = extract_rhs_value(right);
-                let value = if is_placeholder {
-                    FilterValue::StringValue(val)
-                } else if let Ok(n) = val.parse::<f64>() {
-                    FilterValue::NumberValue(n)
-                } else {
-                    FilterValue::StringValue(val)
-                };
-                filters.push(Filter {
-                    field: col,
-                    op: op_str.to_string(),
-                    value: Some(value),
-                });
+            let (Some(op_str), Some(col)) = (comparison_op(op), column_name(left)) else {
+                return unsupported();
+            };
+            let (val, is_placeholder) = extract_rhs_value(right);
+            // The time range's own bounds are placeholders; a literal on that column is a user filter.
+            if is_placeholder && time_col == Some(col.as_str()) {
+                return Ok(());
             }
+            let value = if is_placeholder {
+                FilterValue::StringValue(val)
+            } else if let Ok(n) = val.parse::<f64>() {
+                FilterValue::NumberValue(n)
+            } else {
+                FilterValue::StringValue(val)
+            };
+            filters.push(Filter {
+                field: col,
+                op: op_str.to_string(),
+                value: Some(value),
+            });
+            Ok(())
         }
         Expr::Function(f) if function_name(f).to_lowercase() == "has" => {
-            let args = function_args(f);
-            if args.len() >= 2 {
-                let col = arg_as_expr(&args[0]).map(extract_column);
-                if let Some(col) = col {
-                    if !col.is_empty() && time_col != Some(col.as_str()) {
-                        let val = arg_as_expr(&args[1])
-                            .map(normalize_value)
-                            .unwrap_or_default();
-                        filters.push(Filter {
-                            field: col,
-                            op: "includes".to_string(),
-                            value: Some(FilterValue::StringValue(val)),
-                        });
-                    }
-                }
+            let [col_arg, val_arg] = function_args(f) else {
+                return unsupported();
+            };
+            let (Some(col_expr), Some(val_expr)) = (arg_as_expr(col_arg), arg_as_expr(val_arg))
+            else {
+                return unsupported();
+            };
+            let col = extract_column(col_expr);
+            if col.is_empty() {
+                return unsupported();
             }
+            if time_col != Some(col.as_str()) {
+                filters.push(Filter {
+                    field: col,
+                    op: "includes".to_string(),
+                    value: Some(FilterValue::StringValue(normalize_value(val_expr))),
+                });
+            }
+            Ok(())
         }
-        _ => {}
+        _ => unsupported(),
     }
 }
 

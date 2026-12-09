@@ -1,6 +1,7 @@
 import { type Row, type RowData } from "@tanstack/react-table";
 import { Loader2 } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useMemo } from "react";
 
 import { Button } from "@/components/ui/button.tsx";
 import { Skeleton } from "@/components/ui/skeleton.tsx";
@@ -17,11 +18,13 @@ export function InfiniteDatatableBody<TData extends RowData>({
   isFetching,
   hasMore,
   onRowClick,
+  onHoveredRowChange,
   focusedRowId,
   loadMoreRef,
   emptyRow,
   loadingRow,
   getRowHref,
+  getRowClassName,
   loadMoreButton,
   fetchNextPage,
 }: InfiniteDataTableBodyProps<TData>) {
@@ -42,6 +45,19 @@ export function InfiniteDatatableBody<TData extends RowData>({
   const totalSize = rowVirtualizer.getTotalSize();
   const buttonHeight = loadMoreButton && hasMore ? 36 : 0;
   const isEmpty = rows.length === 0;
+
+  // Layout signal so memoized rows re-render on column visibility/order/sizing change.
+  const columnSignature = table
+    .getVisibleLeafColumns()
+    .map((col) => `${col.id}:${col.getSize()}:${col.getIsPinned() || ""}`)
+    .join("|");
+
+  // Re-renders memoized cells whose content closes over out-of-row state (rebuilt
+  // columns or changed meta); stable otherwise so memoization is preserved.
+  const cellRenderToken = useMemo(
+    () => ({ columns: table.options.columns, meta: table.options.meta }),
+    [table.options.columns, table.options.meta]
+  );
 
   return (
     <TableBody
@@ -72,15 +88,25 @@ export function InfiniteDatatableBody<TData extends RowData>({
                 key={row.id}
                 virtualRow={virtualRow}
                 row={row}
-                rowVirtualizer={rowVirtualizer}
                 onRowClick={onRowClick}
+                onHoveredRowChange={onHoveredRowChange}
                 focusedRowId={focusedRowId}
                 href={getRowHref?.(row)}
+                className={getRowClassName?.(row)}
+                measureElement={rowVirtualizer.measureElement}
+                isSelected={row.getIsSelected()}
+                columnSignature={columnSignature}
+                cellRenderToken={cellRenderToken}
               />
             );
           })}
+          {/* Span every column so horizontal scrolling cannot hide the pagination sentinel. */}
           {!loadMoreButton && !isLoading && hasMore && (
-            <tr className="absolute border-b-0 bottom-0" ref={loadMoreRef} />
+            <tr
+              aria-hidden="true"
+              className="pointer-events-none absolute bottom-0 left-0 h-px w-full border-b-0"
+              ref={loadMoreRef}
+            />
           )}
           {loadMoreButton && hasMore && (
             <tr
@@ -95,7 +121,7 @@ export function InfiniteDatatableBody<TData extends RowData>({
                 ) : (
                   <Button
                     variant="ghost"
-                    className="hover:bg-accent text-secondary-foreground"
+                    className="hover:overlay-hover text-secondary-foreground"
                     onClick={fetchNextPage}
                     disabled={isFetching}
                   >
@@ -112,7 +138,7 @@ export function InfiniteDatatableBody<TData extends RowData>({
             <TableCell colSpan={columns.length} className="text-center p-4 text-secondary-foreground rounded-b w-full">
               {searchParams.get("filter") !== null ? "Applied filters returned no results. " : "No results"}
               {searchParams.get("filter") !== null && (
-                <span className="text-primary hover:cursor-pointer" onClick={clearFilters}>
+                <span className="text-primary-text hover:cursor-pointer" onClick={clearFilters}>
                   Clear filters
                 </span>
               )}

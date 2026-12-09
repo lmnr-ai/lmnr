@@ -142,7 +142,7 @@ export function AddWarningPopover({ workspaceId, usageItem, unit, toRawValue, on
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <Button type="button" variant="outline" size="sm" className="h-7 gap-1 text-xs">
-          <Plus className="h-3 w-3" />
+          <Plus data-icon="inline-start" className="h-3 w-3" />
           Add
         </Button>
       </PopoverTrigger>
@@ -169,13 +169,13 @@ export function AddWarningPopover({ workspaceId, usageItem, unit, toRawValue, on
                     min="0"
                     autoFocus
                     placeholder="e.g. 5"
-                    className={cn("pr-10 hide-arrow", fieldState.error && "border-destructive")}
+                    className={cn("pr-10 hide-arrow", fieldState.error && "border-destructive-border")}
                   />
                   <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-secondary-foreground hide-arrow pointer-events-none">
                     {unit}
                   </span>
                 </div>
-                {fieldState.error && <p className="text-xs text-destructive">{fieldState.error.message}</p>}
+                {fieldState.error && <p className="text-xs text-destructive-text">{fieldState.error.message}</p>}
               </div>
             )}
           />
@@ -185,7 +185,10 @@ export function AddWarningPopover({ workspaceId, usageItem, unit, toRawValue, on
             className="w-full"
             disabled={!form.formState.isDirty || form.formState.isSubmitting}
           >
-            <Loader2 className={cn("mr-1 h-3 w-3", form.formState.isSubmitting ? "animate-spin" : "hidden")} />
+            <Loader2
+              data-icon="inline-start"
+              className={cn("mr-1 h-3 w-3", form.formState.isSubmitting ? "animate-spin" : "hidden")}
+            />
             Add threshold
           </Button>
         </form>

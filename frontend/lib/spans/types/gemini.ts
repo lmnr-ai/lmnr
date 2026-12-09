@@ -2,7 +2,6 @@ import { map } from "lodash";
 import { z } from "zod/v4";
 
 import { type Message } from "@/lib/playground/types";
-import { isStorageUrl, urlToBase64 } from "@/lib/s3";
 import { toStandardBase64 } from "@/lib/utils";
 
 /** Part Schemas **/
@@ -24,21 +23,21 @@ export const GeminiTextPartSchema = GeminiPartMetadataSchema.extend({
   text: z.string(),
 });
 
-export const GeminiInlineDataPartSchema = GeminiPartMetadataSchema.extend({
+const GeminiInlineDataPartSchema = GeminiPartMetadataSchema.extend({
   inlineData: z.object({
     mimeType: z.string(),
     data: z.string(),
   }),
 });
 
-export const GeminiFileDataPartSchema = GeminiPartMetadataSchema.extend({
+const GeminiFileDataPartSchema = GeminiPartMetadataSchema.extend({
   fileData: z.object({
     mimeType: z.string().optional(),
     fileUri: z.string(),
   }),
 });
 
-export const GeminiFunctionCallPartSchema = GeminiPartMetadataSchema.extend({
+const GeminiFunctionCallPartSchema = GeminiPartMetadataSchema.extend({
   functionCall: z.object({
     id: z.string().optional(),
     name: z.string(),
@@ -46,7 +45,7 @@ export const GeminiFunctionCallPartSchema = GeminiPartMetadataSchema.extend({
   }),
 });
 
-export const GeminiFunctionResponsePartSchema = GeminiPartMetadataSchema.extend({
+const GeminiFunctionResponsePartSchema = GeminiPartMetadataSchema.extend({
   functionResponse: z.object({
     id: z.string().optional(),
     name: z.string(),
@@ -54,14 +53,14 @@ export const GeminiFunctionResponsePartSchema = GeminiPartMetadataSchema.extend(
   }),
 });
 
-export const GeminiExecutableCodePartSchema = GeminiPartMetadataSchema.extend({
+const GeminiExecutableCodePartSchema = GeminiPartMetadataSchema.extend({
   executableCode: z.object({
     language: z.enum(["LANGUAGE_UNSPECIFIED", "PYTHON"]),
     code: z.string(),
   }),
 });
 
-export const GeminiCodeExecutionResultPartSchema = GeminiPartMetadataSchema.extend({
+const GeminiCodeExecutionResultPartSchema = GeminiPartMetadataSchema.extend({
   codeExecutionResult: z.object({
     outcome: z.enum(["OUTCOME_UNSPECIFIED", "OUTCOME_OK", "OUTCOME_FAILED", "OUTCOME_DEADLINE_EXCEEDED"]),
     output: z.string().optional(),
@@ -124,7 +123,7 @@ export const GeminiContentsSchema = z.array(GeminiContentSchema);
 
 // A Candidate wraps a Content with generation metadata.
 // See: https://ai.google.dev/api/generate-content#v1beta.Candidate
-export const GeminiCandidateSchema = z
+const GeminiCandidateSchema = z
   .object({
     content: GeminiContentSchema,
     finish_reason: z.string().optional(),
@@ -133,22 +132,12 @@ export const GeminiCandidateSchema = z
   })
   .passthrough(); // preserve any extra metadata we don't explicitly model
 
-export const GeminiCandidatesSchema = z.array(GeminiCandidateSchema);
-
-/** Helpers **/
-
-/** Find the system message in a Contents array and return its text. */
-export const extractGeminiSystemMessage = (messages: z.infer<typeof GeminiContentsSchema>): string | null => {
-  const system = messages.find((m) => m.role === "system");
-  if (!system) return null;
-  const texts = system.parts.filter((p) => "text" in p).map((p) => (p as { text: string }).text);
-  return texts.length > 0 ? texts.join("\n") : null;
-};
+const GeminiCandidatesSchema = z.array(GeminiCandidateSchema);
 
 /** High-level input / output schemas **/
 
 // Input is always Content(s)
-export const GeminiInputSchema = z.union([GeminiContentSchema, GeminiContentsSchema]);
+const GeminiInputSchema = z.union([GeminiContentSchema, GeminiContentsSchema]);
 
 // Output is always Candidate(s)
 export const GeminiOutputSchema = z.union([GeminiCandidateSchema, GeminiCandidatesSchema]);
@@ -204,14 +193,7 @@ export const convertGeminiToPlaygroundMessages = async (
           content.push({ type: "text", text: part.text, ...(thoughtSig && { providerOptions: thoughtSig }) });
         } else if ("inlineData" in part) {
           if (part.inlineData.mimeType.startsWith("image/")) {
-            let imageData = part.inlineData.data;
-            if (isStorageUrl(imageData)) {
-              try {
-                imageData = await urlToBase64(imageData);
-              } catch (error) {
-                console.error("Error downloading inline image:", error);
-              }
-            }
+            const imageData = part.inlineData.data;
             content.push({
               type: "image",
               image: imageData.startsWith("data:")
@@ -225,17 +207,7 @@ export const convertGeminiToPlaygroundMessages = async (
             });
           }
         } else if ("fileData" in part) {
-          if (part.fileData.mimeType?.startsWith("image/") && isStorageUrl(part.fileData.fileUri)) {
-            try {
-              const base64 = await urlToBase64(part.fileData.fileUri);
-              content.push({ type: "image", image: base64 });
-            } catch (error) {
-              console.error("Error downloading file image:", error);
-              content.push({ type: "text", text: `[File: ${part.fileData.fileUri}]` });
-            }
-          } else {
-            content.push({ type: "text", text: `[File: ${part.fileData.fileUri}]` });
-          }
+          content.push({ type: "text", text: `[File: ${part.fileData.fileUri}]` });
         } else if ("functionCall" in part) {
           content.push({
             type: "tool-call",

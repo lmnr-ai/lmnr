@@ -12,17 +12,14 @@ import { useToast } from "@/lib/hooks/use-toast";
 import { cn } from "@/lib/utils";
 
 import SignalFormFields from "./signal-form-fields";
-import { type ManageSignalForm } from "./types";
+import { type ManageSignalContentVariant, type ManageSignalForm } from "./types";
 import useSubmitHandler from "./use-submit-handler";
-
-export type ManageSignalContentVariant = "sheet" | "panel";
 
 interface ManageSignalContentProps {
   variant: ManageSignalContentVariant;
   onClose?: () => void;
   onSuccess?: (signal: ManageSignalForm) => Promise<void>;
   onSubmitComplete: (data: ManageSignalForm) => void;
-  previousTriggerIds: string[];
   className?: string;
 }
 
@@ -31,7 +28,6 @@ export default function ManageSignalContent({
   onClose,
   onSuccess,
   onSubmitComplete,
-  previousTriggerIds,
   className,
 }: ManageSignalContentProps) {
   const [isLoading, setIsLoading] = useState(false);
@@ -55,7 +51,6 @@ export default function ManageSignalContent({
     onSubmitComplete,
     onSuccess,
     setIsLoading,
-    previousTriggerIds,
     setFormId,
     setFormTriggers,
   });
@@ -76,8 +71,9 @@ export default function ManageSignalContent({
           <X className="w-4 h-4" />
         </Button>
       </div>
-      <ScrollArea className="flex-1 px-5 w-full">
-        <SignalFormFields variant={variant} isLoading={isLoading} showTemplates={!id} />
+      {/* Padding sits inside the viewport so card rings drawn outside their box aren't clipped by it. */}
+      <ScrollArea className="flex-1 w-full">
+        <SignalFormFields className="px-5" variant={variant} isLoading={isLoading} showTemplates={!id} />
       </ScrollArea>
       <div className="flex items-center justify-end gap-2 px-5 py-3 border-t">
         <Button className="ml-auto w-fit gap-2" type="submit" size="md" disabled={isLoading || !isValid || !isDirty}>

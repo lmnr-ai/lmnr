@@ -5,8 +5,8 @@ import useSWR from "swr";
 
 import { CopyButton } from "@/components/ui/copy-button.tsx";
 import { type ExportJob } from "@/lib/actions/dataset-export-jobs";
+import { swrFetcher } from "@/lib/api/fetch-api";
 import { useToast } from "@/lib/hooks/use-toast";
-import { swrFetcher } from "@/lib/utils";
 
 import { Button } from "../ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "../ui/dialog";
@@ -119,7 +119,7 @@ interface StartExportButtonProps {
 function StartExportButton({ isLoading, hasError, onStart }: StartExportButtonProps) {
   return (
     <div className="flex flex-col items-start gap-4">
-      {hasError && <div className="text-sm text-destructive">Previous export failed. Please try again.</div>}
+      {hasError && <div className="text-sm text-destructive-text">Previous export failed. Please try again.</div>}
       <Button className="h-8" disabled={isLoading} variant="outline" onClick={onStart}>
         {isLoading && <Loader2 className="size-4 animate-spin text-muted-foreground mr-2" />}
         Start export job

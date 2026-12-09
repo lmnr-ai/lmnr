@@ -3,7 +3,6 @@ import { map } from "lodash";
 import { z } from "zod/v4";
 
 import { type Message } from "@/lib/playground/types";
-import { isStorageUrl, urlToBase64 } from "@/lib/s3";
 
 /** Part Schemas**/
 export const OpenAITextPartSchema = z.object({
@@ -38,25 +37,25 @@ export const OpenAIToolCallPartSchema = z.object({
 });
 
 /** Message Schemas**/
-export const OpenAISystemMessageSchema = z.object({
+const OpenAISystemMessageSchema = z.object({
   role: z.literal("system"),
   content: z.union([z.string(), z.array(OpenAITextPartSchema)]),
   name: z.string().optional(),
 });
 
-export const OpenAIUserMessageSchema = z.object({
+const OpenAIUserMessageSchema = z.object({
   role: z.literal("user"),
   content: z.union([z.string(), z.array(z.union([OpenAITextPartSchema, OpenAIImagePartSchema, OpenAIFilePartSchema]))]),
   name: z.string().optional(),
 });
 
 // Temporary. TODO: update, once the instrumentations and backend fully support OpenAI responses API types.
-export const OpenAIComputerCallOutputMessageSchema = z.object({
+const OpenAIComputerCallOutputMessageSchema = z.object({
   role: z.literal("computer_call_output"),
   content: z.array(z.union([OpenAIImagePartSchema, OpenAIFilePartSchema])),
 });
 
-export const OpenAIAssistantMessageSchema = z.object({
+const OpenAIAssistantMessageSchema = z.object({
   role: z.literal("assistant"),
   audio: z
     .object({
@@ -81,7 +80,7 @@ export const OpenAIAssistantMessageSchema = z.object({
   tool_calls: z.array(OpenAIToolCallPartSchema).nullable().optional(),
 });
 
-export const OpenAIToolMessageSchema = z.object({
+const OpenAIToolMessageSchema = z.object({
   role: z.literal("tool"),
   content: z.union([z.string(), z.array(OpenAITextPartSchema)]),
   // FIXME: temporary patch
@@ -102,7 +101,7 @@ export const OpenAIMessagesSchema = z.array(OpenAIMessageSchema);
 
 // A Choice wraps a Message with generation metadata.
 // See: https://platform.openai.com/docs/api-reference/chat/object
-export const OpenAIChoiceSchema = z
+const OpenAIChoiceSchema = z
   .object({
     message: OpenAIMessageSchema,
     finish_reason: z.string().nullable().optional(),
@@ -111,11 +110,11 @@ export const OpenAIChoiceSchema = z
   })
   .passthrough();
 
-export const OpenAIChoicesSchema = z.array(OpenAIChoiceSchema);
+const OpenAIChoicesSchema = z.array(OpenAIChoiceSchema);
 
 /** High-level input / output schemas **/
 
-export const OpenAIInputSchema = z.union([OpenAIMessageSchema, OpenAIMessagesSchema]);
+const OpenAIInputSchema = z.union([OpenAIMessageSchema, OpenAIMessagesSchema]);
 export const OpenAIOutputSchema = z.union([OpenAIChoiceSchema, OpenAIChoicesSchema]);
 
 /** Parse helpers — validate + normalise into a Messages array **/
@@ -244,52 +243,10 @@ const convertOpenAIToChatMessages = (messages: z.infer<typeof OpenAIMessagesSche
   });
 };
 
-export const downloadOpenAIImages = async (
-  messages: z.infer<typeof OpenAIMessagesSchema>
-): Promise<z.infer<typeof OpenAIMessagesSchema>> =>
-  Promise.all(
-    messages.map(async (message) => {
-      if (message.role === "user" && Array.isArray(message.content)) {
-        const processedContent = await Promise.all(
-          message.content.map(async (part) => {
-            if (part.type === "image_url") {
-              const url = part.image_url.url;
-              try {
-                if (isStorageUrl(url)) {
-                  const base64Image = await urlToBase64(url);
-                  return {
-                    ...part,
-                    image_url: {
-                      ...part.image_url,
-                      url: base64Image,
-                    },
-                  };
-                }
-                return part;
-              } catch (error) {
-                console.error("Error processing image part:", error);
-                return {
-                  type: "text" as const,
-                  text: `[Image processing failed: ${part.image_url.url}]`,
-                };
-              }
-            }
-            return part;
-          })
-        );
-
-        return { ...message, content: processedContent };
-      }
-
-      return message;
-    })
-  );
-
 export const convertOpenAIToPlaygroundMessages = async (
   messages: z.infer<typeof OpenAIMessagesSchema>
-): Promise<Message[]> => {
-  const convertedImagesMessages = await downloadOpenAIImages(messages);
-  return convertOpenAIToChatMessages(convertedImagesMessages).map((message) => {
+): Promise<Message[]> =>
+  convertOpenAIToChatMessages(messages).map((message) => {
     if (typeof message.content === "string") {
       return {
         ...message,
@@ -298,4 +255,3 @@ export const convertOpenAIToPlaygroundMessages = async (
     }
     return message as Message;
   });
-};

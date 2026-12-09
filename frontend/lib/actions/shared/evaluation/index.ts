@@ -1,18 +1,18 @@
 import { and, eq } from "drizzle-orm";
 import { compact } from "lodash";
+import { z } from "zod/v4";
 
-import {
-  buildEvalQuery,
-  buildEvalStatsQuery,
-  type EvalFilter,
-  type EvalQueryColumn,
-} from "@/lib/actions/evaluation/query-builder";
+import { getEvaluationScoreNames } from "@/lib/actions/evaluation";
+import { buildEvalStatsQuery, type EvalFilter, type EvalQueryColumn } from "@/lib/actions/evaluation/query-builder";
 import { getSearchTraceIds } from "@/lib/actions/evaluation/search";
+import { fetchEvalTaskPage } from "@/lib/actions/evaluation/task-page";
 import { calculateScoreDistribution, calculateScoreStatistics } from "@/lib/actions/evaluation/utils";
-import { executeQuery } from "@/lib/actions/sql";
+import { executeQuery, SHARED_ACTOR } from "@/lib/actions/sql";
 import { DEFAULT_SEARCH_MAX_HITS } from "@/lib/actions/traces/utils";
 import { db } from "@/lib/db/drizzle";
 import { evaluations, sharedEvals } from "@/lib/db/migrations/schema";
+import { resolveEvalColumns } from "@/lib/evaluation/columns";
+import { taskMeanScores } from "@/lib/evaluation/task-groups";
 import {
   type Evaluation,
   type EvaluationResultsInfo,
@@ -21,6 +21,9 @@ import {
 } from "@/lib/evaluation/types";
 
 export async function getSharedEvaluation({ evaluationId }: { evaluationId: string }) {
+  // Non-UUID → not found, rather than a Postgres cast error (500) in every caller.
+  if (!z.guid().safeParse(evaluationId).success) return undefined;
+
   const publicEval = await db.query.sharedEvals.findFirst({
     where: eq(sharedEvals.id, evaluationId),
   });
@@ -40,7 +43,31 @@ export async function getSharedEvaluation({ evaluationId }: { evaluationId: stri
   return { evaluation: evaluation as Evaluation, projectId: publicEval.projectId };
 }
 
-export async function getSharedEvaluationDatapoints({
+/** Column ids of a `columns` JSON param. Any SQL it carries is ignored: shared reads resolve SQL server-side. */
+export const parseColumnIds = (json: string | undefined): string[] => {
+  if (!json) return [];
+  try {
+    const parsed: unknown = JSON.parse(json);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map((c) => c?.id).filter((id): id is string => typeof id === "string");
+  } catch {
+    return [];
+  }
+};
+
+// Score names come from the evaluation, so no text from the request reaches the SQL.
+const resolveSharedColumns = async (
+  columnIds: string[],
+  projectId: string,
+  evaluationId: string
+): Promise<EvalQueryColumn[]> => {
+  const scoreNames = columnIds.some((id) => id.startsWith("score:"))
+    ? await getEvaluationScoreNames({ projectId, evaluationId }, { actor: SHARED_ACTOR })
+    : [];
+  return resolveEvalColumns(columnIds, scoreNames);
+};
+
+export async function getSharedEvaluationTrials({
   evaluationId,
   pageNumber,
   pageSize,
@@ -48,9 +75,8 @@ export async function getSharedEvaluationDatapoints({
   search,
   searchIn,
   sortBy,
-  sortSql,
   sortDirection,
-  columns,
+  columnIds,
 }: {
   evaluationId: string;
   pageNumber: number;
@@ -59,9 +85,8 @@ export async function getSharedEvaluationDatapoints({
   search?: string | null;
   searchIn?: string[];
   sortBy?: string;
-  sortSql?: string;
   sortDirection?: "ASC" | "DESC";
-  columns: EvalQueryColumn[];
+  columnIds: string[];
 }): Promise<EvaluationResultsInfo | undefined> {
   const shared = await getSharedEvaluation({ evaluationId });
   if (!shared) {
@@ -70,6 +95,7 @@ export async function getSharedEvaluationDatapoints({
 
   const { evaluation, projectId } = shared;
 
+  const columns = await resolveSharedColumns(columnIds, projectId, evaluationId);
   if (columns.length === 0) {
     return { evaluation, results: [] };
   }
@@ -90,22 +116,15 @@ export async function getSharedEvaluationDatapoints({
     }
   }
 
-  const { query, parameters } = buildEvalQuery({
+  const results = await fetchEvalTaskPage((q) => executeQuery({ ...q, projectId }, { actor: SHARED_ACTOR }), {
     evaluationId,
     columns,
     traceIds: searchTraceIds,
     filters: allFilters,
     limit,
     offset,
-    sortBy,
-    sortSql,
+    sortBy: sortBy === "taskId" || columns.some((c) => c.id === sortBy) ? sortBy : undefined,
     sortDirection,
-  });
-
-  const results = await executeQuery<Record<string, unknown>>({
-    query,
-    parameters,
-    projectId,
   });
 
   return { evaluation, results };
@@ -116,13 +135,13 @@ export async function getSharedEvaluationStatistics({
   filters,
   search,
   searchIn,
-  columns,
+  columnIds,
 }: {
   evaluationId: string;
   filters: EvalFilter[];
   search?: string | null;
   searchIn?: string[];
-  columns?: EvalQueryColumn[];
+  columnIds: string[];
 }): Promise<
   | {
       evaluation: Evaluation;
@@ -138,6 +157,7 @@ export async function getSharedEvaluationStatistics({
 
   const { evaluation, projectId } = shared;
   const allFilters = compact(filters);
+  const columns = await resolveSharedColumns(columnIds, projectId, evaluationId);
 
   const searchTraceIds = await getSearchTraceIds(projectId, search, searchIn ?? [], evaluation.createdAt);
 
@@ -156,22 +176,17 @@ export async function getSharedEvaluationStatistics({
     columns,
   });
 
-  const rawResults = await executeQuery<{ scores: string }>({
-    query: statsQuery,
-    parameters: statsParams,
-    projectId,
-  });
+  const rawResults = await executeQuery<{ task_id: string; scores: string }>(
+    {
+      query: statsQuery,
+      parameters: statsParams,
+      projectId,
+    },
+    { actor: SHARED_ACTOR }
+  );
 
-  const parsedResults = rawResults.map((row) => {
-    let scores: Record<string, unknown> | undefined;
-    try {
-      const parsed = row.scores ? JSON.parse(row.scores) : {};
-      scores = Object.keys(parsed).length > 0 ? parsed : undefined;
-    } catch {
-      scores = undefined;
-    }
-    return { scores };
-  });
+  // Mean of Task means: a Task with many Trials counts once.
+  const parsedResults = taskMeanScores(rawResults);
 
   const scoreNamesInRows = [...new Set(parsedResults.flatMap((r) => (r.scores ? Object.keys(r.scores) : [])))];
 

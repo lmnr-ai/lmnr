@@ -1,10 +1,12 @@
 "use client";
 
-import CodeMirror from "@uiw/react-codemirror";
+import { type Extension } from "@codemirror/state";
+import CodeMirror, { type ReactCodeMirrorRef } from "@uiw/react-codemirror";
 import { motion } from "framer-motion";
 import { Loader2, Sparkles } from "lucide-react";
-import { useCallback, useMemo, useRef, useState } from "react";
+import { type Ref, useCallback, useMemo, useRef, useState } from "react";
 
+import { formatShortcut } from "@/components/sql/format-sql";
 import { createExtensions, type SQLSchemaConfig, theme } from "@/components/sql/utils";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -25,12 +27,19 @@ export interface SQLEditorProps {
   inputPlaceholder?: string;
   projectId?: string;
   aiButtonVariant?: "icon" | "full";
+  /** Extra CodeMirror extensions appended per-usage (e.g. scroll margins). */
+  extraExtensions?: Extension[];
+  /** Line numbers and fold markers; false drops the whole gutter. */
+  lineNumbers?: boolean;
+  /** Binds Shift+Alt+F to format the query. */
+  formattable?: boolean;
+  editorRef?: Ref<ReactCodeMirrorRef>;
 }
 
 export default function SQLEditor({
   value,
   onChange,
-  placeholder = "Enter your SQL query...",
+  placeholder = "Enter a query, then ⌘ + Enter or Ctrl + Enter to run",
   editable = true,
   autoFocus = false,
   className = "size-full",
@@ -39,13 +48,21 @@ export default function SQLEditor({
   inputPlaceholder = "e.g. Get top 10 most expensive traces from last 24 hours",
   projectId,
   aiButtonVariant = "icon",
+  extraExtensions,
+  lineNumbers = true,
+  formattable = false,
+  editorRef,
 }: SQLEditorProps) {
   const [isAiDialogOpen, setIsAiDialogOpen] = useState(false);
   const [isAiLoading, setIsAiLoading] = useState(false);
   const [aiPrompt, setAiPrompt] = useState("");
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const canFormat = formattable && editable;
 
-  const extensions = useMemo(() => createExtensions(schema), [schema]);
+  const extensions = useMemo(
+    () => [...createExtensions(schema), ...(canFormat ? [formatShortcut] : []), ...(extraExtensions ?? [])],
+    [schema, canFormat, extraExtensions]
+  );
 
   const handleAiGenerate = useCallback(async () => {
     const prompt = aiPrompt.trim();
@@ -101,10 +118,12 @@ export default function SQLEditor({
   return (
     <div className="relative size-full">
       <CodeMirror
+        ref={editorRef}
         placeholder={placeholder}
         theme={theme}
         className={className}
         extensions={extensions}
+        basicSetup={{ lineNumbers, foldGutter: lineNumbers }}
         editable={editable}
         autoFocus={autoFocus}
         value={value}

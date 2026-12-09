@@ -8,10 +8,18 @@ import { useSWRConfig } from "swr";
 
 import { SettingsSection, SettingsSectionHeader } from "@/components/settings/settings-section";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import PrivacyMode from "@/components/workspace/privacy-mode";
+import { useFeatureFlags } from "@/contexts/feature-flags-context";
+import { Feature } from "@/lib/features/features";
 import { useToast } from "@/lib/hooks/use-toast";
 import { track } from "@/lib/posthog";
 import { cn } from "@/lib/utils";
-import { type Workspace, type WorkspaceWithProjects } from "@/lib/workspaces/types";
+import {
+  SSO_MANAGED_WORKSPACE_DELETION_MESSAGE,
+  SSO_MANAGED_WORKSPACE_NAME_MESSAGE,
+  type Workspace,
+  type WorkspaceWithProjects,
+} from "@/lib/workspaces/types";
 
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -34,6 +42,7 @@ export default function WorkspaceSettings({ workspace, isOwner }: WorkspaceSetti
   const router = useRouter();
   const { toast } = useToast();
   const { mutate } = useSWRConfig();
+  const ssoManaged = !!useFeatureFlags()[Feature.SSO_MANAGED_MEMBERSHIP];
 
   const [isRenameDialogOpen, setIsRenameDialogOpen] = useState(false);
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
@@ -172,12 +181,21 @@ export default function WorkspaceSettings({ workspace, isOwner }: WorkspaceSetti
         <SettingsSectionHeader
           size="sm"
           title="Rename workspace"
-          description="Update the name of your workspace. Changes will take effect immediately."
+          description={
+            ssoManaged
+              ? SSO_MANAGED_WORKSPACE_NAME_MESSAGE
+              : "Update the name of your workspace. Changes will take effect immediately."
+          }
         />
         <Dialog open={isRenameDialogOpen} onOpenChange={resetAndCloseRenameDialog}>
           <DialogTrigger asChild>
-            <Button disabled={!isOwner} onClick={() => setIsRenameDialogOpen(true)} variant="outline" className="w-fit">
-              <Edit className="w-4 h-4 mr-2" />
+            <Button
+              disabled={!isOwner || ssoManaged}
+              onClick={() => setIsRenameDialogOpen(true)}
+              variant="outline"
+              className="w-fit"
+            >
+              <Edit data-icon="inline-start" className="w-4 h-4 mr-2" />
               Rename
             </Button>
           </DialogTrigger>
@@ -201,9 +219,11 @@ export default function WorkspaceSettings({ workspace, isOwner }: WorkspaceSetti
                         {...field}
                         autoFocus
                         placeholder={workspace.name}
-                        className={cn(fieldState.error && "border-destructive focus-visible:ring-destructive")}
+                        className={cn(
+                          fieldState.error && "border-destructive-border focus-visible:ring-destructive-border"
+                        )}
                       />
-                      {fieldState.error && <p className="text-xs text-destructive">{fieldState.error.message}</p>}
+                      {fieldState.error && <p className="text-xs text-destructive-text">{fieldState.error.message}</p>}
                     </div>
                   )}
                 />
@@ -211,6 +231,7 @@ export default function WorkspaceSettings({ workspace, isOwner }: WorkspaceSetti
               <DialogFooter className="mt-4">
                 <Button type="submit" disabled={!renameForm.formState.isValid || renameForm.formState.isSubmitting}>
                   <Loader2
+                    data-icon="inline-start"
                     className={cn("mr-2 h-4 w-4", renameForm.formState.isSubmitting ? "animate-spin" : "hidden")}
                   />
                   Rename
@@ -221,28 +242,34 @@ export default function WorkspaceSettings({ workspace, isOwner }: WorkspaceSetti
         </Dialog>
       </SettingsSection>
 
+      <PrivacyMode workspace={workspace} isOwner={isOwner} />
+
       <SettingsSection>
         <SettingsSectionHeader
           size="sm"
           title="Delete workspace"
-          description="Permanently delete this workspace and all of its data, including all projects. This action cannot be undone."
+          description={
+            ssoManaged
+              ? SSO_MANAGED_WORKSPACE_DELETION_MESSAGE
+              : "Permanently delete this workspace and all of its data, including all projects. This action cannot be undone."
+          }
         />
         <Dialog open={isDeleteDialogOpen} onOpenChange={resetAndCloseDeleteDialog}>
           <DialogTrigger asChild>
             <Button
-              disabled={!isOwner}
+              disabled={!isOwner || ssoManaged}
               onClick={() => setIsDeleteDialogOpen(true)}
               variant="outline"
-              className="w-fit text-destructive border-destructive"
+              className="w-fit text-destructive-text border-destructive-border"
             >
-              <Trash2 className="w-4 h-4 mr-2" />
+              <Trash2 data-icon="inline-start" className="w-4 h-4 mr-2" />
               Delete
             </Button>
           </DialogTrigger>
 
           <DialogContent className="sm:max-w-md">
             <DialogHeader>
-              <DialogTitle className="text-destructive">Delete workspace</DialogTitle>
+              <DialogTitle className="text-destructive-text">Delete workspace</DialogTitle>
             </DialogHeader>
             <form onSubmit={deleteWorkspace} className="space-y-4">
               <div className="space-y-4">
@@ -254,7 +281,7 @@ export default function WorkspaceSettings({ workspace, isOwner }: WorkspaceSetti
 
                 <div className="flex flex-col gap-2">
                   <Label htmlFor="workspace-name-input" className="text-secondary-foreground">
-                    Type <span className="font-medium text-white">{workspace.name}</span> to confirm
+                    Type <span className="font-medium text-foreground">{workspace.name}</span> to confirm
                   </Label>
                   <Controller
                     name="confirmationName"
@@ -270,9 +297,13 @@ export default function WorkspaceSettings({ workspace, isOwner }: WorkspaceSetti
                           id="workspace-name-input"
                           autoFocus
                           placeholder={workspace.name}
-                          className={cn(fieldState.error && "border-destructive focus-visible:ring-destructive")}
+                          className={cn(
+                            fieldState.error && "border-destructive-border focus-visible:ring-destructive-border"
+                          )}
                         />
-                        {fieldState.error && <p className="text-xs text-destructive">{fieldState.error.message}</p>}
+                        {fieldState.error && (
+                          <p className="text-xs text-destructive-text">{fieldState.error.message}</p>
+                        )}
                       </div>
                     )}
                   />
@@ -290,6 +321,7 @@ export default function WorkspaceSettings({ workspace, isOwner }: WorkspaceSetti
                 </Button>
                 <Button type="submit" variant="destructive" disabled={!isDeleteEnabled}>
                   <Loader2
+                    data-icon="inline-start"
                     className={cn("mr-2 h-4 w-4", deleteForm.formState.isSubmitting ? "animate-spin" : "hidden")}
                   />
                   Delete

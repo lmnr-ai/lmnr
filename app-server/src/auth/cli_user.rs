@@ -29,17 +29,20 @@ use sqlx::PgPool;
 use url::Url;
 use uuid::Uuid;
 
-use crate::cache::{Cache, CacheTrait, keys::PROJECT_MEMBERSHIP_CACHE_KEY};
+use crate::cache::{Cache, CacheTrait, keys::PROJECT_MEMBER_CACHE_KEY};
 use crate::db::DB;
 
 /// Header carrying the target project id for the CLI user surface. The project
 /// is never in the path; the user picks it per request.
 const PROJECT_ID_HEADER: &str = "x-lmnr-project-id";
 
-/// Membership-cache TTL. Short by design: this is the revocation window —
-/// removing a user from a workspace takes effect within this many seconds,
-/// NOT bounded by the 15m JWT lifetime.
-const PROJECT_MEMBERSHIP_TTL_SECONDS: u64 = 60;
+/// Membership-cache TTL, matching the frontend's `MEMBER_ACCESS_CACHE_TTL_SECONDS`.
+/// Revocation relies on the frontend clearing the shared Redis key, not on expiry.
+const PROJECT_MEMBER_TTL_SECONDS: u64 = 7 * 24 * 60 * 60;
+
+/// TTL for the in-memory cache (no Redis), which the frontend can't clear, so
+/// expiry is the only revocation path there.
+const PROJECT_MEMBER_IN_MEMORY_TTL_SECONDS: u64 = 60;
 
 /// JWKS cache TTL. `jwks_client_rs` refetches the key set after this interval,
 /// and also on a cache miss (handles rotation between scheduled refreshes).
@@ -87,15 +90,12 @@ impl JwksCache {
     /// var. The `http` arg is retained for call-site compatibility; `WebSource`
     /// manages its own client.
     pub fn from_env(_http: reqwest::Client) -> Self {
-        let base = std::env::var(crate::env::notifications::NEXT_INTERNAL_URL)
-            .or(std::env::var(crate::env::notifications::NEXT_PUBLIC_URL))
-            .map(|v| v.trim_end_matches('/').to_string())
-            .unwrap_or_else(|_| {
-                log::warn!(
-                    "NEXT_INTERNAL_URL/NEXT_PUBLIC_URL unset; CLI-auth JWKS defaults to https://laminar.sh"
-                );
-                "https://laminar.sh".to_string()
-            });
+        let base = crate::env::server::next_server_url().unwrap_or_else(|| {
+            log::warn!(
+                "NEXT_INTERNAL_URL/NEXT_PUBLIC_URL unset; CLI-auth JWKS defaults to https://laminar.sh"
+            );
+            "https://laminar.sh".to_string()
+        });
         let jwks_url = format!("{base}/api/auth/jwks");
         Self::from_url(&jwks_url)
     }
@@ -117,7 +117,7 @@ impl JwksCache {
 
     /// Resolve a decoding key for `kid` from the (cached) JWKS. Errors map to
     /// `VerifyError` (missing/unknown kid → 401 at the call sites).
-    async fn decoding_key_for_kid(&self, kid: &str) -> Result<DecodingKey, VerifyError> {
+    pub(super) async fn decoding_key_for_kid(&self, kid: &str) -> Result<DecodingKey, VerifyError> {
         let key = self.client.get(kid).await?;
         match key {
             JsonWebKey::Okp(okp) => Ok(DecodingKey::from_ed_components(okp.x())?),
@@ -222,7 +222,6 @@ pub async fn cli_auth_validator(
 /// it can't be skipped.
 #[derive(Clone)]
 pub struct CliProjectAuth {
-    #[allow(dead_code)]
     pub user_id: Uuid,
     pub project_id: Uuid,
 }
@@ -242,6 +241,7 @@ impl FromRequest for CliProjectAuth {
             .map(|s| s.to_string());
         let db = req.app_data::<web::Data<DB>>().cloned();
         let cache = req.app_data::<web::Data<Cache>>().cloned();
+        let req = req.clone();
 
         Box::pin(async move {
             // AuthN result must be present (middleware ran). 401 → CLI re-logs in.
@@ -272,10 +272,15 @@ impl FromRequest for CliProjectAuth {
             // user without access must not be told to re-login). Infra failure
             // → 500 so the CLI retries rather than treating it as expired.
             match is_user_member_of_project(&db.pool, &cache, user.user_id, project_id).await {
-                Ok(true) => Ok(CliProjectAuth {
-                    user_id: user.user_id,
-                    project_id,
-                }),
+                Ok(true) => {
+                    let auth = CliProjectAuth {
+                        user_id: user.user_id,
+                        project_id,
+                    };
+                    // Read back by the audit middleware.
+                    req.extensions_mut().insert(auth.clone());
+                    Ok(auth)
+                }
                 Ok(false) => Err(actix_web::error::ErrorForbidden(
                     "User is not a member of this project",
                 )),
@@ -290,25 +295,31 @@ impl FromRequest for CliProjectAuth {
     }
 }
 
-/// Cached membership check for the CLI user surface. Mirrors the
-/// `get_api_key_from_raw_value` cache pattern: cache hit → return; miss → query
-/// DB → cache the result (both true and false) with a short TTL. Caching the
-/// negative result is acceptable: a non-member who is later added waits at most
-/// `PROJECT_MEMBERSHIP_TTL_SECONDS`, the same window the positive cache gives a
-/// removed member before access is revoked.
+fn project_member_cache_key(project_id: Uuid, user_id: Uuid) -> String {
+    format!("{PROJECT_MEMBER_CACHE_KEY}:{project_id}:{user_id}")
+}
+
+/// Cached membership check for the CLI user surface. Shares the
+/// `project_member` key with the frontend's `isUserMemberOfProject`, so both
+/// surfaces read one entry and the frontend's `invalidateMemberAccessCache`
+/// clears it on every membership change. Both true and false are cached.
 pub async fn is_user_member_of_project(
     pool: &PgPool,
     cache: &Cache,
     user_id: Uuid,
     project_id: Uuid,
 ) -> anyhow::Result<bool> {
-    let cache_key = format!("{PROJECT_MEMBERSHIP_CACHE_KEY}:{user_id}:{project_id}");
+    let cache_key = project_member_cache_key(project_id, user_id);
     if let Ok(Some(is_member)) = cache.get::<bool>(&cache_key).await {
         return Ok(is_member);
     }
     let is_member = crate::db::projects::project_has_member(pool, &user_id, &project_id).await?;
+    let ttl = match cache {
+        Cache::Redis(_) => PROJECT_MEMBER_TTL_SECONDS,
+        Cache::InMemory(_) => PROJECT_MEMBER_IN_MEMORY_TTL_SECONDS,
+    };
     if let Err(e) = cache
-        .insert_with_ttl::<bool>(&cache_key, is_member, PROJECT_MEMBERSHIP_TTL_SECONDS)
+        .insert_with_ttl::<bool>(&cache_key, is_member, ttl)
         .await
     {
         log::warn!("membership cache write failed: {e}");
@@ -317,10 +328,9 @@ pub async fn is_user_member_of_project(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
-    use ed25519_dalek::SigningKey;
-    use ed25519_dalek::pkcs8::EncodePrivateKey;
+    use ed25519_compact::{KeyPair, Seed};
     use jsonwebtoken::{EncodingKey, Header, encode};
     use rand::Rng;
     use wiremock::matchers::{method, path};
@@ -328,23 +338,22 @@ mod tests {
 
     /// Build an `EncodingKey` + the OKP JWK JSON from a fresh Ed25519 keypair.
     /// Returns (EncodingKey, jwk_json) for the given kid.
-    fn make_key(kid: &str) -> (EncodingKey, serde_json::Value) {
-        // Generate the 32-byte seed via the app's rand (0.9) to avoid the
-        // rand_core trait-version mismatch with ed25519-dalek's `generate`.
+    pub(in crate::auth) fn make_key(kid: &str) -> (EncodingKey, serde_json::Value) {
         let mut seed = [0u8; 32];
         rand::rng().fill_bytes(&mut seed);
-        let signing = SigningKey::from_bytes(&seed);
-        // jsonwebtoken signs from the PKCS#8 DER of the Ed25519 key.
-        let pkcs8 = signing
-            .to_pkcs8_der()
-            .expect("pkcs8 encode")
-            .as_bytes()
-            .to_vec();
+        let keypair = KeyPair::from_seed(Seed::new(seed));
+
+        // jsonwebtoken signs from the PKCS#8 DER of the Ed25519 key. RFC 8410 v1 is a fixed
+        // 16-byte prefix (version 0, OID 1.3.101.112, nested OCTET STRING) followed by the seed.
+        const PKCS8_V1_ED25519_PREFIX: [u8; 16] = [
+            0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22,
+            0x04, 0x20,
+        ];
+        let pkcs8 = [&PKCS8_V1_ED25519_PREFIX[..], &seed[..]].concat();
         let encoding = EncodingKey::from_ed_der(&pkcs8);
 
         // Build the OKP JWK from the public key's raw 32-byte x coordinate.
-        let verifying = signing.verifying_key();
-        let x = base64_url(verifying.as_bytes());
+        let x = base64_url(keypair.pk.as_ref());
         let jwk = serde_json::json!({
             "kty": "OKP",
             "crv": "Ed25519",
@@ -370,7 +379,9 @@ mod tests {
     /// Spin up a mock JWKS HTTP server serving the given JWKs and return a
     /// `JwksCache` pointed at it. The server is returned too so the caller
     /// keeps it alive for the duration of the test.
-    async fn cache_serving(jwks: Vec<serde_json::Value>) -> (MockServer, JwksCache) {
+    pub(in crate::auth) async fn cache_serving(
+        jwks: Vec<serde_json::Value>,
+    ) -> (MockServer, JwksCache) {
         let server = MockServer::start().await;
         let body = serde_json::json!({ "keys": jwks });
         Mock::given(method("GET"))
@@ -383,7 +394,7 @@ mod tests {
         (server, cache)
     }
 
-    fn future_exp() -> usize {
+    pub(in crate::auth) fn future_exp() -> usize {
         (std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -512,12 +523,12 @@ mod tests {
 
     #[test]
     fn membership_cache_key_shape() {
-        let user = Uuid::nil();
-        let project = Uuid::nil();
-        let key = format!("{PROJECT_MEMBERSHIP_CACHE_KEY}:{user}:{project}");
+        // Must match the frontend's `PROJECT_MEMBER_CACHE_KEY(projectId, userId)`.
+        let user = Uuid::from_u128(1);
+        let project = Uuid::from_u128(2);
         assert_eq!(
-            key,
-            "project_membership:00000000-0000-0000-0000-000000000000:00000000-0000-0000-0000-000000000000"
+            project_member_cache_key(project, user),
+            "project_member:00000000-0000-0000-0000-000000000002:00000000-0000-0000-0000-000000000001"
         );
     }
 

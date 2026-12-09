@@ -1,5 +1,5 @@
 //! This module reads report triggers from RabbitMQ and processes them: fetches signal event
-//! samples from ClickHouse, generates per-project AI summaries via the LLM service with tool
+//! samples from ClickHouse, generates per-signal AI summaries via the LLM service with tool
 //! calling, builds a ReportData struct, and pushes a single notification message to the
 //! notification queue. Target fetching and rendering happen downstream in the notification
 //! consumer pipeline.
@@ -9,31 +9,36 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Datelike, Duration, Utc};
-use tracing::instrument;
+use tracing::{Instrument, instrument};
 use uuid::Uuid;
 
 use super::ReportTriggerMessage;
-use super::email_template::{NoteworthyEvent, ProjectReportData};
-use crate::ch::signal_events::{get_signal_event_counts, get_signal_events_for_summary};
+use super::report_data::{
+    ProjectReportData, ReportChartBucket, ReportClusterData, SignalReportData,
+};
+use super::self_tracing::{SpanBuilder, SpanScope};
+use crate::ch::signal_events::{
+    get_signal_cluster_counts, get_signal_event_buckets, get_signal_event_counts,
+    get_signal_events_for_summary,
+};
 use crate::db::DB;
 use crate::db::projects::get_projects_for_workspace;
 use crate::db::reports::get_signals_for_workspace;
 use crate::db::workspaces::get_workspace;
+use crate::llm::models::{ProviderFunctionDeclaration, ProviderGenerationConfig, ProviderTool};
+use crate::llm::{
+    LlmClient, LlmFeature, LlmRoute, ModelProvider, ProviderContent, ProviderPart, ProviderRequest,
+    ProviderThinkingConfig, ProviderThinkingLevel, request_to_span_input, request_to_tools_attr,
+};
 use crate::mq::MessageQueue;
 use crate::mq::utils::mq_max_payload;
 use crate::notifications::{
     NotificationDefinitionType, NotificationKind, NotificationMessage, push_to_notification_queue,
 };
-use crate::llm::models::{
-    ProviderFunctionDeclaration, ProviderGenerationConfig, ProviderTool,
-};
-use crate::llm::{
-    LlmClient, ProviderContent, ProviderPart, ProviderRequest, ProviderThinkingConfig,
-    ProviderThinkingLevel,
-};
 use crate::worker::{HandlerError, MessageHandler};
 
 const MAX_EVENTS_FOR_SUMMARY: u64 = 128;
+const REPORT_CHART_BUCKETS: u32 = 14;
 
 /// Report type identifier for signal events summary reports.
 const REPORT_TYPE_SIGNAL_EVENTS_SUMMARY: &str = "SIGNAL_EVENTS_SUMMARY";
@@ -104,14 +109,15 @@ async fn process_report_trigger(
         .map(|w| w.name)
         .unwrap_or_else(|| "Unknown Workspace".to_string());
 
-    // Get all projects for this workspace
-    let projects = get_projects_for_workspace(&db.pool, &workspace_id)
+    // Get all projects for this workspace that are not excluded from the report
+    let mut projects = get_projects_for_workspace(&db.pool, &workspace_id)
         .await
         .map_err(|e| HandlerError::transient(e))?;
+    projects.retain(|project| !message.excluded_project_ids.contains(&project.id));
 
     if projects.is_empty() {
         log::info!(
-            "[Reports Generator] No projects found for workspace {}",
+            "[Reports Generator] No included projects found for workspace {}",
             workspace_id
         );
         return Ok(());
@@ -133,7 +139,6 @@ async fn process_report_trigger(
     }
 
     let mut project_reports = Vec::new();
-    let mut total_events: u64 = 0;
 
     for project in &projects {
         let signals = match signals_by_project.get(&project.id) {
@@ -142,8 +147,6 @@ async fn process_report_trigger(
         };
 
         let signal_ids: Vec<Uuid> = signals.iter().map(|s| s.id).collect();
-        let signal_name_map: HashMap<Uuid, String> =
-            signals.iter().map(|s| (s.id, s.name.clone())).collect();
 
         // Query ClickHouse for event counts per signal
         let counts =
@@ -151,10 +154,52 @@ async fn process_report_trigger(
                 .await
                 .map_err(|e| HandlerError::transient(e))?;
 
+        let period_seconds = end_ts - start_ts;
+        let previous_start_ts = start_ts - period_seconds;
+        let previous_counts = get_signal_event_counts(
+            &clickhouse,
+            &project.id,
+            &signal_ids,
+            previous_start_ts,
+            start_ts,
+        )
+        .await
+        .map_err(HandlerError::transient)?;
+        let bucket_rows = get_signal_event_buckets(
+            &clickhouse,
+            &project.id,
+            &signal_ids,
+            start_ts,
+            end_ts,
+            REPORT_CHART_BUCKETS,
+        )
+        .await
+        .map_err(HandlerError::transient)?;
+        let cluster_rows = get_signal_cluster_counts(
+            &clickhouse,
+            &project.id,
+            &signal_ids,
+            previous_start_ts,
+            start_ts,
+            end_ts,
+        )
+        .await
+        .map_err(HandlerError::transient)?;
+
         let mut signal_event_counts: BTreeMap<String, u64> = BTreeMap::new();
-        for count_row in &counts {
-            if let Some(name) = signal_name_map.get(&count_row.signal_id) {
-                signal_event_counts.insert(name.clone(), count_row.count);
+        let current_by_id: HashMap<Uuid, u64> = counts
+            .iter()
+            .map(|row| (row.signal_id, row.count))
+            .collect();
+        let previous_by_id: HashMap<Uuid, u64> = previous_counts
+            .iter()
+            .map(|row| (row.signal_id, row.count))
+            .collect();
+        for signal in signals {
+            let current_count = *current_by_id.get(&signal.id).unwrap_or(&0);
+            let previous_count = *previous_by_id.get(&signal.id).unwrap_or(&0);
+            if current_count > 0 || previous_count > 0 {
+                signal_event_counts.insert(signal.name.clone(), current_count);
             }
         }
 
@@ -162,68 +207,123 @@ async fn process_report_trigger(
             continue;
         }
 
-        // Only count events for projects that actually appear in the report
-        total_events += signal_event_counts.values().sum::<u64>();
+        let project_scope = SpanScope::new(report_id, workspace_id, project.id, start_ts, end_ts);
+        let root = SpanBuilder::root(&project_scope);
+        let traced_project_scope = project_scope
+            .with_parent(crate::instrumentation::spans::SpanContextCarrier::from_span(&root));
+        let mut signal_summaries = HashMap::new();
 
-        // Fetch up to 128 recent events for LLM summary context
-        let summary_context_events = get_signal_events_for_summary(
-            &clickhouse,
-            &project.id,
-            &signal_ids,
-            start_ts,
-            end_ts,
-            MAX_EVENTS_FOR_SUMMARY,
-        )
-        .await
-        .map_err(|e| HandlerError::transient(e))?;
-
-        // Generate per-project AI summary with tool calling
-        let (ai_summary, noteworthy_event_ids) = if let Some(ref client) = llm_client {
-            generate_project_summary(
-                client,
-                &project.name,
-                &signal_name_map,
-                &signal_event_counts,
-                &summary_context_events,
-            )
-            .await
-            .unwrap_or_else(|e| {
-                log::warn!(
-                    "[Reports Generator] Failed to generate AI summary for project {} in workspace {}: {:?}",
-                    project.name,
-                    workspace_id,
-                    e
-                );
-                (String::new(), Vec::new())
-            })
+        if let Some(ref client) = llm_client {
+            async {
+                for signal in signals {
+                    let current_count = *current_by_id.get(&signal.id).unwrap_or(&0);
+                    if current_count == 0 {
+                        continue;
+                    }
+                    let events = get_signal_events_for_summary(
+                        &clickhouse,
+                        &project.id,
+                        &[signal.id],
+                        start_ts,
+                        end_ts,
+                        MAX_EVENTS_FOR_SUMMARY,
+                    )
+                    .await
+                    .map_err(HandlerError::transient)?;
+                    let event_refs = events.iter().collect::<Vec<_>>();
+                    let signal_scope = traced_project_scope.with_signal(signal.id);
+                    match generate_signal_summary(
+                        client,
+                        project.id,
+                        &project.name,
+                        &signal.name,
+                        current_count,
+                        &event_refs,
+                        &signal_scope,
+                    )
+                    .await
+                    {
+                        Ok(summary) => {
+                            signal_summaries.insert(signal.id, summary);
+                        }
+                        Err(error) => log::warn!(
+                            "[Reports Generator] Failed to generate AI summary for signal {} in project {}: {:?}",
+                            signal.name,
+                            project.name,
+                            error
+                        ),
+                    }
+                }
+                Ok::<(), HandlerError>(())
+            }
+            .instrument(root)
+            .await?;
         } else {
             log::warn!(
-                "[Reports Generator] LLM client not configured, skipping AI summary for project {} in workspace {}",
+                "[Reports Generator] LLM client not configured, skipping AI summaries for project {} in workspace {}",
                 project.name,
                 workspace_id
             );
-            (String::new(), Vec::new())
-        };
+        }
 
-        // Build noteworthy events from the IDs returned by the LLM
-        let noteworthy_events = build_noteworthy_events(
-            &noteworthy_event_ids,
-            &summary_context_events,
-            &signal_name_map,
-        );
+        let signals_report = signals
+            .iter()
+            .filter_map(|signal| {
+                let current_count = *current_by_id.get(&signal.id).unwrap_or(&0);
+                let previous_count = *previous_by_id.get(&signal.id).unwrap_or(&0);
+                if current_count == 0 && previous_count == 0 {
+                    return None;
+                }
+                let bucket_seconds = (period_seconds as u64).div_ceil(REPORT_CHART_BUCKETS as u64);
+                let buckets = (0..REPORT_CHART_BUCKETS)
+                    .map(|bucket_index| {
+                        let timestamp = period_start
+                            + Duration::seconds((bucket_index as u64 * bucket_seconds) as i64);
+                        ReportChartBucket {
+                            label: timestamp.format("%b %-d").to_string(),
+                            value: bucket_rows
+                                .iter()
+                                .find(|row| {
+                                    row.signal_id == signal.id && row.bucket_index == bucket_index
+                                })
+                                .map(|row| row.count)
+                                .unwrap_or(0),
+                        }
+                    })
+                    .collect();
+                let clusters = cluster_rows
+                    .iter()
+                    .filter(|row| row.signal_id == signal.id)
+                    .map(|row| ReportClusterData {
+                        id: row.cluster_id,
+                        name: row.cluster_name.clone(),
+                        count: row.current_count,
+                        previous_count: row.previous_count,
+                    })
+                    .collect();
+                Some(SignalReportData {
+                    signal_id: signal.id,
+                    signal_name: signal.name.clone(),
+                    current_count,
+                    previous_count,
+                    summary: signal_summaries.remove(&signal.id).unwrap_or_default(),
+                    buckets,
+                    clusters,
+                })
+            })
+            .collect();
 
         project_reports.push(ProjectReportData {
             project_name: project.name.clone(),
             project_id: project.id,
             signal_event_counts,
-            ai_summary,
-            noteworthy_events,
+            signals: signals_report,
         });
     }
 
-    if total_events == 0 {
+    if project_reports.is_empty() {
         log::info!(
-            "[Reports Generator] No signal events found for workspace {}, in period",
+            "[Reports Generator] No current or previous signal events found for workspace {}",
             workspace_id
         );
         return Ok(());
@@ -248,8 +348,7 @@ async fn process_report_trigger(
             period_start: period_start_str.clone(),
             period_end: period_end_str.clone(),
             signal_event_counts: project_report.signal_event_counts,
-            ai_summary: project_report.ai_summary,
-            noteworthy_events: project_report.noteworthy_events,
+            signals: project_report.signals,
         })
         .collect();
 
@@ -300,7 +399,7 @@ fn build_summary_tool() -> ProviderTool {
     ProviderTool {
         function_declarations: vec![ProviderFunctionDeclaration {
             name: SUMMARY_TOOL_NAME.to_string(),
-            description: "REQUIRED: Submit the summary of signal events for this project. \
+            description: "REQUIRED: Submit the summary of events for this signal. \
                 You MUST always call this tool with your analysis. Never respond with plain text."
                 .to_string(),
             parameters: serde_json::json!({
@@ -308,15 +407,10 @@ fn build_summary_tool() -> ProviderTool {
                 "properties": {
                     "summary": {
                         "type": "string",
-                        "description": "A concise 2-4 sentence summary of the signal events for this project. Highlight the most important trends, notable spikes, and actionable insights. Do not use markdown formatting. Write in plain text only."
-                    },
-                    "event_ids": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "Array of event IDs (UUIDs from [Event ID: ...]) that are particularly interesting or worth investigating. These events will be highlighted in the email report with links to their traces. Select the most noteworthy events that the recipient should review."
+                        "description": "A concise 2-4 sentence summary of this signal's events. Highlight important trends, notable spikes, and actionable insights. Do not use markdown formatting. Write in plain text only."
                     }
                 },
-                "required": ["summary", "event_ids"]
+                "required": ["summary"]
             }),
         }],
     }
@@ -325,22 +419,15 @@ fn build_summary_tool() -> ProviderTool {
 /// Build a prompt context string from the signal events fetched for summary generation.
 fn build_summary_context(
     project_name: &str,
-    signal_name_map: &HashMap<Uuid, String>,
-    signal_event_counts: &BTreeMap<String, u64>,
-    events: &[crate::ch::signal_events::SignalEventContextRow],
+    signal_name: &str,
+    event_count: u64,
+    events: &[&crate::ch::signal_events::SignalEventContextRow],
 ) -> String {
-    let mut context = format!("Project: {project_name}\n\nSignal event counts:\n");
-    for (name, count) in signal_event_counts {
-        context.push_str(&format!("  - {name}: {count} events\n"));
-    }
-    context.push_str("\nRecent signal events (id, signal_name, summary, payload):\n");
+    let mut context = format!(
+        "Project: {project_name}\nSignal: {signal_name}\nEvent count: {event_count}\n\nRecent signal events (summary, payload):\n"
+    );
 
     for event in events {
-        let signal_name = signal_name_map
-            .get(&event.signal_id)
-            .cloned()
-            .unwrap_or_else(|| "Unknown".to_string());
-
         // Truncate payload for context to avoid exceeding token limits
         let payload_display = match event.payload.char_indices().nth(500) {
             Some((idx, _)) => format!("{}...", &event.payload[..idx]),
@@ -348,35 +435,34 @@ fn build_summary_context(
         };
 
         context.push_str(&format!(
-            "\n[Event ID: {}]\nSignal: {}\nSummary: {}\nPayload: {}\n",
-            event.id, signal_name, event.summary, payload_display,
+            "\nSummary: {}\nPayload: {}\n",
+            event.summary, payload_display,
         ));
     }
 
     context
 }
 
-/// Generate a per-project AI summary using the LLM with tool calling.
-/// Returns (summary_text, noteworthy_signal_event_ids).
-async fn generate_project_summary(
+/// Generate a per-signal AI summary using the LLM with tool calling.
+async fn generate_signal_summary(
     llm_client: &LlmClient,
+    project_id: Uuid,
     project_name: &str,
-    signal_name_map: &HashMap<Uuid, String>,
-    signal_event_counts: &BTreeMap<String, u64>,
-    events: &[crate::ch::signal_events::SignalEventContextRow],
-) -> anyhow::Result<(String, Vec<Uuid>)> {
-    let context = build_summary_context(project_name, signal_name_map, signal_event_counts, events);
+    signal_name: &str,
+    event_count: u64,
+    events: &[&crate::ch::signal_events::SignalEventContextRow],
+    tracing_scope: &SpanScope,
+) -> anyhow::Result<String> {
+    let context = build_summary_context(project_name, signal_name, event_count, events);
 
     let system_instruction = ProviderContent {
         role: None,
         parts: Some(vec![ProviderPart {
             text: Some(
                 "You are an expert at analyzing observability data from LLM-powered applications. \
-                 You will be given signal event data from a project. Your job is to:\n\
-                 1. Write a concise 2-4 sentence summary highlighting the most important trends, \
-                    notable spikes, and actionable insights.\n\
-                 2. Select the most interesting/noteworthy signal event IDs that are worth \
-                    investigating further.\n\n\
+                 You will be given event data for one signal. Write a concise 2-4 sentence \
+                 summary highlighting the most important trends, notable spikes, and \
+                 actionable insights.\n\n\
                  You MUST respond by calling the submit_report_summary tool. \
                  NEVER respond with plain text. Only function calls are accepted."
                     .to_string(),
@@ -390,8 +476,7 @@ async fn generate_project_summary(
         parts: Some(vec![ProviderPart {
             text: Some(format!(
                 "Analyze the following signal events and produce a summary. \
-                 Call the submit_report_summary tool with your summary and the IDs of \
-                 noteworthy events.\n\n{context}"
+                 Call the submit_report_summary tool with your summary.\n\n{context}"
             )),
             ..Default::default()
         }]),
@@ -412,14 +497,36 @@ async fn generate_project_summary(
             ..Default::default()
         }),
         service_tier: None,
-        provider: None,
-        model_size: None,
+        affinity_key: None,
+        route: LlmRoute::feature(LlmFeature::Reports, Some(project_id)),
     };
 
-    let response = llm_client
+    let ModelProvider { model, provider } = llm_client.resolve_model_provider(&request).await;
+    let span = SpanBuilder::llm(tracing_scope)
+        .input(&request_to_span_input(&request))
+        .tools(request_to_tools_attr(&request).as_ref())
+        .model(&provider, &model)
+        .build();
+    let response = match llm_client
         .generate_content(&request)
+        .instrument(span.clone())
         .await
-        .map_err(|e| anyhow::anyhow!("LLM generate_content failed: {:?}", e))?;
+    {
+        Ok(response) => response,
+        Err(error) => {
+            crate::instrumentation::spans::record_error(&span, error.to_string());
+            return Err(anyhow::anyhow!("LLM generate_content failed: {error:?}"));
+        }
+    };
+    crate::instrumentation::spans::set_output(&span, &serde_json::json!(&response.candidates));
+    if let Some(usage) = response.usage_metadata.as_ref() {
+        crate::instrumentation::spans::set_usage(
+            &span,
+            usage.prompt_token_count,
+            usage.cache_read_input_tokens,
+            usage.candidates_token_count,
+        );
+    }
 
     // Extract the tool call from the response
     let parts = response
@@ -440,68 +547,19 @@ async fn generate_project_summary(
                         .trim()
                         .to_string();
 
-                    let event_ids: Vec<Uuid> = args
-                        .get("event_ids")
-                        .and_then(|v| v.as_array())
-                        .map(|arr| {
-                            arr.iter()
-                                .filter_map(|v| v.as_str())
-                                .filter_map(|s| Uuid::parse_str(s).ok())
-                                .collect()
-                        })
-                        .unwrap_or_default();
-
-                    return Ok((summary, event_ids));
+                    return Ok(summary);
                 }
             }
         }
     }
 
     // Fallback: try to extract plain text if the LLM didn't use the tool
-    let text = parts
+    Ok(parts
         .into_iter()
         .find_map(|p| p.text)
         .unwrap_or_default()
         .trim()
-        .to_string();
-
-    if text.is_empty() {
-        Ok((String::new(), Vec::new()))
-    } else {
-        Ok((text, Vec::new()))
-    }
-}
-
-/// Build NoteworthyEvent structs from the event IDs returned by the LLM.
-fn build_noteworthy_events(
-    noteworthy_ids: &[Uuid],
-    all_events: &[crate::ch::signal_events::SignalEventContextRow],
-    signal_name_map: &HashMap<Uuid, String>,
-) -> Vec<NoteworthyEvent> {
-    let mut result = Vec::new();
-
-    for id in noteworthy_ids {
-        if let Some(event) = all_events.iter().find(|e| &e.id == id) {
-            let signal_name = signal_name_map
-                .get(&event.signal_id)
-                .cloned()
-                .unwrap_or_else(|| "Unknown Signal".to_string());
-
-            let timestamp_secs = event.timestamp / 1_000_000_000;
-            let timestamp_str = chrono::DateTime::from_timestamp(timestamp_secs, 0)
-                .map(|dt| dt.format("%b %d, %Y %H:%M UTC").to_string())
-                .unwrap_or_else(|| "Unknown time".to_string());
-
-            result.push(NoteworthyEvent {
-                signal_name,
-                summary: event.summary.clone(),
-                timestamp: timestamp_str,
-                trace_id: event.trace_id.to_string(),
-            });
-        }
-    }
-
-    result
+        .to_string())
 }
 
 /// Compute the report period from the schedule's weekdays and hour.

@@ -1,5 +1,6 @@
 import { and, eq, inArray } from "drizzle-orm";
 
+import { NotFoundError } from "@/lib/api/errors";
 import { clickhouseClient } from "@/lib/clickhouse/client";
 import { db } from "@/lib/db/drizzle";
 import { evaluations, sharedEvals, sharedTraces } from "@/lib/db/migrations/schema";
@@ -19,13 +20,14 @@ export async function updateEvaluationVisibility({
   });
 
   if (!evaluation) {
-    throw new Error("Evaluation not found");
+    throw new NotFoundError("Evaluation not found");
   }
 
   // Get all trace IDs for this evaluation from ClickHouse
   const result = await clickhouseClient.query({
-    query: `SELECT DISTINCT trace_id FROM evaluation_datapoints WHERE evaluation_id = {evaluationId: UUID}`,
-    query_params: { evaluationId },
+    query: `SELECT DISTINCT trace_id FROM evaluation_datapoints
+      WHERE project_id = {projectId: UUID} AND evaluation_id = {evaluationId: UUID}`,
+    query_params: { projectId, evaluationId },
   });
 
   const traceIds = ((await result.json()).data as { trace_id: string }[]).map((r) => r.trace_id);
@@ -43,9 +45,11 @@ export async function updateEvaluationVisibility({
     });
   } else {
     await db.transaction(async (tx) => {
-      await tx.delete(sharedEvals).where(eq(sharedEvals.id, evaluationId));
+      await tx.delete(sharedEvals).where(and(eq(sharedEvals.id, evaluationId), eq(sharedEvals.projectId, projectId)));
       if (traceIds.length > 0) {
-        await tx.delete(sharedTraces).where(inArray(sharedTraces.id, traceIds));
+        await tx
+          .delete(sharedTraces)
+          .where(and(inArray(sharedTraces.id, traceIds), eq(sharedTraces.projectId, projectId)));
       }
     });
   }

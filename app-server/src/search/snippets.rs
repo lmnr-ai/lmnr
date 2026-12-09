@@ -3,6 +3,8 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::ch::spans::content_lookup;
+
 pub const SNIPPET_CONTEXT_CHARS: usize = 50;
 const DEFAULT_SEARCH_MAX_TRACES: usize = 50;
 
@@ -200,33 +202,20 @@ fn build_key_tuples(pairs: &[(Uuid, Uuid)]) -> String {
 fn build_snippet_query(project_id: Uuid, context_regex: &str, key_tuples: &str) -> String {
     // For LLM (deduped) spans, input/output snippets match only the deduped
     // "new messages" — older repeated history is searchable via earlier
-    // spans in the trace. Project-scoped `deduped_content_dict` is tried
-    // first; legacy spans fall back to the trace-scoped `llm_messages_dict`
-    // for input. Output reconstruction has no legacy fallback. Attributes
-    // are untransformed. Reading raw `spans` directly skips the `spans_v0`
-    // view's full reconstruction.
+    // spans in the trace. Attributes are untransformed. Reading raw `spans`
+    // directly skips the spans views' full reconstruction and their PII
+    // masking, so `routes/spans.rs` withholds snippets under a masking policy
+    // (`docs/internal/rbac.md`).
+    let input_lookup = content_lookup("input_message_hashes[i + 1]");
+    let output_lookup = content_lookup("output_message_hashes[i + 1]");
     format!(
-        "SELECT span_id,
+        "WITH if(session_id != '', session_id, toString(trace_id)) AS dedup_group
+         SELECT span_id,
                 if(
                     notEmpty(input_message_hashes),
                     extract(
                         arrayStringConcat(
-                            arrayMap(
-                                i -> coalesce(
-                                    dictGetOrNull(
-                                        'deduped_content_dict',
-                                        'content',
-                                        tuple(project_id, input_message_hashes[i + 1])
-                                    ),
-                                    dictGetOrNull(
-                                        'llm_messages_dict',
-                                        'content',
-                                        tuple(project_id, trace_id, input_message_hashes[i + 1])
-                                    ),
-                                    'null'
-                                ),
-                                input_new_message_indices
-                            ),
+                            arrayMap(i -> {input_lookup}, input_new_message_indices),
                             ','
                         ),
                         '{context_regex}'
@@ -237,15 +226,7 @@ fn build_snippet_query(project_id: Uuid, context_regex: &str, key_tuples: &str) 
                     notEmpty(output_message_hashes),
                     extract(
                         arrayStringConcat(
-                            arrayMap(
-                                i -> dictGetOrDefault(
-                                    'deduped_content_dict',
-                                    'content',
-                                    tuple(project_id, output_message_hashes[i + 1]),
-                                    'null'
-                                ),
-                                output_new_message_indices
-                            ),
+                            arrayMap(i -> {output_lookup}, output_new_message_indices),
                             ','
                         ),
                         '{context_regex}'
@@ -348,9 +329,9 @@ pub struct SignalEventSnippetRow {
 /// each row is index-aligned with that list. Empty strings mean "no match
 /// for this field" (the calling code then leaves the cell un-highlighted).
 ///
-/// `signal_events` is `MergeTree` keyed by `(project_id, signal_id, timestamp,
-/// trace_id, run_id)`; we scope by `project_id` + `signal_id` + `id IN (...)`
-/// so the lookup hits the right primary-key prefix without `FINAL`.
+/// `signal_events` is a `ReplacingMergeTree` keyed by `(project_id, signal_id,
+/// id)`, read with `FINAL`; scoping by `project_id` + `signal_id` + `id IN`
+/// hits the whole primary key.
 #[tracing::instrument(skip_all, fields(ids_count = ids.len(), fields_count = field_names.len()))]
 pub async fn fetch_signal_event_snippets(
     clickhouse: &clickhouse::Client,
@@ -388,7 +369,7 @@ pub async fn fetch_signal_event_snippets(
 
     let query = format!(
         "SELECT id, array({extract_fragments}) AS field_snippets
-         FROM signal_events
+         FROM signal_events FINAL
          WHERE project_id = ?
            AND signal_id = ?
            AND id IN ({id_list})"

@@ -5,6 +5,7 @@ import { OperatorLabelMap } from "@/components/ui/infinite-datatable/ui/datatabl
 import { type Filter } from "@/lib/actions/common/filters";
 import {
   backtickEscape,
+  buildColumnFilters,
   buildSelectQuery,
   type ColumnFilterConfig,
   type ColumnFilterProcessor,
@@ -17,10 +18,27 @@ import {
   type QueryResult,
   type SelectQueryOptions,
 } from "@/lib/actions/common/query-builder";
-import { type TracesStatsDataPoint } from "@/lib/actions/traces/stats.ts";
+import { type TracesStatsDataPoint } from "@/lib/actions/traces/stats-types";
 import { type TimeRange } from "@/lib/clickhouse/utils.ts";
 
-export const tracesColumnFilterConfig: ColumnFilterConfig = {
+/**
+ * eq/ne filter for the stringified-JSON agent_input column. `eq` matches when
+ * EITHER the raw column OR its JSON-decoded string equals the value; `ne`
+ * requires BOTH to differ (so negation excludes both encodings).
+ */
+const createAgentIoFilter = (column: "agent_input"): ColumnFilterProcessor =>
+  createCustomFilter(
+    (filter, paramKey) => {
+      if (filter.operator === "ne") {
+        return `(${column} != {${paramKey}:String} AND JSONExtractString(${column}) != {${paramKey}:String})`;
+      }
+      return `(${column} = {${paramKey}:String} OR JSONExtractString(${column}) = {${paramKey}:String})`;
+    },
+    (filter, paramKey) => ({ [paramKey]: String(filter.value) })
+  );
+
+const tracesColumnFilterConfig: ColumnFilterConfig = {
+  anyOfColumns: new Set(["id"]),
   processors: new Map([
     ["id", createStringFilter],
     ["session_id", createStringFilter],
@@ -81,6 +99,12 @@ export const tracesColumnFilterConfig: ColumnFilterConfig = {
     ["top_span_type", createStringFilter],
     ["top_span_name", createStringFilter],
     ["span_names", createArrayColumnFilter("String")],
+    // agent_input is stored as stringified JSON (a top-level JSON string for
+    // plain-text tasks, or a JSON object). Match both the raw stored value AND
+    // the JSON-decoded string form so a user can filter by the human-readable
+    // text without typing the surrounding quotes. (agent_output lives in the
+    // separate trace_outputs view and is not filterable here.)
+    ["agent_input", createAgentIoFilter("agent_input")],
   ]),
 };
 
@@ -95,6 +119,9 @@ const tracesSelectColumns = [
   "ifNull(trace_tags, []) as traceTags",
   "input_tokens as inputTokens",
   "output_tokens as outputTokens",
+  "cache_read_input_tokens as cacheReadInputTokens",
+  "cache_creation_input_tokens as cacheCreationInputTokens",
+  "reasoning_tokens as reasoningTokens",
   "top_span_id as topSpanId",
   "top_span_name as topSpanName",
   "top_span_type as topSpanType",
@@ -105,8 +132,7 @@ const tracesSelectColumns = [
   "trace_type as traceType",
   "status",
   "user_id as userId",
-  "root_span_input as rootSpanInput",
-  "root_span_output as rootSpanOutput",
+  "agent_input as agentInput",
 ];
 
 export const DEFAULT_SEARCH_MAX_HITS = 500;
@@ -192,7 +218,7 @@ const buildFilterConfigWithCustomColumns = (customColumns?: CustomColumn[]): Col
     processors.set(col.id, processor);
   }
 
-  return { processors };
+  return { ...tracesColumnFilterConfig, processors };
 };
 
 export const buildTracesQueryWithParams = (options: BuildTracesQueryOptions): QueryResult => {
@@ -396,21 +422,12 @@ export const buildTracesStatsWhereConditions = (options: {
     params.traceIds = options.traceIds;
   }
 
-  const columnFilterConfig = buildFilterConfigWithCustomColumns(options.customColumns);
-
-  options.filters.forEach((filter, index) => {
-    const safeColumn = filter.column.replace(/[^a-zA-Z0-9_]/g, "_");
-    const paramKey = `${safeColumn}_${index}`;
-    const processor = columnFilterConfig.processors.get(filter.column);
-
-    if (processor) {
-      const result = processor(filter, paramKey);
-      if (result.condition) {
-        conditions.push(result.condition);
-        Object.assign(params, result.params);
-      }
-    }
-  });
+  // Same builder as the table query, so the chart and the rows agree (incl. `anyOfColumns` grouping).
+  const filterResult = buildColumnFilters(options.filters, buildFilterConfigWithCustomColumns(options.customColumns));
+  if (filterResult.condition) {
+    conditions.push(filterResult.condition);
+    Object.assign(params, filterResult.params);
+  }
 
   return { conditions, params };
 };

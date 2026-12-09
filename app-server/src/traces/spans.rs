@@ -31,15 +31,24 @@ use crate::{
 };
 
 use super::{
+    openrouter,
     span_attributes::{
         AISDK_MODEL_ID, AISDK_MODEL_PROVIDER, ASSOCIATION_PROPERTIES_PREFIX, GEN_AI_AGENT_NAME,
         GEN_AI_COMPLETION_TOKENS, GEN_AI_INPUT_COST, GEN_AI_INPUT_MESSAGES, GEN_AI_INPUT_TOKENS,
-        GEN_AI_OPERATION_NAME, GEN_AI_OUTPUT_COST, GEN_AI_OUTPUT_MESSAGES, GEN_AI_OUTPUT_TOKENS,
-        GEN_AI_PROMPT_TOKENS, GEN_AI_REQUEST_MODEL, GEN_AI_RESPONSE_MODEL, GEN_AI_SYSTEM,
-        GEN_AI_SYSTEM_INSTRUCTIONS, GEN_AI_TOOL_CALL_ARGUMENTS, GEN_AI_TOOL_CALL_RESULT,
-        GEN_AI_TOOL_NAME, GEN_AI_TOTAL_COST, GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS_DOTTED,
-        GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS_DOTTED, GEN_AI_USAGE_DETAILS_CACHE_READ_TOKENS,
-        GEN_AI_USAGE_DETAILS_CACHE_WRITE_TOKENS, SPAN_IDS_PATH, SPAN_PATH, SPAN_TYPE,
+        GEN_AI_MEMORY_QUERY_TEXT, GEN_AI_MEMORY_RECORDS, GEN_AI_OPERATION_NAME, GEN_AI_OUTPUT_COST,
+        GEN_AI_OUTPUT_MESSAGES, GEN_AI_OUTPUT_TOKENS, GEN_AI_PROMPT_TOKENS, GEN_AI_PROVIDER_NAME,
+        GEN_AI_REQUEST_MODEL, GEN_AI_RESPONSE_MODEL, GEN_AI_RETRIEVAL_DOCUMENTS,
+        GEN_AI_RETRIEVAL_QUERY_TEXT, GEN_AI_SYSTEM, GEN_AI_SYSTEM_INSTRUCTIONS,
+        GEN_AI_TOOL_CALL_ARGUMENTS, GEN_AI_TOOL_CALL_RESULT, GEN_AI_TOOL_NAME, GEN_AI_TOTAL_COST,
+        GEN_AI_USAGE_AUDIO_INPUT_TOKENS, GEN_AI_USAGE_AUDIO_INPUT_TOKENS_DOTTED,
+        GEN_AI_USAGE_AUDIO_OUTPUT_TOKENS, GEN_AI_USAGE_AUDIO_OUTPUT_TOKENS_DOTTED,
+        GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS_DOTTED,
+        GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS_DOTTED, GEN_AI_USAGE_CACHE_WRITE_INPUT_TOKENS_DOTTED,
+        GEN_AI_USAGE_DETAILS_CACHE_READ_TOKENS, GEN_AI_USAGE_DETAILS_CACHE_WRITE_TOKENS,
+        GEN_AI_USAGE_INPUT_TOKENS_CACHED, GEN_AI_USAGE_OUTPUT_TOKENS_REASONING,
+        GEN_AI_USAGE_REASONING_OUTPUT_TOKENS_DOTTED, GEN_AI_USAGE_REASONING_TOKENS,
+        GEN_AI_USAGE_TOTAL_COST, SESSION_ID, SPAN_IDS_PATH, SPAN_PATH, SPAN_RELEASE, SPAN_TYPE,
+        TRACE_NAME, USER_ID,
     },
     utils::skip_span_name,
 };
@@ -54,6 +63,24 @@ const AISDK_OPERATION_PREFIXES: &[&str] = &[
     "streamObject",
 ];
 
+/// `ai.operationId` of the AI SDK (< v7) spans that wrap each `.doGenerate` /
+/// `.doStream` LLM span.
+const AISDK_WRAPPER_OPERATION_IDS: &[&str] = &[
+    "ai.generateText",
+    "ai.streamText",
+    "ai.generateObject",
+    "ai.streamObject",
+];
+
+/// Prompt and response attributes that AI SDK wrapper spans repeat from their LLM child.
+const AISDK_WRAPPER_CONTENT_ATTRIBUTES: &[&str] = &[
+    "ai.prompt",
+    "ai.response.text",
+    "ai.response.reasoning",
+    "ai.response.toolCalls",
+    "ai.response.object",
+];
+
 const INPUT_ATTRIBUTE_NAME: &str = "lmnr.span.input";
 const OUTPUT_ATTRIBUTE_NAME: &str = "lmnr.span.output";
 /// If this attribute is set to true, the parent span will be overridden with
@@ -63,6 +90,8 @@ const OVERRIDE_PARENT_SPAN_ATTRIBUTE_NAME: &str = "lmnr.internal.override_parent
 const TRACING_LEVEL_ATTRIBUTE_NAME: &str = "lmnr.internal.tracing_level";
 
 const HAS_BROWSER_SESSION_ATTRIBUTE_NAME: &str = "lmnr.internal.has_browser_session";
+/// Matches the SDK's cap on `lmnr.span.release`.
+const MAX_RELEASE_CHARS: usize = 128;
 
 static GEN_AI_CONTENT_OR_ROLE_ATTRIBUTE_REGEX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"gen_ai\.(prompt|completion)\.\d+\.(content|role)").unwrap());
@@ -159,7 +188,8 @@ impl SpanAttributes {
             .raw_attributes
             .get(&format!("{ASSOCIATION_PROPERTIES_PREFIX}.session_id"))
             .or(self.raw_attributes.get("ai.telemetry.metadata.session_id"))
-            .or(self.raw_attributes.get("ai.telemetry.metadata.sessionId"));
+            .or(self.raw_attributes.get("ai.telemetry.metadata.sessionId"))
+            .or(self.raw_attributes.get(SESSION_ID));
         match session_id_val {
             Some(Value::String(s)) => Some(s.clone()),
             _ => None,
@@ -171,11 +201,32 @@ impl SpanAttributes {
             .raw_attributes
             .get(&format!("{ASSOCIATION_PROPERTIES_PREFIX}.user_id"))
             .or(self.raw_attributes.get("ai.telemetry.metadata.userId"))
-            .or(self.raw_attributes.get("ai.telemetry.metadata.user_id"));
+            .or(self.raw_attributes.get("ai.telemetry.metadata.user_id"))
+            .or(self.raw_attributes.get(USER_ID));
         match user_id_val {
             Some(Value::String(s)) => Some(s.clone()),
             _ => None,
         }
+    }
+
+    /// Explicit trace name, independent of the root span's name.
+    pub fn trace_name(&self) -> Option<String> {
+        self.string_attr(TRACE_NAME).filter(|name| !name.is_empty())
+    }
+
+    /// Release of the emitting code. A full 40-hex git SHA is cut to its
+    /// lowercase 7-char short form, so full and short SHAs of the same
+    /// commit are one release.
+    pub fn release(&self) -> Option<String> {
+        let release = self.string_attr(SPAN_RELEASE)?;
+        let release = release.trim();
+        if release.is_empty() {
+            return None;
+        }
+        if release.len() == 40 && release.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Some(release[..7].to_ascii_lowercase());
+        }
+        Some(release.chars().take(MAX_RELEASE_CHARS).collect())
     }
 
     pub fn trace_type(&self) -> Option<TraceType> {
@@ -222,12 +273,37 @@ impl SpanAttributes {
             GEN_AI_CACHE_WRITE_INPUT_TOKENS,
         );
         self.normalize_if_absent(
+            GEN_AI_USAGE_CACHE_WRITE_INPUT_TOKENS_DOTTED,
+            GEN_AI_CACHE_WRITE_INPUT_TOKENS,
+        );
+        self.normalize_if_absent(
+            GEN_AI_USAGE_REASONING_OUTPUT_TOKENS_DOTTED,
+            GEN_AI_USAGE_REASONING_TOKENS,
+        );
+        self.normalize_if_absent(
+            GEN_AI_USAGE_AUDIO_INPUT_TOKENS_DOTTED,
+            GEN_AI_USAGE_AUDIO_INPUT_TOKENS,
+        );
+        self.normalize_if_absent(
+            GEN_AI_USAGE_AUDIO_OUTPUT_TOKENS_DOTTED,
+            GEN_AI_USAGE_AUDIO_OUTPUT_TOKENS,
+        );
+        self.normalize_if_absent(
             GEN_AI_USAGE_DETAILS_CACHE_READ_TOKENS,
             GEN_AI_CACHE_READ_INPUT_TOKENS,
         );
         self.normalize_if_absent(
             GEN_AI_USAGE_DETAILS_CACHE_WRITE_TOKENS,
             GEN_AI_CACHE_WRITE_INPUT_TOKENS,
+        );
+        // OpenRouter Broadcast's breakdown keys, same subset-of-the-total semantics.
+        self.normalize_if_absent(
+            GEN_AI_USAGE_INPUT_TOKENS_CACHED,
+            GEN_AI_CACHE_READ_INPUT_TOKENS,
+        );
+        self.normalize_if_absent(
+            GEN_AI_USAGE_OUTPUT_TOKENS_REASONING,
+            GEN_AI_USAGE_REASONING_TOKENS,
         );
 
         let Some(prefix) = self.detect_aisdk_operation_prefix() else {
@@ -367,10 +443,13 @@ impl SpanAttributes {
     }
 
     pub fn total_cost(&mut self) -> Option<f64> {
-        if let Some(Value::Number(n)) = self.raw_attributes.get(GEN_AI_TOTAL_COST) {
-            n.as_f64()
-        } else {
-            None
+        match self
+            .raw_attributes
+            .get(GEN_AI_TOTAL_COST)
+            .or(self.raw_attributes.get(GEN_AI_USAGE_TOTAL_COST))
+        {
+            Some(Value::Number(n)) => n.as_f64(),
+            _ => None,
         }
     }
 
@@ -388,43 +467,13 @@ impl SpanAttributes {
         }
     }
 
-    pub fn provider_name(&self, span_name: &str) -> Option<String> {
+    pub fn provider_name(&self) -> Option<String> {
         let name = if let Some(Value::String(provider)) = self.raw_attributes.get(GEN_AI_SYSTEM) {
-            // For several versions prior to https://github.com/traceloop/openllmetry/pull/3165
-            // and thus before `opentelemetry-instrumentation-langchain` 0.43.1, OpenLLMetry used
-            // to send the provider name as "Langchain" and the actual provider.
-
-            // TODO: Since `lmnr 0.7.2` in Python, we have upgraded to OpenLLMetry >= 0.44.0,
-            // which correctly sends the provider name as the actual provider name, so
-            // this logic can be removed in a few months. We should also stop passing
-            // the span name all the way to here when we remove this logic.
-            if provider.to_lowercase().trim() == "langchain" {
-                // In some old versions, they would add an association property `ls_provider`
-                // to the span attributes.
-                let ls_provider = self
-                    .raw_attributes
-                    .get(format!("{ASSOCIATION_PROPERTIES_PREFIX}.ls_provider").as_str())
-                    .and_then(|s: &Value| serde_json::from_value(s.clone()).ok());
-                if let Some(ls_provider) = ls_provider {
-                    ls_provider
-                } else if span_name.contains(".")
-                    && span_name.to_lowercase().trim().starts_with("chat")
-                {
-                    // If there is no `ls_provider` attribute, we can try to extract the provider
-                    // name from the span name.
-                    span_name
-                        .to_lowercase()
-                        .replacen("chat", "", 1)
-                        .split(".")
-                        .next()
-                        .map(String::from)
-                } else {
-                    Some(provider.clone())
-                }
-            } else {
-                // handling the cases when provider is sent like "anthropic.messages"
-                provider.split('.').next().map(String::from)
-            }
+            // handling the cases when provider is sent like "anthropic.messages"
+            provider.split('.').next().map(String::from)
+        } else if let Some(Value::String(provider)) = self.raw_attributes.get(GEN_AI_PROVIDER_NAME)
+        {
+            Some(semconv_provider_to_cost_provider(provider).to_string())
         } else {
             None
         };
@@ -435,6 +484,11 @@ impl SpanAttributes {
     pub fn span_type(&self) -> SpanType {
         if let Some(span_type) = self.raw_attributes.get(SPAN_TYPE) {
             return serde_json::from_value::<SpanType>(span_type.clone()).unwrap_or_default();
+        }
+
+        // OpenRouter Broadcast types its own spans, so trust that over the inference below.
+        if openrouter::is_non_generation_span(self) {
+            return SpanType::Default;
         }
 
         // OTel GenAI semantic conventions — use `gen_ai.operation.name` as the authoritative
@@ -647,12 +701,6 @@ impl SpanAttributes {
             .is_some_and(|v| *v == Value::Bool(true))
     }
 
-    pub fn is_checkpoint_internal(&self) -> bool {
-        self.raw_attributes
-            .get(super::span_attributes::CHECKPOINT_INTERNAL_SPAN)
-            .is_some_and(|v| *v == Value::Bool(true))
-    }
-
     fn get_flattened_association_properties(&self, entity: &str) -> HashMap<String, Value> {
         self.get_flattened_properties(ASSOCIATION_PROPERTIES_PREFIX, entity)
     }
@@ -663,6 +711,13 @@ impl SpanAttributes {
         entity: &str,
     ) -> HashMap<String, Value> {
         let mut res = HashMap::new();
+        // A single structured (kvlist) attribute; flattened keys below win on conflict.
+        if let Some(Value::Object(map)) = self
+            .raw_attributes
+            .get(&format!("{attribute_prefix}.{entity}"))
+        {
+            res.extend(map.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
         let prefix = format!("{attribute_prefix}.{entity}.");
         for (key, value) in self.raw_attributes.iter() {
             if key.starts_with(&prefix) {
@@ -806,6 +861,17 @@ impl Span {
                 convert_ai_sdk_tool_calls(&mut self.attributes.raw_attributes);
             }
 
+            // Gated on the emitter marker: to other instrumentations the same bare
+            // `gen_ai.prompt` / `gen_ai.completion` keys mean a plain string.
+            if openrouter::is_openrouter_span(&self.attributes) {
+                if let Some(input) = openrouter::take_input(&mut self.attributes.raw_attributes) {
+                    self.input = Some(input);
+                }
+                if let Some(output) = openrouter::take_output(&mut self.attributes.raw_attributes) {
+                    self.output = Some(output);
+                }
+            }
+
             // OTel GenAI semantic conventions — `gen_ai.input.messages` /
             // `gen_ai.output.messages` carry a JSON array of `{role, parts: [...]}`
             // objects. Preserve the native format end-to-end (the frontend parses it);
@@ -875,8 +941,8 @@ impl Span {
             .get(GEN_AI_OPERATION_NAME)
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
-        if let Some(op) = op {
-            let new_name = match op.as_str() {
+        if let Some(op) = op.as_deref() {
+            let new_name = match op {
                 "execute_tool" => self.attributes.raw_attributes.get(GEN_AI_TOOL_NAME),
                 "invoke_agent" => self.attributes.raw_attributes.get(GEN_AI_AGENT_NAME),
                 _ => None,
@@ -894,6 +960,32 @@ impl Span {
                     );
                     self.name = new_name;
                 }
+            }
+        }
+
+        // OTel GenAI retrieval / memory spans keep their Default type; only their content is
+        // lifted into input/output. Query texts are plain strings, so they are not JSON-parsed.
+        let raw_attributes = &mut self.attributes.raw_attributes;
+        let search_keys = match op.as_deref() {
+            Some("retrieval") => Some((GEN_AI_RETRIEVAL_QUERY_TEXT, GEN_AI_RETRIEVAL_DOCUMENTS)),
+            Some("search_memory") => Some((GEN_AI_MEMORY_QUERY_TEXT, GEN_AI_MEMORY_RECORDS)),
+            _ => None,
+        };
+        if let Some((query_key, results_key)) = search_keys {
+            if let Some(query) = raw_attributes.remove(query_key) {
+                self.input = Some(query);
+            }
+            if let Some(results) = raw_attributes.remove(results_key) {
+                self.output = Some(parse_genai_messages_attribute(&results));
+            }
+        }
+        // On writes, `gen_ai.memory.records` holds what the caller asked to store.
+        if matches!(
+            op.as_deref(),
+            Some("create_memory" | "update_memory" | "upsert_memory")
+        ) {
+            if let Some(records) = raw_attributes.remove(GEN_AI_MEMORY_RECORDS) {
+                self.input = Some(parse_genai_messages_attribute(&records));
             }
         }
 
@@ -928,36 +1020,41 @@ impl Span {
                     .cloned());
         }
 
-        // Vercel AI SDK wraps "raw" LLM spans in an additional `ai.generateText` span.
-        // Which is not really an LLM span, but it has the prompt in its attributes.
-        // Set the input to the prompt and the output to the response.
-        if let Some(serde_json::Value::String(s)) = self.attributes.raw_attributes.get("ai.prompt")
-        {
-            let ai_prompt =
-                serde_json::from_str::<Value>(s).unwrap_or(serde_json::Value::String(s.clone()));
-            if let Some(messages_value) = ai_prompt.get("messages") {
-                let mut messages =
-                    input_chat_messages_from_json(&messages_value).unwrap_or_default();
-                let system = ai_prompt
-                    .get("system")
-                    .and_then(|v| v.as_str())
-                    .map(|v| v.to_string());
-                if let Some(system) = system {
-                    messages.insert(
-                        0,
-                        ChatMessage {
-                            role: "system".to_string(),
-                            content: ChatMessageContent::Text(system),
-                            tool_call_id: None,
-                        },
-                    );
+        // Vercel AI SDK (< v7) wraps every "raw" LLM span (`.doGenerate` / `.doStream`) in an
+        // additional `ai.generateText` / `ai.streamText` / ... span, which repeats the child's
+        // prompt and response. Drop that copy rather than storing the conversation twice.
+        if self.is_ai_sdk_wrapper_span() {
+            if !self.is_llm_span() {
+                for key in AISDK_WRAPPER_CONTENT_ATTRIBUTES {
+                    self.attributes.raw_attributes.remove(*key);
                 }
-                self.input = Some(serde_json::to_value(messages).unwrap());
+            } else if let Some(Value::String(s)) = self.attributes.raw_attributes.get("ai.prompt") {
+                let ai_prompt = serde_json::from_str::<Value>(s)
+                    .unwrap_or(serde_json::Value::String(s.clone()));
+                if let Some(messages_value) = ai_prompt.get("messages") {
+                    let mut messages =
+                        input_chat_messages_from_json(&messages_value).unwrap_or_default();
+                    let system = ai_prompt
+                        .get("system")
+                        .and_then(|v| v.as_str())
+                        .map(|v| v.to_string());
+                    if let Some(system) = system {
+                        messages.insert(
+                            0,
+                            ChatMessage {
+                                role: "system".to_string(),
+                                content: ChatMessageContent::Text(system),
+                                tool_call_id: None,
+                            },
+                        );
+                    }
+                    self.input = Some(serde_json::to_value(messages).unwrap());
+                }
+                self.output = self
+                    .output
+                    .take()
+                    .or(try_parse_ai_sdk_output(&mut self.attributes.raw_attributes));
             }
-            self.output = self
-                .output
-                .take()
-                .or(try_parse_ai_sdk_output(&mut self.attributes.raw_attributes));
             // Rename AI SDK spans to what's set by telemetry.functionId
             if let Some(Value::String(s)) = self.attributes.raw_attributes.get("operation.name") {
                 if s.starts_with(&format!("{} ", self.name)) {
@@ -1036,11 +1133,18 @@ impl Span {
         // If an LLM span is sent manually, we prefer `lmnr.span.input` and `lmnr.span.output`
         // attributes over gen_ai/vercel/LiteLLM attributes.
         // Therefore this block is outside and after the LLM span type check.
-        if let Some(serde_json::Value::String(s)) =
-            self.attributes.raw_attributes.get(INPUT_ATTRIBUTE_NAME)
+        //
+        // Both keys are `remove`d, not read: the value is copied into
+        // `span.input` / `span.output`, and `should_keep_attribute` drops them
+        // before they reach ClickHouse anyway — so keeping them would only
+        // duplicate the payload over the queue. Strings are JSON-parsed; structured
+        // (AnyValue kvlist/array) values are taken verbatim.
+        if let Some(input) = self
+            .attributes
+            .raw_attributes
+            .remove(INPUT_ATTRIBUTE_NAME)
+            .and_then(parse_lmnr_payload_attribute)
         {
-            let input =
-                serde_json::from_str::<Value>(s).unwrap_or(serde_json::Value::String(s.clone()));
             if self.is_llm_span() {
                 let input_messages = input_chat_messages_from_json(&input);
                 if let Ok(input_messages) = input_messages {
@@ -1052,13 +1156,14 @@ impl Span {
                 self.input = Some(input);
             }
         }
-        if let Some(serde_json::Value::String(s)) =
-            self.attributes.raw_attributes.get(OUTPUT_ATTRIBUTE_NAME)
+        if let Some(output) = self
+            .attributes
+            .raw_attributes
+            .remove(OUTPUT_ATTRIBUTE_NAME)
+            .and_then(parse_lmnr_payload_attribute)
         {
             // TODO: try parse output as ChatMessage with tool calls
-            self.output = Some(
-                serde_json::from_str::<Value>(s).unwrap_or(serde_json::Value::String(s.clone())),
-            );
+            self.output = Some(output);
         }
 
         if let Some(TracingLevel::MetaOnly) = self.attributes.tracing_level() {
@@ -1073,9 +1178,12 @@ impl Span {
     /// raw JSON), so both are excluded here — the post-dedup loop in `processor.rs` owns
     /// their accounting symmetrically.
     /// `raw_attributes` is filtered via `should_keep_attribute` to match what CH stores
-    /// in the `attributes` column — attributes like `lmnr.span.input` / `ai.prompt.messages`
-    /// are copied into `span.input` during parsing but dropped from the CH attributes blob,
-    /// so counting them here would double-bill against the input charge.
+    /// in the `attributes` column — attributes like `ai.prompt.messages` are copied into
+    /// `span.input` during parsing but dropped from the CH attributes blob, so counting
+    /// them here would double-bill against the input charge. (`lmnr.span.input` /
+    /// `lmnr.span.output` are already gone by this point — `parse_and_enrich_attributes`
+    /// removes them — but `should_keep_attribute` still covers legacy spans that reach
+    /// the consumer unparsed.)
     pub fn estimate_size_bytes_no_payload(&mut self) {
         let size_bytes = 16 // span_id
             + 16 // trace_id
@@ -1116,6 +1224,19 @@ impl Span {
                     .attributes
                     .raw_attributes
                     .contains_key("ai.toolCall.id"))
+    }
+
+    /// AI SDK operation span above the LLM call. `ai.prompt` is only ever set on these;
+    /// the Laminar SDK replaces it with a `"_"` placeholder (AI SDK v7 integration, and
+    /// v5/v6 wrappers once their content is stripped) so older app-servers still rename.
+    fn is_ai_sdk_wrapper_span(&self) -> bool {
+        self.attributes.raw_attributes.contains_key("ai.prompt")
+            || self
+                .attributes
+                .raw_attributes
+                .get("ai.operationId")
+                .and_then(|v| v.as_str())
+                .is_some_and(|id| AISDK_WRAPPER_OPERATION_IDS.contains(&id))
     }
 
     pub fn is_llm_span(&self) -> bool {
@@ -1211,6 +1332,22 @@ impl Span {
     }
 }
 
+/// Maps the OTel well-known `gen_ai.provider.name` values that differ from the provider
+/// prefixes in `model_costs` (e.g. `aws.bedrock` -> `bedrock`). Other values pass through.
+fn semconv_provider_to_cost_provider(provider: &str) -> &str {
+    match provider.to_lowercase().trim() {
+        "aws.bedrock" => "bedrock",
+        "gcp.vertex_ai" => "vertex_ai",
+        "gcp.gemini" => "gemini",
+        "azure.ai.openai" => "azure",
+        "azure.ai.inference" => "azure_ai",
+        "mistral_ai" => "mistral",
+        "x_ai" => "xai",
+        "ibm.watsonx.ai" => "watsonx",
+        _ => provider,
+    }
+}
+
 pub fn should_keep_attribute(attribute: &str) -> bool {
     // do not duplicate function input/output as they are stored in DEFAULT span's input/output
     if attribute == INPUT_ATTRIBUTE_NAME || attribute == OUTPUT_ATTRIBUTE_NAME {
@@ -1272,6 +1409,7 @@ pub fn should_keep_attribute(attribute: &str) -> bool {
     true
 }
 
+#[derive(Default)]
 pub struct SpanUsage {
     pub input_tokens: i64,
     pub output_tokens: i64,
@@ -1419,12 +1557,22 @@ fn input_chat_messages_from_json(input: &serde_json::Value) -> Result<Vec<ChatMe
 
 /// Parse a `gen_ai.*` attribute that is either a JSON string (the common case
 /// when the SDK serialises a message array) or an already-structured Value.
-fn parse_genai_messages_attribute(value: &Value) -> Value {
+pub(super) fn parse_genai_messages_attribute(value: &Value) -> Value {
     match value {
         Value::String(s) => {
             serde_json::from_str::<Value>(s).unwrap_or_else(|_| Value::String(s.clone()))
         }
         other => other.clone(),
+    }
+}
+
+/// `lmnr.span.input` / `lmnr.span.output`: a JSON string from our SDKs, or a structured
+/// AnyValue from other emitters. An empty AnyValue (`null`) means no payload.
+fn parse_lmnr_payload_attribute(value: Value) -> Option<Value> {
+    match value {
+        Value::Null => None,
+        Value::String(s) => Some(serde_json::from_str::<Value>(&s).unwrap_or(Value::String(s))),
+        other => Some(other),
     }
 }
 
@@ -1689,7 +1837,56 @@ fn rename_last_span_in_path(attributes: &mut HashMap<String, Value>, from: &str,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        opentelemetry_proto::opentelemetry_proto_common_v1::{
+            AnyValue, ArrayValue, KeyValue, KeyValueList, any_value,
+        },
+        traces::span_attributes::{
+            GEN_AI_COMPLETION, GEN_AI_PROMPT, OPENROUTER_SPAN_INPUT, OPENROUTER_SPAN_OUTPUT,
+            OPENROUTER_SPAN_TYPE,
+        },
+    };
     use serde_json::json;
+
+    fn release_of(value: Value) -> Option<String> {
+        SpanAttributes::new(HashMap::from([(SPAN_RELEASE.to_string(), value)])).release()
+    }
+
+    #[test]
+    fn release_cuts_full_sha_to_short_lowercase() {
+        assert_eq!(
+            release_of(json!("0123456789ABCDEF0123456789abcdef01234567")),
+            Some("0123456".to_string())
+        );
+        assert_eq!(
+            release_of(json!("  0123456789abcdef0123456789abcdef01234567\n")),
+            Some("0123456".to_string())
+        );
+    }
+
+    #[test]
+    fn release_keeps_other_values_verbatim() {
+        assert_eq!(release_of(json!("abc1234")), Some("abc1234".to_string()));
+        assert_eq!(release_of(json!("ABC1234")), Some("ABC1234".to_string()));
+        assert_eq!(release_of(json!("agent:42")), Some("agent:42".to_string()));
+        // 41 hex chars is not a SHA-1.
+        let not_sha = "0".repeat(41);
+        assert_eq!(release_of(json!(not_sha)), Some(not_sha));
+    }
+
+    #[test]
+    fn release_drops_empty_and_non_string_values() {
+        assert_eq!(release_of(json!("")), None);
+        assert_eq!(release_of(json!("   ")), None);
+        assert_eq!(release_of(json!(42)), None);
+        assert_eq!(SpanAttributes::default().release(), None);
+    }
+
+    #[test]
+    fn release_is_capped() {
+        let release = release_of(json!("é".repeat(500))).unwrap();
+        assert_eq!(release.chars().count(), MAX_RELEASE_CHARS);
+    }
 
     #[test]
     fn test_parse_and_enrich_attributes_openai() {
@@ -1766,8 +1963,6 @@ mod tests {
             events: vec![],
             status: None,
             tags: None,
-            input_url: None,
-            output_url: None,
             size_bytes: 0,
         };
 
@@ -2092,8 +2287,6 @@ mod tests {
             events: vec![],
             status: None,
             tags: None,
-            input_url: None,
-            output_url: None,
             size_bytes: 0,
         };
 
@@ -2438,8 +2631,6 @@ mod tests {
             events: vec![],
             status: None,
             tags: None,
-            input_url: None,
-            output_url: None,
             size_bytes: 0,
         };
 
@@ -2585,8 +2776,6 @@ mod tests {
             events: vec![],
             status: None,
             tags: None,
-            input_url: None,
-            output_url: None,
             size_bytes: 0,
         };
 
@@ -2634,65 +2823,21 @@ mod tests {
         parent_span.parse_and_enrich_attributes();
         child_span.parse_and_enrich_attributes();
 
-        // Verify parent span parsing (ai.generateText)
-        assert!(parent_span.input.is_some());
-        assert!(parent_span.output.is_some());
-
-        let parent_input = parent_span.input.as_ref().unwrap();
-        let parent_input_messages: Vec<ChatMessage> =
-            serde_json::from_value(parent_input.clone()).unwrap();
-        assert_eq!(parent_input_messages.len(), 2);
-
-        // First message: system
-        assert_eq!(parent_input_messages[0].role, "system");
-        match &parent_input_messages[0].content {
-            ChatMessageContent::Text(text) => {
-                assert_eq!(text, "You are a helpful assistant.");
-            }
-            _ => panic!("Expected text content for system message"),
+        // The wrapper span repeats the doGenerate child's prompt and response, so its
+        // content is dropped rather than parsed into input/output.
+        assert!(parent_span.input.is_none());
+        assert!(parent_span.output.is_none());
+        for key in AISDK_WRAPPER_CONTENT_ATTRIBUTES {
+            assert!(!parent_span.attributes.raw_attributes.contains_key(*key));
         }
-
-        // Second message: user
-        assert_eq!(parent_input_messages[1].role, "user");
-        match &parent_input_messages[1].content {
-            ChatMessageContent::ContentPartList(parts) => {
-                assert_eq!(parts.len(), 1);
-                match &parts[0] {
-                    ChatMessageContentPart::Text(text) => {
-                        assert_eq!(text.text, "What is the weather in SF?");
-                    }
-                    _ => panic!("Expected text content part"),
-                }
-            }
-            _ => panic!("Expected content part list for user message"),
-        }
-
-        // Verify parent span output (tool call)
-        let parent_output = parent_span.output.as_ref().unwrap();
-        let parent_output_messages: Vec<ChatMessage> =
-            serde_json::from_value(parent_output.clone()).unwrap();
-        assert_eq!(parent_output_messages.len(), 1);
-
-        assert_eq!(parent_output_messages[0].role, "assistant");
-        match &parent_output_messages[0].content {
-            ChatMessageContent::ContentPartList(parts) => {
-                assert_eq!(parts.len(), 1);
-                match &parts[0] {
-                    ChatMessageContentPart::ToolCall(tool_call) => {
-                        assert_eq!(tool_call.name, "get_weather");
-                        assert_eq!(
-                            tool_call.id,
-                            Some("call_akUJWoAUcWDcvNJzcZx3MzPg".to_string())
-                        );
-                        assert!(tool_call.arguments.is_some());
-                        let args = tool_call.arguments.as_ref().unwrap();
-                        assert_eq!(args.get("location").unwrap(), &json!("San Francisco, CA"));
-                    }
-                    _ => panic!("Expected tool call"),
-                }
-            }
-            _ => panic!("Expected content part list for parent output"),
-        }
+        assert_eq!(
+            parent_span
+                .attributes
+                .raw_attributes
+                .get("ai.response.finishReason"),
+            Some(&json!("tool-calls"))
+        );
+        assert_eq!(parent_span.name, "ai.generateText");
 
         // Verify child span parsing (ai.generateText.doGenerate)
         assert!(child_span.input.is_some());
@@ -3058,8 +3203,6 @@ mod tests {
             events: vec![],
             status: None,
             tags: None,
-            input_url: None,
-            output_url: None,
             size_bytes: 0,
         };
 
@@ -3212,8 +3355,6 @@ mod tests {
             events: vec![],
             status: None,
             tags: None,
-            input_url: None,
-            output_url: None,
             size_bytes: 0,
         };
 
@@ -3261,31 +3402,8 @@ mod tests {
         parent_span.parse_and_enrich_attributes();
         child_span.parse_and_enrich_attributes();
 
-        // Verify parent span parsing (ai.generateText)
-        assert!(parent_span.input.is_some());
-        assert!(parent_span.output.is_some());
-
-        let parent_input = parent_span.input.as_ref().unwrap();
-        let parent_input_messages: Vec<ChatMessage> =
-            serde_json::from_value(parent_input.clone()).unwrap();
-
-        // First message: system
-        assert_eq!(parent_input_messages[0].role, "system");
-        match &parent_input_messages[0].content {
-            ChatMessageContent::Text(text) => {
-                assert_eq!(text, "You are a helpful assistant.");
-            }
-            _ => panic!("Expected text content for system message"),
-        }
-
-        // Second message: user
-        assert_eq!(parent_input_messages[1].role, "user");
-        match &parent_input_messages[1].content {
-            ChatMessageContent::Text(text) => {
-                assert_eq!(text, "What is the weather and time in SF?");
-            }
-            _ => panic!("Expected text content for user message"),
-        }
+        assert!(parent_span.input.is_none());
+        assert!(parent_span.output.is_none());
 
         assert!(child_span.input.is_some());
         assert!(child_span.output.is_some());
@@ -3473,8 +3591,6 @@ mod tests {
             events: vec![],
             status: None,
             tags: None,
-            input_url: None,
-            output_url: None,
             size_bytes: 0,
         };
 
@@ -3649,8 +3765,6 @@ mod tests {
             events: vec![],
             status: None,
             tags: None,
-            input_url: None,
-            output_url: None,
             size_bytes: 0,
         };
 
@@ -3709,8 +3823,6 @@ mod tests {
             events: vec![],
             status: None,
             tags: None,
-            input_url: None,
-            output_url: None,
             size_bytes: 0,
         };
 
@@ -4115,8 +4227,6 @@ mod tests {
             events: vec![],
             status: None,
             tags: None,
-            input_url: None,
-            output_url: None,
             size_bytes: 0,
         }
     }
@@ -4223,8 +4333,6 @@ mod tests {
             events: vec![],
             status: None,
             tags: None,
-            input_url: None,
-            output_url: None,
             size_bytes: 0,
         };
         span.parse_and_enrich_attributes();
@@ -4269,8 +4377,6 @@ mod tests {
             events: vec![],
             status: None,
             tags: None,
-            input_url: None,
-            output_url: None,
             size_bytes: 0,
         };
         span.parse_and_enrich_attributes();
@@ -4303,8 +4409,6 @@ mod tests {
             events: vec![],
             status: None,
             tags: None,
-            input_url: None,
-            output_url: None,
             size_bytes: 0,
         };
         span.parse_and_enrich_attributes();
@@ -4330,8 +4434,6 @@ mod tests {
             events: vec![],
             status: None,
             tags: None,
-            input_url: None,
-            output_url: None,
             size_bytes: 0,
         };
         span.parse_and_enrich_attributes();
@@ -4478,6 +4580,180 @@ mod tests {
     }
 
     #[test]
+    fn test_verbatim_ai_sdk_genai_messages_pass_through() {
+        // LAM-1922: the AI SDK v7 integration sends verbatim LanguageModel
+        // prompts/responses via `gen_ai.input.messages` / `gen_ai.output.messages`
+        // — `{role, content}` messages with dash-typed parts (`tool-call`,
+        // `tool-result`, `reasoning`), LanguageModel `file` parts, and
+        // `providerOptions` / `providerMetadata`. The app-server must treat them
+        // opaquely: deserialize the JSON string, reshape nothing (the frontend
+        // owns rendering).
+        let input_messages = json!([
+            {"role": "system", "content": "You are a helpful assistant."},
+            {"role": "user", "content": [
+                {"type": "text", "text": "What is in this image?"},
+                {"type": "file", "data": "https://example.com/pic.png", "mediaType": "image/png"}
+            ]},
+            {"role": "assistant", "content": [
+                {"type": "reasoning", "text": "Let me look.", "providerOptions": {"anthropic": {"signature": "sig"}}},
+                {"type": "tool-call", "toolCallId": "call_1", "toolName": "describe_image", "input": {"detail": "high"}}
+            ]},
+            {"role": "tool", "content": [
+                {"type": "tool-result", "toolCallId": "call_1", "toolName": "describe_image", "output": {"type": "json", "value": {"objects": ["logo"]}}}
+            ]}
+        ]);
+        let output_messages = json!([
+            {"role": "assistant", "content": [
+                {"type": "text", "text": "The image shows a logo.", "providerMetadata": {"openai": {"itemId": "msg_1"}}}
+            ]}
+        ]);
+
+        let attributes = HashMap::from([
+            (
+                "gen_ai.input.messages".to_string(),
+                json!(input_messages.to_string()),
+            ),
+            (
+                "gen_ai.output.messages".to_string(),
+                json!(output_messages.to_string()),
+            ),
+        ]);
+
+        let mut span = make_llm_span(attributes);
+        span.parse_and_enrich_attributes();
+
+        // Byte-for-byte pass-through: only the serialized string is parsed.
+        assert_eq!(span.input, Some(input_messages));
+        assert_eq!(span.output, Some(output_messages));
+
+        // Consumed so they don't leak into the Attributes tab.
+        assert!(
+            !span
+                .attributes
+                .raw_attributes
+                .contains_key("gen_ai.input.messages")
+        );
+        assert!(
+            !span
+                .attributes
+                .raw_attributes
+                .contains_key("gen_ai.output.messages")
+        );
+    }
+
+    #[test]
+    fn test_verbatim_genai_messages_take_precedence_over_ai_prompt_messages() {
+        // Transition safety (LAM-1922 rollout): if a span carries BOTH the legacy
+        // `ai.prompt.messages` reshape and verbatim `gen_ai.input.messages` /
+        // `gen_ai.output.messages`, the verbatim GenAI attributes win — the
+        // GenAI block runs after the legacy handlers and overwrites input/output.
+        let verbatim_input = json!([
+            {"role": "user", "content": [
+                {"type": "tool-call", "toolCallId": "c1", "toolName": "t", "input": {}}
+            ]}
+        ]);
+        let verbatim_output = json!([
+            {"role": "assistant", "content": [{"type": "text", "text": "verbatim answer"}]}
+        ]);
+
+        let attributes = HashMap::from([
+            (
+                "ai.prompt.messages".to_string(),
+                json!(r#"[{"role":"user","content":[{"type":"text","text":"legacy prompt"}]}]"#),
+            ),
+            ("ai.response.text".to_string(), json!("legacy answer")),
+            (
+                "gen_ai.input.messages".to_string(),
+                json!(verbatim_input.to_string()),
+            ),
+            (
+                "gen_ai.output.messages".to_string(),
+                json!(verbatim_output.to_string()),
+            ),
+        ]);
+
+        let mut span = make_llm_span(attributes);
+        span.parse_and_enrich_attributes();
+
+        assert_eq!(span.input, Some(verbatim_input));
+        assert_eq!(span.output, Some(verbatim_output));
+    }
+
+    #[test]
+    fn test_normalize_aisdk_does_not_touch_verbatim_genai_messages() {
+        // `normalize_aisdk_attributes` copies `{prefix}.prompt.messages` →
+        // `ai.prompt.messages` (and token attrs) but must never synthesize or
+        // rewrite `gen_ai.input.messages` / `gen_ai.output.messages`. When a span
+        // carries both the operation-prefixed legacy attrs and the verbatim GenAI
+        // attrs, the verbatim input/output still win end-to-end.
+        let verbatim_input = json!([
+            {"role": "user", "content": [{"type": "text", "text": "verbatim"}]}
+        ]);
+
+        let attributes = HashMap::from([
+            ("aisdk.model.id".to_string(), json!("gpt-4o")),
+            ("generateText.usage.inputTokens".to_string(), json!(50)),
+            ("generateText.usage.outputTokens".to_string(), json!(100)),
+            (
+                "generateText.prompt.messages".to_string(),
+                json!(r#"[{"role":"user","content":[{"type":"text","text":"legacy"}]}]"#),
+            ),
+            (
+                "gen_ai.input.messages".to_string(),
+                json!(verbatim_input.to_string()),
+            ),
+        ]);
+
+        let mut span = make_llm_span(attributes);
+        span.parse_and_enrich_attributes();
+
+        // Token/model normalization still applies…
+        assert_eq!(span.attributes.input_tokens().total(), 50);
+        assert_eq!(span.attributes.output_tokens(), 100);
+        // …but the verbatim GenAI input overwrites the legacy reshape.
+        assert_eq!(span.input, Some(verbatim_input));
+        // Normalization never fabricates verbatim GenAI attributes.
+        assert!(
+            !span
+                .attributes
+                .raw_attributes
+                .contains_key("gen_ai.output.messages")
+        );
+    }
+
+    #[test]
+    fn lmnr_span_input_output_are_removed_from_raw_attributes() {
+        // LAM-2116: the values are copied into `span.input` / `span.output`, so
+        // leaving them in `raw_attributes` duplicated the whole payload over the
+        // queue. `should_keep_attribute` dropped them at the consumer anyway.
+        let attributes = HashMap::from([
+            (INPUT_ATTRIBUTE_NAME.to_string(), json!(r#"{"goal":"fly"}"#)),
+            (OUTPUT_ATTRIBUTE_NAME.to_string(), json!(r#"{"done":true}"#)),
+        ]);
+
+        let mut span = Span {
+            span_type: SpanType::Default,
+            ..make_llm_span(attributes)
+        };
+        span.parse_and_enrich_attributes();
+
+        assert_eq!(span.input, Some(json!({"goal": "fly"})));
+        assert_eq!(span.output, Some(json!({"done": true})));
+        assert!(
+            !span
+                .attributes
+                .raw_attributes
+                .contains_key(INPUT_ATTRIBUTE_NAME)
+        );
+        assert!(
+            !span
+                .attributes
+                .raw_attributes
+                .contains_key(OUTPUT_ATTRIBUTE_NAME)
+        );
+    }
+
+    #[test]
     fn metadata_only_span_skips_clickhouse_and_metadata_extraction_works() {
         let attributes = HashMap::from([
             (
@@ -4509,8 +4785,6 @@ mod tests {
             events: vec![],
             status: None,
             tags: None,
-            input_url: None,
-            output_url: None,
             size_bytes: 0,
         };
 
@@ -4519,5 +4793,534 @@ mod tests {
         let metadata = span.attributes.metadata().expect("metadata expected");
         assert_eq!(metadata.get("score"), Some(&json!(0.85)));
         assert_eq!(metadata.get("reviewer"), Some(&json!("alice")));
+    }
+
+    fn to_any_value(value: any_value::Value) -> AnyValue {
+        AnyValue { value: Some(value) }
+    }
+
+    fn string_any_value(s: &str) -> AnyValue {
+        to_any_value(any_value::Value::StringValue(s.to_string()))
+    }
+
+    fn kvlist_any_value(entries: Vec<(&str, AnyValue)>) -> AnyValue {
+        to_any_value(any_value::Value::KvlistValue(KeyValueList {
+            values: entries
+                .into_iter()
+                .map(|(key, value)| KeyValue {
+                    key: key.to_string(),
+                    value: Some(value),
+                })
+                .collect(),
+        }))
+    }
+
+    #[test]
+    fn structured_otel_attributes_feed_input_output_and_metadata() {
+        let otel = OtelSpan {
+            trace_id: vec![1u8; 16],
+            span_id: vec![2u8; 8],
+            name: "plan_trip".to_string(),
+            attributes: vec![
+                KeyValue {
+                    key: INPUT_ATTRIBUTE_NAME.to_string(),
+                    value: Some(kvlist_any_value(vec![
+                        ("goal", string_any_value("fly")),
+                        (
+                            "stops",
+                            to_any_value(any_value::Value::ArrayValue(ArrayValue {
+                                values: vec![
+                                    to_any_value(any_value::Value::IntValue(1)),
+                                    to_any_value(any_value::Value::IntValue(2)),
+                                ],
+                            })),
+                        ),
+                    ])),
+                },
+                KeyValue {
+                    key: OUTPUT_ATTRIBUTE_NAME.to_string(),
+                    value: Some(kvlist_any_value(vec![(
+                        "done",
+                        to_any_value(any_value::Value::BoolValue(true)),
+                    )])),
+                },
+                KeyValue {
+                    key: format!("{ASSOCIATION_PROPERTIES_PREFIX}.metadata"),
+                    value: Some(kvlist_any_value(vec![("team", string_any_value("core"))])),
+                },
+            ],
+            ..Default::default()
+        };
+
+        let mut span = Span::from_otel_span(otel, Uuid::new_v4());
+        span.parse_and_enrich_attributes();
+
+        assert_eq!(span.input, Some(json!({"goal": "fly", "stops": [1, 2]})));
+        assert_eq!(span.output, Some(json!({"done": true})));
+        let metadata = span.attributes.metadata().expect("metadata expected");
+        assert_eq!(metadata.get("team"), Some(&json!("core")));
+    }
+
+    #[test]
+    fn empty_lmnr_span_input_does_not_set_input() {
+        let attributes = HashMap::from([(INPUT_ATTRIBUTE_NAME.to_string(), Value::Null)]);
+        let mut span = Span {
+            span_type: SpanType::Default,
+            ..make_llm_span(attributes)
+        };
+        span.parse_and_enrich_attributes();
+
+        assert_eq!(span.input, None);
+        assert!(
+            !span
+                .attributes
+                .raw_attributes
+                .contains_key(INPUT_ATTRIBUTE_NAME)
+        );
+    }
+
+    #[test]
+    fn structured_metadata_merges_with_flattened_keys() {
+        let attributes = HashMap::from([
+            (
+                format!("{ASSOCIATION_PROPERTIES_PREFIX}.metadata"),
+                json!({"env": "prod", "score": 1}),
+            ),
+            (
+                format!("{ASSOCIATION_PROPERTIES_PREFIX}.metadata.score"),
+                json!(2),
+            ),
+            ("ai.telemetry.metadata".to_string(), json!({"run": "r1"})),
+        ]);
+
+        let metadata = SpanAttributes::new(attributes)
+            .metadata()
+            .expect("metadata expected");
+
+        assert_eq!(metadata.get("env"), Some(&json!("prod")));
+        assert_eq!(metadata.get("score"), Some(&json!(2)));
+        assert_eq!(metadata.get("run"), Some(&json!("r1")));
+    }
+
+    #[test]
+    fn test_newer_semconv_usage_spellings_normalize_to_legacy_keys() {
+        let attributes = HashMap::from([
+            ("gen_ai.usage.input_tokens".to_string(), json!(100)),
+            ("gen_ai.usage.output_tokens".to_string(), json!(50)),
+            (
+                "gen_ai.usage.cache_write.input_tokens".to_string(),
+                json!(25),
+            ),
+            (
+                "gen_ai.usage.reasoning.output_tokens".to_string(),
+                json!(20),
+            ),
+            ("gen_ai.usage.audio.input_tokens".to_string(), json!(10)),
+            ("gen_ai.usage.audio.output_tokens".to_string(), json!(5)),
+        ]);
+
+        let mut attrs = SpanAttributes::new(attributes);
+        attrs.normalize_aisdk_attributes();
+
+        assert_eq!(
+            attrs.raw_attributes.get(GEN_AI_CACHE_WRITE_INPUT_TOKENS),
+            Some(&json!(25))
+        );
+        assert_eq!(
+            attrs.raw_attributes.get(GEN_AI_USAGE_REASONING_TOKENS),
+            Some(&json!(20))
+        );
+        assert_eq!(
+            attrs.raw_attributes.get(GEN_AI_USAGE_AUDIO_INPUT_TOKENS),
+            Some(&json!(10))
+        );
+        assert_eq!(
+            attrs.raw_attributes.get(GEN_AI_USAGE_AUDIO_OUTPUT_TOKENS),
+            Some(&json!(5))
+        );
+        let input_tokens = attrs.input_tokens();
+        assert_eq!(input_tokens.cache_write_tokens, 25);
+        assert_eq!(input_tokens.regular_input_tokens, 75);
+    }
+
+    fn make_default_span(name: &str, attributes: HashMap<String, Value>) -> Span {
+        let attributes = SpanAttributes::new(attributes);
+        Span {
+            name: name.to_string(),
+            span_type: attributes.span_type(),
+            attributes,
+            ..make_llm_span(HashMap::new())
+        }
+    }
+
+    fn ai_sdk_wrapper_content_attributes() -> HashMap<String, Value> {
+        HashMap::from([
+            (
+                "ai.prompt".to_string(),
+                json!(
+                    json!({"system": "sys", "messages": [{"role": "user", "content": "hi"}]})
+                        .to_string()
+                ),
+            ),
+            ("ai.response.text".to_string(), json!("hello")),
+            ("ai.response.reasoning".to_string(), json!("thinking")),
+            ("ai.response.toolCalls".to_string(), json!("[]")),
+            ("ai.response.finishReason".to_string(), json!("stop")),
+        ])
+    }
+
+    #[test]
+    fn test_ai_sdk_wrapper_span_drops_content_and_keeps_function_id_rename() {
+        // `ai.prompt` as AI SDK v5/v6 send it, the `"_"` placeholder the Laminar SDK
+        // leaves after stripping, and no `ai.prompt` at all (stripped by the exporter).
+        let prompts = [
+            ai_sdk_wrapper_content_attributes().remove("ai.prompt"),
+            Some(json!("_")),
+            None,
+        ];
+        for prompt in prompts {
+            let mut attributes = ai_sdk_wrapper_content_attributes();
+            attributes.remove("ai.prompt");
+            if let Some(prompt) = prompt {
+                attributes.insert("ai.prompt".to_string(), prompt);
+            }
+            attributes.extend([
+                ("ai.operationId".to_string(), json!("ai.streamText")),
+                (
+                    "operation.name".to_string(),
+                    json!("ai.streamText session.llm"),
+                ),
+                ("ai.telemetry.functionId".to_string(), json!("session.llm")),
+                ("ai.usage.inputTokens".to_string(), json!(10)),
+                (
+                    "lmnr.span.path".to_string(),
+                    json!(["turn", "ai.streamText"]),
+                ),
+            ]);
+            let mut span = make_default_span("ai.streamText", attributes);
+            span.parse_and_enrich_attributes();
+
+            assert_eq!(span.span_type, SpanType::Default);
+            assert!(span.input.is_none());
+            assert!(span.output.is_none());
+            for key in AISDK_WRAPPER_CONTENT_ATTRIBUTES {
+                assert!(!span.attributes.raw_attributes.contains_key(*key));
+            }
+            assert_eq!(
+                span.attributes
+                    .raw_attributes
+                    .get("ai.response.finishReason"),
+                Some(&json!("stop"))
+            );
+            assert_eq!(span.name, "session.llm");
+            assert_eq!(
+                span.attributes.raw_attributes.get("lmnr.span.path"),
+                Some(&json!(["turn", "session.llm"]))
+            );
+        }
+    }
+
+    #[test]
+    fn test_ai_sdk_do_stream_llm_span_is_not_treated_as_wrapper() {
+        let mut attributes = ai_sdk_wrapper_content_attributes();
+        attributes.remove("ai.prompt");
+        attributes.extend([
+            (
+                "ai.operationId".to_string(),
+                json!("ai.streamText.doStream"),
+            ),
+            (
+                "operation.name".to_string(),
+                json!("ai.streamText.doStream session.llm"),
+            ),
+            ("gen_ai.system".to_string(), json!("anthropic")),
+            (
+                "ai.prompt.messages".to_string(),
+                json!(json!([{"role": "user", "content": "hi"}]).to_string()),
+            ),
+        ]);
+        let mut span = make_default_span("ai.streamText.doStream", attributes);
+        span.parse_and_enrich_attributes();
+
+        assert_eq!(span.span_type, SpanType::LLM);
+        assert_eq!(span.name, "ai.streamText.doStream");
+        let input: Vec<ChatMessage> = serde_json::from_value(span.input.unwrap()).unwrap();
+        assert_eq!(input.len(), 1);
+        assert_eq!(input[0].role, "user");
+        let output: Vec<ChatMessage> = serde_json::from_value(span.output.unwrap()).unwrap();
+        assert_eq!(output[0].role, "assistant");
+    }
+
+    #[test]
+    fn test_ai_sdk_prompt_on_llm_span_is_still_parsed() {
+        let mut attributes = ai_sdk_wrapper_content_attributes();
+        attributes.insert("ai.operationId".to_string(), json!("ai.generateText"));
+        attributes.insert("gen_ai.system".to_string(), json!("openai"));
+        let mut span = make_default_span("ai.generateText", attributes);
+        span.parse_and_enrich_attributes();
+
+        assert_eq!(span.span_type, SpanType::LLM);
+        let input: Vec<ChatMessage> = serde_json::from_value(span.input.unwrap()).unwrap();
+        assert_eq!(input.len(), 2);
+        assert_eq!(input[0].role, "system");
+        assert!(span.output.is_some());
+    }
+
+    #[test]
+    fn test_gen_ai_retrieval_span_content() {
+        let mut span = make_default_span(
+            "retrieval docs_store",
+            HashMap::from([
+                ("gen_ai.operation.name".to_string(), json!("retrieval")),
+                (
+                    "gen_ai.retrieval.query.text".to_string(),
+                    json!("capital of France"),
+                ),
+                (
+                    "gen_ai.retrieval.documents".to_string(),
+                    json!(r#"[{"id": "doc_1", "score": 0.9}]"#),
+                ),
+            ]),
+        );
+        assert_eq!(span.span_type, SpanType::Default);
+        span.parse_and_enrich_attributes();
+
+        assert_eq!(span.input, Some(json!("capital of France")));
+        assert_eq!(span.output, Some(json!([{"id": "doc_1", "score": 0.9}])));
+        assert!(
+            !span
+                .attributes
+                .raw_attributes
+                .contains_key("gen_ai.retrieval.documents")
+        );
+    }
+
+    #[test]
+    fn test_gen_ai_memory_span_content() {
+        let records = json!([{"id": "m1", "content": "prefers aisle seats"}]);
+
+        let mut search = make_default_span(
+            "search_memory",
+            HashMap::from([
+                ("gen_ai.operation.name".to_string(), json!("search_memory")),
+                ("gen_ai.memory.query.text".to_string(), json!("seat")),
+                ("gen_ai.memory.records".to_string(), records.clone()),
+            ]),
+        );
+        search.parse_and_enrich_attributes();
+        assert_eq!(search.span_type, SpanType::Default);
+        assert_eq!(search.input, Some(json!("seat")));
+        assert_eq!(search.output, Some(records.clone()));
+
+        let mut create = make_default_span(
+            "create_memory",
+            HashMap::from([
+                ("gen_ai.operation.name".to_string(), json!("create_memory")),
+                ("gen_ai.memory.records".to_string(), records.clone()),
+            ]),
+        );
+        create.parse_and_enrich_attributes();
+        assert_eq!(create.input, Some(records));
+        assert_eq!(create.output, None);
+    }
+
+    // Payloads copied verbatim from a real Broadcast trace of a tool-calling turn.
+    const OPENROUTER_PROMPT: &str = r#"{"messages":[{"role":"user","content":"What's the weather in Paris?"},{"role":"assistant","content":null,"refusal":null,"tool_calls":[{"type":"function","index":0,"id":"call_3Fd7i9rG","function":{"name":"get_weather","arguments":"{\"city\":\"Paris\"}"}}]},{"role":"tool","tool_call_id":"call_3Fd7i9rG","content":"14°C, light rain."}]}"#;
+    const OPENROUTER_COMPLETION: &str = r#"{"completion":"It is 14°C with light rain in Paris.","reasoning":null,"toolCalls":[],"rawRequest":{"model":"openai/gpt-4o-mini","_skin":"chat-completions"}}"#;
+
+    /// Attributes of an OpenRouter Broadcast generation span, trimmed to the keys
+    /// we read. `session.id` only appears when the caller sets `session_id`.
+    fn openrouter_generation_attributes() -> HashMap<String, Value> {
+        HashMap::from([
+            (
+                "trace.metadata.openrouter.source".to_string(),
+                json!("openrouter"),
+            ),
+            (GEN_AI_SYSTEM.to_string(), json!("openrouter")),
+            (GEN_AI_OPERATION_NAME.to_string(), json!("chat")),
+            (OPENROUTER_SPAN_TYPE.to_string(), json!("generation")),
+            (
+                GEN_AI_REQUEST_MODEL.to_string(),
+                json!("openai/gpt-4o-mini"),
+            ),
+            (GEN_AI_PROMPT.to_string(), json!(OPENROUTER_PROMPT)),
+            (OPENROUTER_SPAN_INPUT.to_string(), json!(OPENROUTER_PROMPT)),
+            (GEN_AI_COMPLETION.to_string(), json!(OPENROUTER_COMPLETION)),
+            (
+                OPENROUTER_SPAN_OUTPUT.to_string(),
+                json!(OPENROUTER_COMPLETION),
+            ),
+            (SESSION_ID.to_string(), json!("session-1")),
+            (USER_ID.to_string(), json!("org_33pG5Ufhx")),
+            (TRACE_NAME.to_string(), json!("OpenRouter Request")),
+            (GEN_AI_INPUT_TOKENS.to_string(), json!(16)),
+            (GEN_AI_OUTPUT_TOKENS.to_string(), json!(24)),
+        ])
+    }
+
+    fn otel_span(name: &str, attributes: HashMap<String, Value>) -> OtelSpan {
+        OtelSpan {
+            trace_id: vec![1u8; 16],
+            span_id: vec![2u8; 8],
+            name: name.to_string(),
+            attributes: attributes
+                .into_iter()
+                .map(|(key, value)| KeyValue {
+                    key,
+                    value: Some(AnyValue {
+                        value: Some(match value {
+                            Value::Number(n) => match n.as_i64() {
+                                Some(int) => any_value::Value::IntValue(int),
+                                None => any_value::Value::DoubleValue(n.as_f64().unwrap_or(0.0)),
+                            },
+                            other => any_value::Value::StringValue(json_value_to_string(&other)),
+                        }),
+                    }),
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn test_parse_and_enrich_attributes_openrouter_broadcast() {
+        let mut span = Span::from_otel_span(
+            otel_span("LLM Generation", openrouter_generation_attributes()),
+            Uuid::new_v4(),
+        );
+        assert_eq!(span.span_type, SpanType::LLM);
+
+        span.parse_and_enrich_attributes();
+
+        // Input passes through verbatim, tool calls included.
+        let expected_input =
+            serde_json::from_str::<Value>(OPENROUTER_PROMPT).unwrap()["messages"].clone();
+        assert_eq!(span.input.unwrap(), expected_input);
+        // Output is emitted in the GenAI `parts` shape so reasoning can render as thinking.
+        assert_eq!(
+            span.output.unwrap(),
+            json!([{
+                "role": "assistant",
+                "parts": [{"type": "text", "content": "It is 14°C with light rain in Paris."}]
+            }])
+        );
+        // Neither copy of the payload is duplicated into the attributes blob.
+        for key in [
+            GEN_AI_PROMPT,
+            GEN_AI_COMPLETION,
+            OPENROUTER_SPAN_INPUT,
+            OPENROUTER_SPAN_OUTPUT,
+        ] {
+            assert!(!span.attributes.raw_attributes.contains_key(key));
+        }
+
+        assert_eq!(span.attributes.session_id(), Some("session-1".to_string()));
+        assert_eq!(span.attributes.user_id(), Some("org_33pG5Ufhx".to_string()));
+        assert_eq!(
+            span.attributes.trace_name(),
+            Some("OpenRouter Request".to_string())
+        );
+    }
+
+    #[test]
+    fn test_openrouter_usage_and_cost_attributes() {
+        // Real numbers from Broadcast's "send test trace", where `input_tokens` (50)
+        // is the total and `input_tokens.cached` (20) a subset of it.
+        let mut attributes = openrouter_generation_attributes();
+        attributes.extend([
+            (GEN_AI_INPUT_TOKENS.to_string(), json!(50)),
+            (GEN_AI_OUTPUT_TOKENS.to_string(), json!(100)),
+            (GEN_AI_USAGE_INPUT_TOKENS_CACHED.to_string(), json!(20)),
+            (GEN_AI_USAGE_OUTPUT_TOKENS_REASONING.to_string(), json!(10)),
+            (GEN_AI_INPUT_COST.to_string(), json!(0.005)),
+            (GEN_AI_OUTPUT_COST.to_string(), json!(0.015)),
+            (GEN_AI_USAGE_TOTAL_COST.to_string(), json!(0.02)),
+        ]);
+
+        let mut span =
+            Span::from_otel_span(otel_span("Test Generation", attributes), Uuid::new_v4());
+        span.parse_and_enrich_attributes();
+        let attributes = &mut span.attributes;
+
+        let input_tokens = attributes.input_tokens();
+        assert_eq!(input_tokens.total(), 50);
+        assert_eq!(input_tokens.cache_read_tokens, 20);
+        // Cached tokens are subtracted from the total rather than added to it.
+        assert_eq!(input_tokens.regular_input_tokens, 30);
+        assert_eq!(attributes.output_tokens(), 100);
+        assert_eq!(attributes.int_attr(GEN_AI_USAGE_REASONING_TOKENS), Some(10));
+
+        assert_eq!(attributes.input_cost(), Some(0.005));
+        assert_eq!(attributes.output_cost(), Some(0.015));
+        // The emitter's own total, not our input + output sum.
+        assert_eq!(attributes.total_cost(), Some(0.02));
+    }
+
+    #[test]
+    fn test_openrouter_provider_attempt_span_is_not_llm() {
+        // The child's real attributes: `gen_ai.operation.name = "chat"` with no model
+        // and no usage, so `span.type` is the only thing keeping it out of LLM.
+        let child = HashMap::from([
+            (GEN_AI_OPERATION_NAME.to_string(), json!("chat")),
+            (OPENROUTER_SPAN_TYPE.to_string(), json!("span")),
+            ("span.metadata.attempt_index".to_string(), json!(0)),
+            (
+                "trace.metadata.openrouter.provider_name".to_string(),
+                json!("OpenAI"),
+            ),
+        ]);
+        let span = Span::from_otel_span(
+            otel_span("provider attempt 1: OpenAI", child.clone()),
+            Uuid::new_v4(),
+        );
+        assert_eq!(span.span_type, SpanType::Default);
+        assert!(!span.is_llm_span());
+
+        // Without the vendor marker the same `span.type` must not demote anything.
+        let mut unmarked = child;
+        unmarked.remove("trace.metadata.openrouter.provider_name");
+        let span = Span::from_otel_span(otel_span("chat", unmarked), Uuid::new_v4());
+        assert_eq!(span.span_type, SpanType::LLM);
+    }
+
+    #[test]
+    fn test_provider_name_falls_back_to_gen_ai_provider_name() {
+        let provider = |attrs: Vec<(&str, Value)>| {
+            SpanAttributes::new(attrs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+                .provider_name()
+        };
+
+        // anthropic >= 1.14's native spans set only `gen_ai.provider.name`.
+        assert_eq!(
+            provider(vec![(GEN_AI_PROVIDER_NAME, json!("anthropic"))]),
+            Some("anthropic".to_string())
+        );
+        // Well-known dotted values map to the `model_costs` provider prefixes.
+        assert_eq!(
+            provider(vec![(GEN_AI_PROVIDER_NAME, json!("aws.bedrock"))]),
+            Some("bedrock".to_string())
+        );
+        assert_eq!(
+            provider(vec![(GEN_AI_PROVIDER_NAME, json!("gcp.vertex_ai"))]),
+            Some("vertex_ai".to_string())
+        );
+        assert_eq!(
+            provider(vec![(GEN_AI_PROVIDER_NAME, json!("azure.ai.openai"))]),
+            Some("azure".to_string())
+        );
+        // `gen_ai.system` still wins when both are set.
+        assert_eq!(
+            provider(vec![
+                (GEN_AI_SYSTEM, json!("Anthropic")),
+                (GEN_AI_PROVIDER_NAME, json!("aws.bedrock")),
+            ]),
+            Some("anthropic".to_string())
+        );
+        // Dotted `gen_ai.system` values keep only the first segment.
+        assert_eq!(
+            provider(vec![(GEN_AI_SYSTEM, json!("openai.chat"))]),
+            Some("openai".to_string())
+        );
+        assert_eq!(provider(vec![]), None);
     }
 }

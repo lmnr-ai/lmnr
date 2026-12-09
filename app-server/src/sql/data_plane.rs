@@ -2,7 +2,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use bytes::Bytes;
 use opentelemetry::{
-    KeyValue, global,
+    global,
     trace::{Span, Tracer},
 };
 use serde::Serialize;
@@ -13,7 +13,7 @@ use crate::{
     cache::Cache,
     data_plane::client::DataPlaneClient,
     db::workspaces::WorkspaceDeployment,
-    sql::SqlQueryError,
+    sql::{SqlQueryError, query_span_attribute},
 };
 
 #[derive(Serialize, Debug)]
@@ -23,6 +23,9 @@ struct DataPlaneReadRequest {
     parameters: HashMap<String, Value>,
 }
 
+/// HYBRID deployments (mostly deprecated) receive the already-validated SQL,
+/// so the access policy travels inside the `_v1` view arguments; the data
+/// plane's ClickHouse must carry migration 66 for those views to resolve.
 pub async fn query(
     cache: Arc<Cache>,
     http_client: Arc<reqwest::Client>,
@@ -33,7 +36,9 @@ pub async fn query(
 ) -> Result<Bytes, SqlQueryError> {
     let tracer = global::tracer("app-server");
     let mut span = tracer.start("execute_data_plane_sql_query");
-    span.set_attribute(KeyValue::new("sql.query", query.clone()));
+    if let Some(attribute) = query_span_attribute(&query) {
+        span.set_attribute(attribute);
+    }
 
     let request = DataPlaneReadRequest {
         query,

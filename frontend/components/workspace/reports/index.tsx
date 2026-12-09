@@ -17,8 +17,8 @@ import { Button } from "@/components/ui/button";
 import { useProjectContext } from "@/contexts/project-context";
 import { useUserContext } from "@/contexts/user-context";
 import { type ReportWithDetails } from "@/lib/actions/reports/types";
+import { swrFetcher } from "@/lib/api/fetch-api";
 import { track } from "@/lib/posthog";
-import { swrFetcher } from "@/lib/utils";
 
 import ManageReportSheet from "./manage-report-sheet";
 import { formatSchedule } from "./utils";
@@ -31,7 +31,7 @@ interface WorkspaceReportsProps {
 
 export default function WorkspaceReports({ workspaceId, slackClientId, slackRedirectUri }: WorkspaceReportsProps) {
   const { email: userEmail } = useUserContext();
-  const { settingsHref } = useProjectContext();
+  const { settingsHref, projects } = useProjectContext();
 
   const { data: slackIntegration } = useSlackIntegration(workspaceId);
 
@@ -52,7 +52,7 @@ export default function WorkspaceReports({ workspaceId, slackClientId, slackRedi
     <SettingsSection>
       <SettingsSectionHeader
         title="Reports"
-        description="Periodic reports of signal activity across every project in the workspace. Stay up to date with issues in your project without digging through traces and events."
+        description="Periodic reports of signal activity across the projects in your workspace. Stay up to date with issues in your project without digging through traces and events."
       />
 
       <SlackConnectionCard
@@ -88,6 +88,7 @@ export default function WorkspaceReports({ workspaceId, slackClientId, slackRedi
               <td className="px-4 w-1/10">
                 <div className="flex justify-end">
                   <Button
+                    aria-label="Edit"
                     variant="ghost"
                     size="icon"
                     onClick={() => {
@@ -108,6 +109,7 @@ export default function WorkspaceReports({ workspaceId, slackClientId, slackRedi
         workspaceId={workspaceId}
         integrationId={slackIntegration?.id}
         report={editTarget}
+        projects={projects}
         open={sheetOpen}
         onOpenChange={(open) => {
           setSheetOpen(open);

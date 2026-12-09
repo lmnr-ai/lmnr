@@ -1,49 +1,32 @@
-import { NextResponse } from "next/server";
-import { prettifyError, ZodError } from "zod/v4";
+import { createRenderTemplate, getRenderTemplates } from "@/lib/actions/render-template";
+import { apiHandler } from "@/lib/api/api-handler";
+import { handlerWithAudit } from "@/lib/audit";
 
-import { createRenderTemplate } from "@/lib/actions/render-template";
-import { getRenderTemplates } from "@/lib/actions/render-templates";
+export const GET = apiHandler<{ projectId: string }>(async (req, ctx) => {
+  const { projectId } = await ctx.params;
+  const type = req.nextUrl.searchParams.get("type") ?? undefined;
 
-export async function GET(_req: Request, props: { params: Promise<{ projectId: string }> }): Promise<Response> {
-  try {
-    const params = await props.params;
-    const { projectId } = params;
+  // zod parse inside the action validates the raw query value
+  const templates = await getRenderTemplates({ projectId, type: type as "span" | "trace" | undefined });
 
-    const templates = await getRenderTemplates({ projectId });
+  return Response.json(templates);
+});
 
-    return NextResponse.json(templates);
-  } catch (error) {
-    if (error instanceof ZodError) {
-      return Response.json({ error: prettifyError(error) }, { status: 400 });
-    }
-
-    return NextResponse.json(
-      { error: error instanceof Error ? error.message : "Failed to get templates. Please try again." },
-      { status: 500 }
-    );
-  }
-}
-
-export async function POST(req: Request, props: { params: Promise<{ projectId: string }> }) {
-  try {
-    const params = await props.params;
-    const { projectId } = params;
+export const POST = handlerWithAudit<{ projectId: string }>(
+  { resource: "render_template", action: "create" },
+  async (req, ctx, audit) => {
+    const { projectId } = await ctx.params;
     const body = await req.json();
 
     const result = await createRenderTemplate({
       projectId,
       name: body.name,
       code: body.code,
+      type: body.type,
+      whereClause: body.whereClause,
     });
+    await audit.target(result.id, { name: result.name });
 
-    return NextResponse.json(result);
-  } catch (error) {
-    if (error instanceof ZodError) {
-      return NextResponse.json({ error: prettifyError(error) }, { status: 400 });
-    }
-    return NextResponse.json(
-      { error: error instanceof Error ? error.message : "Failed to create template. Please try again." },
-      { status: 500 }
-    );
+    return Response.json(result);
   }
-}
+);

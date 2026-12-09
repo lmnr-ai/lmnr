@@ -1,12 +1,17 @@
+import { Eye } from "lucide-react";
 import { useEffect, useRef } from "react";
 
+import { useResolvedTheme } from "@/components/theme/theme-provider";
+import { type AppTheme } from "@/lib/app-theme";
 import { cn } from "@/lib/utils";
 
-import { LAMINAR_IFRAME_THEME, laminarIframeThemeJson } from "./theme";
+import { normalizeTemplateCode } from "./normalize";
+import { LAMINAR_IFRAME_THEME, laminarIframeThemeCss, laminarIframeThemeJson, tokenCss } from "./theme";
 
 const MESSAGE_TYPE = "__TEMPLATE_DATA_UPDATE__";
+const SELECT_SPAN_MESSAGE_TYPE = "__TEMPLATE_SELECT_SPAN__";
 
-const createIframeContent = (templateCode: string): string => {
+const createIframeContent = (templateCode: string, theme: AppTheme): string => {
   const escapedTemplateCode = templateCode
     .replace(/\\/g, "\\\\")
     .replace(/`/g, "\\`")
@@ -17,7 +22,7 @@ const createIframeContent = (templateCode: string): string => {
   const bodyFontFamily = LAMINAR_IFRAME_THEME.fontFamily.sans.map((f) => (f.includes(" ") ? `'${f}'` : f)).join(", ");
 
   return `<!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="${theme}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -52,6 +57,7 @@ const createIframeContent = (templateCode: string): string => {
   </script>
   
   <style>
+    ${laminarIframeThemeCss()}
     * { box-sizing: border-box; }
     html, body { min-height: 100%; }
     #root { min-height: 100%; }
@@ -59,17 +65,17 @@ const createIframeContent = (templateCode: string): string => {
       margin: 0; 
       font-family: ${bodyFontFamily};
       line-height: 1.5;
-      background: ${LAMINAR_IFRAME_THEME.colors.background};
-      color: ${LAMINAR_IFRAME_THEME.colors.foreground};
+      background: ${tokenCss("background")};
+      color: ${tokenCss("foreground")};
       overflow-x: hidden;
       overflow-y: auto;
     }
     *::-webkit-scrollbar { width: 6px; height: 1px; }
-    *::-webkit-scrollbar-track { background: ${LAMINAR_IFRAME_THEME.colors.secondary.DEFAULT}; }
-    *::-webkit-scrollbar-thumb { background: ${LAMINAR_IFRAME_THEME.colors.border}; border-radius: 10px; }
-    *::-webkit-scrollbar-thumb:hover { background: ${LAMINAR_IFRAME_THEME.colors.border}CC; }
-    html, body { scrollbar-color: ${LAMINAR_IFRAME_THEME.colors.border} ${LAMINAR_IFRAME_THEME.colors.border}33; }
-    .error { color: ${LAMINAR_IFRAME_THEME.colors.destructive.DEFAULT}; }
+    *::-webkit-scrollbar-track { background: ${tokenCss("secondary")}; }
+    *::-webkit-scrollbar-thumb { background: ${tokenCss("border")}; border-radius: 10px; }
+    *::-webkit-scrollbar-thumb:hover { background: ${tokenCss("border", 0.8)}; }
+    html, body { scrollbar-color: ${tokenCss("border")} ${tokenCss("border", 0.2)}; }
+    .error { color: ${tokenCss("destructive-text")}; padding: 1rem; font-size: 0.875rem; }
     .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
   </style>
 </head>
@@ -79,6 +85,9 @@ const createIframeContent = (templateCode: string): string => {
   <script type="module">
     const parentOrigin = window.origin;
     const LAMINAR_THEME = ${themeJson};
+
+    // Lets templates request a span selection in the parent trace view.
+    const selectSpan = (spanId) => { if (typeof spanId === 'string' && spanId) window.parent.postMessage({ type: '${SELECT_SPAN_MESSAGE_TYPE}', spanId }, parentOrigin); };
 
     class TemplateRenderer {
       constructor() {
@@ -145,9 +154,9 @@ const createIframeContent = (templateCode: string): string => {
         const { useState, useEffect, useMemo, useRef, useCallback, useContext } = preactHooks;
         
         const templateFunction = new Function(
-          'h', 'Fragment', 'useState', 'useEffect', 'useMemo', 'useRef', 'useCallback', 'useContext',
+          'h', 'Fragment', 'useState', 'useEffect', 'useMemo', 'useRef', 'useCallback', 'useContext', 'selectSpan',
           'return ' + this.compiledCode
-        )(h, Fragment, useState, useEffect, useMemo, useRef, useCallback, useContext);
+        )(h, Fragment, useState, useEffect, useMemo, useRef, useCallback, useContext, selectSpan);
         
         if (typeof templateFunction !== 'function') {
           throw new Error('Template must be a function');
@@ -203,14 +212,15 @@ const createIframeContent = (templateCode: string): string => {
 </html>`;
 };
 
-const createErrorContent = (message: string): string => `
+const createErrorContent = (message: string, theme: AppTheme): string => `
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="${theme}">
 <head>
   <meta charset="utf-8">
   <style>
-    body { margin: 0; padding: 1rem; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: ${LAMINAR_IFRAME_THEME.colors.background}; color: ${LAMINAR_IFRAME_THEME.colors.foreground}; }
-    .error { color: ${LAMINAR_IFRAME_THEME.colors.destructive.DEFAULT}; background: rgba(204, 51, 51, 0.08); padding: 1rem; border-radius: 0.375rem; border: 1px solid ${LAMINAR_IFRAME_THEME.colors.border}; }
+    ${laminarIframeThemeCss()}
+    body { margin: 0; padding: 1rem; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: ${tokenCss("background")}; color: ${tokenCss("foreground")}; }
+    .error { color: ${tokenCss("destructive-text")}; background: ${tokenCss("destructive", 0.08)}; padding: 1rem; border-radius: 0.375rem; border: 1px solid ${tokenCss("border")}; font-size: 0.875rem; }
   </style>
 </head>
 <body>
@@ -220,21 +230,6 @@ const createErrorContent = (message: string): string => `
   </div>
 </body>
 </html>`;
-
-const normalizeTemplateCode = (code: string): string => {
-  const trimmedCode = code.trim();
-
-  const functionMatch = trimmedCode.match(/^function\s*\((.*?)\)\s*{([\s\S]*)}$/);
-  if (functionMatch) {
-    return `(${functionMatch[1]}) => {${functionMatch[2]}}`;
-  }
-
-  if (!trimmedCode.startsWith("(") && !trimmedCode.startsWith("function")) {
-    return `({ data }) => {${trimmedCode}}`;
-  }
-
-  return trimmedCode;
-};
 
 const parseData = (data: any): any => {
   try {
@@ -249,21 +244,46 @@ interface JsxRendererProps {
   data: any;
   className?: string;
   autoHeight?: boolean;
+  onSelectSpan?: (spanId: string) => void;
 }
 
-const JsxRenderer = ({ code, data, className, autoHeight = false }: JsxRendererProps) => {
+const JsxRenderer = ({ code, data, className, autoHeight = false, onSelectSpan }: JsxRendererProps) => {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const pendingDataRef = useRef<any>(null);
   const iframeReadyRef = useRef(false);
+  // Latest data, read by the [code] effect when the iframe (re)initializes so a
+  // freshly-mounted iframe (e.g. after the empty-state → populated transition)
+  // gets queued data even when `data` itself didn't change.
+  const latestDataRef = useRef(data);
+  const theme = useResolvedTheme();
+  // Read by the [code] effect so a theme switch restyles in place instead of
+  // rebuilding the iframe (which would reset the template's own state).
+  const themeRef = useRef(theme);
+
+  // Keep the latest callback + data available to the [code]-keyed message
+  // listener. Declared before the [code] effect so it runs first on each commit.
+  const onSelectSpanRef = useRef(onSelectSpan);
+  useEffect(() => {
+    onSelectSpanRef.current = onSelectSpan;
+    latestDataRef.current = data;
+    themeRef.current = theme;
+  });
 
   useEffect(() => {
     const iframe = iframeRef.current;
     if (!iframe) return;
 
     iframeReadyRef.current = false;
+    // Queue current data for this (re)initialized iframe's READY. The [data]
+    // effect only fires on data change, so it misses the empty→populated mount.
+    pendingDataRef.current = parseData(latestDataRef.current);
 
     const handleReady = (event: MessageEvent) => {
       if (event.source !== iframe.contentWindow) return;
+      if (event.data?.type === SELECT_SPAN_MESSAGE_TYPE && typeof event.data.spanId === "string") {
+        onSelectSpanRef.current?.(event.data.spanId);
+        return;
+      }
       if (event.data?.type !== `${MESSAGE_TYPE}_READY`) return;
       iframeReadyRef.current = true;
 
@@ -275,15 +295,27 @@ const JsxRenderer = ({ code, data, className, autoHeight = false }: JsxRendererP
     window.addEventListener("message", handleReady);
 
     try {
-      iframe.srcdoc = createIframeContent(normalizeTemplateCode(code));
+      iframe.srcdoc = createIframeContent(normalizeTemplateCode(code), themeRef.current);
     } catch (error) {
       iframe.srcdoc = createErrorContent(
-        error instanceof Error ? error.message : "Failed to initialize template renderer"
+        error instanceof Error ? error.message : "Failed to initialize template renderer",
+        themeRef.current
       );
     }
 
     return () => window.removeEventListener("message", handleReady);
   }, [code]);
+
+  // Same-origin iframe (`allow-same-origin`), so the theme flips in place.
+  useEffect(() => {
+    const iframe = iframeRef.current;
+    if (!iframe) return;
+    const apply = () => iframe.contentDocument?.documentElement.setAttribute("data-theme", theme);
+    apply();
+    // Covers a theme switch while a new srcdoc is still loading.
+    iframe.addEventListener("load", apply);
+    return () => iframe.removeEventListener("load", apply);
+  }, [theme]);
 
   useEffect(() => {
     const iframe = iframeRef.current;
@@ -334,6 +366,19 @@ const JsxRenderer = ({ code, data, className, autoHeight = false }: JsxRendererP
       observer?.disconnect();
     };
   }, [autoHeight]);
+
+  // Nothing generated / written yet — show an empty state instead of a blank iframe.
+  if (!code?.trim()) {
+    return (
+      <div className={cn("flex h-full w-full flex-col items-center justify-center gap-2 p-6 text-center", className)}>
+        <Eye className="size-6 text-muted-foreground" />
+        <h3 className="text-sm font-medium text-secondary-foreground">Nothing to preview yet</h3>
+        <p className="max-w-xs text-xs text-muted-foreground">
+          Generate a template or write your own in the Code tab to see a live preview.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <iframe

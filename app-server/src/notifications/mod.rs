@@ -5,19 +5,23 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::cache::{Cache, CacheTrait, keys::USAGE_WARNING_SEND_LOCK_KEY};
+use crate::cache::{
+    Cache, CacheTrait,
+    keys::{ALERT_SEND_LOCK_KEY, HARD_LIMIT_SEND_LOCK_KEY, USAGE_WARNING_SEND_LOCK_KEY},
+};
 use crate::ch::notifications::CHNotification;
 use crate::ch::service::ClickhouseService;
 use crate::db::DB;
+use crate::env::notifications::ALERT_SEND_LOCK_TTL_SECONDS;
 use crate::mq::utils::mq_max_payload;
 use crate::mq::{MessageQueue, MessageQueueTrait};
-use crate::reports::email_template::NoteworthyEvent;
 use crate::worker::{HandlerError, MessageHandler};
 
 pub mod delivery;
 mod email;
+mod email_markdown;
 pub mod slack;
-mod utils;
+pub(crate) mod utils;
 
 use delivery::{DeliveryTarget, NotificationDeliveryMessage, push_to_deliveries_queue};
 
@@ -63,6 +67,8 @@ pub enum NotificationDefinitionType {
     Alert,
     Report,
     UsageWarning,
+    UsageHardLimit,
+    SignalEmptyTrace,
 }
 
 impl std::fmt::Display for NotificationDefinitionType {
@@ -71,6 +77,8 @@ impl std::fmt::Display for NotificationDefinitionType {
             Self::Alert => f.write_str("ALERT"),
             Self::Report => f.write_str("REPORT"),
             Self::UsageWarning => f.write_str("USAGE_WARNING"),
+            Self::UsageHardLimit => f.write_str("USAGE_HARD_LIMIT"),
+            Self::SignalEmptyTrace => f.write_str("SIGNAL_EMPTY_TRACE"),
         }
     }
 }
@@ -111,6 +119,18 @@ impl std::fmt::Display for AlertType {
 
 // ── Notification kind: the core event data ──
 
+/// A representative signal event included in a new-cluster notification.
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+pub struct ClusterExampleEvent {
+    pub name: String,
+    #[serde(default)]
+    pub summary: Option<String>,
+    pub severity: u8,
+    pub trace_id: Uuid,
+    /// Pre-formatted display timestamp (e.g. "Jul 05, 2026 14:02 UTC").
+    pub timestamp: String,
+}
+
 /// Core notification data produced by various subsystems.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub enum NotificationKind {
@@ -131,13 +151,36 @@ pub enum NotificationKind {
     },
     NewCluster {
         project_id: Uuid,
+        #[serde(default)]
+        project_name: String,
         signal_id: Uuid,
         signal_name: String,
         cluster_id: Uuid,
         cluster_name: String,
         num_signal_events: u32,
-        num_child_clusters: usize,
         alert_name: String,
+        /// Pre-formatted first/last event timestamps; `None` when the cluster
+        /// has no linked events. `#[serde(default)]` keeps already-queued
+        /// legacy messages deserializable.
+        #[serde(default)]
+        first_seen: Option<String>,
+        #[serde(default)]
+        last_seen: Option<String>,
+        /// Event counts by severity: [info, warning, critical].
+        #[serde(default)]
+        severity_counts: [u64; 3],
+        /// Event counts in equal-width buckets from first_seen through last_seen.
+        #[serde(default)]
+        activity_buckets: Vec<u64>,
+        #[serde(default)]
+        example_events: Vec<ClusterExampleEvent>,
+        /// New events reopened this resolved cluster; it isn't new.
+        #[serde(default)]
+        reopened: bool,
+        /// The Laminar Agent's Markdown report on the cluster. When set, the
+        /// email shows it in place of the stats summary; Slack ignores it.
+        #[serde(default)]
+        report: Option<String>,
     },
     SignalsReport {
         workspace_name: String,
@@ -148,8 +191,9 @@ pub enum NotificationKind {
         period_start: String,
         period_end: String,
         signal_event_counts: BTreeMap<String, u64>,
-        ai_summary: String,
-        noteworthy_events: Vec<NoteworthyEvent>,
+        /// Per-signal chart and cluster data. Empty for legacy queued reports.
+        #[serde(default)]
+        signals: Vec<crate::reports::SignalReportData>,
     },
     UsageWarning {
         workspace_name: String,
@@ -162,7 +206,7 @@ pub enum NotificationKind {
         /// copy about the included allowance being consumed.
         #[serde(default)]
         at_tier_included_allowance: bool,
-        /// Tier display name ("Free", "Hobby", "Pro", or "your" for unknown tiers).
+        /// Tier display name ("Free", "Pro" for `Hobby`, "Scale" for `Pro`, or "your" for unknown tiers).
         /// Defaults to empty string only when the field is absent in a legacy queued
         /// message (backward-compat via `#[serde(default)]`); the email template's
         /// `is_empty()` guard handles that case.
@@ -174,6 +218,25 @@ pub enum NotificationKind {
         /// the customer they will now be billed pay-as-you-go.
         #[serde(default)]
         overage_billable: bool,
+    },
+    /// A workspace has hit a hard usage limit. Unlike `UsageWarning` (a soft
+    /// nudge), this means ingestion (bytes) or signal runs (signal_cost) are now
+    /// BLOCKED until the billing cycle resets or the limit is changed.
+    UsageHardLimit {
+        workspace_name: String,
+        usage_label: String,
+        formatted_limit: String,
+        usage_item: String,
+    },
+    /// A signal skipped a trace that had no LLM content to evaluate. Sent to
+    /// workspace owners once per signal, so setup problems surface without
+    /// becoming noise.
+    SignalEmptyTrace {
+        project_id: Uuid,
+        project_name: String,
+        signal_id: Uuid,
+        signal_name: String,
+        trace_id: Uuid,
     },
 }
 
@@ -196,6 +259,19 @@ pub struct NotificationMessage {
 }
 
 /// Push a notification message to the notifications queue.
+/// The headline for a digest of `NewCluster` notifications, e.g. "New cluster detected".
+pub fn new_cluster_wording(clusters: &[&NotificationKind]) -> String {
+    let all_reopened = clusters
+        .iter()
+        .all(|n| matches!(n, NotificationKind::NewCluster { reopened: true, .. }));
+    match (all_reopened, clusters.len()) {
+        (true, 1) => "New events detected in a resolved cluster".to_string(),
+        (true, n) => format!("New events detected in {n} resolved clusters"),
+        (false, 1) => "New cluster detected".to_string(),
+        (false, n) => format!("{n} new clusters detected"),
+    }
+}
+
 pub async fn push_to_notification_queue(
     message: NotificationMessage,
     queue: Arc<MessageQueue>,
@@ -225,10 +301,57 @@ pub async fn push_to_notification_queue(
 // notifications_consumer — stage 1: persist notifications + fan-out to targets
 // ══════════════════════════════════════════════════════════════════════════════
 
-/// How long the per-warning dedup lock is held.
+/// How long the per-warning / per-hard-limit dedup lock is held.
 /// This prevents concurrent ingestion workers from enqueuing duplicate
-/// usage-warning notifications for the same warning definition.
+/// usage notifications for the same definition before the DB `last_notified_at`
+/// stamp takes effect.
 const USAGE_WARNING_SEND_LOCK_TTL_SECONDS: u64 = 300; // 5 minutes
+
+/// Send lock `(key, ttl_seconds)` for a notification message, or `None` if the
+/// message needs no send lock. While the lock is held, further messages with
+/// the same key are dropped.
+///
+/// - Usage warnings key on `definition_id` (the warning row); hard limits share
+///   `definition_id` (= workspace_id) across usage items, so they additionally
+///   key on the usage item to keep the bytes and signal-cost notifications from
+///   suppressing one another.
+/// - Signal-event alerts key on `definition_id` (the alert) to throttle a noisy
+///   signal to one notification per alert per TTL. New-cluster alerts are
+///   already rare and digested, so they are not throttled.
+fn send_lock(message: &NotificationMessage) -> Option<(String, u64)> {
+    match message.definition_type {
+        NotificationDefinitionType::UsageWarning => Some((
+            format!("{}:{}", USAGE_WARNING_SEND_LOCK_KEY, message.definition_id),
+            USAGE_WARNING_SEND_LOCK_TTL_SECONDS,
+        )),
+        NotificationDefinitionType::UsageHardLimit => {
+            let usage_item = message.notifications.iter().find_map(|kind| match kind {
+                NotificationKind::UsageHardLimit { usage_item, .. } => Some(usage_item.as_str()),
+                _ => None,
+            })?;
+            Some((
+                format!(
+                    "{}:{}:{}",
+                    HARD_LIMIT_SEND_LOCK_KEY, message.definition_id, usage_item
+                ),
+                USAGE_WARNING_SEND_LOCK_TTL_SECONDS,
+            ))
+        }
+        NotificationDefinitionType::Alert
+            if message
+                .notifications
+                .iter()
+                .any(|kind| matches!(kind, NotificationKind::EventIdentification { .. })) =>
+        {
+            Some((
+                format!("{}:{}", ALERT_SEND_LOCK_KEY, message.definition_id),
+                // Redis rejects `SET … EX 0`.
+                ALERT_SEND_LOCK_TTL_SECONDS.get().max(1),
+            ))
+        }
+        _ => None,
+    }
+}
 
 pub struct NotificationHandler {
     pub db: Arc<DB>,
@@ -258,28 +381,25 @@ impl MessageHandler for NotificationHandler {
     type Message = NotificationMessage;
 
     async fn handle(&self, message: Self::Message) -> Result<(), HandlerError> {
-        // For usage warnings, acquire a dedup lock keyed on definition_id (the
-        // warning row). Multiple ingestion workers can race through
-        // check_soft_limits and enqueue duplicate NotificationMessages for the
-        // same warning before mark_warning_as_notified takes effect.
-        if message.definition_type == NotificationDefinitionType::UsageWarning {
-            let lock_key = format!("{}:{}", USAGE_WARNING_SEND_LOCK_KEY, message.definition_id);
-            match self
-                .cache
-                .try_acquire_lock(&lock_key, USAGE_WARNING_SEND_LOCK_TTL_SECONDS)
-                .await
-            {
+        // Usage notifications: multiple ingestion workers can race through
+        // check_soft_limits / check_notify_hard_limit and enqueue duplicate
+        // NotificationMessages before the DB last_notified_at stamp takes effect.
+        // Signal-event alerts: a noisy signal would otherwise send one
+        // notification per matching event.
+        let send_lock = send_lock(&message);
+        if let Some((lock_key, ttl_seconds)) = &send_lock {
+            match self.cache.try_acquire_lock(lock_key, *ttl_seconds).await {
                 Ok(true) => {} // Lock acquired – proceed.
                 Ok(false) => {
                     log::debug!(
-                        "[Notifications] Usage warning send lock held for [{}], skipping",
-                        message.definition_id
+                        "[Notifications] Send lock held for [{}], skipping",
+                        lock_key
                     );
                     return Ok(());
                 }
                 Err(e) => {
                     return Err(HandlerError::Transient(anyhow::anyhow!(
-                        "Cache error acquiring usage warning notification lock: {}",
+                        "Cache error acquiring notification send lock: {}",
                         e
                     )));
                 }
@@ -299,7 +419,9 @@ impl MessageHandler for NotificationHandler {
                 NotificationKind::EventIdentification { project_id, .. } => *project_id,
                 NotificationKind::NewCluster { project_id, .. } => *project_id,
                 NotificationKind::SignalsReport { project_id, .. } => *project_id,
+                NotificationKind::SignalEmptyTrace { project_id, .. } => *project_id,
                 NotificationKind::UsageWarning { .. } => Uuid::nil(),
+                NotificationKind::UsageHardLimit { .. } => Uuid::nil(),
             };
 
             let payload = serde_json::to_string(kind).map_err(|e| {
@@ -337,7 +459,16 @@ impl MessageHandler for NotificationHandler {
         }
 
         // 2. Fetch targets based on definition_type.
-        let targets = self.fetch_targets(&message).await?;
+        let targets = match self.fetch_targets(&message).await {
+            Ok(targets) => targets,
+            Err(e) => {
+                // Same as a total fan-out failure below: free the lock for the retry.
+                if let Some((lock_key, _)) = &send_lock {
+                    let _ = self.cache.release_lock(lock_key).await;
+                }
+                return Err(e);
+            }
+        };
 
         if targets.is_empty() {
             log::info!(
@@ -391,12 +522,11 @@ impl MessageHandler for NotificationHandler {
         }
 
         if failures == total {
-            // Release the usage warning dedup lock so the requeued message can
-            // re-acquire it on retry. Without this, the lock's TTL would cause
-            // the retry to silently skip, permanently losing the notification.
-            if message.definition_type == NotificationDefinitionType::UsageWarning {
-                let lock_key = format!("{}:{}", USAGE_WARNING_SEND_LOCK_KEY, message.definition_id);
-                let _ = self.cache.remove(&lock_key).await;
+            // Release the send lock so the requeued message can re-acquire it on
+            // retry. Without this, the lock's TTL would cause the retry to
+            // silently skip, permanently losing the notification.
+            if let Some((lock_key, _)) = &send_lock {
+                let _ = self.cache.release_lock(lock_key).await;
             }
             return Err(HandlerError::transient(anyhow::anyhow!(
                 "Failed to push all {} delivery messages for definition {}",
@@ -469,8 +599,11 @@ impl NotificationHandler {
                     })
                     .collect())
             }
-            NotificationDefinitionType::UsageWarning => {
-                // Usage warnings go to workspace owners via email.
+            NotificationDefinitionType::UsageWarning
+            | NotificationDefinitionType::UsageHardLimit
+            | NotificationDefinitionType::SignalEmptyTrace => {
+                // Usage and empty-trace warnings have no configured targets: they go to
+                // workspace owners via email.
                 let owner_emails = crate::db::usage_warnings::get_workspace_owner_emails(
                     &self.db.pool,
                     message.workspace_id,
@@ -490,5 +623,125 @@ impl NotificationHandler {
                     .collect())
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn message(
+        definition_type: NotificationDefinitionType,
+        notifications: Vec<NotificationKind>,
+    ) -> NotificationMessage {
+        NotificationMessage {
+            definition_type,
+            definition_id: Uuid::from_u128(1),
+            workspace_id: Uuid::from_u128(2),
+            project_id: Some(Uuid::from_u128(3)),
+            notifications,
+        }
+    }
+
+    fn event() -> NotificationKind {
+        NotificationKind::EventIdentification {
+            project_id: Uuid::from_u128(3),
+            project_name: String::new(),
+            signal_id: Uuid::from_u128(4),
+            trace_id: Uuid::from_u128(5),
+            event_id: None,
+            event_name: "event".to_string(),
+            severity: 2,
+            extracted_information: None,
+            alert_name: "alert".to_string(),
+        }
+    }
+
+    fn cluster() -> NotificationKind {
+        NotificationKind::NewCluster {
+            project_id: Uuid::from_u128(3),
+            project_name: String::new(),
+            signal_id: Uuid::from_u128(4),
+            signal_name: "signal".to_string(),
+            cluster_id: Uuid::from_u128(6),
+            cluster_name: "cluster".to_string(),
+            num_signal_events: 1,
+            alert_name: "alert".to_string(),
+            first_seen: None,
+            last_seen: None,
+            severity_counts: [0; 3],
+            activity_buckets: Vec::new(),
+            example_events: Vec::new(),
+            reopened: false,
+            report: None,
+        }
+    }
+
+    #[test]
+    fn signal_event_alerts_lock_per_alert() {
+        let (key, ttl_seconds) =
+            send_lock(&message(NotificationDefinitionType::Alert, vec![event()])).unwrap();
+        assert_eq!(
+            key,
+            format!("{}:{}", ALERT_SEND_LOCK_KEY, Uuid::from_u128(1))
+        );
+        assert_eq!(ttl_seconds, ALERT_SEND_LOCK_TTL_SECONDS.get().max(1));
+    }
+
+    #[test]
+    fn new_cluster_alerts_are_not_throttled() {
+        assert!(send_lock(&message(NotificationDefinitionType::Alert, vec![cluster()])).is_none());
+    }
+
+    #[test]
+    fn reports_and_empty_trace_warnings_have_no_send_lock() {
+        assert!(send_lock(&message(NotificationDefinitionType::Report, vec![])).is_none());
+        assert!(
+            send_lock(&message(
+                NotificationDefinitionType::SignalEmptyTrace,
+                vec![]
+            ))
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn usage_warnings_keep_their_lock() {
+        let (key, ttl_seconds) =
+            send_lock(&message(NotificationDefinitionType::UsageWarning, vec![])).unwrap();
+        assert_eq!(
+            key,
+            format!("{}:{}", USAGE_WARNING_SEND_LOCK_KEY, Uuid::from_u128(1))
+        );
+        assert_eq!(ttl_seconds, USAGE_WARNING_SEND_LOCK_TTL_SECONDS);
+    }
+
+    #[test]
+    fn queued_reports_with_dropped_fields_still_deserialize() {
+        let legacy = serde_json::json!({
+            "SignalsReport": {
+                "workspace_name": "WS",
+                "project_id": Uuid::from_u128(3),
+                "project_name": "proj",
+                "title": "Signals Report",
+                "period_label": "Daily",
+                "period_start": "Nov 01, 2026",
+                "period_end": "Nov 02, 2026",
+                "signal_event_counts": { "Failure Detector": 3 },
+                "ai_summary": "",
+                "noteworthy_events": [{
+                    "signal_name": "Failure Detector",
+                    "summary": "noteworthy",
+                    "timestamp": "Nov 01, 2026 10:00 UTC",
+                    "trace_id": Uuid::nil(),
+                    "severity": 2
+                }]
+            }
+        });
+        let kind: NotificationKind = serde_json::from_value(legacy).unwrap();
+        assert!(matches!(
+            kind,
+            NotificationKind::SignalsReport { signals, .. } if signals.is_empty()
+        ));
     }
 }

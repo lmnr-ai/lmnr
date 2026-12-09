@@ -1,6 +1,6 @@
 import { isNil } from "lodash";
 import { ChevronDown, ChevronRight, X } from "lucide-react";
-import { useRef } from "react";
+import { memo, useRef } from "react";
 
 import { SnippetPreview } from "@/components/traces/snippet-preview";
 import { ContentPreview } from "@/components/traces/trace-view/content-preview";
@@ -34,7 +34,7 @@ interface SpanCardProps {
   onSpanSelect?: (span?: TraceViewSpan) => void;
 }
 
-export function SpanCard({
+function SpanCardInner({
   span,
   branchMask,
   output,
@@ -64,7 +64,7 @@ export function SpanCard({
 
   const outerClasses = cn(
     "group flex flex-row w-full min-w-full cursor-pointer transition-all border-l-2",
-    "hover:bg-red-100/5",
+    "hover:bg-emphasis-1",
     isSelected ? "bg-primary/15 hover:bg-primary/20 border-l-primary" : "border-l-transparent",
     { "opacity-60": isCached }
   );
@@ -94,8 +94,8 @@ export function SpanCard({
           />
           {hasChildren && !span.collapsed && (
             <div
-              className={cn("h-full flex-1 border-l-2 group-hover:border-[hsl(240_6%_26%)]", {
-                "border-[hsl(240_6%_34%)] group-hover:border-[hsl(240_6%_40%)] ": isSelected,
+              className={cn("h-full flex-1 border-l-2 group-hover:border-foreground/20", {
+                "border-foreground/30 group-hover:border-foreground/40": isSelected,
               })}
             />
           )}
@@ -116,12 +116,12 @@ export function SpanCard({
             {span.pending ? (
               isStringDateOld(span.startTime) ? (
                 <NoSpanTooltip>
-                  <div className="flex rounded bg-secondary p-1">
+                  <div className="flex rounded bg-emphasis-1 p-1">
                     <X className="w-4 h-4 text-secondary-foreground" />
                   </div>
                 </NoSpanTooltip>
               ) : (
-                <Skeleton className="w-10 h-4 text-secondary-foreground px-2 py-0.5 bg-secondary rounded-md text-xs" />
+                <Skeleton className="w-10 h-4 text-secondary-foreground px-2 py-0.5 rounded-md text-xs" />
               )
             ) : (
               <SpanStatsShield
@@ -135,7 +135,7 @@ export function SpanCard({
             )}
             {isExpandable && (
               <button
-                className="p-1 hover:bg-muted transition-all text-muted-foreground rounded-sm"
+                className="p-1 hover:overlay-hover transition-all text-muted-foreground rounded-sm"
                 onClick={(e) => {
                   e.stopPropagation();
                   onToggleCollapse(span.spanId);
@@ -175,3 +175,29 @@ export function SpanCard({
     </div>
   );
 }
+
+function arraysShallowEqual(a: boolean[], b: boolean[]) {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+// `branchMask` is a fresh array per getTreeSpans() run, so compare it by content.
+function areSpanCardPropsEqual(prev: SpanCardProps, next: SpanCardProps) {
+  return (
+    prev.span === next.span &&
+    prev.output === next.output &&
+    prev.depth === next.depth &&
+    prev.hasChildren === next.hasChildren &&
+    prev.isSelected === next.isSelected &&
+    prev.showTreeContent === next.showTreeContent &&
+    prev.onToggleCollapse === next.onToggleCollapse &&
+    prev.onSpanSelect === next.onSpanSelect &&
+    arraysShallowEqual(prev.branchMask, next.branchMask)
+  );
+}
+
+export const SpanCard = memo(SpanCardInner, areSpanCardPropsEqual);

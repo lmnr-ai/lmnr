@@ -1,14 +1,16 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { prettifyError, ZodError } from "zod/v4";
 
-import { SlackWebhookRequestSchema } from "@/lib/actions/slack/types";
+import { handleSlackInteraction } from "@/lib/actions/slack/handle-interaction";
+import { SlackBlockActionsSchema, SlackWebhookRequestSchema } from "@/lib/actions/slack/types";
 import { processSlackEvent, verifySlackRequest } from "@/lib/actions/slack/webhook";
+import { handlerNoAudit } from "@/lib/audit";
 
 /**
  * https://api.slack.com/apis/connections/events-api
  * https://api.slack.com/authentication/verifying-requests-from-slack
  */
-export async function POST(req: NextRequest): Promise<Response> {
+export const POST = handlerNoAudit("inbound Slack webhook", async (req: NextRequest): Promise<Response> => {
   try {
     const body = await req.text();
     const timestamp = req.headers.get("x-slack-request-timestamp");
@@ -24,9 +26,18 @@ export async function POST(req: NextRequest): Promise<Response> {
 
     const contentType = req.headers.get("content-type");
 
-    // Interactive actions (block_actions, etc.) are sent as form-urlencoded with a `payload` field.
-    // We don't process them, just acknowledge with 200 so Slack stops showing errors.
+    // Interactive actions (block_actions from the project picker) are sent as form-urlencoded with a
+    // `payload` field carrying URL-encoded JSON. Bind the channel, then ACK 200 (the bind is a quick
+    // upsert + a response_url post, well within Slack's 3s budget). A handler failure must not 500 the
+    // webhook — log and still ACK so Slack stops retrying.
     if (contentType?.includes("application/x-www-form-urlencoded")) {
+      const params = new URLSearchParams(body);
+      const { payload } = SlackBlockActionsSchema.parse({ payload: params.get("payload") ?? "" });
+      try {
+        await handleSlackInteraction(payload);
+      } catch (error) {
+        console.error("Slack interaction handling failed:", error);
+      }
       return NextResponse.json({ ok: true }, { status: 200 });
     }
 
@@ -39,8 +50,8 @@ export async function POST(req: NextRequest): Promise<Response> {
       }
 
       if (data.type === "event_callback") {
-        const { event, team_id } = data;
-        await processSlackEvent({ event, teamId: team_id, rawBody: body });
+        const { event, event_id, team_id, api_app_id } = data;
+        await processSlackEvent({ event, eventId: event_id, teamId: team_id, appId: api_app_id });
         return NextResponse.json({ ok: true }, { status: 200 });
       }
     }
@@ -58,4 +69,4 @@ export async function POST(req: NextRequest): Promise<Response> {
       { status: 500 }
     );
   }
-}
+});

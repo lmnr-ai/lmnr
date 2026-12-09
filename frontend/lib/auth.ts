@@ -1,17 +1,26 @@
+import { randomUUID } from "crypto";
+
+import { mcp } from "@better-auth/mcp";
 import { betterAuth, type BetterAuthOptions } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { nextCookies } from "better-auth/next-js";
 import { bearer } from "better-auth/plugins/bearer";
 import { deviceAuthorization } from "better-auth/plugins/device-authorization";
-import { genericOAuth, keycloak, microsoftEntraId, okta } from "better-auth/plugins/generic-oauth";
+import { genericOAuth, keycloak, microsoftEntraId } from "better-auth/plugins/generic-oauth";
 import { jwt } from "better-auth/plugins/jwt";
-import { randomUUID } from "crypto";
 import { eq } from "drizzle-orm";
 
+import { postAuditEvent } from "@/lib/audit/post";
+import { authDb } from "@/lib/auth-db";
 import { localEmail } from "@/lib/auth-local-email";
+import { OKTA_PROVIDER_ID } from "@/lib/auth-okta/constants";
+import { oktaSCIM } from "@/lib/auth-okta/scim";
+import { oktaIssuerOrigin, oktaSSO } from "@/lib/auth-okta/sso";
+import { invalidateMemberAccessCache } from "@/lib/authorization/member-cache";
 import { db } from "@/lib/db/drizzle";
 import * as schema from "@/lib/db/migrations/schema";
 import { membersOfWorkspaces, users, workspaceInvitations } from "@/lib/db/migrations/schema";
+import { createLoopsContact } from "@/lib/loops";
 import PostHogClient from "@/lib/posthog/server";
 import { BASE_PATH } from "@/lib/utils";
 
@@ -31,6 +40,14 @@ const AUTH_URL = process.env.BETTER_AUTH_URL ?? process.env.NEXTAUTH_URL;
 // auth-client.ts `baseURL`) and OAuth callback URIs (prefixedCallbackUri below, which
 // rebuilds the prefixed `/api/auth/callback/<id>` from AUTH_ORIGIN + BASE_PATH).
 const AUTH_ORIGIN = AUTH_URL ? new URL(AUTH_URL).origin : undefined;
+
+// Public URL of the app-server MCP endpoint (e.g. https://api.lmnr.ai/v1/mcp). When set,
+// this app also acts as the OAuth 2.1 authorization server for MCP clients.
+export const MCP_RESOURCE_URL = process.env.MCP_RESOURCE_URL || undefined;
+
+// Identity scopes only: an MCP token acts as the user, scoped by workspace membership on
+// the app-server. Anonymous dynamically-registered clients can't ask for anything else.
+const MCP_OAUTH_SCOPES = ["openid", "profile", "email", "offline_access"];
 
 /**
  * Process any pending workspace invitations for the given user.
@@ -63,6 +80,22 @@ const processPendingInvitations = async (userId: string, email: string): Promise
       await tx.delete(workspaceInvitations).where(eq(workspaceInvitations.id, invitation.id));
     }
   });
+
+  await Promise.all(pendingInvitations.map(({ workspaceId }) => invalidateMemberAccessCache(workspaceId, [userId])));
+  // Not awaited: sign-up must not wait on the audit log. `postAuditEvent` never throws.
+  void Promise.all(
+    pendingInvitations.map(({ workspaceId }) =>
+      postAuditEvent({
+        userId,
+        workspaceId,
+        resource: "member",
+        action: "join",
+        outcome: "success",
+        resourceId: userId,
+        resourceLabel: email,
+      })
+    )
+  );
 };
 
 const trackUserCreated = (email: string): void => {
@@ -118,11 +151,10 @@ const getSocialProviders = (): NonNullable<BetterAuthOptions["socialProviders"]>
 
 // Build the OAuth redirect_uri as `<origin><base-path>/api/auth/callback/<id>`.
 //
-// Path: pin to the NextAuth-style path (`/api/auth/callback/<id>`), NOT Better Auth's
-// default (`/oauth2/callback/<id>`): self-hosters already registered this path with
-// their IdP, and sending the new one fails the IdP's redirect_uri match. The
-// next.config.ts rewrite forwards the inbound hit to Better Auth's handler. (Azure's
-// id here is `azure-ad`, matching what was registered.)
+// Path: pin to the NextAuth-style path (`/api/auth/callback/<id>`) self-hosters
+// already registered with their IdP. Where the legacy id differs from Better Auth's
+// (Azure's `azure-ad`, Okta's SSO callback) app/api/auth/[...all]/route.ts remaps the
+// inbound hit to the right handler.
 //
 // Prefix: derive the sub-path from the build-time-baked BASE_PATH (NEXT_PUBLIC_BASE_PATH),
 // NOT from AUTH_URL. The whole point of this dynamic resolution is that an operator
@@ -152,18 +184,6 @@ const getGenericOAuthConfig = () => {
       })
     );
   }
-  if (isFeatureEnabled(Feature.OKTA_AUTH)) {
-    config.push(
-      okta({
-        clientId: process.env.AUTH_OKTA_CLIENT_ID!,
-        clientSecret: process.env.AUTH_OKTA_CLIENT_SECRET!,
-        issuer: process.env.AUTH_OKTA_ISSUER!,
-        redirectURI: prefixedCallbackUri("okta"),
-        pkce: true,
-        overrideUserInfo: true,
-      })
-    );
-  }
   if (isFeatureEnabled(Feature.KEYCLOAK_AUTH)) {
     config.push(
       keycloak({
@@ -179,9 +199,46 @@ const getGenericOAuthConfig = () => {
   return config;
 };
 
+// OAuth 2.1 authorization server for MCP clients (Claude Code, Cursor, Codex), which
+// discover it from the app-server's RFC 9728 metadata and register themselves (RFC 7591).
+// Access tokens are `at+jwt` JWTs signed by the jwt plugin with `aud` = MCP_RESOURCE_URL.
+const getMcpPlugins = () => {
+  if (!MCP_RESOURCE_URL) return [];
+  return [
+    mcp({
+      resource: MCP_RESOURCE_URL,
+      // The plugin redirects to these verbatim and baseURL is origin-only, so prefix them.
+      loginPage: `${BASE_PATH}/sign-in`,
+      consentPage: `${BASE_PATH}/oauth/consent`,
+      scopes: MCP_OAUTH_SCOPES,
+      clientRegistrationDefaultScopes: MCP_OAUTH_SCOPES,
+      allowDynamicClientRegistration: true,
+      allowUnauthenticatedClientRegistration: true,
+      // Native MCP clients register loopback / custom-scheme redirect URIs without an
+      // application_type; "infer" treats those as native instead of rejecting them.
+      clientRegistrationDefaultApplicationType: "infer",
+      // No client_credentials: every token must act for a signed-in user.
+      grantTypes: ["authorization_code", "refresh_token"],
+    }),
+  ];
+};
+
+const getOktaPlugins = () => {
+  if (!isFeatureEnabled(Feature.OKTA_AUTH)) return [];
+  const scimEnabled = isFeatureEnabled(Feature.SSO_MANAGED_MEMBERSHIP);
+  // A shared SSO redirectURI keeps Okta's registered callback; the auth route remaps it
+  // to the plugin's shared /sso/callback endpoint.
+  const sso = oktaSSO({ redirectURI: prefixedCallbackUri(OKTA_PROVIDER_ID), scimEnabled });
+  return scimEnabled ? [sso, oktaSCIM()] : [sso];
+};
+
 export const auth = betterAuth({
   secret: AUTH_SECRET,
   baseURL: AUTH_ORIGIN,
+  // SSO discovery only fetches from trusted origins.
+  trustedOrigins: isFeatureEnabled(Feature.OKTA_AUTH) ? [oktaIssuerOrigin()] : undefined,
+  // SCIM is bearer-authenticated and Okta bursts requests from a few IPs during imports.
+  rateLimit: { customRules: { "/scim/v2/**": false } },
   session: {
     // Verify session from a signed cookie instead of the DB; revocation lags up to maxAge.
     cookieCache: {
@@ -197,10 +254,12 @@ export const auth = betterAuth({
       generateId: () => randomUUID(),
     },
   },
-  database: drizzleAdapter(db, {
+  database: drizzleAdapter(authDb, {
     provider: "pg",
     schema,
     usePlural: true,
+    // Required by the SSO resolveUser and SCIM plugins. Our own `db` queries are unaffected.
+    transaction: true,
   }),
   user: {
     // Our column is `avatar_url`; Better Auth's user model field is `image`.
@@ -217,6 +276,7 @@ export const auth = betterAuth({
   socialProviders: getSocialProviders(),
   plugins: [
     genericOAuth({ config: getGenericOAuthConfig() }),
+    ...getOktaPlugins(),
     // Preserve a verifiable JWT for any consumer that expects one (parity with
     // the legacy NextAuth JWT session). Exposes /api/auth/token + /api/auth/jwks.
     jwt({
@@ -228,6 +288,8 @@ export const auth = betterAuth({
           modelName: "jwk",
         },
       },
+      // Nothing reads the `set-auth-jwt` header; /api/auth/token stays for lmnr-cli.
+      disableSettingJwtHeader: true,
       jwt: {
         definePayload: ({ user }) => ({
           userId: user.id,
@@ -261,6 +323,7 @@ export const auth = betterAuth({
     // Passwordless local-email sign-in (self-hosted convenience); only mounted
     // when no real IdP is configured, matching the legacy Credentials provider.
     ...(isFeatureEnabled(Feature.EMAIL_AUTH) ? [localEmail()] : []),
+    ...getMcpPlugins(),
     // Keep Set-Cookie working from Next.js server actions / route handlers.
     nextCookies(),
   ],
@@ -269,6 +332,12 @@ export const auth = betterAuth({
       create: {
         after: async (user) => {
           trackUserCreated(user.email);
+          await createLoopsContact({
+            email: user.email,
+            userId: user.id,
+            name: user.name,
+            createdAt: user.createdAt,
+          });
         },
       },
     },
@@ -277,8 +346,9 @@ export const auth = betterAuth({
         after: async (session) => {
           // In self-hosted mode (no email sending) auto-accept pending workspace
           // invitations on every sign-in. With SEND_EMAIL (cloud), invitations
-          // go through the explicit email accept/decline flow instead.
-          if (!isFeatureEnabled(Feature.SEND_EMAIL)) {
+          // go through the explicit email accept/decline flow instead. Under SSO-managed
+          // membership, SCIM is the only way in, so leftover invitations are ignored.
+          if (!isFeatureEnabled(Feature.SEND_EMAIL) && !isFeatureEnabled(Feature.SSO_MANAGED_MEMBERSHIP)) {
             const [user] = await db
               .select({ email: users.email })
               .from(users)
@@ -293,5 +363,3 @@ export const auth = betterAuth({
     },
   },
 });
-
-export type Session = typeof auth.$Infer.Session;

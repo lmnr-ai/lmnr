@@ -1,6 +1,8 @@
 import { z } from "zod/v4";
 
-import { fetcherJSON } from "@/lib/utils";
+import { callAppServer } from "@/lib/api/backend";
+
+import { resolveSqlActor, type SqlActor } from "./actor";
 
 export const ValidateQuerySchema = z.object({
   projectId: z.guid(),
@@ -13,17 +15,23 @@ export interface QueryValidationResult {
   error?: string;
 }
 
-export async function validateQuery(input: z.infer<typeof ValidateQuerySchema>): Promise<QueryValidationResult> {
+/**
+ * The validated SQL embeds the caller's read policy (it is what export jobs
+ * later execute), so validation is actor-scoped like `executeQuery`.
+ */
+export async function validateQuery(
+  input: z.infer<typeof ValidateQuerySchema>,
+  options?: { actor?: SqlActor }
+): Promise<QueryValidationResult> {
   const { projectId, query } = ValidateQuerySchema.parse(input);
+  const actor = await resolveSqlActor(options?.actor);
 
-  const json = await fetcherJSON(`/projects/${projectId}/sql/validate`, {
+  const json = await callAppServer(`/projects/${projectId}/sql/validate`, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
+    body: {
       query,
-    }),
+      actor,
+    },
   });
 
   return json;

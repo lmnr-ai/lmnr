@@ -1,10 +1,11 @@
 import { PlayIcon } from "@radix-ui/react-icons";
 import { isEmpty } from "lodash";
-import React, { memo, useCallback, useMemo, useRef, useState } from "react";
+import React, { memo, useCallback, useMemo, useRef } from "react";
 
-import { MAX_ZOOM, MIN_ZOOM, ZOOM_INCREMENT } from "@/components/traces/trace-view/store";
 import { useTraceViewBaseStore } from "@/components/traces/trace-view/store/base";
 import { computeVisibleSpanIds } from "@/components/traces/trace-view/store/utils";
+import { navigateTracePanel } from "@/components/traces/trace-view/trace-panel-url";
+import { useTraceViewTab } from "@/components/traces/trace-view/use-trace-view-tab";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 
@@ -16,7 +17,7 @@ import SubagentGroupElement from "./subagent-group-element";
 import { formatTimeMarkerLabel, useDynamicTimeIntervals } from "./use-dynamic-time-intervals";
 import { useHoverNeedle } from "./use-hover-needle";
 import { useScrollToSpan } from "./use-scroll-to-span";
-import { useWheelZoom } from "./use-wheel-zoom";
+import { useWheelZoom, zoomKeepingCenter } from "./use-wheel-zoom";
 
 function CondensedTimeline() {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -42,7 +43,6 @@ function CondensedTimeline() {
     scrollEndTime,
     transcriptExpandedGroups,
     requestScrollToGroup,
-    tab,
     isCostHeatmapVisible,
     setIsCostHeatmapVisible,
   } = useTraceViewBaseStore((state) => ({
@@ -65,10 +65,10 @@ function CondensedTimeline() {
     scrollEndTime: state.scrollEndTime,
     transcriptExpandedGroups: state.transcriptExpandedGroups,
     requestScrollToGroup: state.requestScrollToGroup,
-    tab: state.tab,
     isCostHeatmapVisible: state.isCostHeatmapVisible,
     setIsCostHeatmapVisible: state.setIsCostHeatmapVisible,
   }));
+  const [tab] = useTraceViewTab();
 
   const {
     spans: condensedSpans,
@@ -138,17 +138,10 @@ function CondensedTimeline() {
     [setContainerRef]
   );
 
-  // Track if container is scrolled (for sticky header background)
-  const [isScrolled, setIsScrolled] = useState(false);
-
   const selectedCount = condensedTimelineVisibleSpanIds.size;
 
   // Hover needle tracking
   const { needleLeft, hoverTimeMs, handleMouseMove, handleMouseLeave } = useHoverNeedle(scrollRef, totalDurationMs);
-
-  const handleScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
-    setIsScrolled(e.currentTarget.scrollTop > 0);
-  }, []);
 
   // Auto-scroll to selected span
   useScrollToSpan(scrollRef, selectedSpan, condensedSpans);
@@ -158,24 +151,8 @@ function CondensedTimeline() {
 
   const handleZoom = useCallback(
     (direction: "in" | "out") => {
-      const container = scrollRef.current;
-      if (!container) return;
-
-      const newZoom =
-        direction === "in" ? condensedTimelineZoom + ZOOM_INCREMENT : condensedTimelineZoom - ZOOM_INCREMENT;
-      if (newZoom < MIN_ZOOM || newZoom > MAX_ZOOM) return;
-
-      const containerWidth = container.clientWidth;
-      const centerX = container.scrollLeft + containerWidth / 2;
-      const fraction = centerX / container.scrollWidth;
-
-      setCondensedTimelineZoom(newZoom);
-
-      requestAnimationFrame(() => {
-        const newScrollWidth = container.scrollWidth;
-        const newScrollLeft = fraction * newScrollWidth - containerWidth / 2;
-        container.scrollLeft = Math.max(0, Math.min(newScrollLeft, newScrollWidth - containerWidth));
-      });
+      if (scrollRef.current)
+        zoomKeepingCenter(scrollRef.current, condensedTimelineZoom, direction, setCondensedTimelineZoom);
     },
     [condensedTimelineZoom, setCondensedTimelineZoom]
   );
@@ -192,6 +169,7 @@ function CondensedTimeline() {
     (span: (typeof storeSpans)[0]) => {
       if (!span.pending) {
         setSelectedSpan(span);
+        navigateTracePanel({ type: "selectSpan", spanId: span.spanId });
       }
     },
     [setSelectedSpan]
@@ -251,7 +229,7 @@ function CondensedTimeline() {
           {timeMarkers.map((marker, index) => (
             <div
               key={`marker-${index}`}
-              className="absolute top-0 bottom-[-60px] w-px pointer-events-none bg-muted"
+              className="absolute top-0 bottom-[-60px] w-px pointer-events-none bg-emphasis-2"
               style={{ left: `${marker.positionPercent}%` }}
             />
           ))}
@@ -260,18 +238,13 @@ function CondensedTimeline() {
               visible in the transcript/tree virtualizer */}
           {scrollIndicator && (
             <div
-              className="absolute bottom-[-60px] top-0 bg-muted/75 pointer-events-none"
+              className="absolute bottom-[-60px] top-0 bg-emphasis-1 pointer-events-none"
               style={{ left: `${scrollIndicator.left}%`, width: `${scrollIndicator.width}%` }}
             />
           )}
 
           {/* Sticky header - scrolls horizontally with content, sticks vertically */}
-          <div
-            className={cn(
-              "sticky top-0 z-30 h-6 text-xs pointer-events-none select-none",
-              isScrolled && "bg-gradient-to-b from-[hsla(240,4%,9%,90%)] via-[hsla(240,4%,9%,80%)] to-transparent"
-            )}
-          >
+          <div className="sticky top-0 z-30 h-6 text-xs pointer-events-none select-none">
             {timeMarkers.map((marker, index) => (
               <div
                 key={index}
@@ -300,6 +273,9 @@ function CondensedTimeline() {
                   condensedSpan={condensedSpan}
                   selectedSpan={selectedSpan}
                   isIncludedInGroupSelection={isIncludedInGroupSelection}
+                  isMuted={
+                    !isCostHeatmapVisible && selectedSpan != null && selectedSpan.spanId !== condensedSpan.span.spanId
+                  }
                   maxSpanCost={maxSpanCost}
                   isCostHeatmapVisible={isCostHeatmapVisible}
                   onClick={handleSpanClick}
@@ -337,14 +313,15 @@ function CondensedTimeline() {
   };
 
   return (
-    <div className="flex flex-col h-full w-full overflow-hidden relative">
+    // An inline well, not an elevated layer: emphasis tints it darker than the trace view in light
+    // mode and lighter in dark, without raising the elevation its contents resolve against.
+    <div className="flex flex-col h-full w-full overflow-hidden relative bg-emphasis-1">
       {/* Scrollable timeline area - ALWAYS rendered so refs are attached */}
       <div
         ref={combinedScrollRef}
-        className="flex-1 overflow-auto relative min-h-0 bg-muted/50 h-full minimal-scrollbar"
+        className={cn("flex-1 overflow-auto relative min-h-0 h-full minimal-scrollbar scroll-fade-t")}
         onMouseMove={handleMouseMove}
         onMouseLeave={handleMouseLeave}
-        onScroll={handleScroll}
       >
         <div className="px-2 h-full">{renderContent()}</div>
       </div>
@@ -354,7 +331,7 @@ function CondensedTimeline() {
         <div className="absolute inset-y-0 pointer-events-none z-[35]" style={{ left: `${needleLeft}%` }}>
           {/* Head */}
           <div className="absolute top-0 h-6 flex items-center -translate-x-1/2">
-            <div className="px-1.5 py-0.5 bg-primary text-white text-[10px] rounded whitespace-nowrap">
+            <div className="px-1.5 py-0.5 bg-primary text-primary-foreground text-[10px] rounded whitespace-nowrap">
               {hoverTimeMs !== null ? formatTimeMarkerLabel(Math.round(hoverTimeMs)) : ""}
             </div>
           </div>

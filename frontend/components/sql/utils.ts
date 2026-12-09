@@ -17,6 +17,7 @@ import { EditorView, keymap, tooltips } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
 import { createTheme, type CreateThemeOptions } from "@uiw/codemirror-themes";
 
+import { BUILT_IN_PARAMETERS, findParameterRefs } from "@/components/sql/parameters";
 import {
   ClickHouseDialect,
   clickhouseFunctions,
@@ -32,13 +33,13 @@ export const enumValues = {
   span_type: ["DEFAULT", "LLM", "EXECUTOR", "EVALUATOR", "EVALUATION", "TOOL", "HUMAN_EVALUATOR", "CACHED", "UNKNOWN"],
   trace_type: ["DEFAULT", "EVALUATION", "PLAYGROUND"],
   status: ["success", "error"],
-  signal_run_status: ["PENDING", "COMPLETED", "FAILED", "UNKNOWN"],
+  signal_run_status: ["PENDING", "PROCESSING", "COMPLETED", "FAILED", "UNKNOWN"],
   signal_run_mode: ["BATCH", "REALTIME", "UNKNOWN"],
 } as const satisfies Record<string, readonly string[]>;
 
-export type EnumType = keyof typeof enumValues;
+type EnumType = keyof typeof enumValues;
 
-export interface ColumnSchema {
+interface ColumnSchema {
   name: string;
   type: string;
   description: string;
@@ -57,7 +58,7 @@ export interface SQLSchemaConfig {
 }
 
 // Source of truth for the SQL editor schema (autocomplete + AI prompt schema text).
-export const tableSchemas: Record<string, TableSchema> = {
+const tableSchemas: Record<string, TableSchema> = {
   spans: {
     description: "Individual spans within traces, containing timing, tokens, costs, and LLM-specific data",
     columns: [
@@ -82,6 +83,16 @@ export const tableSchemas: Record<string, TableSchema> = {
       { name: "duration", type: "Float64", description: "Duration in seconds (end_time - start_time)" },
       { name: "input", type: "String", description: "Input data for the span as a stringified JSON" },
       { name: "output", type: "String", description: "Output data from the span as a stringified JSON" },
+      {
+        name: "input_preview",
+        type: "String",
+        description: "Same as input, except that a large input of a non-LLM span is a truncated JSON preview",
+      },
+      {
+        name: "output_preview",
+        type: "String",
+        description: "Same as output, except that a large output of a non-LLM span is a truncated JSON preview",
+      },
       { name: "request_model", type: "String", description: "LLM model specified in the request" },
       { name: "response_model", type: "String", description: "LLM model returned in the response" },
       {
@@ -93,6 +104,17 @@ export const tableSchemas: Record<string, TableSchema> = {
       { name: "input_tokens", type: "UInt64", description: "Number of input tokens" },
       { name: "output_tokens", type: "UInt64", description: "Number of output tokens" },
       { name: "total_tokens", type: "UInt64", description: "Total tokens used" },
+      {
+        name: "cache_read_input_tokens",
+        type: "UInt64",
+        description: "Tokens read from prompt cache. LLM spans only",
+      },
+      {
+        name: "cache_creation_input_tokens",
+        type: "UInt64",
+        description: "Tokens written to prompt cache. LLM spans only",
+      },
+      { name: "reasoning_tokens", type: "UInt64", description: "Reasoning tokens. LLM spans only" },
       { name: "input_cost", type: "Float64", description: "Cost for input tokens" },
       { name: "output_cost", type: "Float64", description: "Cost for output tokens" },
       { name: "total_cost", type: "Float64", description: "Total cost of the span" },
@@ -132,6 +154,21 @@ export const tableSchemas: Record<string, TableSchema> = {
       { name: "input_tokens", type: "Int64", description: "Number of input tokens" },
       { name: "output_tokens", type: "Int64", description: "Number of output tokens" },
       { name: "total_tokens", type: "Int64", description: "Total tokens used" },
+      {
+        name: "cache_read_input_tokens",
+        type: "Int64",
+        description: "Tokens read from prompt cache (summed across LLM spans)",
+      },
+      {
+        name: "cache_creation_input_tokens",
+        type: "Int64",
+        description: "Tokens written to prompt cache (summed across LLM spans)",
+      },
+      {
+        name: "reasoning_tokens",
+        type: "Int64",
+        description: "Reasoning tokens (summed across LLM spans)",
+      },
       { name: "input_cost", type: "Float64", description: "Cost for input tokens" },
       { name: "output_cost", type: "Float64", description: "Cost for output tokens" },
       { name: "total_cost", type: "Float64", description: "Total cost of the span" },
@@ -168,16 +205,52 @@ export const tableSchemas: Record<string, TableSchema> = {
         description: "De-duplicated list of span names produced anywhere in the trace",
       },
       {
-        name: "root_span_input",
+        name: "agent_input",
         type: "String",
-        description: "Input of the trace's top span as stringified JSON or raw string",
-      },
-      {
-        name: "root_span_output",
-        type: "String",
-        description: "Output of the trace's top span as stringified JSON or raw string",
+        description: "Extracted agent task / user input for the trace as stringified JSON or raw string",
       },
       { name: "has_browser_session", type: "Bool", description: "Whether the trace has a browser session" },
+      {
+        name: "signal_events",
+        type: "Array(Tuple(event_id UUID, signal_id UUID, severity UInt8, payload String, timestamp DateTime64(9, 'UTC'), updated_at DateTime64(9, 'UTC')))",
+        description:
+          "Signal events that fired on this trace, read from signal_events when the query runs, so discarded events and those of deleted signals are excluded. ARRAY JOIN signal_events AS e to unnest, then read e.payload. Reading this column scans the project's signal events created since the query's earliest start_time, so narrow by time first. e.timestamp is when the event fired, e.updated_at when it last changed; signal names live in the signals table, join on signal_id. e.payload is the full event JSON — LARGE: select as substring(col, 1, 2000), never raw, or the row is dropped",
+      },
+      {
+        name: "clusters",
+        type: "Array(Tuple(id UUID, signal_id UUID, name String, level UInt8, parent_id UUID, num_signal_events UInt32, created_at DateTime64(9), updated_at DateTime64(9)))",
+        description:
+          "Named clusters (L1 and ancestors) this trace's signal events belong to. Prefer this over joining signal_events to clusters. Ancestors are already included as their own elements; walk between them with parent_id. num_signal_events counts the whole cluster, not this trace",
+      },
+      {
+        name: "agent_versions",
+        type: "Array(Tuple(agent_hash String, version_hash String, model String))",
+        description:
+          "Agent versions that ran in this trace, one element per (agent, version, model) seen. ARRAY JOIN agent_versions AS v to compare error rates or signal events across versions and models",
+      },
+      {
+        name: "release",
+        type: "String",
+        description:
+          "Release of the code that produced the trace, as sent by the SDK (usually the short git SHA). Empty when the SDK sent none",
+      },
+    ],
+  },
+  trace_outputs: {
+    description:
+      "Extracted final agent output per trace: the output messages of the last LLM call on the trace's main-agent path",
+    columns: [
+      { name: "trace_id", type: "UUID", description: "ID of the trace" },
+      {
+        name: "updated_at",
+        type: "DateTime64(9, 'UTC')",
+        description: "End time of the span the output was extracted from",
+      },
+      {
+        name: "agent_output",
+        type: "Array(String)",
+        description: "Output messages of the trace's final LLM call, one stringified JSON message per element",
+      },
     ],
   },
   dataset_datapoints: {
@@ -186,9 +259,15 @@ export const tableSchemas: Record<string, TableSchema> = {
       { name: "id", type: "UUID", description: "Unique identifier for the dataset datapoint" },
       { name: "created_at", type: "DateTime64(9, 'UTC')", description: "When the dataset datapoint was created" },
       { name: "dataset_id", type: "UUID", description: "Unique identifier for the dataset" },
+      { name: "dataset_name", type: "String", description: "Name of the dataset" },
       { name: "data", type: "String", description: "Input data for the dataset datapoint" },
       { name: "target", type: "String", description: "Target/expected output" },
       { name: "metadata", type: "String", description: "Additional metadata" },
+      {
+        name: "task_id",
+        type: "String",
+        description: "Task id evaluations group trials by; unique within the dataset",
+      },
     ],
   },
   dataset_datapoint_versions: {
@@ -201,30 +280,49 @@ export const tableSchemas: Record<string, TableSchema> = {
         description: "When the dataset datapoint version was created",
       },
       { name: "dataset_id", type: "UUID", description: "Unique identifier for the dataset" },
+      { name: "dataset_name", type: "String", description: "Name of the dataset" },
       { name: "data", type: "String", description: "Input data for the dataset datapoint" },
       { name: "target", type: "String", description: "Target/expected output" },
       { name: "metadata", type: "String", description: "Additional metadata" },
+      {
+        name: "task_id",
+        type: "String",
+        description: "Task id evaluations group trials by; unique within the dataset",
+      },
     ],
   },
-  evaluation_datapoints: {
-    description: "Results from evaluations including scores, executor output, and trace data",
+  evaluation_trials: {
+    description:
+      "Results from evaluations, one row per trial, including scores, executor output, and trace data. `evaluation_datapoints` is an alias",
     columns: [
       { name: "id", type: "UUID", description: "Unique identifier for the evaluation datapoint" },
       { name: "evaluation_id", type: "UUID", description: "Unique identifier for the evaluation" },
+      { name: "evaluation_name", type: "String", description: "Name of the evaluation" },
       { name: "trace_id", type: "UUID", description: "Unique identifier for the trace" },
-      { name: "created_at", type: "DateTime64(9, 'UTC')", description: "When the evaluation datapoint was created" },
+      { name: "created_at", type: "DateTime64(9, 'UTC')", description: "When the Trial was first saved" },
       { name: "data", type: "String", description: "Input data for the evaluation datapoint" },
       { name: "target", type: "String", description: "Target/expected output" },
       { name: "metadata", type: "String", description: "Additional metadata as stringified JSON" },
       { name: "executor_output", type: "String", description: "Output from the executor" },
       { name: "index", type: "UInt64", description: "Index of the evaluation datapoint within the evaluation" },
+      {
+        name: "task_id",
+        type: "String",
+        description: "Task (test case) id; rows sharing a task_id within an evaluation are repeated trials of one task",
+      },
+      {
+        name: "task_version_hash",
+        type: "String",
+        description:
+          "Content hash of the eval dataset task version the trial ran ('' if unknown); the task's name is metadata.dataset_task",
+      },
       { name: "group_id", type: "String", description: "Group identifier of the evaluation run" },
       {
         name: "scores",
         type: "String",
         description: "Scores for the evaluation datapoint as a stringified JSON object from score name to value",
       },
-      { name: "updated_at", type: "DateTime64(9, 'UTC')", description: "When the datapoint was last updated" },
+      { name: "updated_at", type: "DateTime64(9, 'UTC')", description: "When the Trial was last updated" },
       {
         name: "dataset_id",
         type: "UUID",
@@ -279,7 +377,8 @@ export const tableSchemas: Record<string, TableSchema> = {
         name: "status",
         type: "String",
         enumType: "signal_run_status",
-        description: "Status of the signal run",
+        description:
+          "Pipeline stage of the signal run: 'PENDING' (elected, waiting on the agent), 'PROCESSING' (agent running), 'COMPLETED', 'FAILED'",
       },
       {
         name: "mode",
@@ -304,9 +403,10 @@ export const tableSchemas: Record<string, TableSchema> = {
     columns: [
       { name: "id", type: "UUID", description: "Unique identifier for the signal event" },
       { name: "signal_id", type: "UUID", description: "Unique identifier for the signal" },
+      { name: "signal_name", type: "String", description: "Current name of the signal" },
       { name: "trace_id", type: "UUID", description: "Unique identifier for the trace" },
       { name: "run_id", type: "UUID", description: "Unique identifier for the run" },
-      { name: "name", type: "String", description: "Name of the signal event" },
+      { name: "name", type: "String", description: "Alias of signal_name, kept for older queries" },
       { name: "payload", type: "String", description: "Payload of the signal event as stringified JSON" },
       { name: "timestamp", type: "DateTime64(9, 'UTC')", description: "When the signal event occurred" },
       {
@@ -315,15 +415,189 @@ export const tableSchemas: Record<string, TableSchema> = {
         description: "Numeric severity level. 0 = INFO, 1 = WARNING, 2 = CRITICAL",
       },
       {
-        name: "summary",
-        type: "String",
-        description: "Short, human-readable description of the event. May be empty for older events",
-      },
-      {
         name: "clusters",
         type: "Array(UUID)",
         description: "Cluster IDs this event belongs to. Excludes L0 clusters",
       },
+      {
+        name: "leaf_clusters",
+        type: "Array(UUID)",
+        description: "L1 (finest named) cluster IDs this event belongs to",
+      },
+      {
+        name: "cluster_details",
+        type: "Array(Tuple(id UUID, name String, level UInt8))",
+        description: "Named clusters this event belongs to, with name and level. Excludes L0 clusters",
+      },
+      {
+        name: "signal_version",
+        type: "UInt32",
+        description: "Signal definition version that produced the event. 0 predates versioning",
+      },
+    ],
+  },
+  signals: {
+    description:
+      "Signal definitions stored in Postgres: prompt, output schema, model, and current version. Join to signal_events, signal_runs, or traces.signal_events on signals.id = signal_id",
+    columns: [
+      { name: "id", type: "UUID", description: "Unique identifier for the signal" },
+      { name: "name", type: "String", description: "Signal name, unique per project" },
+      { name: "prompt", type: "String", description: "Signal definition prompt" },
+      {
+        name: "structured_output_schema",
+        type: "String",
+        description: "JSON schema the signal's output conforms to",
+      },
+      { name: "metadata", type: "String", description: "Signal metadata, as a JSON object" },
+      {
+        name: "llm_model",
+        type: "Nullable(String)",
+        description: "Model the signal runs on; NULL when it uses the deployment default",
+      },
+      { name: "created_at", type: "DateTime64(6)", description: "When the signal was created" },
+      { name: "version", type: "Int32", description: "Current definition version" },
+    ],
+  },
+  evaluations: {
+    description:
+      "Evaluations stored in Postgres: name, group and metadata. Join to evaluation_datapoints on evaluations.id = evaluation_id",
+    columns: [
+      { name: "id", type: "UUID", description: "Unique identifier for the evaluation" },
+      { name: "name", type: "String", description: "Evaluation name" },
+      { name: "group_id", type: "String", description: "Group the evaluation belongs to" },
+      { name: "metadata", type: "Nullable(String)", description: "Evaluation metadata, as a JSON object" },
+      { name: "created_at", type: "DateTime64(6)", description: "When the evaluation was created" },
+    ],
+  },
+  datasets: {
+    description: "Datasets stored in Postgres. Join to dataset_datapoints on datasets.id = dataset_id",
+    columns: [
+      { name: "id", type: "UUID", description: "Unique identifier for the dataset" },
+      { name: "name", type: "String", description: "Dataset name" },
+      { name: "indexed_on", type: "Nullable(String)", description: "Legacy indexing setting, unused; usually NULL" },
+      { name: "created_at", type: "DateTime64(6)", description: "When the dataset was created" },
+    ],
+  },
+  dashboards: {
+    description: "Project dashboards stored in Postgres. Join to dashboard_charts on dashboards.id = dashboard_id",
+    columns: [
+      { name: "id", type: "UUID", description: "Unique identifier for the dashboard" },
+      { name: "name", type: "String", description: "Dashboard name" },
+      { name: "created_at", type: "DateTime64(6)", description: "When the dashboard was created" },
+    ],
+  },
+  dashboard_charts: {
+    description:
+      "Charts on project dashboards, stored in Postgres. The grid is 12 columns wide; settings.layout holds {x, y, w, h} in grid units",
+    columns: [
+      { name: "id", type: "UUID", description: "Unique identifier for the chart" },
+      { name: "dashboard_id", type: "UUID", description: "Id of the dashboard the chart is on" },
+      { name: "name", type: "String", description: "Chart title" },
+      { name: "query", type: "String", description: "SQL the chart runs, with time-range parameters" },
+      {
+        name: "settings",
+        type: "String",
+        description: "Chart settings as a JSON object: {config, layout, queryStructure}",
+      },
+      { name: "created_at", type: "DateTime64(6)", description: "When the chart was created" },
+    ],
+  },
+  alerts: {
+    description:
+      "Signal alerts stored in Postgres. Join to alert_targets and alert_filters on alerts.id = alert_id, and to signals on alerts.signal_id = signals.id",
+    columns: [
+      { name: "id", type: "UUID", description: "Unique identifier for the alert" },
+      { name: "name", type: "String", description: "Alert name" },
+      { name: "type", type: "String", description: "SIGNAL_EVENT or NEW_CLUSTER" },
+      { name: "signal_id", type: "UUID", description: "Id of the signal the alert watches" },
+      {
+        name: "metadata",
+        type: "String",
+        description:
+          "Alert settings as a JSON object: severities (0 info, 1 warning, 2 critical), skipSimilar, disabled",
+      },
+      { name: "created_at", type: "DateTime64(6)", description: "When the alert was created" },
+    ],
+  },
+  alert_targets: {
+    description: "Where alerts are delivered, stored in Postgres: one row per Slack channel or subscribed member email",
+    columns: [
+      { name: "id", type: "UUID", description: "Unique identifier for the target" },
+      { name: "alert_id", type: "UUID", description: "Id of the alert" },
+      { name: "type", type: "String", description: "SLACK or EMAIL" },
+      { name: "channel_id", type: "Nullable(String)", description: "Slack channel id" },
+      { name: "channel_name", type: "Nullable(String)", description: "Slack channel name" },
+      { name: "email", type: "Nullable(String)", description: "Subscribed member's email" },
+      { name: "created_at", type: "DateTime64(6)", description: "When the target was added" },
+    ],
+  },
+  alert_filters: {
+    description:
+      "Conditions an alert's signal events must match, stored in Postgres. Conditions in a row are ANDed; rows are ORed",
+    columns: [
+      { name: "id", type: "UUID", description: "Unique identifier for the filter group" },
+      { name: "alert_id", type: "UUID", description: "Id of the alert" },
+      { name: "value", type: "String", description: "JSON array of conditions {column, operator, value}" },
+      { name: "created_at", type: "DateTime64(6)", description: "When the filter group was added" },
+    ],
+  },
+  table_views: {
+    description:
+      "Saved views of the app's data tables, stored in Postgres and shared by the project: column layout plus filters, search and sort",
+    columns: [
+      { name: "id", type: "UUID", description: "Unique identifier for the view" },
+      {
+        name: "resource",
+        type: "String",
+        description:
+          "Table the view belongs to: traces, spans, sessions, evaluations, datasets, … or signal-events:<signal id>",
+      },
+      { name: "name", type: "String", description: "View name, unique per table" },
+      {
+        name: "config",
+        type: "String",
+        description:
+          "View as a JSON object: columnOrder, columnVisibility, columnSizing, customColumns, filters, search, sortBy, sortDirection, isDefault",
+      },
+      { name: "created_at", type: "DateTime64(6)", description: "When the view was created" },
+      { name: "updated_at", type: "DateTime64(6)", description: "When the view was last saved" },
+    ],
+  },
+  agents: {
+    description:
+      "Agents detected by agent versioning, stored in Postgres. Join to agent_versions on agents.id = agent_id",
+    columns: [
+      { name: "id", type: "UUID", description: "Unique identifier for the agent" },
+      { name: "name", type: "Nullable(String)", description: "Name set in the UI; NULL until renamed" },
+      { name: "agent_hash", type: "String", description: "Agent identity, the agent_hash in traces.agent_versions" },
+      { name: "release_mode", type: "UInt8", description: "1 once versions are decided per release" },
+      { name: "created_at", type: "DateTime64(6)", description: "When the agent was detected" },
+    ],
+  },
+  agent_versions: {
+    description:
+      "Versions of each agent, stored in Postgres. Join to traces.agent_versions on version_hash; group by shown_version_hash to count deleted versions under the version they are shown as",
+    columns: [
+      { name: "id", type: "UUID", description: "Unique identifier for the version" },
+      { name: "agent_id", type: "UUID", description: "Id of the agent" },
+      { name: "version_number", type: "Int32", description: "Version number shown in the UI (v1, v2, …)" },
+      {
+        name: "version_hash",
+        type: "String",
+        description: "Version identity, the version_hash in traces.agent_versions",
+      },
+      {
+        name: "shown_version_hash",
+        type: "String",
+        description:
+          "For a deleted version, the version_hash of the nearest earlier version still shown; otherwise its own",
+      },
+      {
+        name: "deleted_at",
+        type: "Nullable(DateTime64(6))",
+        description: "When the version was deleted in the UI; NULL if not deleted",
+      },
+      { name: "created_at", type: "DateTime64(6)", description: "When the version was created" },
     ],
   },
   clusters: {
@@ -338,7 +612,11 @@ export const tableSchemas: Record<string, TableSchema> = {
         description: "Level of the cluster in the hierarchy. Higher levels are coarser groupings",
       },
       { name: "parent_id", type: "UUID", description: "ID of the parent cluster. Nil UUID for top-level clusters" },
-      { name: "num_signal_events", type: "UInt32", description: "Number of signal events in the cluster" },
+      {
+        name: "num_signal_events",
+        type: "UInt32",
+        description: "Number of clustered event summaries in the cluster (an event contributes once per summary)",
+      },
       { name: "num_children_clusters", type: "UInt16", description: "Number of immediate child clusters" },
       { name: "created_at", type: "DateTime64(9, 'UTC')", description: "When the cluster was created" },
       { name: "updated_at", type: "DateTime64(9, 'UTC')", description: "When the cluster was last updated" },
@@ -438,6 +716,30 @@ const customCompletions = (textBefore: string, searchTerm: string) => {
   return [...buildEnumOptions(allEnumTypes, searchTerm, (v) => `'${v}'`), ...clickhouseFunctionCompletions(searchTerm)];
 };
 
+// --- Query parameters ---------------------------------------------------------
+// Completing on `{` is the main way anyone discovers parameters exist, so it offers the built-ins
+// plus any name already in the query, and applies the full `{name:Type}` form.
+const parameterCompletions = (docText: string, partial: string) => {
+  const declared = new Map<string, string>(
+    Object.entries(BUILT_IN_PARAMETERS).map(([name, spec]) => [name, spec.declaredType])
+  );
+  for (const ref of findParameterRefs(docText)) {
+    if (!declared.has(ref.name)) declared.set(ref.name, ref.declaredType);
+  }
+
+  return Array.from(declared.entries())
+    .filter(([name]) => matchesSearch(name, partial))
+    .map(([name, declaredType]) => ({
+      label: `{${name}:${declaredType}}`,
+      type: "variable",
+      detail: "parameter",
+      info:
+        BUILT_IN_PARAMETERS[name]?.description ??
+        "Query parameter. Give it a value in the parameters bar below the editor.",
+      apply: `{${name}:${declaredType}}`,
+    }));
+};
+
 // --- Sorting -----------------------------------------------------------------
 const relevanceScore = (label: string, search: string) => {
   const a = label.toLowerCase();
@@ -452,10 +754,20 @@ const sortByRelevance = (options: any[], searchTerm: string) =>
       relevanceScore(a.label, searchTerm) - relevanceScore(b.label, searchTerm) || a.label.localeCompare(b.label)
   );
 
+// Old names the query engine still accepts. Kept out of `tableSchemas` so autocomplete and
+// the AI prompt list each table once; `config.tables` may still scope by the old name.
+const tableAliases: Record<string, string> = {
+  evaluation_datapoints: "evaluation_trials",
+};
+
 // Filters default tables to `config.tables` (if set) and merges `customTables`.
 export function resolveTableSchemas(config?: SQLSchemaConfig): Record<string, TableSchema> {
   const base = config?.tables
-    ? Object.fromEntries(config.tables.filter((t) => t in tableSchemas).map((t) => [t, tableSchemas[t]]))
+    ? Object.fromEntries(
+        config.tables
+          .map((t) => [t, tableSchemas[t] ?? tableSchemas[tableAliases[t]]] as const)
+          .filter(([, schema]) => schema !== undefined)
+      )
     : { ...tableSchemas };
   return config?.customTables ? { ...base, ...config.customTables } : base;
 }
@@ -565,6 +877,13 @@ function createScopedCompletionSource(scopedSchemas: Record<string, TableSchema>
       };
     }
 
+    const brace = context.matchBefore(/\{\w*/);
+    if (brace) {
+      const options = parameterCompletions(context.state.doc.toString(), brace.text.slice(1).toLowerCase());
+      if (options.length === 0) return null;
+      return { from: brace.from, options, validFor: /^\{\w*$/ };
+    }
+
     const word = context.matchBefore(/\w*/);
     if (!word || (word.from === word.to && !context.explicit)) return null;
     const searchTerm = word.text.toLowerCase();
@@ -619,37 +938,37 @@ function computeKnownIdentifiers(schemas: Record<string, TableSchema>): Set<stri
 
 const sqlSyntaxHighlightStyle: CreateThemeOptions["styles"] = [
   // Keywords (SELECT, FROM, WHERE, etc.)
-  { tag: t.keyword, color: "#C586C0" },
+  { tag: t.keyword, color: "var(--sql-keyword)" },
 
   // Strings
-  { tag: t.string, color: "#CE9178" },
-  { tag: t.special(t.string), color: "#CE9178" },
+  { tag: t.string, color: "var(--sql-string)" },
+  { tag: t.special(t.string), color: "var(--sql-string)" },
 
   // Numbers
-  { tag: t.number, color: "#B5CEA8" },
-  { tag: t.integer, color: "#B5CEA8" },
-  { tag: t.float, color: "#B5CEA8" },
+  { tag: t.number, color: "var(--sql-number)" },
+  { tag: t.integer, color: "var(--sql-number)" },
+  { tag: t.float, color: "var(--sql-number)" },
 
   // Comments
-  { tag: t.comment, color: "#6A9955" },
-  { tag: t.lineComment, color: "#6A9955" },
-  { tag: t.blockComment, color: "#6A9955" },
+  { tag: t.comment, color: "var(--sql-comment)" },
+  { tag: t.lineComment, color: "var(--sql-comment)" },
+  { tag: t.blockComment, color: "var(--sql-comment)" },
 
   // Operators and punctuation
-  { tag: t.operator, color: "#D4D4D4" },
-  { tag: t.punctuation, color: "#D4D4D4" },
-  { tag: t.separator, color: "#D4D4D4" },
-  { tag: t.bracket, color: "#D4D4D4" },
-  { tag: t.paren, color: "#D4D4D4" },
+  { tag: t.operator, color: "var(--sql-text)" },
+  { tag: t.punctuation, color: "var(--sql-text)" },
+  { tag: t.separator, color: "var(--sql-text)" },
+  { tag: t.bracket, color: "var(--sql-text)" },
+  { tag: t.paren, color: "var(--sql-text)" },
 
   // Types
-  { tag: t.typeName, color: "#4EC9B0" },
-  { tag: t.className, color: "#4EC9B0" },
+  { tag: t.typeName, color: "var(--sql-type)" },
+  { tag: t.className, color: "var(--sql-type)" },
 
   // Special values
-  { tag: t.bool, color: "#569CD6" },
-  { tag: t.null, color: "#569CD6" },
-  { tag: t.self, color: "#569CD6" },
+  { tag: t.bool, color: "var(--sql-constant)" },
+  { tag: t.null, color: "var(--sql-constant)" },
+  { tag: t.self, color: "var(--sql-constant)" },
 ];
 
 export const theme = createTheme({
@@ -672,13 +991,13 @@ const editorBaseStyles = {
     position: "relative",
   },
   ".cm-searchMatch": {
-    backgroundColor: "hsl(var(--primary) / 0.3)",
-    border: "1px solid hsl(var(--primary))",
+    backgroundColor: "oklch(from var(--color-primary) l c h / 0.3)",
+    border: "1px solid var(--color-primary)",
     borderRadius: "3px",
   },
   ".cm-searchMatch-selected": {
-    backgroundColor: "hsl(var(--primary))",
-    color: "hsl(var(--primary-foreground))",
+    backgroundColor: "var(--color-primary)",
+    color: "var(--color-primary-foreground)",
     fontWeight: "600",
   },
 };
@@ -686,30 +1005,30 @@ const editorBaseStyles = {
 // Syntax highlighting styles for SQL identifiers
 const syntaxHighlightStyles = {
   ".cm-content .cm-sql-function": {
-    color: "#DCDCAA",
+    color: "var(--sql-function)",
   },
   ".cm-line .cm-sql-function": {
-    color: "#DCDCAA",
+    color: "var(--sql-function)",
   },
   ".cm-content .cm-sql-known-identifier": {
-    color: "#9CDCFE",
+    color: "var(--sql-identifier)",
   },
   ".cm-line .cm-sql-known-identifier": {
-    color: "#9CDCFE",
+    color: "var(--sql-identifier)",
   },
   ".cm-content .cm-sql-unknown-identifier": {
-    color: "#D4D4D4",
+    color: "var(--sql-text)",
   },
   ".cm-line .cm-sql-unknown-identifier": {
-    color: "#D4D4D4",
+    color: "var(--sql-text)",
   },
 };
 
 // Autocomplete dropdown styles
 const autocompleteStyles = {
   ".cm-tooltip.cm-tooltip-autocomplete": {
-    background: "hsl(var(--background))",
-    border: "1px solid hsl(var(--border))",
+    background: "var(--color-background)",
+    border: "1px solid var(--color-border)",
     borderRadius: "6px",
     boxShadow: "0 4px 12px rgba(0, 0, 0, 0.15)",
     // Note: don't use overflow:hidden here as it clips the info panel
@@ -725,8 +1044,8 @@ const autocompleteStyles = {
     gap: "6px",
   },
   ".cm-tooltip-autocomplete ul li[aria-selected]": {
-    background: "hsl(var(--accent))",
-    color: "hsl(var(--accent-foreground))",
+    background: "var(--color-surface-500)",
+    color: "var(--color-foreground-50)",
   },
   ".cm-completionIcon": {
     width: "14px",
@@ -739,7 +1058,7 @@ const autocompleteStyles = {
     justifyContent: "center",
   },
   ".cm-completionIcon-function": {
-    color: "#DCDCAA",
+    color: "var(--sql-function)",
   },
   ".cm-completionIcon-function::after": {
     content: "'ƒ'",
@@ -747,57 +1066,65 @@ const autocompleteStyles = {
     fontSize: "13px",
   },
   ".cm-completionIcon-property": {
-    color: "#9CDCFE",
+    color: "var(--sql-identifier)",
   },
   ".cm-completionIcon-property::after": {
     content: "'◇'",
     fontSize: "11px",
   },
   ".cm-completionIcon-keyword": {
-    color: "#C586C0",
+    color: "var(--sql-keyword)",
   },
   ".cm-completionIcon-keyword::after": {
     content: "'⊞'",
     fontSize: "11px",
   },
   ".cm-completionIcon-enum": {
-    color: "#4EC9B0",
+    color: "var(--sql-type)",
   },
   ".cm-completionIcon-enum::after": {
     content: "'◆'",
     fontSize: "11px",
   },
   ".cm-completionIcon-type": {
-    color: "#4EC9B0",
+    color: "var(--sql-type)",
   },
   ".cm-completionIcon-type::after": {
     content: "'T'",
     fontWeight: "600",
     fontSize: "11px",
   },
+  ".cm-completionIcon-variable": {
+    color: "hsl(var(--primary))",
+  },
+  ".cm-completionIcon-variable::after": {
+    content: "'{}'",
+    fontSize: "10px",
+    fontWeight: "600",
+  },
   ".cm-completionLabel": {
-    color: "hsl(var(--foreground))",
+    color: "var(--color-foreground)",
   },
   ".cm-completionMatchedText": {
-    color: "hsl(var(--primary))",
+    color: "var(--color-primary-text)",
     fontWeight: "600",
     textDecoration: "none",
   },
   ".cm-completionDetail": {
-    color: "hsl(var(--muted-foreground))",
+    color: "var(--color-muted-foreground)",
     fontStyle: "normal",
     marginLeft: "auto",
     fontSize: "11px",
   },
   ".cm-tooltip.cm-completionInfo": {
-    background: "hsl(var(--background))",
-    border: "1px solid hsl(var(--border))",
+    background: "var(--color-background)",
+    border: "1px solid var(--color-border)",
     borderRadius: "6px",
     padding: "6px 10px",
     maxWidth: "400px",
     fontSize: "12px",
     fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
-    color: "hsl(var(--muted-foreground))",
+    color: "var(--color-muted-foreground)",
     boxShadow: "0 4px 12px rgba(0, 0, 0, 0.15)",
     whiteSpace: "pre-wrap",
     lineHeight: "1.4",
@@ -808,8 +1135,8 @@ const autocompleteStyles = {
 const signatureHelpStyles = {
   ".cm-tooltip .signature-help": {
     padding: "6px 10px",
-    background: "hsl(var(--background))",
-    border: "1px solid hsl(var(--border))",
+    background: "var(--color-background)",
+    border: "1px solid var(--color-border)",
     borderRadius: "6px",
     fontFamily: "'Monaco', 'Menlo', 'Ubuntu Mono', monospace",
     fontSize: "13px",
@@ -818,8 +1145,10 @@ const signatureHelpStyles = {
   },
   ".signature-help": {
     padding: "6px 10px !important",
-    background: "hsl(var(--background))",
-    border: "1px solid hsl(var(--border))",
+    // The theme is declared dark, so CodeMirror's base tooltip text is white in light mode too.
+    color: "var(--color-foreground)",
+    background: "var(--color-background)",
+    border: "1px solid var(--color-border)",
     borderRadius: "6px",
     fontFamily: "'Monaco', 'Menlo', 'Ubuntu Mono', monospace",
     fontSize: "13px",
@@ -827,52 +1156,52 @@ const signatureHelpStyles = {
     boxShadow: "0 4px 12px rgba(0, 0, 0, 0.15)",
   },
   ".signature-help .signature-function-name": {
-    color: "hsl(var(--primary))",
+    color: "var(--color-primary-text)",
     fontWeight: "600",
   },
   ".signature-help .signature-param": {
-    color: "hsl(var(--foreground))",
+    color: "var(--color-foreground)",
   },
   ".signature-help .signature-param-current": {
-    color: "hsl(var(--primary))",
+    color: "var(--color-primary-text)",
     fontWeight: "700",
-    background: "hsl(var(--primary) / 0.1)",
+    background: "oklch(from var(--color-primary) l c h / 0.1)",
     padding: "1px 3px",
     borderRadius: "3px",
   },
   ".signature-help .signature-return-type": {
-    color: "hsl(var(--muted-foreground))",
+    color: "var(--color-muted-foreground)",
     fontSize: "12px",
     marginLeft: "6px",
   },
   ".signature-help .signature-description": {
     marginTop: "6px",
     paddingTop: "6px",
-    borderTop: "1px solid hsl(var(--border))",
-    color: "hsl(var(--muted-foreground))",
+    borderTop: "1px solid var(--color-border)",
+    color: "var(--color-muted-foreground)",
     fontSize: "12px",
     fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
   },
   ".signature-help .signature-param-details": {
     marginTop: "6px",
     paddingTop: "6px",
-    borderTop: "1px solid hsl(var(--border))",
+    borderTop: "1px solid var(--color-border)",
     fontSize: "12px",
     fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
   },
   ".signature-help .signature-param-type": {
-    color: "hsl(var(--muted-foreground))",
+    color: "var(--color-muted-foreground)",
     fontFamily: "'Monaco', 'Menlo', 'Ubuntu Mono', monospace",
     marginLeft: "4px",
   },
   ".signature-help .signature-param-details div": {
     marginTop: "3px",
-    color: "hsl(var(--muted-foreground))",
+    color: "var(--color-muted-foreground)",
   },
 };
 
 // Combined editor theme
-export const editorTheme = EditorView.theme({
+const editorTheme = EditorView.theme({
   ...editorBaseStyles,
   ...syntaxHighlightStyles,
   ...autocompleteStyles,

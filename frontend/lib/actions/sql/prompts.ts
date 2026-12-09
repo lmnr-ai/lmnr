@@ -55,7 +55,22 @@ LIMIT n
 Additional rules:
 - Only generate SELECT queries
 - Join relationships: spans.trace_id = traces.id, signal_events.trace_id = traces.id
+- For per-trace signal/cluster questions prefer traces.signal_events and traces.clusters over joining
+  signal_events: ARRAY JOIN signal_events AS e, ARRAY JOIN clusters AS c
 </task>
+
+<parameters>
+The editor binds these ClickHouse query parameters, and the user can change their values without
+editing the SQL. Use them instead of hardcoding a time window or a bucket size:
+- {start_time:DateTime64} - start of the time window
+- {end_time:DateTime64} - end of the time window
+- {interval_unit:String} - time-series bucket unit, used as toInterval(1, {interval_unit:String})
+
+Filter on a time range with: start_time >= {start_time:DateTime64} AND start_time <= {end_time:DateTime64}
+Bucket a time series with: toStartOfInterval(start_time, toInterval(1, {interval_unit:String})) AS time
+
+Do NOT invent other parameter names - the user would have to fill each one in before the query runs.
+</parameters>
 
 <examples>
 Recent traces:
@@ -107,10 +122,29 @@ Has error status: if(status = 'error', 1, 0)
 </examples>`,
 };
 
+const datasetExpressionMode: ModeConfig = {
+  tables: ["dataset_datapoints"],
+  prompt: `<task>
+Generate a ClickHouse SQL expression (NOT a full query).
+This expression will be used as a custom column: SELECT expression FROM dataset_datapoints
+
+Output only the expression - no SELECT, FROM, or WHERE clauses.
+</task>
+
+<examples>
+Extract data field: simpleJSONExtractString(data, 'question')
+Extract target field: simpleJSONExtractString(target, 'answer')
+Extract metadata value: simpleJSONExtractString(metadata, 'key')
+Length of data: length(data)
+Conditional label: if(simpleJSONExtractFloat(target, 'score') > 0.5, 'pass', 'fail')
+</examples>`,
+};
+
 const MODE_CONFIGS: Record<GenerationMode, ModeConfig> = {
   query: queryMode,
   "eval-expression": evalExpressionMode,
   "trace-expression": traceExpressionMode,
+  "dataset-expression": datasetExpressionMode,
 };
 
 export function getGenerationPrompts(mode: GenerationMode = "query", currentQuery?: string) {

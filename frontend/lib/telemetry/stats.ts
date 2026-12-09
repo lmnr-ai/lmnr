@@ -1,5 +1,11 @@
+import { desc, like, sql } from "drizzle-orm";
+
 import { clickhouseClient } from "@/lib/clickhouse/client";
+import { db } from "@/lib/db/drizzle";
+import { users } from "@/lib/db/migrations/schema";
 import { Feature, isFeatureEnabled } from "@/lib/features/features";
+import { getLicenseStatus, getTrialStartedAt } from "@/lib/license";
+import { getInstanceCreatedAt } from "@/lib/telemetry/instance";
 
 // Each ClickHouse `_v0` view Laminar exposes is a project-parameterized view
 // function ({project_id:UUID}), so it can't be counted directly. Instead we map
@@ -7,9 +13,13 @@ import { Feature, isFeatureEnabled } from "@/lib/features/features";
 // cheap row counts from system.tables.total_rows — no full scans, no FINAL, no
 // per-project iteration. Keep this in sync with query-engine's
 // _setup_default_tables() view registry.
+//
+// Counts are pre-merge row counts, so tables that fold rows (traces_agg's
+// per-batch partials, the ReplacingMergeTrees) read above their logical entity
+// count. Fine for a usage-magnitude signal.
 const VIEW_BACKING_TABLES: Record<string, string> = {
   spans_v0: "spans",
-  traces_v0: "traces_replacing",
+  traces_v0: "traces_agg",
   dataset_datapoints_v0: "dataset_datapoints",
   dataset_datapoint_versions_v0: "dataset_datapoints",
   evaluation_datapoints_v0: "evaluation_datapoints",
@@ -19,7 +29,7 @@ const VIEW_BACKING_TABLES: Record<string, string> = {
   labeling_queue_items_v0: "labeling_queue_items",
   clusters_v0: "signal_event_clusters",
   signal_events_all_v0: "signal_events",
-  event_clusters_all_v0: "events_to_clusters",
+  event_clusters_all_v0: "signal_event_summaries",
 };
 
 interface TableRow {
@@ -27,7 +37,7 @@ interface TableRow {
   total_rows: string | number | null;
 }
 
-export const collectViewCounts = async (): Promise<Record<string, number>> => {
+const collectViewCounts = async (): Promise<Record<string, number>> => {
   const db = process.env.CLICKHOUSE_DB || "default";
   const result = await clickhouseClient.query({
     query: `
@@ -56,10 +66,9 @@ export const collectViewCounts = async (): Promise<Record<string, number>> => {
 
 // Snapshot of which optional features the deployment has turned on. Booleans
 // only — no values, endpoints, or credentials.
-export const collectFeatureFlags = (): Record<string, boolean> => {
+const collectFeatureFlags = (): Record<string, boolean> => {
   const flags: Feature[] = [
     Feature.SIGNALS,
-    Feature.CLUSTERING,
     Feature.AGENT,
     Feature.SLACK,
     Feature.GITHUB_AUTH,
@@ -73,13 +82,48 @@ export const collectFeatureFlags = (): Record<string, boolean> => {
   return Object.fromEntries(flags.map((f) => [f, isFeatureEnabled(f)]));
 };
 
+const toIso = (value: string | Date | null): string | null => (value ? new Date(value).toISOString() : null);
+
+// A trial that keeps restarting on an instance installed long ago shows up as
+// trial_started_at drifting away from instance_created_at.
+const collectTrialDates = async (): Promise<Record<string, string | null>> => {
+  const [trialStartedAt, instanceCreatedAt] = await Promise.all([
+    getTrialStartedAt().catch(() => null),
+    getInstanceCreatedAt().catch(() => null),
+  ]);
+  return { trial_started_at: toIso(trialStartedAt), instance_created_at: toIso(instanceCreatedAt) };
+};
+
+const MAX_EMAIL_DOMAINS = 20;
+
+// Domains only, never addresses: they say which companies run an instance.
+const collectEmailDomains = async (): Promise<string[]> => {
+  const domain = sql<string>`lower(split_part(${users.email}, '@', 2))`;
+  const rows = await db
+    .select({ domain })
+    .from(users)
+    .where(like(users.email, "%@%"))
+    .groupBy(domain)
+    .orderBy(desc(sql`count(*)`), domain)
+    .limit(MAX_EMAIL_DOMAINS);
+  return rows.map((row) => row.domain);
+};
+
 export interface TelemetrySnapshot {
   properties: Record<string, unknown>;
   setProperties: Record<string, unknown>;
 }
 
 export const collectSnapshot = async (): Promise<TelemetrySnapshot> => {
-  const counts = await collectViewCounts();
+  const [counts, license, emailDomains] = await Promise.all([
+    collectViewCounts(),
+    getLicenseStatus(),
+    collectEmailDomains().catch((error) => {
+      console.error("Failed to collect telemetry email domains:", error);
+      return [];
+    }),
+  ]);
+  const trialDates = license ? await collectTrialDates() : {};
   const countProps = Object.fromEntries(Object.entries(counts).map(([view, n]) => [`count_${view}`, n]));
 
   const features = collectFeatureFlags();
@@ -87,13 +131,17 @@ export const collectSnapshot = async (): Promise<TelemetrySnapshot> => {
 
   const version = process.env.NEXT_PUBLIC_APP_VERSION || process.env.npm_package_version || "unknown";
   const environment = process.env.ENVIRONMENT || "unknown";
-  // Optional operator-set consent label. Lets known accounts opt in to being
-  // identifiable; absent by default so telemetry stays anonymous.
+  // Optional operator-set label, so an operator can name the deployment.
   const label = process.env.LAMINAR_TELEMETRY_LABEL;
 
   const common = {
     version,
     environment,
+    // Status only, never the customer or key. "none" for an OSS app-server.
+    license_status: license?.status ?? "none",
+    ...trialDates,
+    // Most users first.
+    email_domains: emailDomains,
     ...countProps,
     ...featureProps,
     ...(label ? { label } : {}),

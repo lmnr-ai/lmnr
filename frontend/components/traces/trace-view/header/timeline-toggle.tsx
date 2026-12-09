@@ -13,10 +13,9 @@ export default function CondensedTimelineControls({ enabled, setEnabled, classNa
   return (
     <div
       className={cn(
-        "absolute z-40 top-full flex items-end overflow-hidden transition-all duration-200",
-        enabled
-          ? "right-0 h-6 w-7 bg-muted border-b border-l rounded-none rounded-bl "
-          : "right-2 h-6 bg-background border rounded-md hover:bg-muted",
+        // Opaque base: the button floats over the timeline, and its emphasis tint alone would let rows show through.
+        "absolute z-40 top-full flex items-center overflow-hidden bg-surface transition-all duration-200",
+        enabled ? "right-0 h-[26px] w-[26px] rounded-none rounded-bl" : "right-2 h-[26px] rounded-md",
         className
       )}
     >
@@ -24,12 +23,15 @@ export default function CondensedTimelineControls({ enabled, setEnabled, classNa
         onClick={() => setEnabled(!enabled)}
         variant="ghost"
         size="icon"
-        className={cn("transition-all duration-200", enabled ? "size-5 min-w-5" : "h-6 w-auto px-1.5 text-xs")}
+        className={cn(
+          "bg-emphasis-2 transition-all duration-200 hover:overlay-hover active:overlay-selected",
+          enabled ? "size-[26px] min-w-[26px] rounded-none rounded-bl" : "h-full w-auto px-2 py-0 text-xs"
+        )}
       >
         {enabled ? (
           <X className="size-3.5" />
         ) : (
-          <span className="flex items-center text-xs h-6 gap-1">
+          <span className="flex h-[26px] items-center gap-1 text-xs">
             <GanttChart size={14} />
             Timeline
           </span>

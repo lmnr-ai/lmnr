@@ -102,6 +102,17 @@ export class CacheManager {
     }
   }
 
+  /** Sets `key` only when it is absent; resolves whether this call set it. */
+  async setIfAbsent<T>(key: string, value: T, expireAfterSeconds: number): Promise<boolean> {
+    if (this.useRedis) {
+      const client = await this.getRedisClient();
+      return (await client.set(key, JSON.stringify(value), "EX", expireAfterSeconds, "NX")) === "OK";
+    }
+    if ((await this.get(key)) !== null) return false;
+    this.memoryCache.set(key, { value, expiresAt: Date.now() + expireAfterSeconds * 1000 });
+    return true;
+  }
+
   async remove(key: string): Promise<void> {
     if (this.useRedis) {
       const client = await this.getRedisClient();
@@ -182,7 +193,7 @@ export class CacheManager {
     if (this.useRedis) {
       const client = await this.getRedisClient();
       try {
-        return await client.zrange(key, start, stop);
+        return await client.zrange(key, start, String(stop));
       } catch (e) {
         console.error("Error getting zrange from cache", e);
         return [];
@@ -241,31 +252,41 @@ export const PROJECT_API_KEY_CACHE_KEY = "project_api_key";
 // and is repopulated from a fresh DB query — no key bump needed.
 export const PROJECT_CACHE_KEY = "project";
 export const WORKSPACE_BYTES_USAGE_CACHE_KEY = "workspace_bytes_usage";
-// Signal usage is cached as raw accumulated token counts (input, cache-read,
-// and output kept in separate keys because each is priced at a different
-// per-token rate); cost in micro-USD is derived at read time so a rate change
-// re-prices the hot cache too. These keys are brand new (the old step-count key
-// was `workspace_signal_runs_usage`), so no version suffix is needed.
-// Must stay in sync with the Rust constants in `app-server/src/cache/keys.rs`.
-export const WORKSPACE_SIGNAL_INPUT_TOKENS_USAGE_CACHE_KEY = "workspace_signal_runs_usage_input_tokens";
-export const WORKSPACE_SIGNAL_CACHE_READ_TOKENS_USAGE_CACHE_KEY = "workspace_signal_runs_usage_cache_read_tokens";
-export const WORKSPACE_SIGNAL_OUTPUT_TOKENS_USAGE_CACHE_KEY = "workspace_signal_runs_usage_output_tokens";
-export const TRACE_CHATS_CACHE_KEY = "trace_chats";
-export const TRACE_SUMMARIES_CACHE_KEY = "trace_summaries";
 export const SIGNAL_TRIGGERS_CACHE_KEY = "signal_triggers";
+// Must stay in sync with `AGENT_DEFINITIONS_CACHE_KEY` in `app-server/src/cache/keys.rs`.
+export const AGENT_DEFINITIONS_CACHE_KEY = "agent_definitions";
+// Must stay in sync with `SIGNAL_NAME_CACHE_KEY` in `app-server/src/cache/keys.rs`.
+export const SIGNAL_NAME_CACHE_KEY = (projectId: string, signalId: string) => `signal_name:${projectId}:${signalId}`;
 export const ALERT_FILTERS_CACHE_KEY = "alert_filters";
-export const SUMMARY_TRIGGER_SPANS_CACHE_KEY = "summary_trigger_spans";
 export const WORKSPACE_DEPLOYMENTS_CACHE_KEY = "workspace_deployment_config";
 export const WORKSPACE_DEPLOYMENTS_BY_WORKSPACE_CACHE_KEY = "workspace_deployment_config_by_ws";
 export const WORKSPACE_USAGE_WARNINGS_CACHE_KEY = "workspace_usage_warnings";
+// Must stay in sync with `HARD_LIMIT_NOTIFIED_CACHE_KEY` in `app-server/src/cache/keys.rs`
+export const HARD_LIMIT_NOTIFIED_CACHE_KEY = "hard_limit_notified";
+export const ONBOARDING_COMPANY_NAME_CACHE_KEY = "onboarding_company_name";
 
 export const WORKSPACE_MEMBER_CACHE_KEY = (workspaceId: string, userId: string) =>
   `workspace_member:${workspaceId}:${userId}`;
 
+// Also read and written by the app-server CLI routes: must stay in sync with
+// `PROJECT_MEMBER_CACHE_KEY` in `app-server/src/cache/keys.rs`.
 export const PROJECT_MEMBER_CACHE_KEY = (projectId: string, userId: string) => `project_member:${projectId}:${userId}`;
+
+// TTL for the two keys above. Matches `PROJECT_MEMBER_TTL_SECONDS` in `app-server/src/auth/cli_user.rs`.
+export const MEMBER_ACCESS_CACHE_TTL_SECONDS = 7 * 24 * 60 * 60;
+
+// Must stay in sync with `MEMBER_ROLE_CACHE_KEY` in `app-server/src/cache/keys.rs`.
+// The app-server caches a member's role to derive its read policy; remove the
+// key whenever the role changes or the membership ends.
+export const MEMBER_ROLE_CACHE_KEY = (workspaceId: string, userId: string) => `member_role:${workspaceId}:${userId}`;
 
 export const AUTOCOMPLETE_CACHE_KEY = (resource: string, projectId: string, field: string): string =>
   `autocomplete:${resource}:${projectId}:${field}`;
 
 export const SPAN_RENDERING_KEY_CACHE_KEY = (projectId: string, schemaFingerprint: string): string =>
   `span_rendering_key:${projectId}:${schemaFingerprint}`;
+
+// App-wide (NOT project-scoped) LLM-inferred eval-score direction. The key is
+// the normalized score name; the value is a boolean isHigherBetter.
+export const SCORE_DIRECTION_CACHE_KEY = (normalizedScoreName: string): string =>
+  `score_direction:${normalizedScoreName}`;

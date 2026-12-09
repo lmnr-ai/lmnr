@@ -26,9 +26,10 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useProjectContext } from "@/contexts/project-context";
+import { swrFetcher } from "@/lib/api/fetch-api";
 import { useToast } from "@/lib/hooks/use-toast";
 import { track } from "@/lib/posthog";
-import { cn, swrFetcher } from "@/lib/utils";
+import { cn } from "@/lib/utils";
 
 import SlackConnectButton, { buildSlackConnectUrl } from "./slack-connect-button";
 
@@ -143,12 +144,27 @@ export default function SlackConnectionCard({
       <div className="flex items-center gap-2 shrink-0">
         {slackIntegration ? (
           <>
-            <Badge className="py-1.5 border-success bg-success/80" variant="outline">
+            <Badge className="py-1.5 border-success-border bg-success/80" variant="outline">
               Connected
             </Badge>
+            {/* Visible "Reconnect" sized to match the Connected badge (same px/py/text/radius), styled
+                transparent so it reads as secondary. Re-runs OAuth requesting the current SLACK_SCOPES,
+                so an install on the old notification-only scopes picks up the channel-agent scopes here.
+                Shown whenever connected — we don't persist granted scopes, so we can't gate it on
+                "scopes are stale" (see flagged note in PR). */}
+            {reconnectUrl && (
+              <a
+                href={reconnectUrl}
+                onClick={() => track("integrations", "slack_reconnect_clicked")}
+                className="inline-flex items-center gap-1.5 rounded-md border border-border bg-transparent px-2.5 py-1.5 text-xs font-semibold text-foreground transition-colors hover:overlay-hover"
+              >
+                <RefreshCw className="h-3 w-3" />
+                Reconnect
+              </a>
+            )}
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground">
+                <Button aria-label="More options" variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground">
                   <EllipsisVertical size={14} />
                 </Button>
               </DropdownMenuTrigger>
@@ -163,14 +179,6 @@ export default function SlackConnectionCard({
                         <Settings className="h-3.5 w-3.5" />
                         Settings
                       </Link>
-                    </DropdownMenuItem>
-                  )}
-                  {reconnectUrl && (
-                    <DropdownMenuItem asChild>
-                      <a href={reconnectUrl} onClick={() => track("integrations", "slack_reconnect_clicked")}>
-                        <RefreshCw className="h-3.5 w-3.5" />
-                        Reconnect
-                      </a>
                     </DropdownMenuItem>
                   )}
                   <DropdownMenuItem variant="destructive" onClick={() => setConfirmOpen(true)}>
@@ -191,19 +199,19 @@ export default function SlackConnectionCard({
           />
         )}
       </div>
-      {slackError && <span className="text-destructive text-xs">Failed to connect. Please try again.</span>}
+      {slackError && <span className="text-destructive-text text-xs">Failed to connect. Please try again.</span>}
     </>
   );
 
   return (
     <>
       {children ? (
-        <div className={cn("flex flex-col rounded-lg border border-border bg-surface-800 overflow-hidden", className)}>
-          <div className="flex items-center gap-4 p-4 bg-surface-700">{integrationRow}</div>
+        <div className={cn("flex flex-col rounded-lg border border-border bg-surface-300 overflow-hidden", className)}>
+          <div className="flex items-center gap-4 p-4">{integrationRow}</div>
           {slackIntegration && <div className="border-t border-border">{children}</div>}
         </div>
       ) : (
-        <div className={cn("rounded-lg border border-border p-4 flex items-center gap-4", className)}>
+        <div className={cn("rounded-lg border border-border p-4 flex items-center gap-4 bg-surface-300", className)}>
           {integrationRow}
         </div>
       )}

@@ -3,8 +3,6 @@ import { map } from "lodash";
 import { z } from "zod/v4";
 
 import { type Message } from "@/lib/playground/types";
-import { isStorageUrl, urlToBase64 } from "@/lib/s3";
-
 /** Complex Content Block **/
 export const LangChainTextPartSchema = z.object({
   type: z.literal("text"),
@@ -19,7 +17,7 @@ export const LangChainImageUrlPartSchema = z.object({
 const LangChainComplexPartSchema = z.union([LangChainTextPartSchema, LangChainImageUrlPartSchema]);
 
 /** Data Content Block **/
-export const LangChainBase64PartSchema = z.object({
+const LangChainBase64PartSchema = z.object({
   type: z.enum(["image", "audio", "file"]),
   data: z.string(),
   source_type: z.literal("base64"),
@@ -27,7 +25,7 @@ export const LangChainBase64PartSchema = z.object({
   metadata: z.record(z.string(), z.unknown()).optional(),
 });
 
-export const LangChainURLPartSchema = z.object({
+const LangChainURLPartSchema = z.object({
   type: z.enum(["image", "audio", "file"]),
   source_type: z.literal("url"),
   url: z.string(),
@@ -35,7 +33,7 @@ export const LangChainURLPartSchema = z.object({
   metadata: z.record(z.string(), z.unknown()).optional(),
 });
 
-export const LangChainPlainTextPartSchema = z.object({
+const LangChainPlainTextPartSchema = z.object({
   type: z.enum(["file", "text"]),
   source_type: z.literal("text"),
   text: z.string(),
@@ -43,7 +41,7 @@ export const LangChainPlainTextPartSchema = z.object({
   metadata: z.record(z.string(), z.unknown()).optional(),
 });
 
-export const LangChainIDPartSchema = z.object({
+const LangChainIDPartSchema = z.object({
   id: z.string(),
   source_type: z.literal("id"),
   type: z.enum(["image", "audio", "file"]),
@@ -65,14 +63,14 @@ export const LangChainContentPartSchema = z.union([
 ]);
 
 /** Tool Call Block **/
-export const LangChainToolCallPartSchema = z.object({
+const LangChainToolCallPartSchema = z.object({
   name: z.string(),
   arguments: z.record(z.string(), z.any()),
   id: z.string().optional(),
   type: z.literal("tool_call").optional(),
 });
 
-export const LangChainInvalidToolCallPartSchema = z.object({
+const LangChainInvalidToolCallPartSchema = z.object({
   name: z.string().optional(),
   args: z.string().optional(),
   id: z.string().optional(),
@@ -81,18 +79,18 @@ export const LangChainInvalidToolCallPartSchema = z.object({
 });
 
 /** Messages **/
-export const LangChainSystemMessageSchema = z.object({
+const LangChainSystemMessageSchema = z.object({
   role: z.literal("system"),
   content: LangChainContentPartSchema,
 });
 
-export const LangChainToolMessageSchema = z.object({
+const LangChainToolMessageSchema = z.object({
   role: z.literal("tool"),
   content: LangChainContentPartSchema.nullable(),
   tool_call_id: z.string(),
 });
 
-export const LangChainUserMessageSchema = z.object({
+const LangChainUserMessageSchema = z.object({
   role: z.enum(["human", "user"]),
   content: LangChainContentPartSchema,
 });
@@ -265,73 +263,10 @@ const convertLangChainToChatMessages = (messages: z.infer<typeof LangChainMessag
   });
 };
 
-export const downloadLangChainImages = async (
-  messages: z.infer<typeof LangChainMessagesSchema>
-): Promise<z.infer<typeof LangChainMessagesSchema>> =>
-  Promise.all(
-    messages.map(async (message) => {
-      if ((message.role === "human" || message.role === "user") && Array.isArray(message.content)) {
-        const processedContent = await Promise.all(
-          message.content.map(async (part) => {
-            if ("type" in part && part.type === "image_url") {
-              const imageUrl = typeof part.image_url === "string" ? part.image_url : part.image_url.url;
-              try {
-                if (isStorageUrl(imageUrl)) {
-                  const base64Image = await urlToBase64(imageUrl);
-                  return {
-                    ...part,
-                    image_url:
-                      typeof part.image_url === "string" ? base64Image : { ...part.image_url, url: base64Image },
-                  };
-                }
-                return part;
-              } catch (error) {
-                console.error("Error processing image part:", error);
-                return {
-                  type: "text" as const,
-                  text: `[Image processing failed: ${imageUrl}]`,
-                };
-              }
-            }
-
-            if ("source_type" in part && part.source_type === "url" && part.type === "image") {
-              try {
-                if (isStorageUrl(part.url)) {
-                  const base64Image = await urlToBase64(part.url);
-                  return {
-                    ...part,
-                    source_type: "base64" as const,
-                    data: base64Image.split(",")[1],
-                    mime_type: part.mime_type || "image/jpeg",
-                  };
-                }
-                return part;
-              } catch (error) {
-                console.error("Error processing image part:", error);
-                return {
-                  type: "text" as const,
-                  source_type: "text" as const,
-                  text: `[Image processing failed: ${part.url}]`,
-                };
-              }
-            }
-
-            return part;
-          })
-        );
-
-        return { ...message, content: processedContent };
-      }
-
-      return message;
-    })
-  );
-
 export const convertLangChainToPlaygroundMessages = async (
   messages: z.infer<typeof LangChainMessagesSchema>
-): Promise<Message[]> => {
-  const convertedImagesMessages = await downloadLangChainImages(messages);
-  return convertLangChainToChatMessages(convertedImagesMessages).map((message) => {
+): Promise<Message[]> =>
+  convertLangChainToChatMessages(messages).map((message) => {
     if (typeof message.content === "string") {
       return {
         ...message,
@@ -340,4 +275,3 @@ export const convertLangChainToPlaygroundMessages = async (
     }
     return message as Message;
   });
-};

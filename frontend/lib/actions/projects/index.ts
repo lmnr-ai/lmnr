@@ -2,10 +2,11 @@ import { desc, eq } from "drizzle-orm";
 import { z } from "zod/v4";
 
 import { deleteAllProjectsWorkspaceInfoFromCache } from "@/lib/actions/project";
-import defaultCharts from "@/lib/db/default-charts.ts";
 import { db } from "@/lib/db/drizzle";
-import { dashboardCharts, projects, subscriptionTiers, workspaces } from "@/lib/db/migrations/schema";
+import { projects, subscriptionTiers, workspaces } from "@/lib/db/migrations/schema";
+import { ascNameFold } from "@/lib/db/utils";
 import { Feature, isFeatureEnabled } from "@/lib/features/features";
+import { insertProject } from "@/lib/workspaces/insert";
 import { type Project } from "@/lib/workspaces/types";
 
 export const CreateProjectSchema = z.object({
@@ -37,28 +38,7 @@ export async function createProject(input: z.infer<typeof CreateProjectSchema>) 
         }
       }
 
-      const [newProject] = await tx
-        .insert(projects)
-        .values({
-          name,
-          workspaceId,
-        })
-        .returning();
-
-      if (!newProject) {
-        throw new Error("Failed to create project");
-      }
-
-      const chartsToInsert = defaultCharts.map((chart) => ({
-        name: chart.name,
-        query: chart.query,
-        settings: chart.settings,
-        projectId: newProject.id,
-      }));
-
-      await tx.insert(dashboardCharts).values(chartsToInsert);
-
-      return newProject;
+      return insertProject(tx, { name, workspaceId });
     });
   } finally {
     await deleteAllProjectsWorkspaceInfoFromCache(workspaceId);
@@ -73,9 +53,9 @@ export const getProjectsByWorkspace = async (workspaceId: string): Promise<Proje
       name: true,
       workspaceId: true,
     },
-    // Deterministic default-project pick: matches /projects' desc(createdAt) fallback so
-    // every settings entry point lands on the same project when no last-project cookie exists.
-    orderBy: desc(projects.createdAt),
+    // Alphabetical — this list backs every project picker (sidebar switcher, Slack
+    // channel binding, copy-model-costs target). Not used for default-project selection.
+    orderBy: ascNameFold(projects.name),
   });
 
   return results;

@@ -11,14 +11,7 @@ interface UseRealtimeOptions {
   onError?: (error: Event) => void;
 }
 
-export function useRealtime({
-  key,
-  projectId,
-  eventHandlers,
-  enabled = true,
-  onConnect,
-  onError,
-}: UseRealtimeOptions) {
+export function useRealtime({ key, projectId, eventHandlers, enabled = true, onConnect, onError }: UseRealtimeOptions) {
   const eventSourceRef = useRef<EventSource | null>(null);
 
   useEffect(() => {
@@ -26,7 +19,7 @@ export function useRealtime({
       return;
     }
 
-    const eventSource = new EventSource(`/api/projects/${projectId}/realtime?key=${key}`);
+    const eventSource = new EventSource(`/api/projects/${projectId}/realtime?key=${encodeURIComponent(key)}`);
     eventSourceRef.current = eventSource;
 
     eventSource.addEventListener("open", () => {

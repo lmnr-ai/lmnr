@@ -2,7 +2,6 @@ import { map } from "lodash";
 import { z } from "zod/v4";
 
 import { type Message } from "@/lib/playground/types";
-import { isStorageUrl, urlToBase64 } from "@/lib/s3";
 import { tryParseJson } from "@/lib/utils";
 
 /** Content Block Schemas **/
@@ -18,68 +17,68 @@ export const AnthropicThinkingBlockSchema = z.object({
   signature: z.string().optional(),
 });
 
-export const AnthropicToolUseBlockSchema = z.object({
+const AnthropicToolUseBlockSchema = z.object({
   type: z.literal("tool_use"),
   id: z.string(),
   name: z.string(),
   input: z.unknown(),
 });
 
-export const AnthropicToolResultBlockSchema = z.object({
+const AnthropicToolResultBlockSchema = z.object({
   type: z.literal("tool_result"),
   tool_use_id: z.string(),
   content: z.union([z.string(), z.array(z.unknown())]).optional(),
   is_error: z.boolean().optional(),
 });
 
-export const AnthropicImageBase64SourceSchema = z.object({
+const AnthropicImageBase64SourceSchema = z.object({
   type: z.literal("base64"),
   media_type: z.string(),
   data: z.string(),
 });
 
-export const AnthropicImageUrlSourceSchema = z.object({
+const AnthropicImageUrlSourceSchema = z.object({
   type: z.literal("url"),
   url: z.string(),
 });
 
-export const AnthropicImageBlockSchema = z.object({
+const AnthropicImageBlockSchema = z.object({
   type: z.literal("image"),
   source: z.union([AnthropicImageBase64SourceSchema, AnthropicImageUrlSourceSchema]),
 });
 
-export const AnthropicRedactedThinkingBlockSchema = z.object({
+const AnthropicRedactedThinkingBlockSchema = z.object({
   type: z.literal("redacted_thinking"),
   data: z.string(),
 });
 
-export const AnthropicDocumentSourceSchema = z
+const AnthropicDocumentSourceSchema = z
   .object({
     type: z.enum(["base64", "text", "content", "url"]),
   })
   .passthrough();
 
-export const AnthropicDocumentBlockSchema = z.object({
+const AnthropicDocumentBlockSchema = z.object({
   type: z.literal("document"),
   source: AnthropicDocumentSourceSchema,
   title: z.string().optional(),
   context: z.string().optional(),
 });
 
-export const AnthropicServerToolUseBlockSchema = z.object({
+const AnthropicServerToolUseBlockSchema = z.object({
   type: z.literal("server_tool_use"),
   id: z.string(),
   name: z.string(),
   input: z.unknown(),
 });
 
-export const AnthropicWebSearchToolResultBlockSchema = z.object({
+const AnthropicWebSearchToolResultBlockSchema = z.object({
   type: z.literal("web_search_tool_result"),
   tool_use_id: z.string(),
   content: z.unknown(),
 });
 
-export const AnthropicSearchResultBlockSchema = z.object({
+const AnthropicSearchResultBlockSchema = z.object({
   type: z.literal("search_result"),
   source: z.string(),
   title: z.string(),
@@ -179,20 +178,6 @@ export const parseAnthropicOutput = (data: unknown): z.infer<typeof AnthropicMes
   return null;
 };
 
-/** Extract system message from Anthropic messages */
-export const extractAnthropicSystemMessage = (messages: z.infer<typeof AnthropicMessagesSchema>): string | null => {
-  const system = messages.find((m) => m.role === "system");
-  if (!system) return null;
-
-  if (typeof system.content === "string") return system.content;
-
-  const textParts = (system.content as z.infer<typeof AnthropicContentBlockSchema>[])
-    .filter((b): b is z.infer<typeof AnthropicTextBlockSchema> => "type" in b && b.type === "text")
-    .map((b) => b.text);
-
-  return textParts.length > 0 ? textParts.join("\n") : null;
-};
-
 /** Conversion to Playground format **/
 
 export const convertAnthropicToPlaygroundMessages = async (
@@ -253,15 +238,7 @@ export const convertAnthropicToPlaygroundMessages = async (
                 const src = `data:${block.source.media_type};base64,${block.source.data}`;
                 content.push({ type: "image", image: src });
               } else {
-                let imageData = block.source.url;
-                if (isStorageUrl(imageData)) {
-                  try {
-                    imageData = await urlToBase64(imageData);
-                  } catch (error) {
-                    console.error("Error downloading Anthropic image:", error);
-                  }
-                }
-                content.push({ type: "image", image: imageData });
+                content.push({ type: "image", image: block.source.url });
               }
               break;
             }

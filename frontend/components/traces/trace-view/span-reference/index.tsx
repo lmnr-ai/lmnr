@@ -7,6 +7,7 @@ import { createSpanTypeIcon } from "@/components/traces/span-type-icon";
 import { parseSpanLinks } from "@/lib/traces/span-link-parsing";
 import { SpanType } from "@/lib/traces/types";
 import { SPAN_TYPE_TO_COLOR } from "@/lib/traces/utils";
+import { cn } from "@/lib/utils";
 
 import { useReactiveSpanType } from "./use-reactive-span-type";
 
@@ -17,7 +18,7 @@ const SPAN_REF_REGEX = /<span\s+id='([0-9a-f]{6})'\s+name='([^']+)'(?:\s+referen
  * links (which may point at a different trace than the one being viewed);
  * consumers that select within a single trace can ignore it.
  */
-export interface SpanRefTarget {
+interface SpanRefTarget {
   traceId?: string;
   spanId?: string;
 }
@@ -26,6 +27,60 @@ export interface SpanReferenceCallbacks {
   resolveSpanId: (sequentialId: string) => Promise<{ uuid: string; type: SpanType } | null>;
   getSpanType: (uuid: string) => SpanType | undefined;
   onSelectSpan: (target: SpanRefTarget) => void;
+}
+
+/** The chip shell shared by span refs and the agent's entity links; `icon` sits before the label. */
+export function LinkChip({
+  name,
+  icon,
+  onClick,
+  loading,
+  className,
+}: {
+  name: string;
+  icon?: React.ReactNode;
+  onClick: () => void;
+  loading?: boolean;
+  className?: string;
+}) {
+  return (
+    <button
+      onClick={(e) => {
+        // The badge can live inside clickable rows / anchors (e.g. the signal
+        // events table), so stop the click from also triggering row navigation.
+        e.stopPropagation();
+        e.preventDefault();
+        onClick();
+      }}
+      // A styling hook, not a behaviour one: the signal-events panel re-paints
+      // these onto the surface ramp, and the chip has nothing else stable to
+      // select on. Purely additive — no rule in shipping CSS matches it.
+      data-slot="span-chip"
+      title={name}
+      className={cn(
+        // Always one line: a long name truncates instead of wrapping the chip.
+        "inline-flex max-w-full min-w-0 items-center gap-1 overflow-hidden whitespace-nowrap rounded px-1 py-0.25 text-left align-middle bg-foreground-300/20 hover:bg-foreground-300/30 transition-colors cursor-pointer",
+        !icon && "pl-1.5",
+        className
+      )}
+    >
+      {icon}
+      <span className={cn("min-w-0 truncate text-sm text-secondary-foreground", loading && "opacity-60")}>{name}</span>
+      <ArrowUpRight className="size-3.5 shrink-0 text-foreground-400" />
+    </button>
+  );
+}
+
+function SpanTypeIcon({ spanType }: { spanType: SpanType | undefined }) {
+  const resolvedType = spanType ?? SpanType.DEFAULT;
+  return (
+    <span
+      className="inline-flex items-center justify-center rounded size-4 shrink-0"
+      style={{ backgroundColor: SPAN_TYPE_TO_COLOR[resolvedType] ?? SPAN_TYPE_TO_COLOR[SpanType.DEFAULT] }}
+    >
+      {createSpanTypeIcon(resolvedType, "w-3 h-3 text-white", 12)}
+    </span>
+  );
 }
 
 function SpanChip({
@@ -39,28 +94,7 @@ function SpanChip({
   onClick: () => void;
   loading?: boolean;
 }) {
-  const resolvedType = spanType ?? SpanType.DEFAULT;
-  return (
-    <button
-      onClick={(e) => {
-        // The badge can live inside clickable rows / anchors (e.g. the signal
-        // events table), so stop the click from also triggering row navigation.
-        e.stopPropagation();
-        e.preventDefault();
-        onClick();
-      }}
-      className="inline-flex items-center gap-1 rounded px-1 py-0.25 align-middle bg-foreground-300/20 hover:bg-foreground-300/30 transition-colors cursor-pointer"
-    >
-      <span
-        className="inline-flex items-center justify-center rounded size-4 shrink-0"
-        style={{ backgroundColor: SPAN_TYPE_TO_COLOR[resolvedType] ?? SPAN_TYPE_TO_COLOR[SpanType.DEFAULT] }}
-      >
-        {createSpanTypeIcon(resolvedType, "w-3 h-3 text-white", 12)}
-      </span>
-      <span className={`text-sm text-secondary-foreground ${loading ? "opacity-60" : ""}`}>{name}</span>
-      <ArrowUpRight className="w-3.5 h-3.5" />
-    </button>
-  );
+  return <LinkChip name={name} icon={<SpanTypeIcon spanType={spanType} />} onClick={onClick} loading={loading} />;
 }
 
 /** Badge for XML span refs — resolves sequential id → uuid+type on mount. */
@@ -127,7 +161,12 @@ export function MarkdownSpanBadge({
   const storeSpanType = useReactiveSpanType(spanUuid);
   const spanType = storeSpanType ?? (spanUuid ? callbacks.getSpanType(spanUuid) : undefined);
   return (
-    <SpanChip name={label} spanType={spanType} onClick={() => callbacks.onSelectSpan({ traceId, spanId: spanUuid })} />
+    <LinkChip
+      name={label}
+      // A trace link has no span type to show.
+      icon={spanUuid ? <SpanTypeIcon spanType={spanType} /> : undefined}
+      onClick={() => callbacks.onSelectSpan({ traceId, spanId: spanUuid })}
+    />
   );
 }
 

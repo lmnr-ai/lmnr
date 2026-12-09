@@ -1,4 +1,4 @@
-import { withSentryConfig } from "@sentry/nextjs";
+import { withSentryConfig } from "@sentry/nextjs/config";
 import { type NextConfig } from "next";
 
 // Baked at BUILD time (not a runtime flip) — Next inlines basePath into the
@@ -10,15 +10,9 @@ const basePath = process.env.NEXT_PUBLIC_BASE_PATH || undefined;
 
 const nextConfig: NextConfig = {
   basePath,
+  deploymentId: process.env.NEXT_DEPLOYMENT_ID || undefined,
   env: {
     LAMINAR_CLOUD: process.env.LAMINAR_CLOUD,
-  },
-  experimental: {
-    turbopackFileSystemCacheForDev: true,
-    // Rewrites barrel imports from "recharts" into direct submodule imports at build
-    // time. Reshapes the chunk graph to avoid the Turbopack production interop split that
-    // left recharts' internal usePrefersReducedMotion unlinked ("(0, v.usePrefersReducedMotion) is not a function").
-    optimizePackageImports: ["recharts"],
   },
   reactStrictMode: false,
   logging: {
@@ -26,18 +20,34 @@ const nextConfig: NextConfig = {
       fullUrl: true,
     },
   },
-  serverExternalPackages: ["@lmnr-ai/lmnr", "@sentry/nextjs"],
+  // Pi lazily imports node builtins by computed specifier, which bundling turns into unhandled rejections; chord is
+  // external too so routes and pi-durable share one copy.
+  serverExternalPackages: [
+    "@lmnr-ai/lmnr",
+    "@sentry/nextjs",
+    "@earendil-works/chord",
+    "@earendil-works/pi-ai",
+    "@earendil-works/pi-durable",
+  ],
   output: "standalone",
+  // Policy markdown is read with fs at request time, which the standalone
+  // file tracer can't see — without this the .md files are missing in the
+  // production image and /policies/* 500s.
+  outputFileTracingIncludes: {
+    // Key is a minimatch glob over route names; "[slug]" would parse as a
+    // character class, so match the whole segment with a wildcard.
+    "/policies/*": ["./lib/policies/content/*.md"],
+  },
   async rewrites() {
-    // Forward LEGACY NextAuth genericOAuth callbacks to Better Auth's handler so
-    // self-hosted Okta/Keycloak/Azure SSO keeps working with no IdP change (paired
-    // with the pinned redirectURI in lib/auth.ts). `beforeFiles` to beat the
-    // `/api/auth/[...all]` catch-all; scoped to these 3 ids ONLY (NOT github/google).
+    // Forward LEGACY NextAuth callbacks whose ids differ from Better Auth's so
+    // self-hosted Okta/Azure SSO keeps working with no IdP change (paired with the
+    // pinned redirectURI in lib/auth.ts). `beforeFiles` to beat the `/api/auth/[...all]`
+    // catch-all. Okta goes through the SSO plugin's shared callback, which reads the
+    // provider from the OAuth state; keycloak already matches `/callback/:id`.
     return {
       beforeFiles: [
-        { source: "/api/auth/callback/okta", destination: "/api/auth/oauth2/callback/okta" },
-        { source: "/api/auth/callback/keycloak", destination: "/api/auth/oauth2/callback/keycloak" },
-        { source: "/api/auth/callback/azure-ad", destination: "/api/auth/oauth2/callback/microsoft-entra-id" },
+        { source: "/api/auth/callback/okta", destination: "/api/auth/sso/callback" },
+        { source: "/api/auth/callback/azure-ad", destination: "/api/auth/callback/microsoft-entra-id" },
       ],
     };
   },
@@ -93,6 +103,8 @@ const nextConfig: NextConfig = {
     ],
   },
 
+  // react-pdf's pdfjs reaches for the optional native `canvas` module: stub it out of the
+  // browser bundle, keep it external on the server.
   webpack: (config, { isServer }) => {
     config.resolve.alias["canvas"] = false;
 
@@ -103,6 +115,8 @@ const nextConfig: NextConfig = {
     }
     return config;
   },
+
+  // Only `dev` runs Turbopack; `build` passes --webpack, so both bundler blocks are live.
   turbopack: {
     resolveExtensions: [".ts", ".tsx", ".js", ".jsx", ".json", ".css", ".scss"],
   },
@@ -111,7 +125,7 @@ const nextConfig: NextConfig = {
 if (process.env.ENVIRONMENT === "PRODUCTION" && process.env.FRONTEND_SENTRY_DSN) {
   module.exports = withSentryConfig(nextConfig, {
     // For all available options, see:
-    // https://www.npmjs.com/package/@sentry/webpack-plugin#options
+    // https://docs.sentry.io/platforms/javascript/guides/nextjs/configuration/build/
 
     org: process.env.SENTRY_ORG,
     project: process.env.FRONTEND_SENTRY_PROJECT,
@@ -132,11 +146,14 @@ if (process.env.ENVIRONMENT === "PRODUCTION" && process.env.FRONTEND_SENTRY_DSN)
     // side errors will fail.
     tunnelRoute: "/monitoring",
 
-    // Automatically tree-shake Sentry logger statements to reduce bundle size
+    // Tree-shake Sentry logger statements to reduce bundle size.
     webpack: {
       treeshake: {
         removeDebugLogging: true,
       },
+    },
+    bundleSizeOptimizations: {
+      excludeDebugStatements: true,
     },
   });
 } else {

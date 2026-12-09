@@ -7,10 +7,31 @@ export type Evaluation = {
   name: string;
   projectId: string;
   metadata: Record<string, unknown> | null;
+  /** Set for evaluations from a remote run (`lmnr-cli eval run --remote`), whose evals folder can be browsed. */
+  hostedMetadata?: { uploadId: string; suitePath: string } | null;
+  /** The eval dataset (`lmnr-cli eval dataset`) the run used, by name; its trials carry `taskVersionHash`. */
+  datasetV2Id?: string | null;
+  /** Whether `datasetV2Id` names a pushed dataset (runs can name one that was never pushed). */
+  datasetExists?: boolean;
+};
+
+/** A dataset an evaluation's Trials are linked to. */
+export type LinkedDataset = {
+  id: string;
+  name: string;
 };
 
 export type EvaluationScoreStatistics = {
   averageValue: number;
+  // Exact aggregates over the raw per-Trial values so the shield respects
+  // the aggregation picker. Absent when there were no scores.
+  min?: number;
+  max?: number;
+  sum?: number;
+  median?: number;
+  p90?: number;
+  p95?: number;
+  p99?: number;
 };
 
 export type EvaluationScoreDistributionBucket = {
@@ -31,4 +52,6 @@ export type EvaluationTimeProgression = {
   evaluationId: string;
   names: string[];
   values: string[];
+  name?: string;
+  metadata?: Record<string, unknown> | null;
 };

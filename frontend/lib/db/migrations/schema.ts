@@ -17,11 +17,11 @@ import {
   uniqueIndex,
   primaryKey,
   pgEnum,
+  check,
+  json,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 
-export const agentMachineStatus = pgEnum("agent_machine_status", ["not_started", "running", "paused", "stopped"]);
-export const agentMessageType = pgEnum("agent_message_type", ["user", "assistant", "step", "error"]);
 export const spanType = pgEnum("span_type", [
   "DEFAULT",
   "LLM",
@@ -59,6 +59,27 @@ export const datasetParquets = pgTable(
       foreignColumns: [projects.id],
       name: "dataset_parquets_project_id_fkey",
     }).onDelete("cascade"),
+  ]
+);
+
+export const workspaceHardLimitNotifications = pgTable(
+  "workspace_hard_limit_notifications",
+  {
+    id: uuid().defaultRandom().primaryKey().notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    usageItem: text("usage_item").notNull(),
+    lastNotifiedAt: timestamp("last_notified_at", { withTimezone: true, mode: "string" }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.workspaceId],
+      foreignColumns: [workspaces.id],
+      name: "workspace_hard_limit_notifications_workspace_id_fkey",
+    })
+      .onUpdate("cascade")
+      .onDelete("cascade"),
+    unique("workspace_hard_limit_notif_workspace_id_usage_item_unique").on(table.workspaceId, table.usageItem),
   ]
 );
 
@@ -120,7 +141,11 @@ export const signals = pgTable(
     prompt: text().notNull(),
     structuredOutputSchema: jsonb("structured_output_schema").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
-    sampleRate: smallint("sample_rate"),
+    metadata: jsonb().default({}).notNull(),
+    // Newest `signal_versions.version` row.
+    version: integer().default(1).notNull(),
+    llmProfileId: uuid("llm_profile_id"),
+    llmModel: text("llm_model"),
   },
   (table) => [
     foreignKey({
@@ -128,7 +153,243 @@ export const signals = pgTable(
       foreignColumns: [projects.id],
       name: "signals_project_id_fkey",
     }).onDelete("cascade"),
+    // RESTRICT: a profile/model in use cannot be deleted; the UI surfaces "used by N signals".
+    foreignKey({
+      columns: [table.llmProfileId, table.llmModel],
+      foreignColumns: [llmProfileModels.profileId, llmProfileModels.name],
+      name: "signals_llm_profile_model_fkey",
+    }).onDelete("restrict"),
     unique("signals_project_id_name_key").on(table.projectId, table.name),
+    check("signals_llm_profile_pair_check", sql`(llm_profile_id IS NULL) = (llm_model IS NULL)`),
+  ]
+);
+
+export const signalVersions = pgTable(
+  "signal_versions",
+  {
+    projectId: uuid("project_id").notNull(),
+    signalId: uuid("signal_id").notNull(),
+    version: integer().notNull(),
+    definition: jsonb().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.projectId],
+      foreignColumns: [projects.id],
+      name: "signal_versions_project_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.signalId],
+      foreignColumns: [signals.id],
+      name: "signal_versions_signal_id_fkey",
+    }).onDelete("cascade"),
+    primaryKey({ columns: [table.signalId, table.version], name: "signal_versions_pkey" }),
+  ]
+);
+
+// Reviewer notes. Every write mints a signal version that snapshots the full list.
+export const signalNotes = pgTable(
+  "signal_notes",
+  {
+    id: uuid().defaultRandom().primaryKey().notNull(),
+    projectId: uuid("project_id").notNull(),
+    signalId: uuid("signal_id").notNull(),
+    content: text().notNull(),
+    createdBy: uuid("created_by"),
+    updatedBy: uuid("updated_by"),
+    // ClickHouse signal_events row the note responds to; no FK across stores.
+    sourceEventId: uuid("source_event_id"),
+    sourceTraceId: uuid("source_trace_id"),
+    sourceEventSnapshot: jsonb("source_event_snapshot"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+  },
+  (table) => [
+    index("signal_notes_project_signal_created_idx").using(
+      "btree",
+      table.projectId.asc().nullsLast().op("uuid_ops"),
+      table.signalId.asc().nullsLast().op("uuid_ops"),
+      table.createdAt.asc().nullsLast().op("timestamptz_ops")
+    ),
+    foreignKey({
+      columns: [table.projectId],
+      foreignColumns: [projects.id],
+      name: "signal_notes_project_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.signalId],
+      foreignColumns: [signals.id],
+      name: "signal_notes_signal_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.createdBy],
+      foreignColumns: [users.id],
+      name: "signal_notes_created_by_fkey",
+    }).onDelete("set null"),
+    foreignKey({
+      columns: [table.updatedBy],
+      foreignColumns: [users.id],
+      name: "signal_notes_updated_by_fkey",
+    }).onDelete("set null"),
+  ]
+);
+
+// One row per time a cluster was marked resolved; reopening stamps reopened_at. A cluster
+// can be resolved many times, and is resolved now iff it has a row with reopened_at null.
+// cluster_id is a ClickHouse signal_event_clusters id (L1+, which are never deleted); no FK.
+export const signalClusterResolutions = pgTable(
+  "signal_cluster_resolutions",
+  {
+    id: uuid().defaultRandom().primaryKey().notNull(),
+    projectId: uuid("project_id").notNull(),
+    signalId: uuid("signal_id").notNull(),
+    clusterId: uuid("cluster_id").notNull(),
+    resolvedBy: uuid("resolved_by"),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+    reopenedBy: uuid("reopened_by"),
+    reopenedAt: timestamp("reopened_at", { withTimezone: true, mode: "string" }),
+    resolvedAutomatically: boolean("resolved_automatically").default(false).notNull(),
+    reopenedAutomatically: boolean("reopened_automatically").default(false).notNull(),
+  },
+  (table) => [
+    index("signal_cluster_resolutions_project_signal_idx").using(
+      "btree",
+      table.projectId.asc().nullsLast().op("uuid_ops"),
+      table.signalId.asc().nullsLast().op("uuid_ops")
+    ),
+    uniqueIndex("signal_cluster_resolutions_one_open_idx")
+      .using("btree", table.clusterId.asc().nullsLast().op("uuid_ops"))
+      .where(sql`(reopened_at IS NULL)`),
+    foreignKey({
+      columns: [table.projectId],
+      foreignColumns: [projects.id],
+      name: "signal_cluster_resolutions_project_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.signalId],
+      foreignColumns: [signals.id],
+      name: "signal_cluster_resolutions_signal_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.resolvedBy],
+      foreignColumns: [users.id],
+      name: "signal_cluster_resolutions_resolved_by_fkey",
+    }).onDelete("set null"),
+    foreignKey({
+      columns: [table.reopenedBy],
+      foreignColumns: [users.id],
+      name: "signal_cluster_resolutions_reopened_by_fkey",
+    }).onDelete("set null"),
+  ]
+);
+
+// Archived clusters: hidden from Active and Resolved and never get new reports. Unarchiving deletes the row.
+export const signalClusterArchives = pgTable(
+  "signal_cluster_archives",
+  {
+    clusterId: uuid("cluster_id").primaryKey().notNull(),
+    projectId: uuid("project_id").notNull(),
+    signalId: uuid("signal_id").notNull(),
+    archivedBy: uuid("archived_by"),
+    archivedAt: timestamp("archived_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+  },
+  (table) => [
+    index("signal_cluster_archives_project_signal_idx").using(
+      "btree",
+      table.projectId.asc().nullsLast().op("uuid_ops"),
+      table.signalId.asc().nullsLast().op("uuid_ops")
+    ),
+    foreignKey({
+      columns: [table.projectId],
+      foreignColumns: [projects.id],
+      name: "signal_cluster_archives_project_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.signalId],
+      foreignColumns: [signals.id],
+      name: "signal_cluster_archives_signal_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.archivedBy],
+      foreignColumns: [users.id],
+      name: "signal_cluster_archives_archived_by_fkey",
+    }).onDelete("set null"),
+  ]
+);
+
+// When each user last opened each cluster's report. A cluster is unread for a user when it
+// has events newer than last_viewed_at, or no row at all.
+export const signalClusterViews = pgTable(
+  "signal_cluster_views",
+  {
+    userId: uuid("user_id").notNull(),
+    clusterId: uuid("cluster_id").notNull(),
+    projectId: uuid("project_id").notNull(),
+    signalId: uuid("signal_id").notNull(),
+    lastViewedAt: timestamp("last_viewed_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.userId, table.clusterId], name: "signal_cluster_views_pkey" }),
+    index("signal_cluster_views_user_project_idx").using(
+      "btree",
+      table.userId.asc().nullsLast().op("uuid_ops"),
+      table.projectId.asc().nullsLast().op("uuid_ops")
+    ),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.id],
+      name: "signal_cluster_views_user_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.projectId],
+      foreignColumns: [projects.id],
+      name: "signal_cluster_views_project_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.signalId],
+      foreignColumns: [signals.id],
+      name: "signal_cluster_views_signal_id_fkey",
+    }).onDelete("cascade"),
+  ]
+);
+
+// The Laminar Agent's report on an L1 cluster: one per cluster, rewritten when regenerated.
+export const signalClusterReports = pgTable(
+  "signal_cluster_reports",
+  {
+    id: uuid().defaultRandom().primaryKey().notNull(),
+    clusterId: uuid("cluster_id").notNull(),
+    projectId: uuid("project_id").notNull(),
+    signalId: uuid("signal_id").notNull(),
+    status: text().notNull(),
+    content: text(),
+    error: text(),
+    sessionId: uuid("session_id"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+  },
+  (table) => [
+    index("signal_cluster_reports_project_signal_idx").using(
+      "btree",
+      table.projectId.asc().nullsLast().op("uuid_ops"),
+      table.signalId.asc().nullsLast().op("uuid_ops")
+    ),
+    index("signal_cluster_reports_cluster_created_idx").using(
+      "btree",
+      table.clusterId.asc().nullsLast().op("uuid_ops"),
+      table.createdAt.desc().nullsFirst().op("timestamptz_ops")
+    ),
+    foreignKey({
+      columns: [table.projectId],
+      foreignColumns: [projects.id],
+      name: "signal_cluster_reports_project_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.signalId],
+      foreignColumns: [signals.id],
+      name: "signal_cluster_reports_signal_id_fkey",
+    }).onDelete("cascade"),
   ]
 );
 
@@ -172,6 +433,104 @@ export const slackIntegrations = pgTable(
       name: "slack_integrations_workspace_id_fkey",
     }).onDelete("cascade"),
     unique("slack_integrations_workspace_id_key").on(table.workspaceId),
+  ]
+);
+
+export const githubIntegrations = pgTable(
+  "github_integrations",
+  {
+    id: uuid().defaultRandom().primaryKey().notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    installationId: bigint("installation_id", { mode: "number" }).notNull(),
+    accountId: bigint("account_id", { mode: "number" }).notNull(),
+    accountLogin: text("account_login").notNull(),
+    accountType: text("account_type").notNull(),
+    suspendedAt: timestamp("suspended_at", { withTimezone: true, mode: "string" }),
+    createdBy: uuid("created_by"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.workspaceId],
+      foreignColumns: [workspaces.id],
+      name: "github_integrations_workspace_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.createdBy],
+      foreignColumns: [users.id],
+      name: "github_integrations_created_by_fkey",
+    }).onDelete("set null"),
+    unique("github_integrations_workspace_id_key").on(table.workspaceId),
+    unique("github_integrations_installation_id_key").on(table.installationId),
+  ]
+);
+
+// One per project: what the Laminar Agent's sandbox is set up with.
+export const projectEnvironments = pgTable(
+  "project_environments",
+  {
+    id: uuid().defaultRandom().primaryKey().notNull(),
+    projectId: uuid("project_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.projectId],
+      foreignColumns: [projects.id],
+      name: "project_environments_project_id_fkey",
+    }).onDelete("cascade"),
+    unique("project_environments_project_id_key").on(table.projectId),
+  ]
+);
+
+export const projectEnvironmentRepos = pgTable(
+  "project_environment_repos",
+  {
+    environmentId: uuid("environment_id").notNull(),
+    integrationId: uuid("integration_id").notNull(),
+    repoId: bigint("repo_id", { mode: "number" }).notNull(),
+    repoFullName: text("repo_full_name").notNull(),
+    defaultRef: text("default_ref"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.environmentId, table.repoId], name: "project_environment_repos_pkey" }),
+    foreignKey({
+      columns: [table.environmentId],
+      foreignColumns: [projectEnvironments.id],
+      name: "project_environment_repos_environment_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.integrationId],
+      foreignColumns: [githubIntegrations.id],
+      name: "project_environment_repos_integration_id_fkey",
+    }).onDelete("cascade"),
+    index("project_environment_repos_repo_id_idx").using("btree", table.repoId.asc().nullsLast()),
+  ]
+);
+
+export const projectEnvironmentLlmProfiles = pgTable(
+  "project_environment_llm_profiles",
+  {
+    environmentId: uuid("environment_id").notNull(),
+    llmProfileId: uuid("llm_profile_id").notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.environmentId, table.llmProfileId],
+      name: "project_environment_llm_profiles_pkey",
+    }),
+    foreignKey({
+      columns: [table.environmentId],
+      foreignColumns: [projectEnvironments.id],
+      name: "project_environment_llm_profiles_environment_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.llmProfileId],
+      foreignColumns: [llmProfiles.id],
+      name: "project_environment_llm_profiles_llm_profile_id_fkey",
+    }).onDelete("cascade"),
   ]
 );
 
@@ -272,15 +631,111 @@ export const agents = pgTable(
   {
     id: uuid().defaultRandom().primaryKey().notNull(),
     projectId: uuid("project_id").notNull(),
-    name: text().notNull(),
+    agentHash: text("agent_hash").notNull(),
+    name: text(),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+    taggedUntil: bigint("tagged_until", { mode: "number" }),
+    ingestedUntil: bigint("ingested_until", { mode: "number" }),
+    currentVersionId: uuid("current_version_id"),
+    releaseMode: boolean("release_mode").default(false).notNull(),
+    definition: jsonb(),
+    githubRepoId: bigint("github_repo_id", { mode: "number" }),
+    githubRepoFullName: text("github_repo_full_name"),
   },
   (table) => [
     foreignKey({
       columns: [table.projectId],
       foreignColumns: [projects.id],
-      name: "fk_agents_project_id",
+      name: "agents_project_id_fkey",
     }).onDelete("cascade"),
+    unique("agents_project_id_agent_hash_key").on(table.projectId, table.agentHash),
+  ]
+);
+
+export const agentVersions = pgTable(
+  "agent_versions",
+  {
+    id: uuid().defaultRandom().primaryKey().notNull(),
+    projectId: uuid("project_id").notNull(),
+    agentId: uuid("agent_id").notNull(),
+    versionHash: text("version_hash").notNull(),
+    versionNumber: integer("version_number").notNull(),
+    coreLines: bigint("core_lines", { mode: "number" }).array().notNull(),
+    systemPrompt: text("system_prompt").default("").notNull(),
+    toolDefinitions: text("tool_definitions").default("").notNull(),
+    source: jsonb(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+    deletedAt: timestamp("deleted_at", { withTimezone: true, mode: "string" }),
+    shownVersionHash: text("shown_version_hash"),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.agentId],
+      foreignColumns: [agents.id],
+      name: "agent_versions_agent_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.projectId],
+      foreignColumns: [projects.id],
+      name: "agent_versions_project_id_fkey",
+    }).onDelete("cascade"),
+    unique("agent_versions_project_id_version_hash_key").on(table.projectId, table.versionHash),
+    unique("agent_versions_agent_id_version_number_key").on(table.agentId, table.versionNumber),
+  ]
+);
+
+export const agentVersionModels = pgTable(
+  "agent_version_models",
+  {
+    projectId: uuid("project_id").notNull(),
+    agentVersionId: uuid("agent_version_id").notNull(),
+    model: text().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.agentVersionId],
+      foreignColumns: [agentVersions.id],
+      name: "agent_version_models_agent_version_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.projectId],
+      foreignColumns: [projects.id],
+      name: "agent_version_models_project_id_fkey",
+    }).onDelete("cascade"),
+    primaryKey({ columns: [table.agentVersionId, table.model], name: "agent_version_models_pkey" }),
+  ]
+);
+
+export const agentReleases = pgTable(
+  "agent_releases",
+  {
+    id: uuid().defaultRandom().primaryKey().notNull(),
+    projectId: uuid("project_id").notNull(),
+    agentId: uuid("agent_id").notNull(),
+    release: text().notNull(),
+    versionId: uuid("version_id"),
+    firstSeen: bigint("first_seen", { mode: "number" }).notNull(),
+    backfilledAt: timestamp("backfilled_at", { withTimezone: true, mode: "string" }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.agentId],
+      foreignColumns: [agents.id],
+      name: "agent_releases_agent_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.projectId],
+      foreignColumns: [projects.id],
+      name: "agent_releases_project_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.versionId],
+      foreignColumns: [agentVersions.id],
+      name: "agent_releases_version_id_fkey",
+    }).onDelete("set null"),
+    unique("agent_releases_agent_id_release_key").on(table.agentId, table.release),
   ]
 );
 
@@ -292,6 +747,8 @@ export const renderTemplates = pgTable(
     projectId: uuid("project_id").defaultRandom().notNull(),
     code: text().notNull(),
     name: text().notNull(),
+    type: text().default("span").notNull(),
+    whereClause: text("where_clause"),
   },
   (table) => [
     foreignKey({
@@ -421,6 +878,75 @@ export const datasets = pgTable(
   ]
 );
 
+export const datasetsV2 = pgTable(
+  "datasets_v2",
+  {
+    projectId: uuid("project_id").notNull(),
+    id: text().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.projectId],
+      foreignColumns: [projects.id],
+      name: "datasets_v2_project_id_fkey",
+    })
+      .onUpdate("cascade")
+      .onDelete("cascade"),
+    primaryKey({ columns: [table.projectId, table.id], name: "datasets_v2_pkey" }),
+  ]
+);
+
+export const tasks = pgTable(
+  "tasks",
+  {
+    projectId: uuid("project_id").notNull(),
+    datasetId: text("dataset_id").notNull(),
+    id: text().notNull(),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.projectId, table.datasetId],
+      foreignColumns: [datasetsV2.projectId, datasetsV2.id],
+      name: "tasks_dataset_fkey",
+    })
+      .onUpdate("cascade")
+      .onDelete("cascade"),
+    primaryKey({ columns: [table.projectId, table.datasetId, table.id], name: "tasks_pkey" }),
+  ]
+);
+
+export const taskVersions = pgTable(
+  "task_versions",
+  {
+    projectId: uuid("project_id").notNull(),
+    datasetId: text("dataset_id").notNull(),
+    taskId: text("task_id").notNull(),
+    hash: text().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.projectId, table.datasetId, table.taskId],
+      foreignColumns: [tasks.projectId, tasks.datasetId, tasks.id],
+      name: "task_versions_task_fkey",
+    })
+      .onUpdate("cascade")
+      .onDelete("cascade"),
+    primaryKey({
+      columns: [table.projectId, table.datasetId, table.taskId, table.hash],
+      name: "task_versions_pkey",
+    }),
+    index("task_versions_created_at_idx").using(
+      "btree",
+      table.projectId.asc().nullsLast().op("uuid_ops"),
+      table.datasetId.asc().nullsLast().op("text_ops"),
+      table.taskId.asc().nullsLast().op("text_ops"),
+      table.createdAt.desc().nullsFirst().op("timestamptz_ops")
+    ),
+  ]
+);
+
 export const projects = pgTable(
   "projects",
   {
@@ -429,6 +955,7 @@ export const projects = pgTable(
     name: text().notNull(),
     workspaceId: uuid("workspace_id").notNull(),
     settings: jsonb().default({}).notNull(),
+    hasTraces: boolean("has_traces"),
   },
   (table) => [
     index("projects_workspace_id_idx").using("btree", table.workspaceId.asc().nullsLast().op("uuid_ops")),
@@ -453,6 +980,7 @@ export const users = pgTable(
     avatarUrl: text("avatar_url"),
     updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).defaultNow().notNull(),
     emailVerified: boolean("email_verified").default(false).notNull(),
+    preferences: jsonb().default({}).notNull(),
   },
   (table) => [
     unique("users_email_key").on(table.email),
@@ -481,6 +1009,9 @@ export const workspaces = pgTable(
       .default(sql`'0'`)
       .notNull(),
     resetTime: timestamp("reset_time", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+    signalCreditRemainingMicroUsd: bigint("signal_credit_remaining_micro_usd", { mode: "number" }).default(5_000_000),
+    settings: jsonb().default({}).notNull(),
+    trialEndsAt: timestamp("trial_ends_at", { withTimezone: true, mode: "string" }),
   },
   (table) => [
     foreignKey({
@@ -488,6 +1019,10 @@ export const workspaces = pgTable(
       foreignColumns: [subscriptionTiers.id],
       name: "workspaces_tier_id_fkey",
     }).onUpdate("cascade"),
+    check(
+      "workspaces_signal_credit_remaining_check",
+      sql`${table.signalCreditRemainingMicroUsd} IS NULL OR (${table.signalCreditRemainingMicroUsd} >= 0 AND ${table.signalCreditRemainingMicroUsd} <= 5000000)`
+    ),
   ]
 );
 
@@ -509,6 +1044,92 @@ export const providerApiKeys = pgTable(
     })
       .onUpdate("cascade")
       .onDelete("cascade"),
+  ]
+);
+
+// Workspace-wide LLM credentials for self-hosted signal runs. `config` holds the
+// provider's non-secret fields; `secrets` is one AEAD blob ({nonce, value} hex,
+// AAD = profile id) holding every credential value.
+export const llmProfiles = pgTable(
+  "llm_profiles",
+  {
+    id: uuid().defaultRandom().primaryKey().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    name: text().notNull(),
+    provider: text().notNull(),
+    config: jsonb().default({}).notNull(),
+    secrets: jsonb().notNull(),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.workspaceId],
+      foreignColumns: [workspaces.id],
+      name: "llm_profiles_workspace_id_fkey",
+    }).onDelete("cascade"),
+    unique("llm_profiles_workspace_id_name_key").on(table.workspaceId, table.name),
+    // Redundant with the PK; lets `llm_feature_routes` FK on (workspace_id, id)
+    // so a workspace route can only point at that workspace's own profile.
+    unique("llm_profiles_workspace_id_id_key").on(table.workspaceId, table.id),
+  ]
+);
+
+export const llmProfileModels = pgTable(
+  "llm_profile_models",
+  {
+    profileId: uuid("profile_id").notNull(),
+    name: text().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.profileId, table.name], name: "llm_profile_models_pkey" }),
+    foreignKey({
+      columns: [table.profileId],
+      foreignColumns: [llmProfiles.id],
+      name: "llm_profile_models_profile_id_fkey",
+    }).onDelete("cascade"),
+  ]
+);
+
+// Which profile+model each server-side LLM feature (signals, SQL generation,
+// agent, ...) runs on. `workspace_id IS NULL` rows are the global default and
+// may only reference profiles in the Laminar system workspace
+// (LLM_SYSTEM_WORKSPACE_ID). `feature_id` shares one string namespace with
+// `app-server/src/llm/features.rs` and `frontend/lib/ai/features.ts`;
+// `default` is the fallback for features without their own row.
+export const llmFeatureRoutes = pgTable(
+  "llm_feature_routes",
+  {
+    id: uuid().defaultRandom().primaryKey().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+    workspaceId: uuid("workspace_id"),
+    featureId: text("feature_id").notNull(),
+    llmProfileId: uuid("llm_profile_id").notNull(),
+    modelName: text("model_name").notNull(),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.workspaceId],
+      foreignColumns: [workspaces.id],
+      name: "llm_feature_routes_workspace_id_fkey",
+    }).onDelete("cascade"),
+    // MATCH SIMPLE: skipped for global (NULL workspace) rows, which the
+    // app-server checks against the system workspace instead.
+    foreignKey({
+      columns: [table.workspaceId, table.llmProfileId],
+      foreignColumns: [llmProfiles.workspaceId, llmProfiles.id],
+      name: "llm_feature_routes_workspace_profile_fkey",
+    }),
+    // RESTRICT: a routed model cannot be removed from its profile (nor the
+    // profile deleted) without re-pointing the route first.
+    foreignKey({
+      columns: [table.llmProfileId, table.modelName],
+      foreignColumns: [llmProfileModels.profileId, llmProfileModels.name],
+      name: "llm_feature_routes_profile_model_fkey",
+    }).onDelete("restrict"),
+    unique("llm_feature_routes_workspace_id_feature_id_key").on(table.workspaceId, table.featureId).nullsNotDistinct(),
   ]
 );
 
@@ -626,6 +1247,29 @@ export const reports = pgTable(
   ]
 );
 
+export const reportProjects = pgTable(
+  "report_projects",
+  {
+    reportId: uuid("report_id").notNull(),
+    projectId: uuid("project_id").notNull(),
+    enabled: boolean().default(true).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.reportId],
+      foreignColumns: [reports.id],
+      name: "report_projects_report_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.projectId],
+      foreignColumns: [projects.id],
+      name: "report_projects_project_id_fkey",
+    }).onDelete("cascade"),
+    primaryKey({ columns: [table.reportId, table.projectId], name: "report_projects_pkey" }),
+  ]
+);
+
 export const reportTargets = pgTable(
   "report_targets",
   {
@@ -682,6 +1326,8 @@ export const evaluations = pgTable(
     name: text().notNull(),
     groupId: text("group_id").default("default").notNull(),
     metadata: jsonb(),
+    hostedMetadata: jsonb("hosted_metadata"),
+    datasetV2Id: text("dataset_v2_id"),
   },
   (table) => [
     index("evaluations_project_id_hash_idx").using("hash", table.projectId.asc().nullsLast().op("uuid_ops")),
@@ -739,6 +1385,19 @@ export const slackBrokerInstances = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
   },
   (table) => [unique("slack_broker_instances_key_hash_key").on(table.keyHash)]
+);
+
+export const instanceLicense = pgTable(
+  "instance_license",
+  {
+    id: smallint().default(1).primaryKey().notNull(),
+    trialStartedAt: timestamp("trial_started_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+    licenseKey: text("license_key"),
+    licenseKeyNonce: text("license_key_nonce"),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }),
+    updatedBy: uuid("updated_by"),
+  },
+  () => [check("instance_license_singleton", sql`id = 1`)]
 );
 
 export const projectApiKeys = pgTable(
@@ -1021,6 +1680,8 @@ export const playgrounds = pgTable(
     providerOptions: jsonb("provider_options").default({}),
     toolChoice: jsonb("tool_choice").default("none"),
     tools: jsonb().default({}),
+    llmProfileId: uuid("llm_profile_id"),
+    llmModel: text("llm_model"),
   },
   (table) => [
     foreignKey({
@@ -1030,6 +1691,13 @@ export const playgrounds = pgTable(
     })
       .onUpdate("cascade")
       .onDelete("cascade"),
+    // SET NULL: a playground outlives its model; the user just picks another one.
+    foreignKey({
+      columns: [table.llmProfileId, table.llmModel],
+      foreignColumns: [llmProfileModels.profileId, llmProfileModels.name],
+      name: "playgrounds_llm_profile_model_fkey",
+    }).onDelete("set null"),
+    check("playgrounds_llm_profile_pair_check", sql`(llm_profile_id IS NULL) = (llm_model IS NULL)`),
   ]
 );
 
@@ -1086,6 +1754,24 @@ export const subscriptionTiers = pgTable("subscription_tiers", {
   signalCostIncludedMicroUsd: bigint("signal_cost_included_micro_usd", { mode: "number" }).default(0).notNull(),
 });
 
+export const dashboards = pgTable(
+  "dashboards",
+  {
+    id: uuid().defaultRandom().primaryKey().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+    name: text().notNull(),
+    projectId: uuid("project_id").notNull(),
+  },
+  (table) => [
+    index("dashboards_project_id_idx").using("btree", table.projectId.asc().nullsLast().op("uuid_ops")),
+    foreignKey({
+      columns: [table.projectId],
+      foreignColumns: [projects.id],
+      name: "dashboards_project_id_fkey",
+    }).onDelete("cascade"),
+  ]
+);
+
 export const dashboardCharts = pgTable(
   "dashboard_charts",
   {
@@ -1095,12 +1781,19 @@ export const dashboardCharts = pgTable(
     query: text().notNull(),
     settings: jsonb().notNull(),
     projectId: uuid("project_id").notNull(),
+    dashboardId: uuid("dashboard_id").notNull(),
   },
   (table) => [
+    index("dashboard_charts_dashboard_id_idx").using("btree", table.dashboardId.asc().nullsLast().op("uuid_ops")),
     foreignKey({
       columns: [table.projectId],
       foreignColumns: [projects.id],
       name: "dashboard_charts_project_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.dashboardId],
+      foreignColumns: [dashboards.id],
+      name: "dashboard_charts_dashboard_id_fkey",
     }).onDelete("cascade"),
   ]
 );
@@ -1135,6 +1828,466 @@ export const jwks = pgTable("jwks", {
   privateKey: text("private_key").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).defaultNow().notNull(),
   expiresAt: timestamp("expires_at", { withTimezone: true, mode: "date" }),
+  alg: text(),
+  crv: text(),
+});
+
+export const ssoProviders = pgTable(
+  "sso_providers",
+  {
+    id: text().primaryKey().notNull(),
+    issuer: text().notNull(),
+    oidcConfig: text("oidc_config"),
+    samlConfig: text("saml_config"),
+    userId: uuid("user_id"),
+    providerId: text("provider_id").notNull(),
+    organizationId: text("organization_id"),
+    domain: text().notNull(),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.id],
+      name: "sso_providers_user_id_fkey",
+    }).onDelete("cascade"),
+    unique("sso_providers_provider_id_key").on(table.providerId),
+  ]
+);
+
+export const scimConnectionBindings = pgTable(
+  "scim_connection_bindings",
+  {
+    id: text().primaryKey().notNull(),
+    connectionId: text("connection_id").notNull(),
+    connectionKey: text("connection_key").notNull(),
+    provisioningDomainId: text("provisioning_domain_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull(),
+    decommissionedAt: timestamp("decommissioned_at", { withTimezone: true, mode: "date" }),
+    decommissionStatus: text("decommission_status").default("active").notNull(),
+    decommissionCursorUserId: text("decommission_cursor_user_id"),
+    decommissionReconciledUserCount: integer("decommission_reconciled_user_count").default(0).notNull(),
+    decommissionBatchCount: integer("decommission_batch_count").default(0).notNull(),
+    decommissionRevision: integer("decommission_revision").default(0).notNull(),
+    decommissionCompletedAt: timestamp("decommission_completed_at", { withTimezone: true, mode: "date" }),
+    decommissionLeaseId: text("decommission_lease_id"),
+    decommissionLeaseExpiresAt: timestamp("decommission_lease_expires_at", { withTimezone: true, mode: "date" }),
+  },
+  (table) => [
+    index("scim_connection_bindings_connection_id_idx").using("btree", table.connectionId.asc().nullsLast()),
+    unique("scim_connection_bindings_connection_key_key").on(table.connectionKey),
+  ]
+);
+
+export const scimIdentityTombstones = pgTable(
+  "scim_identity_tombstones",
+  {
+    id: text().primaryKey().notNull(),
+    connectionId: text("connection_id").notNull(),
+    provisioningDomainId: text("provisioning_domain_id").notNull(),
+    externalId: text("external_id").notNull(),
+    externalIdKey: text("external_id_key").notNull(),
+    userId: uuid("user_id").notNull(),
+    profile: text().notNull(),
+    deletedAt: timestamp("deleted_at", { withTimezone: true, mode: "date" }).notNull(),
+  },
+  (table) => [
+    index("scim_identity_tombstones_connection_id_idx").using("btree", table.connectionId.asc().nullsLast()),
+    index("scim_identity_tombstones_provisioning_domain_id_idx").using(
+      "btree",
+      table.provisioningDomainId.asc().nullsLast()
+    ),
+    index("scim_identity_tombstones_user_id_idx").using("btree", table.userId.asc().nullsLast()),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.id],
+      name: "scim_identity_tombstones_user_id_fkey",
+    }).onDelete("cascade"),
+    unique("scim_identity_tombstones_external_id_key_key").on(table.externalIdKey),
+  ]
+);
+
+export const scimSubjects = pgTable(
+  "scim_subjects",
+  {
+    id: text().primaryKey().notNull(),
+    userId: uuid("user_id").notNull(),
+    profileSourceId: text("profile_source_id"),
+    revision: integer().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull(),
+  },
+  (table) => [
+    index("scim_subjects_profile_source_id_idx").using("btree", table.profileSourceId.asc().nullsLast()),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.id],
+      name: "scim_subjects_user_id_fkey",
+    }).onDelete("cascade"),
+    unique("scim_subjects_user_id_key").on(table.userId),
+  ]
+);
+
+export const scimUsers = pgTable(
+  "scim_users",
+  {
+    id: text().primaryKey().notNull(),
+    connectionId: text("connection_id").notNull(),
+    provisioningDomainId: text("provisioning_domain_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    connectionUserKey: text("connection_user_key").notNull(),
+    userName: text("user_name").notNull(),
+    userNameKey: text("user_name_key").notNull(),
+    primaryEmail: text("primary_email").notNull(),
+    workEmailValueIndex: text("work_email_value_index").notNull(),
+    emailValueIndex: text("email_value_index").notNull(),
+    displayName: text("display_name").notNull(),
+    formattedName: text("formatted_name").notNull(),
+    givenName: text("given_name"),
+    familyName: text("family_name"),
+    serializedEmails: text("serialized_emails").notNull(),
+    serializedAttributes: text("serialized_attributes"),
+    externalId: text("external_id"),
+    externalIdKey: text("external_id_key"),
+    active: boolean().notNull(),
+    orderKey: text("order_key").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull(),
+  },
+  (table) => [
+    index("scim_users_connection_id_idx").using("btree", table.connectionId.asc().nullsLast()),
+    index("scim_users_provisioning_domain_id_idx").using("btree", table.provisioningDomainId.asc().nullsLast()),
+    index("scim_users_user_id_idx").using("btree", table.userId.asc().nullsLast()),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.id],
+      name: "scim_users_user_id_fkey",
+    }).onDelete("cascade"),
+    unique("scim_users_connection_user_key_key").on(table.connectionUserKey),
+    unique("scim_users_user_name_key_key").on(table.userNameKey),
+    unique("scim_users_external_id_key_key").on(table.externalIdKey),
+    unique("scim_users_order_key_key").on(table.orderKey),
+  ]
+);
+
+export const scimProjectionGrants = pgTable(
+  "scim_projection_grants",
+  {
+    id: text().primaryKey().notNull(),
+    connectionId: text("connection_id").notNull(),
+    provisioningDomainId: text("provisioning_domain_id").notNull(),
+    scimUserId: text("scim_user_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    sourceKind: text("source_kind").notNull(),
+    sourceId: text("source_id").notNull(),
+    sourceValue: text("source_value"),
+    role: text().notNull(),
+    grantKey: text("grant_key").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull(),
+  },
+  (table) => [
+    index("scim_projection_grants_connection_id_idx").using("btree", table.connectionId.asc().nullsLast()),
+    index("scim_projection_grants_provisioning_domain_id_idx").using(
+      "btree",
+      table.provisioningDomainId.asc().nullsLast()
+    ),
+    index("scim_projection_grants_scim_user_id_idx").using("btree", table.scimUserId.asc().nullsLast()),
+    index("scim_projection_grants_user_id_idx").using("btree", table.userId.asc().nullsLast()),
+    foreignKey({
+      columns: [table.scimUserId],
+      foreignColumns: [scimUsers.id],
+      name: "scim_projection_grants_scim_user_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.id],
+      name: "scim_projection_grants_user_id_fkey",
+    }).onDelete("cascade"),
+    unique("scim_projection_grants_grant_key_key").on(table.grantKey),
+  ]
+);
+
+export const scimGroups = pgTable(
+  "scim_groups",
+  {
+    id: text().primaryKey().notNull(),
+    connectionId: text("connection_id").notNull(),
+    provisioningDomainId: text("provisioning_domain_id").notNull(),
+    revision: integer().default(0).notNull(),
+    displayName: text("display_name").notNull(),
+    displayNameKey: text("display_name_key").notNull(),
+    externalId: text("external_id"),
+    externalIdKey: text("external_id_key"),
+    orderKey: text("order_key").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull(),
+  },
+  (table) => [
+    index("scim_groups_connection_id_idx").using("btree", table.connectionId.asc().nullsLast()),
+    index("scim_groups_provisioning_domain_id_idx").using("btree", table.provisioningDomainId.asc().nullsLast()),
+    unique("scim_groups_display_name_key_key").on(table.displayNameKey),
+    unique("scim_groups_external_id_key_key").on(table.externalIdKey),
+    unique("scim_groups_order_key_key").on(table.orderKey),
+  ]
+);
+
+export const scimGroupMembers = pgTable(
+  "scim_group_members",
+  {
+    id: text().primaryKey().notNull(),
+    connectionId: text("connection_id").notNull(),
+    groupId: text("group_id").notNull(),
+    scimUserId: text("scim_user_id").notNull(),
+    membershipKey: text("membership_key").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull(),
+  },
+  (table) => [
+    index("scim_group_members_connection_id_idx").using("btree", table.connectionId.asc().nullsLast()),
+    index("scim_group_members_group_id_idx").using("btree", table.groupId.asc().nullsLast()),
+    index("scim_group_members_scim_user_id_idx").using("btree", table.scimUserId.asc().nullsLast()),
+    foreignKey({
+      columns: [table.groupId],
+      foreignColumns: [scimGroups.id],
+      name: "scim_group_members_group_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.scimUserId],
+      foreignColumns: [scimUsers.id],
+      name: "scim_group_members_scim_user_id_fkey",
+    }).onDelete("cascade"),
+    unique("scim_group_members_membership_key_key").on(table.membershipKey),
+  ]
+);
+
+export const oauthClients = pgTable(
+  "oauth_clients",
+  {
+    id: text().primaryKey().notNull(),
+    clientId: text("client_id").notNull(),
+    clientSecret: text("client_secret"),
+    clientDiscoveryId: text("client_discovery_id"),
+    disabled: boolean().default(false),
+    skipConsent: boolean("skip_consent"),
+    enableEndSession: boolean("enable_end_session"),
+    subjectType: text("subject_type"),
+    scopes: text().array(),
+    clientCredentialsScopes: text("client_credentials_scopes").array().default([]),
+    userId: uuid("user_id"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }),
+    name: text(),
+    uri: text(),
+    icon: text(),
+    contacts: text().array(),
+    tos: text(),
+    policy: text(),
+    softwareId: text("software_id"),
+    softwareVersion: text("software_version"),
+    softwareStatement: text("software_statement"),
+    redirectUris: text("redirect_uris").array().notNull(),
+    postLogoutRedirectUris: text("post_logout_redirect_uris").array(),
+    backchannelLogoutUri: text("backchannel_logout_uri"),
+    backchannelLogoutSessionRequired: boolean("backchannel_logout_session_required"),
+    tokenEndpointAuthMethod: text("token_endpoint_auth_method"),
+    applicationType: text("application_type"),
+    jwks: text(),
+    jwksUri: text("jwks_uri"),
+    grantTypes: text("grant_types").array(),
+    responseTypes: text("response_types").array(),
+    requirePKCE: boolean("require_pkce"),
+    dpopBoundAccessTokens: boolean("dpop_bound_access_tokens").default(false),
+    referenceId: text("reference_id"),
+    metadata: jsonb(),
+  },
+  (table) => [
+    index("oauth_clients_user_id_idx").using("btree", table.userId.asc().nullsLast()),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.id],
+      name: "oauth_clients_user_id_fkey",
+    }).onDelete("cascade"),
+    unique("oauth_clients_client_id_key").on(table.clientId),
+  ]
+);
+
+export const oauthResources = pgTable(
+  "oauth_resources",
+  {
+    id: text().primaryKey().notNull(),
+    identifier: text().notNull(),
+    name: text().notNull(),
+    accessTokenTtl: integer("access_token_ttl"),
+    refreshTokenTtl: integer("refresh_token_ttl"),
+    signingAlgorithm: text("signing_algorithm"),
+    signingKeyId: text("signing_key_id"),
+    allowedScopes: text("allowed_scopes").array(),
+    customClaims: jsonb("custom_claims"),
+    dpopBoundAccessTokensRequired: boolean("dpop_bound_access_tokens_required").default(false),
+    disabled: boolean().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }),
+    policyVersion: integer("policy_version").default(1),
+    metadata: jsonb(),
+  },
+  (table) => [unique("oauth_resources_identifier_key").on(table.identifier)]
+);
+
+export const oauthClientResources = pgTable(
+  "oauth_client_resources",
+  {
+    id: text().primaryKey().notNull(),
+    clientId: text("client_id").notNull(),
+    resourceId: text("resource_id").notNull(),
+    metadata: jsonb(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }),
+  },
+  (table) => [
+    uniqueIndex("oauth_client_resources_client_id_resource_id_idx").using(
+      "btree",
+      table.clientId.asc().nullsLast(),
+      table.resourceId.asc().nullsLast()
+    ),
+    index("oauth_client_resources_resource_id_idx").using("btree", table.resourceId.asc().nullsLast()),
+    foreignKey({
+      columns: [table.clientId],
+      foreignColumns: [oauthClients.clientId],
+      name: "oauth_client_resources_client_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.resourceId],
+      foreignColumns: [oauthResources.identifier],
+      name: "oauth_client_resources_resource_id_fkey",
+    }).onDelete("cascade"),
+  ]
+);
+
+export const oauthRefreshTokens = pgTable(
+  "oauth_refresh_tokens",
+  {
+    id: text().primaryKey().notNull(),
+    token: text().notNull(),
+    clientId: text("client_id").notNull(),
+    sessionId: text("session_id"),
+    userId: uuid("user_id").notNull(),
+    referenceId: text("reference_id"),
+    authorizationCodeId: text("authorization_code_id"),
+    resources: text().array(),
+    requestedUserInfoClaims: text("requested_user_info_claims").array(),
+    expiresAt: timestamp("expires_at", { withTimezone: true, mode: "date" }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }),
+    revoked: timestamp({ withTimezone: true, mode: "date" }),
+    rotatedAt: timestamp("rotated_at", { withTimezone: true, mode: "date" }),
+    rotationReplayResponse: text("rotation_replay_response"),
+    rotationReplayExpiresAt: timestamp("rotation_replay_expires_at", { withTimezone: true, mode: "date" }),
+    authTime: timestamp("auth_time", { withTimezone: true, mode: "date" }),
+    confirmation: jsonb(),
+    scopes: text().array().notNull(),
+  },
+  (table) => [
+    index("oauth_refresh_tokens_client_id_idx").using("btree", table.clientId.asc().nullsLast()),
+    index("oauth_refresh_tokens_session_id_idx").using("btree", table.sessionId.asc().nullsLast()),
+    index("oauth_refresh_tokens_user_id_idx").using("btree", table.userId.asc().nullsLast()),
+    index("oauth_refresh_tokens_authorization_code_id_idx").using("btree", table.authorizationCodeId.asc().nullsLast()),
+    foreignKey({
+      columns: [table.clientId],
+      foreignColumns: [oauthClients.clientId],
+      name: "oauth_refresh_tokens_client_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.sessionId],
+      foreignColumns: [sessions.id],
+      name: "oauth_refresh_tokens_session_id_fkey",
+    }).onDelete("set null"),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.id],
+      name: "oauth_refresh_tokens_user_id_fkey",
+    }).onDelete("cascade"),
+    unique("oauth_refresh_tokens_token_key").on(table.token),
+  ]
+);
+
+export const oauthAccessTokens = pgTable(
+  "oauth_access_tokens",
+  {
+    id: text().primaryKey().notNull(),
+    token: text(),
+    clientId: text("client_id").notNull(),
+    sessionId: text("session_id"),
+    userId: uuid("user_id"),
+    referenceId: text("reference_id"),
+    authorizationCodeId: text("authorization_code_id"),
+    resources: text().array(),
+    requestedUserInfoClaims: text("requested_user_info_claims").array(),
+    refreshId: text("refresh_id"),
+    expiresAt: timestamp("expires_at", { withTimezone: true, mode: "date" }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }),
+    revoked: timestamp({ withTimezone: true, mode: "date" }),
+    confirmation: jsonb(),
+    scopes: text().array().notNull(),
+  },
+  (table) => [
+    index("oauth_access_tokens_client_id_idx").using("btree", table.clientId.asc().nullsLast()),
+    index("oauth_access_tokens_session_id_idx").using("btree", table.sessionId.asc().nullsLast()),
+    index("oauth_access_tokens_user_id_idx").using("btree", table.userId.asc().nullsLast()),
+    index("oauth_access_tokens_authorization_code_id_idx").using("btree", table.authorizationCodeId.asc().nullsLast()),
+    index("oauth_access_tokens_refresh_id_idx").using("btree", table.refreshId.asc().nullsLast()),
+    foreignKey({
+      columns: [table.clientId],
+      foreignColumns: [oauthClients.clientId],
+      name: "oauth_access_tokens_client_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.sessionId],
+      foreignColumns: [sessions.id],
+      name: "oauth_access_tokens_session_id_fkey",
+    }).onDelete("set null"),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.id],
+      name: "oauth_access_tokens_user_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.refreshId],
+      foreignColumns: [oauthRefreshTokens.id],
+      name: "oauth_access_tokens_refresh_id_fkey",
+    }).onDelete("cascade"),
+    unique("oauth_access_tokens_token_key").on(table.token),
+  ]
+);
+
+export const oauthConsents = pgTable(
+  "oauth_consents",
+  {
+    id: text().primaryKey().notNull(),
+    clientId: text("client_id").notNull(),
+    userId: uuid("user_id"),
+    referenceId: text("reference_id"),
+    resources: text().array(),
+    requestedUserInfoClaims: text("requested_user_info_claims").array(),
+    scopes: text().array().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }),
+  },
+  (table) => [
+    index("oauth_consents_client_id_idx").using("btree", table.clientId.asc().nullsLast()),
+    index("oauth_consents_user_id_idx").using("btree", table.userId.asc().nullsLast()),
+    foreignKey({
+      columns: [table.clientId],
+      foreignColumns: [oauthClients.clientId],
+      name: "oauth_consents_client_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.id],
+      name: "oauth_consents_user_id_fkey",
+    }).onDelete("cascade"),
+  ]
+);
+
+export const oauthClientAssertions = pgTable("oauth_client_assertions", {
+  id: text().primaryKey().notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true, mode: "date" }).notNull(),
 });
 
 export const debuggerSessions = pgTable(
@@ -1150,6 +2303,37 @@ export const debuggerSessions = pgTable(
       columns: [table.projectId],
       foreignColumns: [projects.id],
       name: "debugger_sessions_project_id_fkey",
+    })
+      .onUpdate("cascade")
+      .onDelete("cascade"),
+  ]
+);
+
+export const debuggerSessionBlocks = pgTable(
+  "debugger_session_blocks",
+  {
+    id: uuid().defaultRandom().primaryKey().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+    projectId: uuid("project_id").notNull(),
+    sessionId: uuid("session_id").notNull(),
+    type: text().notNull(),
+    content: jsonb()
+      .default(sql`'{}'::jsonb`)
+      .notNull(),
+  },
+  (table) => [
+    index("debugger_session_blocks_session_id_idx").using("btree", table.sessionId.asc().nullsLast().op("uuid_ops")),
+    foreignKey({
+      columns: [table.projectId],
+      foreignColumns: [projects.id],
+      name: "debugger_session_blocks_project_id_fkey",
+    })
+      .onUpdate("cascade")
+      .onDelete("cascade"),
+    foreignKey({
+      columns: [table.sessionId],
+      foreignColumns: [debuggerSessions.id],
+      name: "debugger_session_blocks_session_id_fkey",
     })
       .onUpdate("cascade")
       .onDelete("cascade"),
@@ -1188,6 +2372,7 @@ export const signalTriggers = pgTable(
     id: uuid().defaultRandom().primaryKey().notNull(),
     projectId: uuid("project_id").notNull(),
     value: jsonb().notNull(),
+    filters: jsonb().default([]).notNull(),
     signalId: uuid("signal_id").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
     mode: smallint().default(0).notNull(),
@@ -1203,34 +2388,6 @@ export const signalTriggers = pgTable(
       foreignColumns: [signals.id],
       name: "signal_triggers_signal_id_fkey",
     }).onDelete("cascade"),
-  ]
-);
-
-export const chatMessages = pgTable(
-  "chat_messages",
-  {
-    id: uuid().defaultRandom().primaryKey().notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
-    role: text().notNull(),
-    parts: jsonb().notNull(),
-    chatId: uuid("chat_id").notNull(),
-    projectId: uuid("project_id").notNull(),
-    // Source-surface dedup key (currently the Slack message ts). Null for live UI/CLI/MCP turns and
-    // the Slack mention echo / assistant reply; set only on backfilled Slack thread messages.
-    externalId: text("external_id"),
-  },
-  (table) => [
-    foreignKey({
-      columns: [table.projectId],
-      foreignColumns: [projects.id],
-      name: "chat_messages_project_id_fkey",
-    })
-      .onUpdate("cascade")
-      .onDelete("cascade"),
-    // Upsert target for Slack thread backfill. Partial so live rows (external_id NULL) are exempt.
-    uniqueIndex("chat_messages_chat_external_key")
-      .on(table.chatId, table.externalId)
-      .where(sql`${table.externalId} is not null`),
   ]
 );
 
@@ -1270,37 +2427,6 @@ export const slackChannelProjects = pgTable(
     // A Slack channel routes to at most one project across the whole instance, so an inbound @mention
     // never resolves to >1 binding (the app-server router relies on this).
     uniqueIndex("slack_channel_projects_channel_id_idx").on(table.channelId),
-  ]
-);
-
-export const chatSessions = pgTable(
-  "chat_sessions",
-  {
-    id: uuid().defaultRandom().primaryKey().notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
-    projectId: uuid("project_id").notNull(),
-    channelType: text("channel_type").default("ui").notNull(),
-    workspaceId: uuid("workspace_id"),
-    lastUsedAt: timestamp("last_used_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
-    userId: uuid("user_id"),
-    traceId: uuid("trace_id"),
-  },
-  (table) => [
-    uniqueIndex("chat_sessions_project_user_trace_key")
-      .using(
-        "btree",
-        table.projectId.asc().nullsLast().op("uuid_ops"),
-        table.userId.asc().nullsLast().op("uuid_ops"),
-        table.traceId.asc().nullsLast().op("uuid_ops")
-      )
-      .where(sql`(trace_id IS NOT NULL)`),
-    foreignKey({
-      columns: [table.projectId],
-      foreignColumns: [projects.id],
-      name: "chat_sessions_project_id_fkey",
-    })
-      .onUpdate("cascade")
-      .onDelete("cascade"),
   ]
 );
 
@@ -1375,32 +2501,6 @@ export const tagClasses = pgTable(
   ]
 );
 
-export const agentVersions = pgTable(
-  "agent_versions",
-  {
-    projectId: uuid("project_id").notNull(),
-    agentId: uuid("agent_id").notNull(),
-    versionHash: text("version_hash").notNull(),
-    systemPrompt: text("system_prompt").notNull(),
-    toolDefinitions: text("tool_definitions").notNull(),
-    model: text().notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
-  },
-  (table) => [
-    foreignKey({
-      columns: [table.agentId],
-      foreignColumns: [agents.id],
-      name: "agent_versions_agent_id_fkey",
-    }).onDelete("cascade"),
-    foreignKey({
-      columns: [table.projectId],
-      foreignColumns: [projects.id],
-      name: "fk_agent_versions_project_id",
-    }).onDelete("cascade"),
-    primaryKey({ columns: [table.projectId, table.versionHash], name: "agent_versions_pkey" }),
-  ]
-);
-
 export const traces = pgTable(
   "traces",
   {
@@ -1471,5 +2571,164 @@ export const traces = pgTable(
       to: ["anon", "authenticated"],
       using: sql`is_project_id_accessible_for_api_key(api_key(), project_id)`,
     }),
+  ]
+);
+
+// A Laminar Agent sandbox: a Modal VM while running, its last filesystem snapshot while stopped. Project-wide, so
+// any of the project's sessions can open it.
+export const agentSandboxes = pgTable(
+  "agent_sandboxes",
+  {
+    id: uuid().defaultRandom().primaryKey().notNull(),
+    projectId: uuid("project_id").notNull(),
+    // Null while stopped.
+    extSandboxId: text("ext_sandbox_id"),
+    // Modal's hard lifetime of the running VM; null while stopped.
+    expiresAt: timestamp("expires_at", { withTimezone: true, mode: "string" }),
+    lastActiveAt: timestamp("last_active_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+    extSnapshotId: text("ext_snapshot_id"),
+    extSnapshotExpiresAt: timestamp("ext_snapshot_expires_at", { withTimezone: true, mode: "string" }),
+    // Whether other chats can list and open it. False for sandboxes opened by surfaces without secrets (report): they
+    // read untrusted input, so they must stay reachable only from their own session.
+    openableById: boolean("openable_by_id").default(true).notNull(),
+    // The running VM's LMNR_PROJECT_API_KEY, revoked when it stops.
+    apiKeyId: uuid("api_key_id"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.projectId],
+      foreignColumns: [projects.id],
+      name: "agent_sandboxes_project_id_fkey",
+    }).onDelete("cascade"),
+    index("agent_sandboxes_project_id_idx").on(table.projectId, table.lastActiveAt.desc()),
+    uniqueIndex("agent_sandboxes_ext_sandbox_id_key").on(table.extSandboxId),
+  ]
+);
+
+export const agentSessions = pgTable(
+  "agent_sessions",
+  {
+    id: uuid().primaryKey().notNull(),
+    projectId: uuid("project_id").notNull(),
+    userId: uuid("user_id"),
+    source: text().default("ui").notNull(),
+    name: text(),
+    nextId: bigint("next_id", { mode: "number" }).default(2).notNull(),
+    nextSeq: bigint("next_seq", { mode: "number" }).default(1).notNull(),
+    // The sandbox the session's tools work in; open_sandbox switches it.
+    sandboxId: uuid("sandbox_id"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+  },
+  (table) => [
+    index("agent_sessions_project_user_updated_idx").on(table.projectId, table.userId, table.updatedAt.desc()),
+    // Target of the records' (session_id, project_id) FK, so their project_id always matches the session's.
+    unique("agent_sessions_id_project_id_key").on(table.id, table.projectId),
+    foreignKey({
+      columns: [table.projectId],
+      foreignColumns: [projects.id],
+      name: "agent_sessions_project_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.sandboxId],
+      foreignColumns: [agentSandboxes.id],
+      name: "agent_sessions_sandbox_id_fkey",
+    }).onDelete("set null"),
+  ]
+);
+
+// One row per cloned repo in a sandbox, with that repo's PR branch progress.
+export const agentSandboxRepos = pgTable(
+  "agent_sandbox_repos",
+  {
+    sandboxId: uuid("sandbox_id").notNull(),
+    repoId: bigint("repo_id", { mode: "number" }).notNull(),
+    repoFullName: text("repo_full_name").notNull(),
+    repoDir: text("repo_dir").notNull(),
+    baseSha: text("base_sha").notNull(),
+    baseBranch: text("base_branch"),
+    branchName: text("branch_name"),
+    branchLastPushedLocalSha: text("branch_last_pushed_local_sha"),
+    branchRemoteHeadSha: text("branch_remote_head_sha"),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.sandboxId, table.repoId], name: "agent_sandbox_repos_pkey" }),
+    foreignKey({
+      columns: [table.sandboxId],
+      foreignColumns: [agentSandboxes.id],
+      name: "agent_sandbox_repos_sandbox_id_fkey",
+    }).onDelete("cascade"),
+  ]
+);
+
+export const agentRecords = pgTable(
+  "agent_records",
+  {
+    sessionId: uuid("session_id").notNull(),
+    projectId: uuid("project_id").notNull(),
+    id: bigint({ mode: "number" }).notNull(),
+    type: text().notNull(),
+    conversationId: bigint("conversation_id", { mode: "number" }),
+    ownerConversationId: bigint("owner_conversation_id", { mode: "number" }),
+    ownerTaskId: bigint("owner_task_id", { mode: "number" }),
+    head: bigint({ mode: "number" }),
+    commitSeq: bigint("commit_seq", { mode: "number" }),
+    kind: text(),
+    status: text(),
+    abortRequested: boolean("abort_requested"),
+    background: boolean(),
+    requestId: text("request_id"),
+    hasKey: boolean("has_key"),
+    keyValue: text("key_value"),
+    scopeKind: text("scope_kind"),
+    scopeId: bigint("scope_id", { mode: "number" }),
+    createdSeq: bigint("created_seq", { mode: "number" }),
+    retiredSeq: bigint("retired_seq", { mode: "number" }),
+    record: json().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.sessionId, table.id], name: "agent_records_pkey" }),
+    index("agent_records_entries_idx")
+      .on(table.sessionId, table.conversationId, table.id)
+      .where(sql`type = 'entry'`),
+    index("agent_records_tasks_idx").on(table.sessionId, table.status, table.id).where(sql`type = 'task'`),
+    index("agent_records_live_tasks_idx")
+      .on(table.sessionId)
+      .where(sql`type = 'task' AND status <> 'terminal'`),
+    index("agent_records_submissions_idx")
+      .on(table.sessionId, table.conversationId, table.requestId)
+      .where(sql`type = 'submission'`),
+    index("agent_records_documents_idx")
+      .on(table.sessionId, table.scopeKind, table.scopeId, table.kind, table.id)
+      .where(sql`type = 'document'`),
+    foreignKey({
+      columns: [table.sessionId, table.projectId],
+      foreignColumns: [agentSessions.id, agentSessions.projectId],
+      name: "agent_records_session_id_project_id_fkey",
+    }).onDelete("cascade"),
+  ]
+);
+
+export const agentDocumentRevisions = pgTable(
+  "agent_document_revisions",
+  {
+    sessionId: uuid("session_id").notNull(),
+    projectId: uuid("project_id").notNull(),
+    documentId: bigint("document_id", { mode: "number" }).notNull(),
+    seq: bigint({ mode: "number" }).notNull(),
+    kind: text().notNull(),
+    version: integer().notNull(),
+    content: json().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.sessionId, table.documentId, table.seq], name: "agent_document_revisions_pkey" }),
+    foreignKey({
+      columns: [table.sessionId, table.projectId],
+      foreignColumns: [agentSessions.id, agentSessions.projectId],
+      name: "agent_document_revisions_session_id_project_id_fkey",
+    }).onDelete("cascade"),
   ]
 );

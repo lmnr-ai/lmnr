@@ -38,6 +38,9 @@ services:
       - type: bind
         source: ./clickhouse-profiles-config.xml
         target: /etc/clickhouse-server/users.d/lmnr.xml
+      - type: bind
+        source: ./clickhouse-server-config.xml
+        target: /etc/clickhouse-server/config.d/lmnr.xml
     environment:
       CLICKHOUSE_USER: ${CLICKHOUSE_USER}
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}
@@ -47,7 +50,7 @@ services:
         hard: 262144
 
   quickwit:
-    image: quickwit/quickwit:v0.8.2
+    image: quickwit/quickwit:v0.9.1
     pull_policy: always
     ports:
       - "7280:7280" # REST API and UI
@@ -58,7 +61,7 @@ services:
     volumes:
       - quickwit-data:/quickwit/qwdata
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:7280/health/livez"]
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/7280 && printf 'GET /health/livez HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q '200 OK' <&3"]
       interval: 10s
       timeout: 5s
       retries: 3
@@ -71,6 +74,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      clickhouse:
+        condition: service_started
       quickwit:
         condition: service_healthy
     environment:
@@ -80,24 +85,40 @@ services:
       BACKEND_RT_URL: http://app-server:8002
       SHARED_SECRET_TOKEN: ${SHARED_SECRET_TOKEN}
       NEXTAUTH_URL: http://localhost:5667
+      # Public URL of the app-server MCP endpoint; enables OAuth sign-in for MCP clients.
+      MCP_RESOURCE_URL: http://localhost:${APP_SERVER_HOST_PORT:-8000}/v1/mcp
       NEXTAUTH_SECRET: some_secret
       NEXT_PUBLIC_URL: http://localhost:5667
       ENVIRONMENT: LITE # this disables some runtime dependencies
+      LAMINAR_TELEMETRY_DISABLED: "${LAMINAR_TELEMETRY_DISABLED:-false}"
       CLICKHOUSE_URL: http://clickhouse:8123
       CLICKHOUSE_USER: ${CLICKHOUSE_USER}
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}
       CLICKHOUSE_RO_USER: ${CLICKHOUSE_RO_USER}
       CLICKHOUSE_RO_PASSWORD: ${CLICKHOUSE_RO_PASSWORD}
+      # Host/port are from ClickHouse's perspective (the `postgres` service), not the host's localhost:5433.
+      CLICKHOUSE_POSTGRES_HOST: postgres
+      CLICKHOUSE_POSTGRES_PORT: "5432"
+      CLICKHOUSE_POSTGRES_DATABASE: ${POSTGRES_DB}
+      CLICKHOUSE_POSTGRES_USER: ${CLICKHOUSE_POSTGRES_USER:-}
+      CLICKHOUSE_POSTGRES_PASSWORD: ${CLICKHOUSE_POSTGRES_PASSWORD:-}
+      CLICKHOUSE_POSTGRES_SCHEMA: ${POSTGRES_SCHEMA:-public}
+      CLICKHOUSE_POSTGRES_CONNECTION_LIMIT: ${CLICKHOUSE_POSTGRES_CONNECTION_LIMIT:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY}
-      MINIMAX_BASE_URL: ${MINIMAX_BASE_URL}
       AEAD_SECRET_KEY: ${AEAD_SECRET_KEY}
       QUICKWIT_SEARCH_URL: http://quickwit:7280
       # LLM provider for frontend AI features (chat-with-trace, SQL-with-AI).
-      # openai | gemini | bedrock. openai/gemini use LLM_API_KEY (+ optional LLM_BASE_URL);
-      # bedrock uses AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY / AWS_REGION.
+      # openai | gemini | bedrock | azure_chat_completions | azure_responses |
+      # azure_anthropic. openai/gemini use LLM_API_KEY (+ optional LLM_BASE_URL);
+      # bedrock uses AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY / AWS_REGION; the
+      # azure_* providers share LLM_API_KEY + AZURE_RESOURCE_ID (or AZURE_BASE_URL)
+      # and differ only in which API shape they talk to.
       LLM_PROVIDER: ${LLM_PROVIDER}
       LLM_BASE_URL: ${LLM_BASE_URL}
       LLM_API_KEY: ${LLM_API_KEY}
+      AZURE_RESOURCE_ID: ${AZURE_RESOURCE_ID}
+      AZURE_BASE_URL: ${AZURE_BASE_URL}
+      AZURE_API_VERSION: ${AZURE_API_VERSION}
       # LLM_MODEL_* overrides (optional — per-provider defaults apply when unset).
       LLM_MODEL_SMALL: ${LLM_MODEL_SMALL}
       LLM_MODEL_MEDIUM: ${LLM_MODEL_MEDIUM}
@@ -135,6 +156,11 @@ services:
       QUICKWIT_SEARCH_URL: http://quickwit:7280
       QUICKWIT_INGEST_URL: http://quickwit:7281
       QUICKWIT_SPANS_INDEX_ID: spans_v2
+      # MCP OAuth: the endpoint's public URL (the token audience), the frontend's public URL
+      # (the authorization server, matching its NEXTAUTH_URL) and its in-network URL (JWKS).
+      MCP_RESOURCE_URL: http://localhost:${APP_SERVER_HOST_PORT:-8000}/v1/mcp
+      NEXT_PUBLIC_URL: http://localhost:5667
+      NEXT_INTERNAL_URL: http://frontend:5667
 
 volumes:
   postgres-data:

@@ -5,9 +5,10 @@ import useSWR from "swr";
 
 import CreateDatasetDialog from "@/components/datasets/create-dataset-dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { swrFetcher } from "@/lib/api/fetch-api";
 import { type Dataset, type DatasetInfo } from "@/lib/dataset/types";
 import { type PaginatedResponse } from "@/lib/types";
-import { cn, swrFetcher } from "@/lib/utils";
+import { cn } from "@/lib/utils";
 
 interface DatasetSelectProps {
   className?: string;
@@ -60,7 +61,7 @@ export default function DatasetSelect({ onChange, value, className }: DatasetSel
           </SelectItem>
         ))}
         <CreateDatasetDialog onUpdate={onDatasetCreated}>
-          <div className="relative flex w-full cursor-pointer hover:bg-secondary items-center rounded-sm py-1.5 pl-2 pr-8 text-sm">
+          <div className="relative flex w-full cursor-pointer hover:overlay-hover items-center rounded-sm py-1.5 pl-2 pr-8 text-sm">
             <Plus className="w-3 h-3 mr-2" />
             <span className="text-xs">Create new dataset</span>
           </div>

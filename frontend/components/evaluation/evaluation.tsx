@@ -2,58 +2,77 @@
 
 import { type Row } from "@tanstack/react-table";
 import { debounce } from "lodash";
-import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useParams, usePathname, useSearchParams } from "next/navigation";
+import { parseAsString, parseAsStringLiteral, useQueryState } from "nuqs";
+import { useCallback, useEffect, useMemo } from "react";
 import useSWR from "swr";
 import { shallow } from "zustand/shallow";
 
-import Chart from "@/components/evaluation/chart";
-import CompareChart from "@/components/evaluation/compare-chart";
-import DatapointRunsChart from "@/components/evaluation/datapoint-runs-chart";
-import EvaluationDatapointsTable from "@/components/evaluation/evaluation-datapoints-table";
+import { useReportAgentContextName } from "@/components/agent";
+import EvalTraceLayout from "@/components/evaluation/eval-trace-layout";
 import EvaluationHeader from "@/components/evaluation/evaluation-header";
-import ScoreCard from "@/components/evaluation/score-card";
+import EvaluationTrialsTable from "@/components/evaluation/evaluation-trials-table";
+import RowScoreChips from "@/components/evaluation/row-score-chips";
+import RunScoreCard from "@/components/evaluation/run-score-card";
 import {
   buildColumnDefs,
   buildFetchParams,
+  BASE_COLUMN_ORDER,
   buildStatsParams,
+  DEFAULT_HIDDEN_COLUMNS,
+  EVAL_LOCKED_COLUMNS,
   EvalStoreProvider,
   selectVisibleColumnDefs,
   useEvalStore,
 } from "@/components/evaluation/store";
+import TrialFiles from "@/components/evaluation/trial-files";
+import PanelToggle, { PANELS } from "@/components/evaluation/trial-files/panel-toggle";
+import { useTrialFiles } from "@/components/evaluation/trial-files/use-trial-files";
+import { taskNameOf } from "@/components/evaluation/trial-files/utils";
+import { useScoreDirections } from "@/components/evaluation/use-score-directions";
 import {
   type EvaluationStatsPayload,
   flattenScores,
-  mergeDatapointUpsertIntoRows,
+  mergeTrialUpsertIntoRows,
   mergeTraceUpdateIntoRows,
 } from "@/components/evaluation/utils";
 import { useInfiniteScroll } from "@/components/ui/infinite-datatable/hooks";
 import { useTableConfigStore, useTableView } from "@/components/ui/infinite-datatable/model/table-config-store";
 import { InfiniteDataTableProvider } from "@/components/ui/infinite-datatable/model/table-store";
-import { Skeleton } from "@/components/ui/skeleton";
-import { type EvalRow, type Evaluation as EvaluationType, type EvaluationResultsInfo } from "@/lib/evaluation/types";
+import { swrFetcher } from "@/lib/api/fetch-api";
+import { groupTrialsIntoTasks, isTaskGroupRow } from "@/lib/evaluation/task-groups";
+import {
+  type EvalRow,
+  type Evaluation as EvaluationType,
+  type EvaluationResultsInfo,
+  type LinkedDataset,
+} from "@/lib/evaluation/types";
 import { useRealtime } from "@/lib/hooks/use-realtime";
-import { swrFetcher } from "@/lib/utils";
 
-import { TraceViewSidePanel } from "../traces/trace-view";
-import Header from "../ui/header";
+import TraceView from "../traces/trace-view";
 
 interface EvaluationProps {
   evaluations: EvaluationType[];
   evaluationId: string;
   evaluationName: string;
   initialScoreNames: string[];
+  datasets: LinkedDataset[];
+  /** The eval dataset the run used, when it exists in the project. */
+  evalDataset: string | null;
 }
 
 const PAGE_SIZE = 50;
-const BASE_COLUMN_ORDER = ["status", "index", "data", "target", "metadata", "output", "duration", "cost"];
-const RESOURCE = "evaluation";
+// Forked from the pre-refresh "evaluation" resource so old persisted table
+// config never fights the new defaults.
+const RESOURCE = "evaluation-v1.1";
 
-function EvaluationContent({ evaluations, evaluationId, evaluationName }: EvaluationProps) {
-  const { push } = useRouter();
+function EvaluationContent({ evaluations, evaluationId, datasets, evalDataset }: EvaluationProps) {
   const pathName = usePathname();
   const searchParams = useSearchParams();
   const params = useParams<{ projectId: string }>();
+
+  // Surface the eval name to the agent context breadcrumb (RouteAgentContext registers the id).
+  useReportAgentContextName("evaluation", evaluations.find((e) => e.id === evaluationId)?.name);
 
   const targetId = searchParams.get("targetId");
 
@@ -85,7 +104,11 @@ function EvaluationContent({ evaluations, evaluationId, evaluationName }: Evalua
     [scoreNames, customColumns, isShared]
   );
 
-  // Stats SWR — drives the score card + chart.
+  // Resolved eval-score directions (override > app-wide LLM default > true).
+  // Async — coloring repaints when it lands; shared evals can't write overrides.
+  const { resolved: scoreDirections, toggle: toggleScoreDirection } = useScoreDirections(params.projectId, scoreNames);
+
+  // Stats SWR — drives the score chips + charts.
   const statsUrl = useMemo(() => {
     const base = `/api/projects/${params.projectId}/evaluations/${evaluationId}/stats`;
     const urlParams = buildStatsParams(
@@ -119,12 +142,12 @@ function EvaluationContent({ evaluations, evaluationId, evaluationName }: Evalua
     revalidateOnFocus: false,
   });
 
-  // Datapoints fetcher — depends on columnDefs (custom column SQL, etc).
+  // Trials fetcher — depends on columnDefs (custom column SQL, etc).
   // SQL strings are stable across cosmetic columnDefs changes; JSON.stringify
   // on `columnSqls` produces the same string → no spurious refetch.
   const columnSqls = useMemo(() => columnDefs.map((c) => c.meta?.sql).filter(Boolean), [columnDefs]);
 
-  const fetchDatapoints = useCallback(
+  const fetchTrials = useCallback(
     async (pageNumber: number) => {
       const urlParams = buildFetchParams(
         {
@@ -140,7 +163,7 @@ function EvaluationContent({ evaluations, evaluationId, evaluationName }: Evalua
       );
       const url = `/api/projects/${params.projectId}/evaluations/${evaluationId}?${urlParams.toString()}`;
       const response = await fetch(url);
-      if (!response.ok) throw new Error("Failed to fetch datapoints.");
+      if (!response.ok) throw new Error("Failed to fetch trials.");
       const data: EvaluationResultsInfo = await response.json();
       return { items: data.results, count: 0 };
     },
@@ -148,25 +171,27 @@ function EvaluationContent({ evaluations, evaluationId, evaluationName }: Evalua
   );
 
   const {
-    data: allDatapoints,
+    data: allTrials,
     hasMore,
     isFetching,
-    isLoading: isLoadingDatapoints,
+    isLoading: isLoadingTrials,
     fetchNextPage,
     updateData,
   } = useInfiniteScroll<EvalRow>({
-    fetchFn: fetchDatapoints,
+    fetchFn: fetchTrials,
     enabled: !isStatsLoading && !isViewLoading,
     deps: [search, filter, evaluationId, sortBy, sortDirection, targetId, columnSqls],
   });
 
+  const taskRows = useMemo(() => (allTrials ? groupTrialsIntoTasks(allTrials) : undefined), [allTrials]);
+
   // Score-range heatmap input — derived from current data, no storage needed.
   const scoreRanges = useMemo(() => {
-    if (!allDatapoints) return {};
+    if (!allTrials) return {};
     const isValidNumber = (value: unknown): value is number => typeof value === "number" && !isNaN(value);
     return scoreNames.reduce(
       (acc, scoreName) => {
-        const values = allDatapoints
+        const values = allTrials
           .flatMap((row) => {
             const v = [row[`score:${scoreName}`]];
             if (targetId) v.push(row[`compared:score:${scoreName}`]);
@@ -178,7 +203,7 @@ function EvaluationContent({ evaluations, evaluationId, evaluationName }: Evalua
       },
       {} as Record<string, { min: number; max: number }>
     );
-  }, [allDatapoints, scoreNames, targetId]);
+  }, [allTrials, scoreNames, targetId]);
 
   // Realtime — only on the live (non-comparison) eval page.
   const debouncedRevalidateStats = useMemo(
@@ -195,10 +220,10 @@ function EvaluationContent({ evaluations, evaluationId, evaluationName }: Evalua
           const payload = JSON.parse(event.data) as { datapoints?: Array<EvalRow & { id: string }> };
           payload.datapoints?.forEach((incoming) => {
             const flattened = flattenScores(incoming["scores"]);
-            updateData((rows) => mergeDatapointUpsertIntoRows(rows, incoming, flattened));
-            if (Object.keys(flattened).length === 0) return;
-            Object.keys(flattened).forEach((key) => addScoreName(key.slice("score:".length)));
+            updateData((rows) => mergeTrialUpsertIntoRows(rows, incoming, flattened));
+            // Stats also carry the running-Trial count, so any upsert can change them.
             debouncedRevalidateStats();
+            Object.keys(flattened).forEach((key) => addScoreName(key.slice("score:".length)));
           });
         } catch (e) {
           console.warn("Failed to parse realtime datapoint_upsert:", e);
@@ -207,8 +232,11 @@ function EvaluationContent({ evaluations, evaluationId, evaluationName }: Evalua
       trace_update: (event: MessageEvent) => {
         if (targetId) return;
         try {
-          const payload = JSON.parse(event.data) as { traces?: Array<Record<string, unknown> & { id: string }> };
+          const payload = JSON.parse(event.data) as {
+            traces?: Array<Record<string, unknown> & { id: string }>;
+          };
           payload.traces?.forEach((trace) => updateData((rows) => mergeTraceUpdateIntoRows(rows, trace)));
+          debouncedRevalidateStats();
         } catch (e) {
           console.warn("Failed to parse realtime trace_update:", e);
         }
@@ -224,37 +252,56 @@ function EvaluationContent({ evaluations, evaluationId, evaluationName }: Evalua
     eventHandlers: realtimeHandlers,
   });
 
-  // Side-panel + selected-row state for trace view.
-  const [selectedScore, setSelectedScore] = useState<string | undefined>(() => scoreNames[0]);
-  // Lives here (not in the chart) so it survives trace switches — the chart remounts
-  // on the side panel's key={traceId}, which would otherwise reset local state.
-  const [runsChartCollapsed, setRunsChartCollapsed] = useState(false);
-  const [traceId, setTraceId] = useState<string | undefined>(() => searchParams.get("traceId") ?? undefined);
-  const [datapointId, setDatapointId] = useState<string | undefined>(
-    () => searchParams.get("datapointId") ?? undefined
+  // Selection is DERIVED from the URL, not stored — so a deep link whose
+  // Trial hasn't loaded yet, a filter that drops the selected row, or a
+  // back/forward nav can never leave the always-open panel blank or stale.
+  // `trialId` is the source of truth; `traceId` follows the resolved row.
+  const [trialId, setTrialId] = useQueryState("trialId", parseAsString);
+  const [traceIdParam, setTraceIdParam] = useQueryState("traceId", parseAsString);
+
+  const firstRow = allTrials?.[0] as EvalRow | undefined;
+  // The open Trial: the URL-linked row if it's loaded, else the first row.
+  const selectedRow = useMemo(() => {
+    const byId = trialId ? allTrials?.find((r) => r["id"] === trialId) : undefined;
+    return byId ?? firstRow;
+  }, [allTrials, trialId, firstRow]);
+
+  // Prefer the resolved row's trace; fall back to a bare `?traceId` link (older
+  // shared links carried traceId without trialId).
+  const traceId = (selectedRow?.["traceId"] as string | undefined) ?? traceIdParam ?? undefined;
+
+  // A trial can show its files (task, agent, Harbor output) instead of its trace: remote runs always,
+  // local runs once its task version is found in the dataset.
+  const evaluation = evaluations.find((e) => e.id === evaluationId);
+  const [panel, setPanel] = useQueryState("panel", parseAsStringLiteral(PANELS).withDefault("trace"));
+  const trialFiles = useTrialFiles({
+    projectId: params.projectId,
+    evaluation,
+    row: selectedRow,
+    isShared,
+    isOpen: panel === "files",
+  });
+  const shownPanel = panel === "files" && trialFiles.availability !== "unavailable" ? "files" : "trace";
+  const selectedTrialId = selectedRow?.["id"] as string | undefined;
+
+  const handleRowClick = useCallback(
+    (row: Row<EvalRow>) => {
+      if (isTaskGroupRow(row.original)) {
+        row.toggleExpanded();
+        return;
+      }
+      setTrialId(row.original["id"] as string);
+      setTraceIdParam(row.original["traceId"] as string);
+    },
+    [setTrialId, setTraceIdParam]
   );
-
-  if (!selectedScore && scoreNames.length > 0) {
-    setSelectedScore(scoreNames[0]);
-  }
-
-  const selectedRow = useMemo<EvalRow | undefined>(
-    () => allDatapoints?.find((row) => row["id"] === datapointId),
-    [allDatapoints, datapointId]
-  );
-
-  const selectedIndex = selectedRow != null ? Number(selectedRow["index"]) : NaN;
-
-  const handleRowClick = useCallback((row: Row<EvalRow>) => {
-    setTraceId(row.original["traceId"] as string);
-    setDatapointId(row.original["id"] as string);
-  }, []);
 
   const getRowHref = useCallback(
     (row: Row<EvalRow>) => {
+      if (isTaskGroupRow(row.original)) return undefined;
       const next = new URLSearchParams(searchParams.toString());
       next.set("traceId", row.original["traceId"] as string);
-      next.set("datapointId", row.original["id"] as string);
+      next.set("trialId", row.original["id"] as string);
       return `${pathName}?${next.toString()}`;
     },
     [pathName, searchParams]
@@ -267,29 +314,7 @@ function EvaluationContent({ evaluations, evaluationId, evaluationName }: Evalua
     [setSort]
   );
 
-  const onClose = useCallback(() => {
-    setTraceId(undefined);
-    const next = new URLSearchParams(searchParams.toString());
-    next.delete("traceId");
-    next.delete("spanId");
-    push(`${pathName}?${next}`);
-  }, [searchParams, pathName, push]);
-
-  const handleTraceChange = useCallback(
-    (id: string) => {
-      const next = new URLSearchParams(searchParams);
-      next.set("traceId", id);
-      next.delete("spanId");
-      push(`${pathName}?${next}`);
-      setTraceId(id);
-    },
-    [searchParams, pathName, push]
-  );
-
-  const visibleColumnDefs = useMemo(
-    () => selectVisibleColumnDefs(columnDefs, isComparison),
-    [columnDefs, isComparison]
-  );
+  const visibleColumnDefs = useMemo(() => selectVisibleColumnDefs(columnDefs), [columnDefs]);
 
   const onDeleteCustomColumn = useCallback(
     (columnId: string) => removeCustomColumn(columnId.replace("custom:", "")),
@@ -301,116 +326,128 @@ function EvaluationContent({ evaluations, evaluationId, evaluationName }: Evalua
     [effective.filters, effective.search]
   );
 
+  const table = (
+    <EvaluationTrialsTable
+      data={taskRows}
+      isLoading={isStatsLoading || isLoadingTrials || isViewLoading}
+      isFetching={isFetching}
+      hasMore={hasMore}
+      fetchNextPage={fetchNextPage}
+      columnDefs={columnDefs}
+      visibleColumnDefs={visibleColumnDefs}
+      isComparison={isComparison}
+      scoreRanges={scoreRanges}
+      runningTrials={targetId ? undefined : statsData?.runningTrials}
+      trialId={(selectedRow?.["id"] as string | undefined) ?? undefined}
+      handleRowClick={handleRowClick}
+      getRowHref={getRowHref}
+      sortBy={sortBy}
+      sortDirection={sortDirection}
+      onSort={handleSort}
+      heatmapEnabled={heatmapEnabled}
+      onHeatmapEnabledChange={setHeatmapEnabled}
+      onDeleteCustomColumn={onDeleteCustomColumn}
+      scoreDirections={scoreDirections}
+      onToggleScoreDirection={isShared ? undefined : toggleScoreDirection}
+      searchValue={searchValue}
+      onSearchChange={setSearchAndFilters}
+      viewsResource={RESOURCE}
+    />
+  );
+
   return (
     <>
-      <Header
-        path={[
-          { name: "evaluations", href: `/project/${params.projectId}/evaluations` },
-          { name: statsData?.evaluation?.name || evaluationName },
-        ]}
+      <EvaluationHeader
+        name={statsData?.evaluation?.name}
+        urlKey={statsUrl}
+        evaluations={evaluations}
+        datasets={datasets}
+        evalDataset={evalDataset}
       />
       <div className="flex-1 flex gap-2 flex-col relative overflow-hidden">
-        <EvaluationHeader name={statsData?.evaluation?.name} urlKey={statsUrl} evaluations={evaluations} />
-        <div className="flex flex-col gap-2 flex-1 overflow-hidden px-4 pb-4">
-          <div className="flex flex-row space-x-4 p-4 border rounded bg-secondary">
-            {isStatsLoading ? (
-              <>
-                <Skeleton className="w-72 h-48" />
-                <Skeleton className="w-full h-48" />
-              </>
-            ) : (
-              <>
-                <div className="flex-none w-72">
-                  <ScoreCard
-                    scores={scoreNames}
-                    selectedScore={selectedScore}
-                    setSelectedScore={setSelectedScore}
-                    statistics={selectedScore ? (statsData?.allStatistics?.[selectedScore] ?? null) : null}
-                    comparedStatistics={
-                      selectedScore ? (targetStatsData?.allStatistics?.[selectedScore] ?? null) : null
-                    }
-                    isLoading={isStatsLoading}
-                  />
-                </div>
-                <div className="grow">
-                  {targetId ? (
-                    <CompareChart
-                      distribution={selectedScore ? (statsData?.allDistributions?.[selectedScore] ?? null) : null}
-                      comparedDistribution={
-                        selectedScore ? (targetStatsData?.allDistributions?.[selectedScore] ?? null) : null
-                      }
-                      isLoading={isStatsLoading}
+        {/* Left + top padding only: the trace panel must run flush to the right
+            and bottom edges when open, so those paddings live on the pieces that
+            need them (the table's right padding in EvalTraceLayout) rather than
+            the wrapper. */}
+        <div className="flex flex-col gap-2 flex-1 overflow-hidden pl-4 pt-2">
+          {/* Split view. LEFT = run aggregate card (score picker) above the table.
+              RIGHT = the selected Trial's score pills above its always-open
+              trace view, flush to the right + bottom edges with a rounded top-left. */}
+          <EvalTraceLayout
+            table={
+              <div className="flex h-full w-full flex-col gap-6 overflow-hidden pb-4">
+                <RunScoreCard
+                  projectId={params.projectId}
+                  evaluationId={evaluationId}
+                  scoreNames={scoreNames}
+                  allStatistics={statsData?.allStatistics}
+                  allDistributions={statsData?.allDistributions}
+                  comparedAllStatistics={targetStatsData?.allStatistics}
+                  comparedAllDistributions={targetStatsData?.allDistributions}
+                  isComparison={isComparison}
+                  scoreDirections={scoreDirections}
+                />
+                <div className="flex min-h-0 flex-1 overflow-hidden">{table}</div>
+              </div>
+            }
+            traceColumn={
+              <div className="flex h-full flex-col overflow-hidden rounded-tl-lg border-l border-t bg-background">
+                <div className="flex flex-none items-center gap-2 border-b px-3 py-2">
+                  <div className="min-w-0 flex-1">
+                    <RowScoreChips
+                      projectId={params.projectId}
+                      evaluations={evaluations}
+                      currentEvaluationId={evaluationId}
+                      scoreNames={scoreNames}
+                      row={selectedRow}
                     />
-                  ) : (
-                    <Chart
-                      scoreName={selectedScore}
-                      distribution={selectedScore ? (statsData?.allDistributions?.[selectedScore] ?? null) : null}
-                      isLoading={isStatsLoading}
+                  </div>
+                  {trialFiles.showToggle && <PanelToggle value={shownPanel} onChange={setPanel} />}
+                </div>
+                <div className="flex min-h-0 flex-1 overflow-hidden">
+                  {/* Files waits for the trial: before it loads there's nothing to look up. */}
+                  {shownPanel === "files" && selectedTrialId && (
+                    <TrialFiles
+                      projectId={params.projectId}
+                      evaluationId={evaluationId}
+                      trialId={selectedTrialId}
+                      listing={trialFiles.listing}
+                      error={trialFiles.error}
+                      title={taskNameOf(selectedRow) ?? selectedTrialId}
                     />
                   )}
+                  {/* No onClose ⇒ always-open: the trace header shows no close button. */}
+                  {shownPanel === "trace" && traceId && <TraceView key={traceId} traceId={traceId} urlState />}
                 </div>
-              </>
-            )}
-          </div>
-          <EvaluationDatapointsTable
-            data={allDatapoints}
-            isLoading={isStatsLoading || isLoadingDatapoints || isViewLoading}
-            isFetching={isFetching}
-            hasMore={hasMore}
-            fetchNextPage={fetchNextPage}
-            columnDefs={columnDefs}
-            visibleColumnDefs={visibleColumnDefs}
-            isComparison={isComparison}
-            scoreRanges={scoreRanges}
-            datapointId={datapointId}
-            handleRowClick={handleRowClick}
-            getRowHref={getRowHref}
-            sortBy={sortBy}
-            sortDirection={sortDirection}
-            onSort={handleSort}
-            heatmapEnabled={heatmapEnabled}
-            onHeatmapEnabledChange={setHeatmapEnabled}
-            onDeleteCustomColumn={onDeleteCustomColumn}
-            searchValue={searchValue}
-            onSearchChange={setSearchAndFilters}
-            viewsResource={RESOURCE}
+              </div>
+            }
           />
         </div>
       </div>
-      {traceId && (
-        <TraceViewSidePanel onClose={onClose} traceId={traceId}>
-          {selectedRow && Number.isFinite(selectedIndex) && evaluations.length > 1 && (
-            <DatapointRunsChart
-              projectId={params.projectId}
-              index={selectedIndex}
-              evaluations={evaluations}
-              currentTraceId={traceId}
-              scoreNames={scoreNames}
-              selectedScore={selectedScore}
-              onSelectScore={setSelectedScore}
-              onSelectTrace={handleTraceChange}
-              collapsed={runsChartCollapsed}
-              onToggleCollapse={() => setRunsChartCollapsed((v) => !v)}
-            />
-          )}
-        </TraceViewSidePanel>
-      )}
     </>
   );
 }
 
 export default function Evaluation(props: EvaluationProps) {
   const { projectId } = useParams<{ projectId: string }>();
+
   const defaultColumnOrder = useMemo(
     () => [...BASE_COLUMN_ORDER, ...props.initialScoreNames.map((s) => `score:${s}`)],
     [props.initialScoreNames]
   );
 
+  const defaultColumnVisibility = useMemo(
+    () => Object.fromEntries(DEFAULT_HIDDEN_COLUMNS.map((id) => [id, false])),
+    []
+  );
+
   return (
     <EvalStoreProvider key={props.evaluationId} initialScoreNames={props.initialScoreNames}>
       <InfiniteDataTableProvider
+        key={RESOURCE}
         views={{ projectId, resource: RESOURCE }}
-        defaults={{ columnOrder: defaultColumnOrder }}
+        lockedColumns={EVAL_LOCKED_COLUMNS}
+        defaults={{ columnOrder: defaultColumnOrder, columnVisibility: defaultColumnVisibility }}
       >
         <EvaluationContent {...props} />
       </InfiniteDataTableProvider>

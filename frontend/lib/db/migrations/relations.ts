@@ -9,11 +9,15 @@ import {
   signals,
   tracesAgentMessages,
   slackIntegrations,
+  githubIntegrations,
   evaluators,
   evaluatorSpanPaths,
   evaluatorScores,
   workspaceInvitations,
   agents,
+  agentVersions,
+  agentVersionModels,
+  agentReleases,
   renderTemplates,
   tracesAgentChats,
   sharedEvals,
@@ -28,6 +32,7 @@ import {
   customModelCosts,
   reports,
   reportTargets,
+  reportProjects,
   alerts,
   evaluations,
   membersOfWorkspaces,
@@ -44,18 +49,46 @@ import {
   playgrounds,
   eventDefinitions,
   dashboardCharts,
+  dashboards,
   sharedPayloads,
   debuggerSessions,
+  debuggerSessionBlocks,
   workspaceUsage,
   signalTriggers,
-  chatMessages,
-  chatSessions,
   tableViews,
   notificationReads,
   tagClasses,
-  agentVersions,
   traces,
+  llmProfiles,
+  llmProfileModels,
+  llmFeatureRoutes,
 } from "./schema";
+
+export const llmProfilesRelations = relations(llmProfiles, ({ one, many }) => ({
+  workspace: one(workspaces, {
+    fields: [llmProfiles.workspaceId],
+    references: [workspaces.id],
+  }),
+  models: many(llmProfileModels),
+}));
+
+export const llmProfileModelsRelations = relations(llmProfileModels, ({ one }) => ({
+  profile: one(llmProfiles, {
+    fields: [llmProfileModels.profileId],
+    references: [llmProfiles.id],
+  }),
+}));
+
+export const llmFeatureRoutesRelations = relations(llmFeatureRoutes, ({ one }) => ({
+  workspace: one(workspaces, {
+    fields: [llmFeatureRoutes.workspaceId],
+    references: [workspaces.id],
+  }),
+  profile: one(llmProfiles, {
+    fields: [llmFeatureRoutes.llmProfileId],
+    references: [llmProfiles.id],
+  }),
+}));
 
 export const datasetParquetsRelations = relations(datasetParquets, ({ one }) => ({
   dataset: one(datasets, {
@@ -85,6 +118,9 @@ export const projectsRelations = relations(projects, ({ one, many }) => ({
   evaluatorSpanPaths: many(evaluatorSpanPaths),
   evaluatorScores: many(evaluatorScores),
   agents: many(agents),
+  agentVersions: many(agentVersions),
+  agentVersionModels: many(agentVersionModels),
+  agentReleases: many(agentReleases),
   renderTemplates: many(renderTemplates),
   tracesAgentChats: many(tracesAgentChats),
   sharedEvals: many(sharedEvals),
@@ -98,6 +134,7 @@ export const projectsRelations = relations(projects, ({ one, many }) => ({
   sharedTraces: many(sharedTraces),
   datasetExportJobs: many(datasetExportJobs),
   customModelCosts: many(customModelCosts),
+  reportProjects: many(reportProjects),
   alerts: many(alerts),
   evaluations: many(evaluations),
   projectApiKeys: many(projectApiKeys),
@@ -109,15 +146,14 @@ export const projectsRelations = relations(projects, ({ one, many }) => ({
   playgrounds: many(playgrounds),
   eventDefinitions: many(eventDefinitions),
   dashboardCharts: many(dashboardCharts),
+  dashboards: many(dashboards),
   sharedPayloads: many(sharedPayloads),
   debuggerSessions: many(debuggerSessions),
+  debuggerSessionBlocks: many(debuggerSessionBlocks),
   signalTriggers: many(signalTriggers),
-  chatMessages: many(chatMessages),
-  chatSessions: many(chatSessions),
   tableViews: many(tableViews),
   notificationReads: many(notificationReads),
   tagClasses: many(tagClasses),
-  agentVersions: many(agentVersions),
   traces: many(traces),
 }));
 
@@ -175,6 +211,13 @@ export const slackIntegrationsRelations = relations(slackIntegrations, ({ one })
   }),
 }));
 
+export const githubIntegrationsRelations = relations(githubIntegrations, ({ one }) => ({
+  workspace: one(workspaces, {
+    fields: [githubIntegrations.workspaceId],
+    references: [workspaces.id],
+  }),
+}));
+
 export const evaluatorsRelations = relations(evaluators, ({ one, many }) => ({
   project: one(projects, {
     fields: [evaluators.projectId],
@@ -214,6 +257,46 @@ export const agentsRelations = relations(agents, ({ one, many }) => ({
     references: [projects.id],
   }),
   agentVersions: many(agentVersions),
+  agentReleases: many(agentReleases),
+}));
+
+export const agentVersionsRelations = relations(agentVersions, ({ one, many }) => ({
+  agent: one(agents, {
+    fields: [agentVersions.agentId],
+    references: [agents.id],
+  }),
+  project: one(projects, {
+    fields: [agentVersions.projectId],
+    references: [projects.id],
+  }),
+  agentVersionModels: many(agentVersionModels),
+  agentReleases: many(agentReleases),
+}));
+
+export const agentVersionModelsRelations = relations(agentVersionModels, ({ one }) => ({
+  agentVersion: one(agentVersions, {
+    fields: [agentVersionModels.agentVersionId],
+    references: [agentVersions.id],
+  }),
+  project: one(projects, {
+    fields: [agentVersionModels.projectId],
+    references: [projects.id],
+  }),
+}));
+
+export const agentReleasesRelations = relations(agentReleases, ({ one }) => ({
+  agent: one(agents, {
+    fields: [agentReleases.agentId],
+    references: [agents.id],
+  }),
+  agentVersion: one(agentVersions, {
+    fields: [agentReleases.versionId],
+    references: [agentVersions.id],
+  }),
+  project: one(projects, {
+    fields: [agentReleases.projectId],
+    references: [projects.id],
+  }),
 }));
 
 export const renderTemplatesRelations = relations(renderTemplates, ({ one }) => ({
@@ -311,6 +394,18 @@ export const reportsRelations = relations(reports, ({ one, many }) => ({
     references: [workspaces.id],
   }),
   reportTargets: many(reportTargets),
+  reportProjects: many(reportProjects),
+}));
+
+export const reportProjectsRelations = relations(reportProjects, ({ one }) => ({
+  report: one(reports, {
+    fields: [reportProjects.reportId],
+    references: [reports.id],
+  }),
+  project: one(projects, {
+    fields: [reportProjects.projectId],
+    references: [projects.id],
+  }),
 }));
 
 export const reportTargetsRelations = relations(reportTargets, ({ one }) => ({
@@ -456,6 +551,18 @@ export const dashboardChartsRelations = relations(dashboardCharts, ({ one }) => 
     fields: [dashboardCharts.projectId],
     references: [projects.id],
   }),
+  dashboard: one(dashboards, {
+    fields: [dashboardCharts.dashboardId],
+    references: [dashboards.id],
+  }),
+}));
+
+export const dashboardsRelations = relations(dashboards, ({ one, many }) => ({
+  project: one(projects, {
+    fields: [dashboards.projectId],
+    references: [projects.id],
+  }),
+  dashboardCharts: many(dashboardCharts),
 }));
 
 export const sharedPayloadsRelations = relations(sharedPayloads, ({ one }) => ({
@@ -465,10 +572,22 @@ export const sharedPayloadsRelations = relations(sharedPayloads, ({ one }) => ({
   }),
 }));
 
-export const debuggerSessionsRelations = relations(debuggerSessions, ({ one }) => ({
+export const debuggerSessionsRelations = relations(debuggerSessions, ({ one, many }) => ({
   project: one(projects, {
     fields: [debuggerSessions.projectId],
     references: [projects.id],
+  }),
+  debuggerSessionBlocks: many(debuggerSessionBlocks),
+}));
+
+export const debuggerSessionBlocksRelations = relations(debuggerSessionBlocks, ({ one }) => ({
+  project: one(projects, {
+    fields: [debuggerSessionBlocks.projectId],
+    references: [projects.id],
+  }),
+  debuggerSession: one(debuggerSessions, {
+    fields: [debuggerSessionBlocks.sessionId],
+    references: [debuggerSessions.id],
   }),
 }));
 
@@ -487,20 +606,6 @@ export const signalTriggersRelations = relations(signalTriggers, ({ one }) => ({
   signal: one(signals, {
     fields: [signalTriggers.signalId],
     references: [signals.id],
-  }),
-}));
-
-export const chatMessagesRelations = relations(chatMessages, ({ one }) => ({
-  project: one(projects, {
-    fields: [chatMessages.projectId],
-    references: [projects.id],
-  }),
-}));
-
-export const chatSessionsRelations = relations(chatSessions, ({ one }) => ({
-  project: one(projects, {
-    fields: [chatSessions.projectId],
-    references: [projects.id],
   }),
 }));
 
@@ -525,17 +630,6 @@ export const notificationReadsRelations = relations(notificationReads, ({ one })
 export const tagClassesRelations = relations(tagClasses, ({ one }) => ({
   project: one(projects, {
     fields: [tagClasses.projectId],
-    references: [projects.id],
-  }),
-}));
-
-export const agentVersionsRelations = relations(agentVersions, ({ one }) => ({
-  agent: one(agents, {
-    fields: [agentVersions.agentId],
-    references: [agents.id],
-  }),
-  project: one(projects, {
-    fields: [agentVersions.projectId],
     references: [projects.id],
   }),
 }));

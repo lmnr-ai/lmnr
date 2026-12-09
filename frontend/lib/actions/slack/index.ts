@@ -2,9 +2,11 @@ import { and, eq, isNotNull } from "drizzle-orm";
 import { z } from "zod/v4";
 
 import { SlackOauthResponseSchema } from "@/lib/actions/slack/types";
+import { assertWorkspaceHasSlack } from "@/lib/actions/usage/plan-gates";
 import { decodeSlackToken, encodeSlackToken } from "@/lib/crypto";
 import { db } from "@/lib/db/drizzle";
 import { alertTargets, reportTargets, slackIntegrations } from "@/lib/db/migrations/schema";
+import { getBrokerLicenseKey } from "@/lib/license";
 
 const ConnectSlackIntegrationSchema = z.object({
   code: z.string(),
@@ -147,12 +149,12 @@ const BrokerRedeemResponseSchema = z.object({
 // the bot token, server-to-server, authenticated by this instance's license
 // key, then persist exactly as the direct path does. The token transits over
 // TLS only — it never appears in a browser URL. Inert unless SLACK_BROKER_URL
-// and LMNR_LICENSE_KEY are configured.
+// and a license key (env or settings) are configured.
 export async function redeemBrokeredSlackToken(input: { claim: string; workspaceId: string }) {
   const brokerUrl = process.env.SLACK_BROKER_URL;
-  const licenseKey = process.env.LMNR_LICENSE_KEY;
+  const licenseKey = await getBrokerLicenseKey();
   if (!brokerUrl || !licenseKey) {
-    throw new Error("Slack broker is not configured (SLACK_BROKER_URL / LMNR_LICENSE_KEY).");
+    throw new Error("Slack broker is not configured (SLACK_BROKER_URL / license key).");
   }
 
   const response = await fetch(`${brokerUrl.replace(/\/+$/, "")}/api/broker/slack/redeem`, {
@@ -238,6 +240,52 @@ async function getIntegrationWithToken(workspaceId: string) {
   return { ...integration, decryptedToken: token };
 }
 
+// Resolve a decrypted bot token by Slack team_id. team_id is not unique (a team can connect to many
+// Laminar workspaces) but every such install posts as the same bot user, so any of them works for a
+// team-scoped action like reacting. LIMIT 1; returns null when the team has no integration.
+export async function getIntegrationTokenByTeamId(teamId: string): Promise<string | null> {
+  const [integration] = await db
+    .select({ teamId: slackIntegrations.teamId, token: slackIntegrations.token, nonceHex: slackIntegrations.nonceHex })
+    .from(slackIntegrations)
+    .where(eq(slackIntegrations.teamId, teamId))
+    .limit(1);
+
+  if (!integration) {
+    return null;
+  }
+
+  return decodeSlackToken(integration.teamId, integration.nonceHex, integration.token);
+}
+
+// Best-effort :eyes: reaction on a mentioned message, fired the moment the webhook receives the
+// mention (before the slow agent run) so the user sees an immediate ack. Never throws: a failure
+// (no token, missing scope, already_reacted, etc.) is logged and swallowed so it can't block
+// forwarding the mention.
+export async function addEyesReaction(input: { teamId: string; channel: string; ts: string }): Promise<void> {
+  try {
+    const token = await getIntegrationTokenByTeamId(input.teamId);
+    if (!token) {
+      return;
+    }
+
+    // Bound the call: it's awaited before forwarding the mention, so a hung Slack socket would block
+    // the agent from ever running. ~2.5s, then abort and continue (still best-effort).
+    const response = await fetch("https://slack.com/api/reactions.add", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "eyes", channel: input.channel, timestamp: input.ts }),
+      signal: AbortSignal.timeout(2500),
+    });
+    const data = await response.json();
+    // already_reacted (a Slack retry redelivered the mention) is harmless.
+    if (!data.ok && data.error !== "already_reacted") {
+      console.warn(`Slack reactions.add failed: ${data.error}`);
+    }
+  } catch (error) {
+    console.warn("Slack reactions.add threw (swallowed):", error);
+  }
+}
+
 const SLACK_CONVERSATIONS_PAGE_LIMIT = 500;
 
 interface SlackConversationsListResponse {
@@ -297,6 +345,7 @@ export async function getSlackChannels(workspaceId: string): Promise<GetSlackCha
 
 export async function sendTestSlackNotification(input: z.infer<typeof SendTestNotificationSchema>) {
   const { workspaceId, channelId, eventName } = SendTestNotificationSchema.parse(input);
+  await assertWorkspaceHasSlack(workspaceId);
 
   const integration = await getIntegrationWithToken(workspaceId);
 

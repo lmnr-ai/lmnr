@@ -1,8 +1,35 @@
 use anyhow::Result;
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use sqlx::{FromRow, PgPool, types::Json};
 use uuid::Uuid;
+
+/// How a project's span input/output is treated for PII.
+#[derive(Deserialize, Serialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PiiMode {
+    /// Stored as received.
+    #[default]
+    Off,
+    /// The redactor's output replaces the raw text before storage.
+    Redact,
+    /// Raw text is stored with its PII masks; the read path masks per role.
+    Dual,
+}
+
+/// Unknown mode strings (a frontend ahead of this binary) resolve to `redact`
+/// so a new mode can never silently disable redaction.
+fn deserialize_pii_mode<'de, D: Deserializer<'de>>(d: D) -> Result<Option<PiiMode>, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.map(|s| match s.as_str() {
+        "off" => PiiMode::Off,
+        "redact" => PiiMode::Redact,
+        "dual" => PiiMode::Dual,
+        other => {
+            log::warn!("unknown piiMode {other:?}, treating as redact");
+            PiiMode::Redact
+        }
+    }))
+}
 
 /// Read-only view of `projects.settings` JSONB. Writes happen exclusively
 /// from the Next.js side; the Rust app-server only deserializes. New
@@ -12,9 +39,65 @@ use uuid::Uuid;
 #[derive(Deserialize, Serialize, Default, Clone, Debug)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ProjectSettings {
-    /// PII redaction toggle. Enabling routes every span on this project
-    /// through the pii-redactor before storage. Pro-tier gated frontend-side.
+    /// PII mode; read through [`ProjectSettings::pii_mode`], which applies
+    /// the legacy fallback. Pro-tier gated frontend-side.
+    #[serde(deserialize_with = "deserialize_pii_mode")]
+    pub pii_mode: Option<PiiMode>,
+    /// Legacy toggle that predates `piiMode`; `true` without `piiMode` reads
+    /// as `redact`. Not migrated: the settings route mirrors `piiMode` into
+    /// it (`mode != off`) so a pod on the previous binary, which reads only
+    /// this, follows changes made during a rollout.
     pub remove_pii: bool,
+    /// Per-project eval-score direction overrides (score name -> isHigherBetter).
+    /// Frontend-only concern; mirrored here so the JSONB round-trips losslessly.
+    pub score_direction_overrides: std::collections::HashMap<String, bool>,
+}
+
+impl ProjectSettings {
+    /// Configured PII mode with the legacy `removePii` fallback applied.
+    pub fn pii_mode(&self) -> PiiMode {
+        match self.pii_mode {
+            Some(mode) => mode,
+            None if self.remove_pii => PiiMode::Redact,
+            None => PiiMode::Off,
+        }
+    }
+}
+
+#[cfg(test)]
+mod pii_mode_tests {
+    use super::*;
+
+    fn settings(json: &str) -> ProjectSettings {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn explicit_mode_wins_over_legacy_toggle() {
+        assert_eq!(
+            settings(r#"{"piiMode":"off","removePii":true}"#).pii_mode(),
+            PiiMode::Off
+        );
+        assert_eq!(settings(r#"{"piiMode":"dual"}"#).pii_mode(), PiiMode::Dual);
+    }
+
+    #[test]
+    fn legacy_toggle_reads_as_redact() {
+        assert_eq!(
+            settings(r#"{"removePii":true}"#).pii_mode(),
+            PiiMode::Redact
+        );
+        assert_eq!(settings(r#"{"removePii":false}"#).pii_mode(), PiiMode::Off);
+        assert_eq!(settings("{}").pii_mode(), PiiMode::Off);
+    }
+
+    #[test]
+    fn unknown_mode_fails_closed_to_redact() {
+        assert_eq!(
+            settings(r#"{"piiMode":"vault"}"#).pii_mode(),
+            PiiMode::Redact
+        );
+    }
 }
 
 #[derive(Deserialize, Serialize, FromRow, Clone)]
@@ -27,13 +110,13 @@ pub struct ProjectWithWorkspaceBillingInfoDbRow {
     pub reset_time: DateTime<Utc>,
     pub workspace_project_ids: Vec<Uuid>,
     pub bytes_limit: i64,
-    pub signal_cost_included_micro_usd: i64,
     /// Custom hard limit for bytes, configured by the user. Overrides tier limit when set.
     #[serde(default)]
     pub custom_bytes_limit: Option<i64>,
     /// Custom hard limit for signal cost (micro-USD), configured by the user. Overrides tier limit when set.
     #[serde(default)]
     pub signal_cost_hard_limit_micro_usd: Option<i64>,
+    pub trialing: bool,
     /// `projects.settings` JSONB, opaque to the SQL row binding (we hand it
     /// to serde_json on the way into the typed `ProjectWithWorkspaceBillingInfo`).
     #[serde(default)]
@@ -45,6 +128,8 @@ pub enum WorkspaceTierName {
     Free,
     Pro,
     Hobby,
+    // Default on self-hosted instances, id = 1
+    Unlimited,
     #[default]
     Other,
 }
@@ -55,6 +140,7 @@ impl WorkspaceTierName {
             "free" => Self::Free,
             "hobby" => Self::Hobby,
             "pro" => Self::Pro,
+            "unlimited" => Self::Unlimited,
             x => {
                 log::warn!("Unknown workspace tier name: {}", x);
                 Self::Other
@@ -76,30 +162,27 @@ impl WorkspaceTierName {
             // Free tier: spec keeps the free plan at its historical 1 GiB allowance.
             Self::Free => Some(1024i64.pow(3)),
             Self::Hobby => Some(3 * 1024i64.pow(3)),
-            Self::Pro => Some(10 * 1024i64.pow(3)),
-            Self::Other => None,
+            Self::Pro => Some(100 * 1024i64.pow(3)),
+            Self::Unlimited | Self::Other => None,
         }
     }
 
-    /// Signal cost included in this tier's monthly plan, in micro-USD (1e-6
-    /// USD). Signals are billed by the token cost the agent spends, so the
-    /// included allowance is a dollar amount: $5 Free, $15 Hobby, $50 Pro.
-    /// Must stay in sync with `TIER_CONFIG.includedSignalCostMicroUsd` in the
-    /// frontend and the `subscription_tiers.signal_cost_included_micro_usd` DB column.
+    /// Signals usage (micro-USD) included in this tier every billing period. Must
+    /// stay in sync with `TIER_CONFIG.includedSignalCostMicroUsd`. Like
+    /// `included_bytes`, tailors the warning email at the allowance.
     pub fn included_signal_cost_micro_usd(&self) -> Option<i64> {
         match self {
-            Self::Free => Some(5_000_000),
-            Self::Hobby => Some(15_000_000),
             Self::Pro => Some(50_000_000),
-            Self::Other => None,
+            Self::Free | Self::Hobby | Self::Unlimited | Self::Other => None,
         }
     }
 
     pub fn display_name(&self) -> &'static str {
         match self {
             Self::Free => "Free",
-            Self::Hobby => "Hobby",
-            Self::Pro => "Pro",
+            Self::Hobby => "Pro",
+            Self::Pro => "Scale",
+            Self::Unlimited => "Unlimited",
             Self::Other => "your",
         }
     }
@@ -115,13 +198,15 @@ pub struct ProjectWithWorkspaceBillingInfo {
     pub reset_time: DateTime<Utc>,
     pub workspace_project_ids: Vec<Uuid>,
     pub bytes_limit: i64,
-    pub signal_cost_included_micro_usd: i64,
     /// Custom hard limit for bytes, configured by the user. Overrides tier limit when set.
     #[serde(default)]
     pub custom_bytes_limit: Option<i64>,
     /// Custom hard limit for signal cost (micro-USD), configured by the user. Overrides tier limit when set.
     #[serde(default)]
     pub signal_cost_hard_limit_micro_usd: Option<i64>,
+    /// Trial: never billed, so usage-warning emails don't mention overage charges.
+    #[serde(default)]
+    pub trialing: bool,
     /// Typed view of `projects.settings`. Unknown keys are tolerated;
     /// missing keys fall back to the field's `Default` impl.
     #[serde(default)]
@@ -148,9 +233,9 @@ impl Into<ProjectWithWorkspaceBillingInfo> for ProjectWithWorkspaceBillingInfoDb
             reset_time: self.reset_time,
             workspace_project_ids: self.workspace_project_ids,
             bytes_limit: self.bytes_limit,
-            signal_cost_included_micro_usd: self.signal_cost_included_micro_usd,
             custom_bytes_limit: self.custom_bytes_limit,
             signal_cost_hard_limit_micro_usd: self.signal_cost_hard_limit_micro_usd,
+            trialing: self.trialing,
             settings,
         }
     }
@@ -160,6 +245,45 @@ impl Into<ProjectWithWorkspaceBillingInfo> for ProjectWithWorkspaceBillingInfoDb
 pub struct ProjectInfo {
     pub id: Uuid,
     pub name: String,
+}
+
+/// Consume a completed run's cost from its workspace's one-time credit.
+/// Returns true when credit remains after the deduction. The credit is retired:
+/// no workspace holds a balance any more, so this always returns false until
+/// the private callers stop marking `signal_runs.credit_applied`.
+#[cfg_attr(not(feature = "signals"), allow(dead_code))]
+pub async fn apply_signal_credit(
+    pool: &PgPool,
+    project_id: Uuid,
+    cost_micro_usd: i64,
+) -> anyhow::Result<bool> {
+    if cost_micro_usd <= 0 {
+        return Ok(false);
+    }
+
+    let credit_applied = sqlx::query_scalar(
+        r#"
+        UPDATE workspaces
+        SET signal_credit_remaining_micro_usd = GREATEST(
+            signal_credit_remaining_micro_usd - $2,
+            0
+        )
+        WHERE id = (
+            SELECT workspace_id
+            FROM projects
+            WHERE id = $1
+        )
+          AND signal_credit_remaining_micro_usd > 0
+        RETURNING signal_credit_remaining_micro_usd > 0
+        "#,
+    )
+    .bind(project_id)
+    .bind(cost_micro_usd)
+    .fetch_optional(pool)
+    .await?
+    .unwrap_or(false);
+
+    Ok(credit_applied)
 }
 
 pub async fn get_projects_for_workspace(
@@ -175,6 +299,26 @@ pub async fn get_projects_for_workspace(
     Ok(projects)
 }
 
+/// Fetch a single project's name by id.
+#[cfg_attr(not(feature = "signals"), allow(dead_code))]
+pub async fn get_project_name(pool: &PgPool, project_id: &Uuid) -> anyhow::Result<String> {
+    let name = sqlx::query_scalar::<_, String>("SELECT name FROM projects WHERE id = $1")
+        .bind(project_id)
+        .fetch_one(pool)
+        .await?;
+
+    Ok(name)
+}
+
+/// `projects.workspace_id`; `None` when the project does not exist.
+pub async fn get_project_workspace_id(pool: &PgPool, project_id: Uuid) -> Result<Option<Uuid>> {
+    let row: Option<(Uuid,)> = sqlx::query_as("SELECT workspace_id FROM projects WHERE id = $1")
+        .bind(project_id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(row.map(|(id,)| id))
+}
+
 /// Returns true if `user_id` is a member of the workspace that owns `project_id`.
 /// Any membership grants access (no role filter) — this is the per-request
 /// authorization for the CLI user-token surface (`/v1/cli/*`).
@@ -184,10 +328,15 @@ pub async fn project_has_member(
     project_id: &Uuid,
 ) -> anyhow::Result<bool> {
     let exists = sqlx::query_scalar::<_, bool>(
+        // Same owner-only lock as the frontend membership checks: a Free workspace that had
+        // a subscription (trial or paid plan ended) admits only its owners.
         "SELECT EXISTS (
             SELECT 1 FROM projects p
             JOIN members_of_workspaces m ON m.workspace_id = p.workspace_id
+            JOIN workspaces w ON w.id = p.workspace_id
+            JOIN subscription_tiers st ON st.id = w.tier_id
             WHERE p.id = $1 AND m.user_id = $2
+                AND (m.member_role = 'owner' OR w.subscription_id IS NULL OR LOWER(TRIM(st.name)) <> 'free')
         )",
     )
     .bind(project_id)
@@ -221,8 +370,11 @@ pub async fn get_projects_for_user(
          FROM projects p
          JOIN members_of_workspaces m ON m.workspace_id = p.workspace_id
          JOIN workspaces w ON w.id = p.workspace_id
+         JOIN subscription_tiers st ON st.id = w.tier_id
          WHERE m.user_id = $1
-         ORDER BY w.name, p.name
+             AND (m.member_role = 'owner' OR w.subscription_id IS NULL OR LOWER(TRIM(st.name)) <> 'free')
+         -- lower() first: a C-collation database sorts every capital ahead of every lowercase.
+         ORDER BY lower(w.name), w.name, lower(p.name), p.name
          LIMIT 1000",
     )
     .bind(user_id)
@@ -252,9 +404,9 @@ pub async fn get_project_and_workspace_billing_info(
             workspaces.reset_time,
             COALESCE(workspace_project_ids.project_ids, '{}') as workspace_project_ids,
             subscription_tiers.bytes_ingested as bytes_limit,
-            subscription_tiers.signal_cost_included_micro_usd as signal_cost_included_micro_usd,
             wul_bytes.limit_value as custom_bytes_limit,
             wul_signal_cost.limit_value as signal_cost_hard_limit_micro_usd,
+            workspaces.trial_ends_at IS NOT NULL as trialing,
             projects.settings
         FROM
             projects

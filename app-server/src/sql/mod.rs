@@ -1,6 +1,5 @@
 pub mod ch;
 pub mod data_plane;
-pub mod queries;
 
 use bytes::Bytes;
 use opentelemetry::{
@@ -18,10 +17,12 @@ use std::{
 use uuid::Uuid;
 
 use crate::{
+    access_policy::AccessPolicy,
     cache::Cache,
     data_plane::get_workspace_deployment,
     db::{DB, workspaces::DeploymentMode},
-    query_engine::{QueryEngine, QueryEngineValidationResult},
+    env,
+    query_engine::{QueryEngine, QueryEngineValidationResult, validator::strip_literals},
 };
 
 pub struct ClickhouseReadonlyClient(clickhouse::Client);
@@ -34,8 +35,15 @@ pub struct ClickhouseReadonlyClient(clickhouse::Client);
 pub enum SqlQuerySource {
     /// Trusted internal frontend (`/api/v1/projects/{id}/sql/query`) or other internal use.
     Internal,
-    /// Public internet-facing (`/v1/sql/query`) and CLI (`/v1/cli/sql/query`).
+    /// Public internet-facing (`/v1/sql/query`), CLI (`/v1/cli/sql/query`) and MCP.
     Public,
+}
+
+/// Rows of a query, and the allowlisted tables it read, which the routes put on
+/// their `sql.query` audit events.
+pub struct SqlQueryOutput {
+    pub rows: Vec<Value>,
+    pub tables: Vec<String>,
 }
 
 #[derive(Debug, thiserror::Error, Deserialize)]
@@ -43,6 +51,9 @@ pub enum SqlQueryError {
     ValidationError(String),
     BadResponseError(String),
     InternalError(String),
+    /// The deployment cannot serve this query (e.g. Postgres-backed tables not
+    /// configured). Our own message, shown verbatim.
+    Unavailable(String),
 }
 
 const VERSION_REGEX_RAW: &str = r"\s*\(version\s+\d+(?:\.\d+){0,3}(?:\s+\([^)]*\))?\)$";
@@ -60,7 +71,7 @@ const ERROR_END_REGEX: LazyLock<Regex> =
 impl SqlQueryError {
     fn sanitize_error(&self) -> String {
         match self {
-            Self::ValidationError(e) => e.to_string(),
+            Self::ValidationError(e) | Self::Unavailable(e) => e.to_string(),
             Self::InternalError(e) => remove_query_from_error_message(e),
             Self::BadResponseError(e) => remove_query_from_error_message(e),
         }
@@ -72,7 +83,7 @@ impl std::fmt::Display for SqlQueryError {
         let prefix = match self {
             Self::ValidationError(_) => "Query validation failed",
             Self::InternalError(_) => "Error executing query",
-            Self::BadResponseError(_) => "Error executing query",
+            Self::BadResponseError(_) | Self::Unavailable(_) => "Error executing query",
         };
         let error_message = format!("{prefix}: {}", self.sanitize_error());
         write!(f, "{}", json!({"error": error_message}))
@@ -81,11 +92,24 @@ impl std::fmt::Display for SqlQueryError {
 
 impl ClickhouseReadonlyClient {
     pub fn new(url: String, user: String, password: String) -> Self {
-        let client = clickhouse::Client::default()
+        // Cloud pins `compatibility = 24.6`, which turns `use_skip_indexes_if_final`
+        // off, so skip indexes (e.g. the `signal_events.trace_id` bloom filter behind
+        // `traces.signal_events`) would never prune a `FINAL` read.
+        let mut client = clickhouse::Client::default()
             .with_url(url)
             .with_user(user)
             .with_database("default")
             .with_password(password);
+        if env::sql::SKIP_INDEXES_IF_FINAL.get() {
+            let exact_mode = if env::sql::SKIP_INDEXES_IF_FINAL_EXACT_MODE.get() {
+                "1"
+            } else {
+                "0"
+            };
+            client = client
+                .with_setting("use_skip_indexes_if_final", "1")
+                .with_setting("use_skip_indexes_if_final_exact_mode", exact_mode);
+        }
 
         Self(client)
     }
@@ -95,29 +119,55 @@ impl ClickhouseReadonlyClient {
     }
 }
 
+/// `policy` is the caller's read restrictions; it is baked into the
+/// validated SQL, so it applies wherever the query is routed.
 pub async fn execute_sql_query(
     query: String,
     project_id: Uuid,
     parameters: HashMap<String, Value>,
     source: SqlQuerySource,
+    policy: AccessPolicy,
     clickhouse_ro: Arc<ClickhouseReadonlyClient>,
     query_engine: Arc<QueryEngine>,
     http_client: Arc<reqwest::Client>,
     db: Arc<DB>,
     cache: Arc<Cache>,
 ) -> Result<Vec<Value>, SqlQueryError> {
+    run_sql_query(
+        query,
+        project_id,
+        parameters,
+        source,
+        policy,
+        clickhouse_ro,
+        query_engine,
+        http_client,
+        db,
+        cache,
+    )
+    .await
+    .map(|output| output.rows)
+}
+
+/// [`execute_sql_query`] that also returns the tables the query read.
+pub async fn run_sql_query(
+    query: String,
+    project_id: Uuid,
+    parameters: HashMap<String, Value>,
+    source: SqlQuerySource,
+    policy: AccessPolicy,
+    clickhouse_ro: Arc<ClickhouseReadonlyClient>,
+    query_engine: Arc<QueryEngine>,
+    http_client: Arc<reqwest::Client>,
+    db: Arc<DB>,
+    cache: Arc<Cache>,
+) -> Result<SqlQueryOutput, SqlQueryError> {
     let tracer = global::tracer("app-server");
 
-    // Validate query first
-    let validated_query = match validate_query(query, project_id, query_engine).await {
-        Ok(validated_query) => validated_query,
-        Err(e) => {
-            return Err(e);
-        }
-    };
+    let (validated_query, tables) =
+        validate_query(query, project_id, &policy, query_engine).await?;
 
-    // Execute query
-    let res = route_and_run_query(
+    let data = route_and_run_query(
         &db.pool,
         cache,
         clickhouse_ro,
@@ -127,14 +177,7 @@ pub async fn execute_sql_query(
         parameters,
         source,
     )
-    .await;
-
-    let data = match res {
-        Ok(data) => data,
-        Err(e) => {
-            return Err(e);
-        }
-    };
+    .await?;
 
     // Process query response
     let mut processing_span = tracer.start("process_query_response");
@@ -164,7 +207,10 @@ pub async fn execute_sql_query(
 
     processing_span.end();
 
-    Ok(data_array.clone())
+    Ok(SqlQueryOutput {
+        rows: data_array.clone(),
+        tables,
+    })
 }
 
 fn find_query_start_idx(error_message: &str) -> Option<usize> {
@@ -199,21 +245,36 @@ fn remove_query_from_error_message(error_message: &str) -> String {
     VERSION_REGEX.replace_all(&without_settings, "").to_string()
 }
 
-// Validates the query using the query engine.
+/// The `sql.query` span attribute with literals stripped: they can hold
+/// customer data, which must not reach our own traces. `None` if the query
+/// doesn't parse.
+pub fn query_span_attribute(query: &str) -> Option<KeyValue> {
+    strip_literals(query).map(|stripped| KeyValue::new("sql.query", stripped))
+}
+
+/// Validates the query using the query engine. Returns the rewritten query and
+/// the tables it reads.
 pub async fn validate_query(
     query: String,
     project_id: Uuid,
+    policy: &AccessPolicy,
     query_engine: Arc<QueryEngine>,
-) -> Result<String, SqlQueryError> {
+) -> Result<(String, Vec<String>), SqlQueryError> {
     let tracer = global::tracer("app-server");
     let mut span = tracer.start("validate_sql_query");
-    span.set_attribute(KeyValue::new("sql.query", query.clone()));
+    if let Some(attribute) = query_span_attribute(&query) {
+        span.set_attribute(attribute);
+    }
     span.set_attribute(KeyValue::new("project_id", project_id.to_string()));
+    span.set_attribute(KeyValue::new("sql.policy", policy.to_view_arg()));
 
-    let validation_result = query_engine.validate_query(query, project_id).await;
+    let validation_result = query_engine.validate_query(query, project_id, policy).await;
 
-    let validated_query = match validation_result {
-        Ok(QueryEngineValidationResult::Success { validated_query }) => validated_query,
+    let validated = match validation_result {
+        Ok(QueryEngineValidationResult::Success {
+            validated_query,
+            tables,
+        }) => (validated_query, tables),
         Ok(QueryEngineValidationResult::Error { error }) => {
             span.record_error(&std::io::Error::new(
                 std::io::ErrorKind::Other,
@@ -233,7 +294,7 @@ pub async fn validate_query(
     };
     span.end();
 
-    Ok(validated_query)
+    Ok(validated)
 }
 
 // Routes the query to the appropriate backend and runs it.
@@ -268,5 +329,26 @@ pub async fn route_and_run_query(
             )
             .await
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SqlQueryError;
+
+    #[test]
+    fn unavailable_message_is_shown_verbatim() {
+        // The ClickHouse-error sanitizer cuts at the first `AS`/`SELECT`, which
+        // `CLICKHOUSE_POSTGRES_PASSWORD` would trigger; our own message must not go through it.
+        let msg = "set CLICKHOUSE_POSTGRES_USER and CLICKHOUSE_POSTGRES_PASSWORD (see the README).";
+        assert_eq!(
+            SqlQueryError::Unavailable(msg.to_string()).to_string(),
+            serde_json::json!({ "error": format!("Error executing query: {msg}") }).to_string()
+        );
+        assert!(
+            !SqlQueryError::BadResponseError(msg.to_string())
+                .to_string()
+                .contains("PASSWORD")
+        );
     }
 }

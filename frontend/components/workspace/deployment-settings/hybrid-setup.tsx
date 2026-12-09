@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button.tsx";
 import { CopyButton } from "@/components/ui/copy-button.tsx";
 import { Input } from "@/components/ui/input.tsx";
 import { Label } from "@/components/ui/label.tsx";
-import { type DeploymentManagementForm } from "@/components/workspace/deployment-settings/workspace-deployment.tsx";
+import { type DeploymentManagementForm } from "@/components/workspace/deployment-settings/types";
 import { useToast } from "@/lib/hooks/use-toast.ts";
 import { cn } from "@/lib/utils.ts";
 
@@ -102,7 +102,7 @@ const HybridSetup = ({ workspaceId, isSaving, isVerified, onVerifiedChange }: Hy
             href="https://github.com/lmnr-ai/lmnr-hybrid-deploy"
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 text-sm text-primary hover:underline"
+            className="inline-flex items-center gap-1.5 text-sm text-primary-text hover:underline"
           >
             <ExternalLink className="h-3.5 w-3.5" />
             Deployment guide

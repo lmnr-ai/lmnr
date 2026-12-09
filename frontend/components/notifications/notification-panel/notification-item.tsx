@@ -14,12 +14,10 @@ import { cn, formatRelativeTime } from "@/lib/utils";
 export const NotificationItem = ({
   notification,
   formatted,
-  projectId,
   onViewed,
 }: {
   notification: WebNotification;
   formatted: FormattedNotification;
-  projectId?: string;
   onViewed?: (id: string) => void;
 }) => {
   const [expanded, setExpanded] = useState(false);
@@ -61,7 +59,7 @@ export const NotificationItem = ({
       )}
       {formatted.kind === "alert" && <AlertContent formatted={formatted} isUnread={isUnread} />}
       {formatted.kind === "cluster" && <ClusterContent formatted={formatted} isUnread={isUnread} />}
-      {formatted.kind === "report" && <ReportContent formatted={formatted} projectId={projectId} />}
+      {formatted.kind === "report" && <ReportContent formatted={formatted} />}
     </>
   );
 
@@ -104,7 +102,7 @@ export const NotificationItem = ({
               />
               <button
                 onClick={() => setExpanded(true)}
-                className="relative flex items-center gap-1 text-[11px] text-primary hover:text-primary/80 transition-colors w-fit mt-1"
+                className="relative flex items-center gap-1 text-[11px] text-primary-text hover:text-primary-text/80 transition-colors w-fit mt-1"
               >
                 <ChevronDown className="size-3" />
                 Show more
@@ -117,7 +115,7 @@ export const NotificationItem = ({
           {contentBody}
           <button
             onClick={() => setExpanded(false)}
-            className="flex items-center gap-1 text-[11px] text-primary hover:text-primary/80 transition-colors w-fit"
+            className="flex items-center gap-1 text-[11px] text-primary-text hover:text-primary-text/80 transition-colors w-fit"
           >
             <ChevronUp className="size-3" />
             Show less

@@ -694,6 +694,293 @@
       "when": 1782383580685,
       "tag": "0098_slack_channel_agent",
       "breakpoints": true
+    },
+    {
+      "idx": 99,
+      "version": "7",
+      "when": 1782837381312,
+      "tag": "0099_lam_1845_hard_limit_notifications",
+      "breakpoints": true
+    },
+    {
+      "idx": 100,
+      "version": "7",
+      "when": 1782997824496,
+      "tag": "0100_debugger_session_blocks",
+      "breakpoints": true
+    },
+    {
+      "idx": 101,
+      "version": "7",
+      "when": 1782997824497,
+      "tag": "0101_trace_render_templates",
+      "breakpoints": true
+    },
+    {
+      "idx": 102,
+      "version": "7",
+      "when": 1782997824498,
+      "tag": "0102_signals_metadata",
+      "breakpoints": true
+    },
+    {
+      "idx": 103,
+      "version": "7",
+      "when": 1782997824499,
+      "tag": "0103_agent_chat_session_name",
+      "breakpoints": true
+    },
+    {
+      "idx": 104,
+      "version": "7",
+      "when": 1785346058190,
+      "tag": "0104_cynical_white_queen",
+      "breakpoints": true
+    },
+    {
+      "idx": 105,
+      "version": "7",
+      "when": 1786381209609,
+      "tag": "0105_signal_trigger_filters",
+      "breakpoints": true
+    },
+    {
+      "idx": 106,
+      "version": "7",
+      "when": 1786381210609,
+      "tag": "0106_workspace_settings",
+      "breakpoints": true
+    },
+    {
+      "idx": 107,
+      "version": "7",
+      "when": 1786381211609,
+      "tag": "0107_signal_filters_includes",
+      "breakpoints": true
+    },
+    {
+      "idx": 108,
+      "version": "7",
+      "when": 1788533882565,
+      "tag": "0108_llm_profiles",
+      "breakpoints": true
+    },
+    {
+      "idx": 109,
+      "version": "7",
+      "when": 1788862914500,
+      "tag": "0109_lam_2211_signal_versions",
+      "breakpoints": true
+    },
+    {
+      "idx": 110,
+      "version": "7",
+      "when": 1788878912686,
+      "tag": "0110_playgrounds_llm_profiles",
+      "breakpoints": true
+    },
+    {
+      "idx": 111,
+      "version": "7",
+      "when": 1789464523891,
+      "tag": "0111_llm_feature_routes",
+      "breakpoints": true
+    },
+    {
+      "idx": 112,
+      "version": "7",
+      "when": 1790864780430,
+      "tag": "0112_one_time_signal_credit",
+      "breakpoints": true
+    },
+    {
+      "idx": 113,
+      "version": "7",
+      "when": 1791191314458,
+      "tag": "0113_user_preferences",
+      "breakpoints": true
+    },
+    {
+      "idx": 114,
+      "version": "7",
+      "when": 1791904542819,
+      "tag": "0114_starter_trial",
+      "breakpoints": true
+    },
+    {
+      "idx": 115,
+      "version": "7",
+      "when": 1792161477659,
+      "tag": "0115_multiple_dashboards",
+      "breakpoints": true
+    },
+    {
+      "idx": 116,
+      "version": "7",
+      "when": 1792169727831,
+      "tag": "0116_agent_versioning",
+      "breakpoints": true
+    },
+    {
+      "idx": 117,
+      "version": "7",
+      "when": 1792437669576,
+      "tag": "0117_amused_skin",
+      "breakpoints": true
+    },
+    {
+      "idx": 118,
+      "version": "7",
+      "when": 1792590499138,
+      "tag": "0118_agent_versions_drop_tool_definitions",
+      "breakpoints": true
+    },
+    {
+      "idx": 119,
+      "version": "7",
+      "when": 1792721441637,
+      "tag": "0119_agent_versioning_rebuild",
+      "breakpoints": true
+    },
+    {
+      "idx": 120,
+      "version": "7",
+      "when": 1792789808615,
+      "tag": "0120_report_projects",
+      "breakpoints": true
+    },
+    {
+      "idx": 121,
+      "version": "7",
+      "when": 1792943286744,
+      "tag": "0121_agent_releases",
+      "breakpoints": true
+    },
+    {
+      "idx": 122,
+      "version": "7",
+      "when": 1793294904859,
+      "tag": "0122_instance_license",
+      "breakpoints": true
+    },
+    {
+      "idx": 123,
+      "version": "7",
+      "when": 1793634787679,
+      "tag": "0123_agent_durable_sessions",
+      "breakpoints": true
+    },
+    {
+      "idx": 124,
+      "version": "7",
+      "when": 1793726183172,
+      "tag": "0124_scim_sso",
+      "breakpoints": true
+    },
+    {
+      "idx": 125,
+      "version": "7",
+      "when": 1793726670955,
+      "tag": "0125_jwks_alg_crv",
+      "breakpoints": true
+    },
+    {
+      "idx": 126,
+      "version": "7",
+      "when": 1793811230839,
+      "tag": "0126_agent_session_sandboxes",
+      "breakpoints": true
+    },
+    {
+      "idx": 127,
+      "version": "7",
+      "when": 1794004455783,
+      "tag": "0127_agent_definitions",
+      "breakpoints": true
+    },
+    {
+      "idx": 128,
+      "version": "7",
+      "when": 1794243512429,
+      "tag": "0128_signal_notes",
+      "breakpoints": true
+    },
+    {
+      "idx": 129,
+      "version": "7",
+      "when": 1794244833695,
+      "tag": "0129_drop_environment_ingest_key",
+      "breakpoints": true
+    },
+    {
+      "idx": 130,
+      "version": "7",
+      "when": 1794397175267,
+      "tag": "0130_evaluations_hosted_metadata",
+      "breakpoints": true
+    },
+    {
+      "idx": 131,
+      "version": "7",
+      "when": 1794436981763,
+      "tag": "0131_signal_cluster_state",
+      "breakpoints": true
+    },
+    {
+      "idx": 132,
+      "version": "7",
+      "when": 1794493585319,
+      "tag": "0132_signal_cluster_auto_resolve",
+      "breakpoints": true
+    },
+    {
+      "idx": 133,
+      "version": "7",
+      "when": 1794928072729,
+      "tag": "0133_agent_sandbox_snapshots",
+      "breakpoints": true
+    },
+    {
+      "idx": 134,
+      "version": "7",
+      "when": 1795020419037,
+      "tag": "0134_mcp_oauth_provider",
+      "breakpoints": true
+    },
+    {
+      "idx": 135,
+      "version": "7",
+      "when": 1795109039273,
+      "tag": "0135_eval_datasets_v2",
+      "breakpoints": true
+    },
+    {
+      "idx": 136,
+      "version": "7",
+      "when": 1795534289122,
+      "tag": "0136_agent_version_source",
+      "breakpoints": true
+    },
+    {
+      "idx": 137,
+      "version": "7",
+      "when": 1795544446727,
+      "tag": "0137_agent_github_repo",
+      "breakpoints": true
+    },
+    {
+      "idx": 138,
+      "version": "7",
+      "when": 1795630216260,
+      "tag": "0138_agent_version_deleted_at",
+      "breakpoints": true
+    },
+    {
+      "idx": 139,
+      "version": "7",
+      "when": 1795705014039,
+      "tag": "0139_agent_version_shown_hash",
+      "breakpoints": true
     }
   ]
 }

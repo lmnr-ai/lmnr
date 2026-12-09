@@ -4,20 +4,18 @@ use anyhow::Result;
 use chrono::{DateTime, Months, Utc};
 use uuid::Uuid;
 
+#[cfg(feature = "signals")]
+use crate::ch::limits::{WorkspaceSignalTokens, get_workspace_signal_tokens_by_project_ids};
+
 use crate::{
     cache::{
         Cache, CacheTrait,
         keys::{
-            PROJECT_CACHE_KEY, WORKSPACE_BYTES_USAGE_CACHE_KEY,
-            WORKSPACE_SIGNAL_CACHE_READ_TOKENS_USAGE_CACHE_KEY,
-            WORKSPACE_SIGNAL_INPUT_TOKENS_USAGE_CACHE_KEY,
-            WORKSPACE_SIGNAL_OUTPUT_TOKENS_USAGE_CACHE_KEY, WORKSPACE_USAGE_WARNINGS_CACHE_KEY,
+            HARD_LIMIT_NOTIFIED_CACHE_KEY, PROJECT_CACHE_KEY, WORKSPACE_BYTES_USAGE_CACHE_KEY,
+            WORKSPACE_USAGE_WARNINGS_CACHE_KEY,
         },
     },
-    ch::limits::{
-        WorkspaceSignalTokens, complete_months_elapsed,
-        get_workspace_bytes_ingested_by_project_ids, get_workspace_signal_tokens_by_project_ids,
-    },
+    ch::limits::{complete_months_elapsed, get_workspace_bytes_ingested_by_project_ids},
     db::{
         self, DB,
         projects::{ProjectWithWorkspaceBillingInfo, WorkspaceTierName},
@@ -40,26 +38,28 @@ const USAGE_WARNINGS_CACHE_TTL_SECONDS: u64 = 60 * 60 * 24 * 7; // 7 days
 /// entry that was never invalidated.
 const PROJECT_CACHE_TTL_SECONDS: u64 = 60 * 60 * 24 * 7; // 7 days
 
+/// TTL for the cached hard-limit `last_notified_at` per `(workspace, usage_item)`.
+/// The frontend evicts this key whenever it deletes the underlying DB dedup row
+/// (limit removal/raise), so the short TTL is just a backstop bounding how long
+/// a failed eviction can keep suppressing the Postgres re-check.
+const HARD_LIMIT_NOTIFIED_CACHE_TTL_SECONDS: u64 = 60 * 5; // 5 minutes
+
+/// Only Free stops at the data allowance. Trials ingest past it like paid Pro (an
+/// acquisition choice) yet are never billed: they carry no metered prices, and
+/// conversion restarts the usage window at the trial end.
+fn is_capped_at_allowance(project_info: &ProjectWithWorkspaceBillingInfo) -> bool {
+    project_info.tier_name.is_free()
+}
+
 /// Returns the effective bytes hard limit for a workspace, or None if no limit should be enforced.
 ///
 /// - For free tier: always uses the tier limit (custom limits are not allowed).
-/// - For paid tiers: uses custom limit when set, else no limit is enforced.
+/// - For paid tiers and trials: uses custom limit when set, else no limit is enforced.
 fn get_effective_bytes_limit(project_info: &ProjectWithWorkspaceBillingInfo) -> Option<i64> {
-    if project_info.tier_name.is_free() {
+    if is_capped_at_allowance(project_info) {
         return Some(project_info.bytes_limit);
     }
     project_info.custom_bytes_limit
-}
-
-/// Returns the effective signal cost hard limit (micro-USD) for a workspace, or None if no limit should be enforced.
-#[cfg_attr(not(feature = "signals"), allow(dead_code))]
-fn get_effective_signal_cost_limit_micro_usd(
-    project_info: &ProjectWithWorkspaceBillingInfo,
-) -> Option<i64> {
-    if project_info.tier_name.is_free() {
-        return Some(project_info.signal_cost_included_micro_usd);
-    }
-    project_info.signal_cost_hard_limit_micro_usd
 }
 
 /// Compute the start of the current billing period from workspace reset_time.
@@ -79,6 +79,7 @@ pub async fn get_workspace_bytes_limit_exceeded(
     db: Arc<DB>,
     clickhouse: clickhouse::Client,
     cache: Arc<Cache>,
+    queue: Arc<MessageQueue>,
     project_id: Uuid,
 ) -> Result<bool> {
     let project_info =
@@ -136,6 +137,23 @@ pub async fn get_workspace_bytes_limit_exceeded(
         }
     };
 
+    // Enforcement also notifies: if a workspace is already over the cap (e.g. a
+    // custom limit was lowered below current usage), no further ingestion batch
+    // reaches the update path, so this gate is the only place the owner email
+    // can fire. check_notify_hard_limit dedups per billing cycle via the DB
+    // last_notified_at, so calling it here as well as from the update path is safe.
+    check_notify_hard_limit(
+        db,
+        cache,
+        queue,
+        workspace_id,
+        project_info.reset_time,
+        UsageItem::Bytes,
+        bytes_ingested,
+        Some(effective_limit),
+    )
+    .await;
+
     Ok(bytes_ingested >= effective_limit)
 }
 
@@ -144,6 +162,7 @@ pub async fn get_workspace_signal_runs_limit_exceeded(
     db: Arc<DB>,
     clickhouse: clickhouse::Client,
     cache: Arc<Cache>,
+    queue: Arc<MessageQueue>,
     project_id: Uuid,
 ) -> Result<bool> {
     let project_info = match get_workspace_info_for_project_id(
@@ -163,138 +182,56 @@ pub async fn get_workspace_signal_runs_limit_exceeded(
         }
     };
 
-    let effective_limit = match get_effective_signal_cost_limit_micro_usd(&project_info) {
-        Some(limit) => limit,
-        None => return Ok(false),
+    // Free has no Signals at all; existing signals stay but never run.
+    if project_info.tier_name.is_free() {
+        return Ok(true);
+    }
+
+    // Paid tiers and trials run Signals until a user-configured hard limit.
+    let Some(effective_limit) = project_info.signal_cost_hard_limit_micro_usd else {
+        return Ok(false);
     };
 
     let workspace_id = project_info.workspace_id;
-
-    let (input_tokens, cache_read_tokens, output_tokens) = get_workspace_signal_tokens_cached(
-        &clickhouse,
-        cache.clone(),
-        workspace_id,
-        &project_info.workspace_project_ids,
-        project_info.reset_time,
-        project_id,
-    )
-    .await;
-
-    // Tokens are stored raw; price into micro-USD here so the hard limit
-    // compares against the same unit as `effective_limit` (also micro-USD).
-    // Priced at the workspace's tier rate (Pro discounted) so the cost matches
-    // what the workspace is actually billed.
-    let signal_cost = crate::utils::signal_token_cost_micro_usd(
+    let billing_start = current_billing_period_start(project_info.reset_time);
+    let WorkspaceSignalTokens {
         input_tokens,
         cache_read_tokens,
         output_tokens,
-        &project_info.tier_name,
-    ) as i64;
+    } = get_workspace_signal_tokens_by_project_ids(
+        clickhouse,
+        project_info.workspace_project_ids.clone(),
+        billing_start,
+    )
+    .await?;
 
+    // Tokens are stored raw; price into micro-USD here so the hard limit
+    // compares against the same unit as `effective_limit` (also micro-USD).
+    let signal_cost =
+        crate::utils::signal_token_cost_micro_usd(input_tokens, cache_read_tokens, output_tokens)
+            as i64;
     log::debug!(
         "Workspace signal cost check: {}/{} micro-USD",
         signal_cost,
         effective_limit
     );
 
-    Ok(signal_cost >= effective_limit)
-}
-
-/// Read the workspace's accumulated signal `(input_tokens, cache_read_tokens,
-/// output_tokens)` from the three token cache keys, reseeding all from
-/// ClickHouse on a miss.
-#[cfg_attr(not(feature = "signals"), allow(dead_code))]
-async fn get_workspace_signal_tokens_cached(
-    clickhouse: &clickhouse::Client,
-    cache: Arc<Cache>,
-    workspace_id: Uuid,
-    workspace_project_ids: &[Uuid],
-    reset_time: DateTime<Utc>,
-    project_id: Uuid,
-) -> (u64, u64, u64) {
-    let input_key = format!("{WORKSPACE_SIGNAL_INPUT_TOKENS_USAGE_CACHE_KEY}:{workspace_id}");
-    let cache_read_key =
-        format!("{WORKSPACE_SIGNAL_CACHE_READ_TOKENS_USAGE_CACHE_KEY}:{workspace_id}");
-    let output_key = format!("{WORKSPACE_SIGNAL_OUTPUT_TOKENS_USAGE_CACHE_KEY}:{workspace_id}");
-
-    let cached_input = cache.get::<i64>(&input_key).await.ok().flatten();
-    let cached_cache_read = cache.get::<i64>(&cache_read_key).await.ok().flatten();
-    let cached_output = cache.get::<i64>(&output_key).await.ok().flatten();
-
-    if let (Some(input), Some(cache_read), Some(output)) =
-        (cached_input, cached_cache_read, cached_output)
-    {
-        return (
-            input.max(0) as u64,
-            cache_read.max(0) as u64,
-            output.max(0) as u64,
-        );
-    }
-
-    // Any key missing - recompute all from ClickHouse and seed them.
-    let tokens = match get_workspace_signal_tokens_by_project_ids(
-        clickhouse.clone(),
-        workspace_project_ids.to_vec(),
-        reset_time,
+    // See get_workspace_bytes_limit_exceeded: enforcement is the only path that
+    // notifies when usage is already over a user-configured cap. Dedup via the
+    // DB last_notified_at.
+    check_notify_hard_limit(
+        db,
+        cache,
+        queue,
+        workspace_id,
+        project_info.reset_time,
+        UsageItem::SignalCost,
+        signal_cost,
+        Some(effective_limit),
     )
-    .await
-    {
-        Ok(tokens) => tokens,
-        Err(e) => {
-            log::error!(
-                "Failed to get workspace signal tokens for project [{}]: {:?}",
-                project_id,
-                e
-            );
-            WorkspaceSignalTokens::default()
-        }
-    };
-    let WorkspaceSignalTokens {
-        input_tokens,
-        cache_read_tokens,
-        output_tokens,
-    } = tokens;
+    .await;
 
-    if let Err(e) = cache
-        .insert_with_ttl::<i64>(&input_key, input_tokens as i64, WORKSPACE_USAGE_TTL_SECONDS)
-        .await
-    {
-        log::error!(
-            "Failed to insert workspace signal input tokens cache for project [{}]: {:?}",
-            project_id,
-            e
-        );
-    }
-    if let Err(e) = cache
-        .insert_with_ttl::<i64>(
-            &cache_read_key,
-            cache_read_tokens as i64,
-            WORKSPACE_USAGE_TTL_SECONDS,
-        )
-        .await
-    {
-        log::error!(
-            "Failed to insert workspace signal cache-read tokens cache for project [{}]: {:?}",
-            project_id,
-            e
-        );
-    }
-    if let Err(e) = cache
-        .insert_with_ttl::<i64>(
-            &output_key,
-            output_tokens as i64,
-            WORKSPACE_USAGE_TTL_SECONDS,
-        )
-        .await
-    {
-        log::error!(
-            "Failed to insert workspace signal output tokens cache for project [{}]: {:?}",
-            project_id,
-            e
-        );
-    }
-
-    (input_tokens, cache_read_tokens, output_tokens)
+    Ok(signal_cost >= effective_limit)
 }
 
 pub async fn update_workspace_bytes_ingested(
@@ -330,6 +267,8 @@ pub async fn update_workspace_bytes_ingested(
         };
 
     let workspace_id = project_info.workspace_id;
+    // Capture before `workspace_project_ids` is moved into the ClickHouse query below.
+    let effective_bytes_limit = get_effective_bytes_limit(&project_info);
 
     let cache_key = format!("{WORKSPACE_BYTES_USAGE_CACHE_KEY}:{workspace_id}");
 
@@ -384,34 +323,40 @@ pub async fn update_workspace_bytes_ingested(
     check_soft_limits(
         db.clone(),
         cache.clone(),
-        queue,
+        queue.clone(),
         workspace_id,
         project_info.reset_time,
         UsageItem::Bytes,
         current_value,
         &project_info.tier_name,
+        project_info.trialing,
+    )
+    .await;
+
+    check_notify_hard_limit(
+        db,
+        cache,
+        queue,
+        workspace_id,
+        project_info.reset_time,
+        UsageItem::Bytes,
+        current_value,
+        effective_bytes_limit,
     )
     .await;
 
     Ok(())
 }
 
-/// Add `input_tokens`/`cache_read_tokens`/`output_tokens` of newly-billed
-/// signal usage to the workspace's running token totals and fire any soft-limit
-/// warnings the derived micro-USD cost crosses. Cache reads are a subset of
-/// input tokens and are billed cheaper at compare time. Tokens are stored raw
-/// (mirroring how step counts used to be pushed); cost is derived from them at
-/// compare time.
+/// Re-read Signals usage after a completed run and fire any soft-limit warnings
+/// and the hard-limit email the derived micro-USD cost crosses. Not cached.
 #[cfg(feature = "signals")]
-pub async fn update_workspace_signal_tokens(
+pub async fn check_workspace_signal_usage(
     db: Arc<DB>,
     clickhouse: clickhouse::Client,
     cache: Arc<Cache>,
     queue: Arc<MessageQueue>,
     project_id: Uuid,
-    input_tokens: u64,
-    cache_read_tokens: u64,
-    output_tokens: u64,
 ) -> Result<()> {
     let project_info = match get_workspace_info_for_project_id(
         db.clone(),
@@ -443,151 +388,58 @@ pub async fn update_workspace_signal_tokens(
     };
 
     let workspace_id = project_info.workspace_id;
-
-    let input_key = format!("{WORKSPACE_SIGNAL_INPUT_TOKENS_USAGE_CACHE_KEY}:{workspace_id}");
-    let cache_read_key =
-        format!("{WORKSPACE_SIGNAL_CACHE_READ_TOKENS_USAGE_CACHE_KEY}:{workspace_id}");
-    let output_key = format!("{WORKSPACE_SIGNAL_OUTPUT_TOKENS_USAGE_CACHE_KEY}:{workspace_id}");
-
-    let cached_input = cache.get::<i64>(&input_key).await.ok().flatten();
-    let cached_cache_read = cache.get::<i64>(&cache_read_key).await.ok().flatten();
-    let cached_output = cache.get::<i64>(&output_key).await.ok().flatten();
-
-    let (total_input, total_cache_read, total_output) = if let (Some(_), Some(_), Some(_)) =
-        (cached_input, cached_cache_read, cached_output)
-    {
-        // All keys present - atomically bump each by this batch's tokens.
-        // Roll back already-applied bumps on a later failure so the three
-        // accumulators don't desync (which would skew the derived cost until
-        // the next reseed/TTL). The batch is already in ClickHouse, so a
-        // later reseed restores the true total. Best-effort: if a rollback
-        // itself fails, the 24h TTL still bounds the skew.
-        let new_input = match cache.increment(&input_key, input_tokens as i64).await {
-            Ok(v) => v,
-            Err(e) => {
-                log::error!(
-                    "Failed to increment workspace signal input tokens cache for project [{}]: {:?}",
-                    project_id,
-                    e
-                );
-                return Ok(());
-            }
-        };
-        let new_cache_read = match cache
-            .increment(&cache_read_key, cache_read_tokens as i64)
-            .await
-        {
-            Ok(v) => v,
-            Err(e) => {
-                log::error!(
-                    "Failed to increment workspace signal cache-read tokens cache for project [{}]: {:?}",
-                    project_id,
-                    e
-                );
-                if let Err(e) = cache.increment(&input_key, -(input_tokens as i64)).await {
-                    log::error!(
-                        "Failed to roll back workspace signal input tokens cache for project [{}]: {:?}",
-                        project_id,
-                        e
-                    );
-                }
-                return Ok(());
-            }
-        };
-        let new_output = match cache.increment(&output_key, output_tokens as i64).await {
-            Ok(v) => v,
-            Err(e) => {
-                log::error!(
-                    "Failed to increment workspace signal output tokens cache for project [{}]: {:?}",
-                    project_id,
-                    e
-                );
-                if let Err(e) = cache.increment(&input_key, -(input_tokens as i64)).await {
-                    log::error!(
-                        "Failed to roll back workspace signal input tokens cache for project [{}]: {:?}",
-                        project_id,
-                        e
-                    );
-                }
-                if let Err(e) = cache
-                    .increment(&cache_read_key, -(cache_read_tokens as i64))
-                    .await
-                {
-                    log::error!(
-                        "Failed to roll back workspace signal cache-read tokens cache for project [{}]: {:?}",
-                        project_id,
-                        e
-                    );
-                }
-                return Ok(());
-            }
-        };
-        (
-            new_input.max(0) as u64,
-            new_cache_read.max(0) as u64,
-            new_output.max(0) as u64,
-        )
+    let billing_start = if project_info.tier_name.is_free() {
+        project_info.reset_time
     } else {
-        // Cache miss on at least one key - reseed all from ClickHouse.
-        // We do not add the current batch, because Clickhouse likely has
-        // already ingested this payload. Even if it didn't, it's safer to
-        // underestimate so soft limits aren't silently skipped and hard
-        // limits aren't hit prematurely.
-        let WorkspaceSignalTokens {
-            input_tokens: input,
-            cache_read_tokens: cache_read,
-            output_tokens: output,
-        } = match get_workspace_signal_tokens_by_project_ids(
-            clickhouse,
-            project_info.workspace_project_ids,
-            project_info.reset_time,
-        )
-        .await
-        {
-            Ok(tokens) => tokens,
-            Err(e) => {
-                log::error!(
-                    "Failed to get workspace signal tokens for project [{}]: {:?}",
-                    project_id,
-                    e
-                );
-                WorkspaceSignalTokens::default()
-            }
-        };
-        cache
-            .insert_with_ttl::<i64>(&input_key, input as i64, WORKSPACE_USAGE_TTL_SECONDS)
-            .await?;
-        cache
-            .insert_with_ttl::<i64>(
-                &cache_read_key,
-                cache_read as i64,
-                WORKSPACE_USAGE_TTL_SECONDS,
-            )
-            .await?;
-        cache
-            .insert_with_ttl::<i64>(&output_key, output as i64, WORKSPACE_USAGE_TTL_SECONDS)
-            .await?;
-        (input, cache_read, output)
+        current_billing_period_start(project_info.reset_time)
     };
-
-    // Soft limits are denominated in micro-USD; derive cost from the running
-    // token totals at the workspace's tier rate (Pro discounted).
-    let current_cost = crate::utils::signal_token_cost_micro_usd(
-        total_input,
-        total_cache_read,
-        total_output,
-        &project_info.tier_name,
-    ) as i64;
+    let WorkspaceSignalTokens {
+        input_tokens,
+        cache_read_tokens,
+        output_tokens,
+    } = match get_workspace_signal_tokens_by_project_ids(
+        clickhouse,
+        project_info.workspace_project_ids.clone(),
+        billing_start,
+    )
+    .await
+    {
+        Ok(tokens) => tokens,
+        Err(e) => {
+            log::error!(
+                "Failed to get workspace signal tokens for project [{}]: {:?}",
+                project_id,
+                e
+            );
+            return Ok(());
+        }
+    };
+    let current_cost =
+        crate::utils::signal_token_cost_micro_usd(input_tokens, cache_read_tokens, output_tokens)
+            as i64;
 
     check_soft_limits(
         db.clone(),
         cache.clone(),
-        queue,
+        queue.clone(),
         workspace_id,
         project_info.reset_time,
         UsageItem::SignalCost,
         current_cost,
         &project_info.tier_name,
+        project_info.trialing,
+    )
+    .await;
+
+    check_notify_hard_limit(
+        db,
+        cache,
+        queue,
+        workspace_id,
+        project_info.reset_time,
+        UsageItem::SignalCost,
+        current_cost,
+        project_info.signal_cost_hard_limit_micro_usd,
     )
     .await;
 
@@ -606,6 +458,7 @@ async fn check_soft_limits(
     usage_item: UsageItem,
     current_value: i64,
     tier_name: &WorkspaceTierName,
+    trialing: bool,
 ) {
     let warnings = match get_usage_warnings(db.clone(), cache.clone(), workspace_id).await {
         Ok(w) => w,
@@ -640,6 +493,7 @@ async fn check_soft_limits(
             &usage_item,
             warning.limit_value,
             tier_name,
+            trialing,
         )
         .await;
     }
@@ -658,6 +512,7 @@ async fn send_soft_limit_notification(
     usage_item: &UsageItem,
     limit_value: i64,
     tier_name: &WorkspaceTierName,
+    trialing: bool,
 ) {
     let workspace_name = match usage_warnings::get_workspace_name(&db.pool, workspace_id).await {
         Ok(name) => name,
@@ -680,7 +535,8 @@ async fn send_soft_limit_notification(
         UsageItem::SignalCost => tier_name.included_signal_cost_micro_usd(),
     };
     let at_tier_included_allowance = tier_included == Some(limit_value);
-    let overage_billable = matches!(tier_name, WorkspaceTierName::Hobby | WorkspaceTierName::Pro);
+    let overage_billable =
+        !trialing && matches!(tier_name, WorkspaceTierName::Hobby | WorkspaceTierName::Pro);
 
     let notification_message = NotificationMessage {
         definition_type: NotificationDefinitionType::UsageWarning,
@@ -727,6 +583,141 @@ async fn send_soft_limit_notification(
             if let Err(e) = cache.remove(&cache_key).await {
                 log::warn!(
                     "Failed to evict warnings cache for workspace [{}]: {:?}",
+                    workspace_id,
+                    e
+                );
+            }
+        }
+    }
+}
+
+/// Check the hard limit and enqueue a notification the first time it is reached
+/// in a billing cycle.
+#[allow(clippy::too_many_arguments)]
+async fn check_notify_hard_limit(
+    db: Arc<DB>,
+    cache: Arc<Cache>,
+    queue: Arc<MessageQueue>,
+    workspace_id: Uuid,
+    reset_time: DateTime<Utc>,
+    usage_item: UsageItem,
+    current_value: i64,
+    effective_limit: Option<i64>,
+) {
+    let limit = match effective_limit {
+        Some(l) => l,
+        None => return,
+    };
+    if current_value < limit {
+        return;
+    }
+
+    let billing_start = current_billing_period_start(reset_time);
+    let cache_key = format!("{HARD_LIMIT_NOTIFIED_CACHE_KEY}:{workspace_id}:{usage_item}");
+
+    // Hot path: an over-limit workspace runs this on every blocked request, so
+    // short-circuit on a cached last_notified_at before touching Postgres. Only
+    // the suppressing state ("already notified this cycle") is ever cached —
+    // caching "not notified" would widen the duplicate-enqueue race window from
+    // milliseconds to the cache TTL, past what the consumer-side send lock covers.
+    if let Ok(Some(t)) = cache.get::<DateTime<Utc>>(&cache_key).await {
+        if t >= billing_start {
+            return;
+        }
+    }
+
+    match usage_warnings::get_hard_limit_last_notified_at(&db.pool, workspace_id, &usage_item).await
+    {
+        Ok(Some(t)) if t >= billing_start => {
+            // Already notified for this billing cycle; seed the cache so subsequent
+            // blocked requests skip the DB read.
+            if let Err(e) = cache
+                .insert_with_ttl(&cache_key, t, HARD_LIMIT_NOTIFIED_CACHE_TTL_SECONDS)
+                .await
+            {
+                log::warn!(
+                    "Failed to cache hard-limit last_notified_at for workspace [{}]: {:?}",
+                    workspace_id,
+                    e
+                );
+            }
+            return;
+        }
+        Ok(_) => {}
+        Err(e) => {
+            // Don't risk emailing on every batch if the lookup is unhealthy.
+            log::warn!(
+                "Failed to read hard-limit last_notified_at for workspace [{}]: {:?}",
+                workspace_id,
+                e
+            );
+            return;
+        }
+    }
+
+    let workspace_name = match usage_warnings::get_workspace_name(&db.pool, workspace_id).await {
+        Ok(name) => name,
+        Err(e) => {
+            log::warn!(
+                "Failed to get workspace name for [{}]: {:?}",
+                workspace_id,
+                e
+            );
+            "Your workspace".to_string()
+        }
+    };
+
+    let (usage_label, formatted_limit) = format_usage_item(&usage_item, limit);
+
+    let notification_message = NotificationMessage {
+        definition_type: NotificationDefinitionType::UsageHardLimit,
+        definition_id: workspace_id,
+        workspace_id,
+        project_id: None,
+        notifications: vec![NotificationKind::UsageHardLimit {
+            workspace_name,
+            usage_label,
+            formatted_limit,
+            usage_item: usage_item.to_string(),
+        }],
+    };
+
+    match notifications::push_to_notification_queue(notification_message, queue).await {
+        Err(e) => {
+            log::error!(
+                "Failed to push hard limit notification for workspace [{}]: {:?}",
+                workspace_id,
+                e
+            );
+        }
+        Ok(()) => {
+            log::info!(
+                "Pushed hard limit notification for workspace [{}], item={}, limit={}",
+                workspace_id,
+                usage_item,
+                limit
+            );
+            // Message is now durably queued. Eagerly stamp last_notified_at so
+            // ingestion workers don't re-enqueue for the same billing cycle.
+            if let Err(e) =
+                usage_warnings::mark_hard_limit_as_notified(&db.pool, workspace_id, &usage_item)
+                    .await
+            {
+                log::error!(
+                    "Failed to update hard-limit last_notified_at for workspace [{}]: {:?}",
+                    workspace_id,
+                    e
+                );
+            } else if let Err(e) = cache
+                .insert_with_ttl(
+                    &cache_key,
+                    Utc::now(),
+                    HARD_LIMIT_NOTIFIED_CACHE_TTL_SECONDS,
+                )
+                .await
+            {
+                log::warn!(
+                    "Failed to cache hard-limit last_notified_at for workspace [{}]: {:?}",
                     workspace_id,
                     e
                 );
@@ -820,5 +811,68 @@ pub async fn get_workspace_info_for_project_id(
             }
             Ok(info)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn billing_info(
+        tier_name: WorkspaceTierName,
+        trialing: bool,
+    ) -> ProjectWithWorkspaceBillingInfo {
+        ProjectWithWorkspaceBillingInfo {
+            id: Uuid::nil(),
+            name: "p".into(),
+            workspace_id: Uuid::nil(),
+            tier_name,
+            reset_time: Utc::now(),
+            workspace_project_ids: vec![],
+            bytes_limit: 3 * 1024i64.pow(3),
+            custom_bytes_limit: None,
+            signal_cost_hard_limit_micro_usd: None,
+            trialing,
+            settings: Default::default(),
+        }
+    }
+
+    #[test]
+    fn trial_ingests_past_the_data_allowance() {
+        let trial = billing_info(WorkspaceTierName::Hobby, true);
+        assert!(!is_capped_at_allowance(&trial));
+        assert_eq!(get_effective_bytes_limit(&trial), None);
+
+        let with_custom_limit = ProjectWithWorkspaceBillingInfo {
+            custom_bytes_limit: Some(50 * 1024i64.pow(3)),
+            ..billing_info(WorkspaceTierName::Hobby, true)
+        };
+        assert_eq!(
+            get_effective_bytes_limit(&with_custom_limit),
+            Some(50 * 1024i64.pow(3))
+        );
+    }
+
+    #[test]
+    fn free_stays_capped_at_the_tier_allowance() {
+        let free = billing_info(WorkspaceTierName::Free, false);
+        assert!(is_capped_at_allowance(&free));
+        assert_eq!(get_effective_bytes_limit(&free), Some(free.bytes_limit));
+    }
+
+    #[test]
+    fn only_scale_includes_signals_usage() {
+        assert_eq!(
+            WorkspaceTierName::Pro.included_signal_cost_micro_usd(),
+            Some(50_000_000)
+        );
+        assert_eq!(
+            WorkspaceTierName::Hobby.included_signal_cost_micro_usd(),
+            None
+        );
+        assert_eq!(
+            WorkspaceTierName::Free.included_signal_cost_micro_usd(),
+            None
+        );
     }
 }

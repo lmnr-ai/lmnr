@@ -1,62 +1,15 @@
 "use client";
 
 import { Search } from "lucide-react";
-import React, { memo, useCallback, useEffect, useMemo, useRef } from "react";
+import React, { memo, useCallback, useEffect, useRef } from "react";
 
-import { dataTypeOperationsMap, OperatorLabelMap } from "@/components/ui/infinite-datatable/ui/datatable-filter/utils";
+import { OperatorLabelMap } from "@/components/ui/infinite-datatable/ui/datatable-filter/utils";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Operator } from "@/lib/actions/common/operators";
 import { cn } from "@/lib/utils";
 
-import { type RecentSearch, useAdvancedSearchContext, useAdvancedSearchRefsContext } from "../store";
+import { type RecentSearch, useAdvancedSearchContext, useSuggestions } from "../store";
 import { type ColumnFilter, createTagFromFilter } from "../types";
-import { buildValueSuggestions } from "../utils";
-
-interface FieldSuggestion {
-  type: "field";
-  filter: ColumnFilter;
-}
-
-interface ValueSuggestion {
-  type: "value";
-  field: string;
-  value: string;
-  label?: string;
-}
-
-interface RawSearchSuggestion {
-  type: "raw_search";
-  value: string;
-}
-
-export type Suggestion = FieldSuggestion | ValueSuggestion | RawSearchSuggestion;
-
-export const buildSuggestions = (
-  inputValue: string,
-  filters: ColumnFilter[],
-  autocompleteData: Map<string, string[]>
-): Suggestion[] => {
-  const input = inputValue.trim().toLowerCase();
-
-  if (!input) {
-    return filters.map((filter) => ({ type: "field" as const, filter }));
-  }
-
-  const matchingFields = filters.filter(
-    (f) => f.name.toLowerCase().includes(input) || f.key.toLowerCase().includes(input)
-  );
-
-  const fieldSuggestions: Suggestion[] = matchingFields.map((filter) => ({
-    type: "field" as const,
-    filter,
-  }));
-
-  const valueSuggestions: Suggestion[] = buildValueSuggestions(input, filters, autocompleteData).map(
-    ({ field, value, label }) => ({ type: "value" as const, field, value, label })
-  );
-
-  return [...fieldSuggestions, ...valueSuggestions, { type: "raw_search" as const, value: inputValue.trim() }];
-};
+import { displayFilterValue, type Suggestion } from "../utils";
 
 const RecentSearchChip = ({
   recentSearch,
@@ -78,7 +31,7 @@ const RecentSearchChip = ({
       ref={ref}
       className={cn(
         "inline-flex items-center rounded-md border h-6 text-xs divide-x px-0.5 cursor-pointer shrink-0 transition-colors",
-        isActive ? "bg-accent border-primary/40" : "bg-background hover:bg-accent"
+        isActive ? "bg-surface-500 border-primary/40" : "bg-background hover:overlay-hover"
       )}
       onMouseDown={(e) => {
         e.preventDefault();
@@ -90,13 +43,13 @@ const RecentSearchChip = ({
         const colFilter = columnFilters.find((f) => f.key === tag.field);
         const displayName = colFilter?.name ?? tag.field;
         const operatorLabel = OperatorLabelMap[tag.operator] ?? tag.operator;
-        const displayValue = Array.isArray(tag.value) ? tag.value.join(", ") : String(tag.value);
+        const displayValue = displayFilterValue(colFilter, tag.value);
 
         return (
           <span key={tag.id} className="inline-flex items-center gap-1 px-1.5 h-4">
             <span className="text-secondary-foreground font-medium">{displayName}</span>
             <span className="text-secondary-foreground/80">{operatorLabel}</span>
-            <span className="text-primary">{displayValue}</span>
+            <span className="text-primary-text">{displayValue}</span>
           </span>
         );
       })}
@@ -117,33 +70,19 @@ const FilterSuggestions = ({ className }: FilterSuggestionsProps) => {
   const activeIndex = useAdvancedSearchContext((state) => state.activeIndex);
   const activeRecentIndex = useAdvancedSearchContext((state) => state.activeRecentIndex);
   const filters = useAdvancedSearchContext((state) => state.filters);
-  const autocompleteData = useAdvancedSearchContext((state) => state.autocompleteData);
-  const tags = useAdvancedSearchContext((state) => state.tags);
+  const hasTags = useAdvancedSearchContext((state) => state.tags.length > 0);
   const recentSearches = useAdvancedSearchContext((state) => state.recentSearches);
-
-  const { addTag, addCompleteTag, setInputValue, setIsOpen, submit, applyRecentSearch } = useAdvancedSearchContext(
-    (state) => ({
-      addTag: state.addTag,
-      addCompleteTag: state.addCompleteTag,
-      setInputValue: state.setInputValue,
-      setIsOpen: state.setIsOpen,
-      submit: state.submit,
-      applyRecentSearch: state.applyRecentSearch,
-    })
-  );
-
-  const { mainInputRef } = useAdvancedSearchRefsContext();
+  const { applySuggestion, applyRecentSearch } = useAdvancedSearchContext((state) => ({
+    applySuggestion: state.applySuggestion,
+    applyRecentSearch: state.applyRecentSearch,
+  }));
+  const suggestions = useSuggestions();
 
   const suggestionRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const recentChipRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const recentContainerRef = useRef<HTMLDivElement>(null);
 
-  const suggestions = useMemo(
-    () => buildSuggestions(inputValue, filters, autocompleteData),
-    [inputValue, filters, autocompleteData]
-  );
-
-  const showRecent = !inputValue.trim() && tags.length === 0 && recentSearches.length > 0;
+  const showRecent = !inputValue.trim() && !hasTags && recentSearches.length > 0;
 
   useEffect(() => {
     const activeElement = suggestionRefs.current.get(activeIndex);
@@ -169,34 +108,7 @@ const FilterSuggestions = ({ className }: FilterSuggestionsProps) => {
     }
   }, [activeRecentIndex]);
 
-  const handleValueSelect = useCallback(
-    (field: string, value: string) => {
-      const columnFilter = filters.find((f) => f.key === field);
-      if (!columnFilter) return;
-
-      const defaultOperator = dataTypeOperationsMap[columnFilter.dataType]?.[0]?.key ?? Operator.Eq;
-      addCompleteTag(field, defaultOperator, value);
-
-      mainInputRef.current?.focus();
-    },
-    [filters, addCompleteTag, mainInputRef]
-  );
-
-  const handleRawSearchSelect = useCallback(
-    (value: string) => {
-      setInputValue(value);
-      setIsOpen(false);
-      submit();
-    },
-    [setInputValue, setIsOpen, submit]
-  );
-
-  const handleRecentSearchSelect = useCallback(
-    (recentSearch: RecentSearch) => {
-      applyRecentSearch(recentSearch);
-    },
-    [applyRecentSearch]
-  );
+  const handleSelect = useCallback((suggestion: Suggestion) => applySuggestion(suggestion), [applySuggestion]);
 
   if (!isOpen || (suggestions.length === 0 && !showRecent)) return null;
 
@@ -224,7 +136,7 @@ const FilterSuggestions = ({ className }: FilterSuggestionsProps) => {
                 recentSearch={rs}
                 columnFilters={filters}
                 isActive={activeRecentIndex === idx}
-                onSelect={() => handleRecentSearchSelect(rs)}
+                onSelect={() => applyRecentSearch(rs)}
               />
             ))}
           </div>
@@ -249,13 +161,13 @@ const FilterSuggestions = ({ className }: FilterSuggestionsProps) => {
                       }}
                       className={cn(
                         "px-3 py-1.5 text-xs cursor-pointer font-medium text-secondary-foreground",
-                        isActive ? "bg-accent" : "hover:bg-accent"
+                        isActive ? "bg-surface-500" : "hover:overlay-hover"
                       )}
                       onMouseDown={(e) => {
                         e.preventDefault();
                         e.stopPropagation();
                       }}
-                      onClick={() => addTag(suggestion.filter.key)}
+                      onClick={() => handleSelect(suggestion)}
                     >
                       {suggestion.filter.name}
                     </div>
@@ -274,13 +186,13 @@ const FilterSuggestions = ({ className }: FilterSuggestionsProps) => {
                       }}
                       className={cn(
                         "px-3 py-1.5 text-xs cursor-pointer text-secondary-foreground",
-                        isActive ? "bg-accent" : "hover:bg-accent"
+                        isActive ? "bg-surface-500" : "hover:overlay-hover"
                       )}
                       onMouseDown={(e) => {
                         e.preventDefault();
                         e.stopPropagation();
                       }}
-                      onClick={() => handleValueSelect(suggestion.field, suggestion.value)}
+                      onClick={() => handleSelect(suggestion)}
                     >
                       <span className="text-muted-foreground">{displayName}:</span>{" "}
                       <span className="font-medium">{suggestion.label ?? suggestion.value}</span>
@@ -296,13 +208,13 @@ const FilterSuggestions = ({ className }: FilterSuggestionsProps) => {
                     }}
                     className={cn(
                       "flex items-center gap-2 px-3 py-1.5 text-xs cursor-pointer text-secondary-foreground border-t mt-1 pt-2",
-                      isActive ? "bg-accent" : "hover:bg-accent"
+                      isActive ? "bg-surface-500" : "hover:overlay-hover"
                     )}
                     onMouseDown={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
                     }}
-                    onClick={() => handleRawSearchSelect(suggestion.value)}
+                    onClick={() => handleSelect(suggestion)}
                   >
                     <Search className="w-3 h-3" />
                     <span className="text-muted-foreground">Full text search:</span>

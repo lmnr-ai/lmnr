@@ -1,16 +1,10 @@
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { z } from "zod/v4";
 
-import { type Filter, FilterSchema } from "@/lib/actions/common/filters";
+import { type Filter, FilterSchema } from "@/lib/actions/common/filter-schemas";
 import { ALERT_FILTERS_CACHE_KEY, cache } from "@/lib/cache.ts";
 import { db } from "@/lib/db/drizzle";
 import { alertFilters } from "@/lib/db/migrations/schema";
-
-export type AlertFilter = {
-  id: string;
-  filters: Filter[];
-  createdAt?: string;
-};
 
 export const GetAlertFiltersSchema = z.object({
   projectId: z.guid(),

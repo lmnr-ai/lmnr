@@ -4,6 +4,7 @@ import { Loader2, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import useSWR from "swr";
 
+import SlackChannelSelect from "@/components/slack/slack-channel-select";
 import { useSlackIntegration } from "@/components/slack/slack-connection-card";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -12,9 +13,10 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { SlackChannel } from "@/lib/actions/slack";
 import type { SlackChannelProjectBinding } from "@/lib/actions/slack/channel-projects";
+import { swrFetcher } from "@/lib/api/fetch-api";
 import { useToast } from "@/lib/hooks/use-toast";
 import { track } from "@/lib/posthog";
-import { cn, swrFetcher } from "@/lib/utils";
+import { cn } from "@/lib/utils";
 
 interface Project {
   id: string;
@@ -53,11 +55,14 @@ export default function SlackChannelProjects({ workspaceId, className }: SlackCh
   const [projectId, setProjectId] = useState<string>("");
   const [saving, setSaving] = useState(false);
 
-  const channels = channelsResult?.channels ?? [];
+  const channels = useMemo(() => channelsResult?.channels ?? [], [channelsResult]);
   const channelName = useMemo(() => channels.find((c) => c.id === channelId)?.name, [channels, channelId]);
   // Channels already bound — keep the picker to channels without a binding to avoid silent overwrites.
   const boundChannelIds = useMemo(() => new Set((bindings ?? []).map((b) => b.channelId)), [bindings]);
-  const availableChannels = channels.filter((c) => !boundChannelIds.has(c.id));
+  const availableChannels = useMemo(
+    () => channels.filter((c) => !boundChannelIds.has(c.id)),
+    [channels, boundChannelIds]
+  );
 
   if (!integration) return null;
 
@@ -119,18 +124,12 @@ export default function SlackChannelProjects({ workspaceId, className }: SlackCh
       <div className="flex items-end gap-2">
         <div className="flex flex-col gap-1 flex-1">
           <Label className="text-xs text-muted-foreground">Channel</Label>
-          <Select value={channelId} onValueChange={setChannelId} disabled={channelsLoading}>
-            <SelectTrigger className="h-8">
-              <SelectValue placeholder={channelsLoading ? "Loading channels…" : "Select a channel"} />
-            </SelectTrigger>
-            <SelectContent>
-              {availableChannels.map((c) => (
-                <SelectItem key={c.id} value={c.id}>
-                  #{c.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <SlackChannelSelect
+            channels={availableChannels}
+            isLoading={channelsLoading}
+            value={channelId}
+            onChange={setChannelId}
+          />
         </div>
         <div className="flex flex-col gap-1 flex-1">
           <Label className="text-xs text-muted-foreground">Project</Label>
@@ -179,9 +178,10 @@ export default function SlackChannelProjects({ workspaceId, className }: SlackCh
                 <TableCell className="px-2 py-1 truncate text-xs">{b.projectName ?? b.projectId}</TableCell>
                 <TableCell className="px-2 py-1">
                   <Button
+                    aria-label="Delete"
                     variant="ghost"
                     size="icon"
-                    className="h-6 w-6 text-muted-foreground hover:text-destructive"
+                    className="h-6 w-6 text-muted-foreground hover:text-destructive-text"
                     onClick={() => handleRemove(b)}
                   >
                     <Trash2 className="h-3.5 w-3.5" />

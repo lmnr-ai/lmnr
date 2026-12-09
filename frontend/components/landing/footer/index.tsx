@@ -10,6 +10,7 @@ import { LANDING_COLUMN_MAX_W } from "../class-names";
 
 interface Props {
   className?: string;
+  contentPaddingBottom?: number;
 }
 
 interface FooterLink {
@@ -30,6 +31,7 @@ const ELSEWHERE_LINKS: FooterLink[] = [
 const MORE_LINKS: FooterLink[] = [
   { label: "Privacy Policy", href: "/policies/privacy", external: true },
   { label: "Terms of Service", href: "/policies/terms", external: true },
+  { label: "Data Use", href: "/policies/data-use", external: true },
   { label: "Status", href: "https://status.laminar.sh", external: true },
   { label: "Y-Combinator", href: "https://www.ycombinator.com/companies/laminar", external: true },
 ];
@@ -95,16 +97,17 @@ const FooterColumn = ({
   </div>
 );
 
-const Footer = ({ className }: Props) => (
+const Footer = ({ className, contentPaddingBottom }: Props) => (
   <div className={cn("flex flex-col items-center w-full", className)}>
     <div
       className={cn(
-        "w-full border-t border-surface-400",
+        "w-full border-t border-surface-500",
         LANDING_COLUMN_MAX_W,
         "md:pt-20 md:pb-[120px]",
         "pt-16 pb-20",
         "px-6 lg:px-0"
       )}
+      style={{ paddingBottom: contentPaddingBottom }}
     >
       {/* Desktop */}
       <div className="hidden xl:flex gap-[80px] items-start w-full">

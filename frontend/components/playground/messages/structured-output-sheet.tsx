@@ -40,13 +40,14 @@ export default function StructuredOutputSheet({
   } = useFormContext<PlaygroundForm>();
 
   const structuredOutput = watch("structuredOutput");
-  const model = watch("model");
+  const model = watch("llmModel");
 
   const renderTrigger = useCallback(() => {
     if (!structuredOutput) {
       return (
         <SheetTrigger asChild>
           <Button
+            aria-label="Edit JSON"
             disabled={!model}
             variant="outline"
             size="icon"
@@ -62,6 +63,7 @@ export default function StructuredOutputSheet({
       <div className="flex flex-row [&>*:first-child]:border-r-0 [&>*:first-child]:rounded-l [&>*:first-child]:rounded-r-none [&>*:last-child]:rounded-r [&>*:last-child]:rounded-l-none">
         <SheetTrigger asChild>
           <Button
+            aria-label="Edit JSON"
             disabled={!model}
             variant="outlinePrimary"
             size="icon"
@@ -71,6 +73,7 @@ export default function StructuredOutputSheet({
           </Button>
         </SheetTrigger>
         <Button
+          aria-label="Clear structured output"
           onClick={() => setValue("structuredOutput", undefined)}
           className="size-7"
           variant="outlinePrimary"
@@ -99,7 +102,7 @@ export default function StructuredOutputSheet({
             <span className="text-sm">JSON Schema</span>
             <Button
               onClick={() => setValue("structuredOutput", JSON.stringify(exampleStructuredOutput, null, 2))}
-              className="text-primary text-sm p-0"
+              className="text-primary-text text-sm p-0"
               variant="ghost"
             >
               <span className="text-sm">Insert example</span>
@@ -112,7 +115,7 @@ export default function StructuredOutputSheet({
                   onChange={(v) => onChange(v)}
                   codeEditorClassName="rounded-b"
                   className={cn("rounded h-full", {
-                    "border border-destructive/75": errors.structuredOutput?.message,
+                    "border border-destructive-border/75": errors.structuredOutput?.message,
                   })}
                   defaultMode="json"
                   modes={["JSON"]}

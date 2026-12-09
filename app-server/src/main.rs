@@ -9,8 +9,10 @@ static GLOBAL: Jemalloc = Jemalloc;
 
 use actix_limitation::Limiter;
 use actix_web::{
-    App, HttpServer, dev,
-    http::StatusCode,
+    App, HttpServer,
+    body::{BoxBody, EitherBody},
+    dev,
+    http::{StatusCode, header},
     middleware::{ErrorHandlerResponse, ErrorHandlers, Logger, NormalizePath},
     web::{self, JsonConfig, PayloadConfig},
 };
@@ -18,6 +20,7 @@ use actix_web_httpauth::middleware::HttpAuthentication;
 use api::v1::browser_sessions::{
     BROWSER_SESSIONS_EXCHANGE, BROWSER_SESSIONS_QUEUE, BROWSER_SESSIONS_ROUTING_KEY,
 };
+use audit::{AUDIT_EXCHANGE, AUDIT_QUEUE, AUDIT_ROUTING_KEY, consumer::AuditEventHandler};
 use aws_config::BehaviorVersion;
 use browser_events::BrowserEventHandler;
 #[cfg(feature = "signals")]
@@ -28,16 +31,11 @@ use clustering::private::{
     handler::ClusteringHandler,
 };
 use features::{Feature, is_feature_enabled};
-use lapin::{
-    Connection, ConnectionProperties, ExchangeKind,
-    options::{ExchangeDeclareOptions, QueueDeclareOptions},
-    types::FieldTable,
-};
 use logs::{
     LOGS_EXCHANGE, LOGS_QUEUE, LOGS_ROUTING_KEY, consumer::LogsHandler,
     grpc_service::ProcessLogsService,
 };
-use mq::MessageQueue;
+use mq::{MessageQueue, rabbitmq::ResilientRabbitConnection};
 use names::NameGenerator;
 use notifications::{
     NOTIFICATIONS_EXCHANGE, NOTIFICATIONS_QUEUE, NOTIFICATIONS_ROUTING_KEY, NotificationHandler,
@@ -53,39 +51,56 @@ use reports::{REPORT_TRIGGERS_EXCHANGE, REPORT_TRIGGERS_QUEUE, REPORT_TRIGGERS_R
 use runtime::{create_general_purpose_runtime, wait_stop_signal};
 #[cfg(feature = "signals")]
 use signals::private::{
-    SIGNAL_JOB_PENDING_BATCH_EXCHANGE, SIGNAL_JOB_PENDING_BATCH_QUEUE,
-    SIGNAL_JOB_PENDING_BATCH_ROUTING_KEY, SIGNAL_JOB_SUBMISSION_BATCH_EXCHANGE,
-    SIGNAL_JOB_SUBMISSION_BATCH_QUEUE, SIGNAL_JOB_SUBMISSION_BATCH_ROUTING_KEY,
-    SIGNAL_JOB_WAITING_BATCH_EXCHANGE, SIGNAL_JOB_WAITING_BATCH_QUEUE,
-    SIGNAL_JOB_WAITING_BATCH_ROUTING_KEY, SIGNALS_EXCHANGE, SIGNALS_QUEUE, SIGNALS_ROUTING_KEY,
     SignalWorkerConfig,
-    batching::SignalBatchingHandler,
-    pendings_consumer::SignalJobPendingBatchHandler,
-    queue::{SIGNALS_REALTIME_EXCHANGE, SIGNALS_REALTIME_QUEUE, SIGNALS_REALTIME_ROUTING_KEY},
+    admission::SignalAdmissionHandler,
+    queue::{
+        SIGNALS_ADMISSION_EXCHANGE, SIGNALS_ADMISSION_QUEUE, SIGNALS_ADMISSION_RETRY_EXCHANGE,
+        SIGNALS_ADMISSION_RETRY_ROUTING_KEY, SIGNALS_ADMISSION_ROUTING_KEY,
+        SIGNALS_BACKFILL_EXCHANGE, SIGNALS_BACKFILL_QUEUE, SIGNALS_BACKFILL_RETRY_EXCHANGE,
+        SIGNALS_BACKFILL_RETRY_ROUTING_KEY, SIGNALS_BACKFILL_ROUTING_KEY,
+        SIGNALS_REALTIME_EXCHANGE, SIGNALS_REALTIME_QUEUE, SIGNALS_REALTIME_RETRY_EXCHANGE,
+        SIGNALS_REALTIME_RETRY_ROUTING_KEY, SIGNALS_REALTIME_ROUTING_KEY,
+    },
     realtime::SignalJobRealtimeHandler,
-    submissions_consumer::SignalJobSubmissionBatchHandler,
 };
 use tonic::transport::Server;
 use traces::{
     OBSERVATIONS_EXCHANGE, OBSERVATIONS_QUEUE, OBSERVATIONS_ROUTING_KEY, SPANS_DATA_PLANE_EXCHANGE,
-    SPANS_DATA_PLANE_QUEUE, SPANS_DATA_PLANE_ROUTING_KEY, consumer::SpanHandler,
-    data_plane_consumer::DataPlaneSpanHandler, grpc_service::ProcessTracesService,
+    SPANS_DATA_PLANE_QUEUE, SPANS_DATA_PLANE_ROUTING_KEY,
+    consumer::SpanHandler,
+    data_plane_consumer::DataPlaneSpanHandler,
+    grpc_service::ProcessTracesService,
+    input_extraction::{
+        consumer::InputExtractionHandler,
+        queue::{INPUT_EXTRACTION_EXCHANGE, INPUT_EXTRACTION_QUEUE, INPUT_EXTRACTION_ROUTING_KEY},
+        regex_agent::{
+            USER_TASK_REGEX_EXCHANGE, USER_TASK_REGEX_QUEUE, USER_TASK_REGEX_ROUTING_KEY,
+            UserTaskRegexHandler,
+        },
+    },
+    sp_versioning::{VersionKind, consumer::SpVersioningHandler},
+    static_sp_extraction::{
+        STATIC_PROMPT_EXCHANGE, STATIC_PROMPT_QUEUE, STATIC_PROMPT_ROUTING_KEY,
+        consumer::StaticPromptHandler,
+        worker::{
+            SP_REGEX_EXTRACTION_EXCHANGE, SP_REGEX_EXTRACTION_QUEUE,
+            SP_REGEX_EXTRACTION_ROUTING_KEY, SpRegexExtractionHandler,
+        },
+    },
+    stream_consumer::StreamSpanHandler,
 };
 
 use cache::{
     Cache, connection::ResilientRedisConnection, in_memory::InMemoryCache, redis::RedisCache,
-};
-use checkpoints::{
-    CHECKPOINTS_EXCHANGE, CHECKPOINTS_QUEUE, CHECKPOINTS_ROUTING_KEY, consumer::CheckpointsHandler,
 };
 use pubsub::{PubSub, in_memory::InMemoryPubSub, redis::RedisPubSub};
 use quickwit::{
     SPANS_INDEXER_EXCHANGE, SPANS_INDEXER_QUEUE, SPANS_INDEXER_ROUTING_KEY,
     client::{QuickwitClient, QuickwitConfig},
     consumer::QuickwitIndexerHandler,
+    stream_consumer::StreamQuickwitIndexerHandler,
 };
 use realtime::SseConnectionMap;
-use sodiumoxide;
 use std::{
     borrow::Cow,
     io::{self, Error},
@@ -94,38 +109,50 @@ use std::{
     time::Duration,
 };
 use storage::{Storage, mock::MockStorage};
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::batch_worker::{BatchWorkerType, config::BatchingConfig, worker_pool::BatchWorkerPool};
 use crate::features::{enable_consumer, enable_producer};
+#[cfg(feature = "signals")]
+use crate::worker::RetryConfig;
 use crate::worker::{QueueConfig, WorkerPool, WorkerType};
 use crate::{
     ch::{cloud::CloudClickhouse, data_plane::DataPlaneClickhouse, service::ClickhouseService},
     reports::generator::ReportsGenerator,
 };
 
+mod access_policy;
 #[cfg(feature = "signals")]
 mod agent;
+mod agent_versioning;
+mod alerts;
 mod api;
+mod audit;
 mod auth;
 mod batch_worker;
 mod browser_events;
 mod cache;
 mod ch;
-mod checkpoints;
 mod clustering;
+mod dashboards;
 mod data_plane;
 mod datasets;
+mod datasets_v2;
 mod db;
 mod debugger;
 mod env;
 mod evaluations;
 mod features;
+mod hosted_evals;
 mod instrumentation;
 mod language_model;
+#[cfg(feature = "signals")]
+mod license;
 mod llm;
 mod logs;
 mod mq;
 mod names;
+mod next_api;
 mod notifications;
 mod opentelemetry_proto;
 mod pii_redactor;
@@ -141,19 +168,20 @@ mod search;
 mod signals;
 mod sql;
 mod storage;
+mod table_views;
 mod traces;
 mod utils;
 mod worker;
+
+const PAYLOAD_TOO_LARGE_MESSAGE: &str = "Payload too large: the request body exceeds the server's HTTP payload limit. Send smaller \
+     batches, or raise HTTP_PAYLOAD_LIMIT if you are self-hosting.";
 
 fn tonic_error_to_io_error(err: tonic::transport::Error) -> io::Error {
     io::Error::new(io::ErrorKind::Other, err)
 }
 
 fn main() -> anyhow::Result<()> {
-    // == Crypto utils ==
-    sodiumoxide::init().expect("failed to initialize sodiumoxide");
-
-    rustls::crypto::ring::default_provider()
+    rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .expect("Failed to install rustls crypto provider");
 
@@ -166,19 +194,36 @@ fn main() -> anyhow::Result<()> {
 
     let mut handles: Vec<JoinHandle<Result<(), Error>>> = vec![];
 
+    // The only SIGTERM/SIGINT listener: registering it replaces the default terminate
+    // action, so the servers stop on this token rather than their own signal
+    // handlers, which would miss a signal received during init. Consumers finish
+    // their in-flight message or flush + ack/offset store; `main` waits on
+    // `worker_tasks` before the runtime drops them.
+    let shutdown = CancellationToken::new();
+    let worker_tasks = TaskTracker::new();
+    {
+        let shutdown = shutdown.clone();
+        runtime_handle.spawn(async move {
+            wait_stop_signal("queue and stream consumers").await;
+            shutdown.cancel();
+        });
+    }
+
     // == Sentry ==
     let sentry_dsn = std::env::var(env::observability::SENTRY_DSN)
         .unwrap_or("https://1234567890@sentry.io/1234567890".to_string());
+    // Sentry bills by span volume, so only a fraction of transactions is sent.
+    // Sampling is per-transaction (the SDK's own knob), which keeps every sampled
+    // trace internally complete.
     let _sentry_guard = sentry::init((
         sentry_dsn,
-        sentry::ClientOptions {
-            release: sentry::release_name!(),
-            traces_sample_rate: 1.0,
-            environment: Some(Cow::Owned(
+        sentry::ClientOptions::new()
+            .release(sentry::release_name!().unwrap_or(Cow::Owned("0.1.0".to_string())))
+            .traces_sample_rate(env::sentry_sampling::sample_rate())
+            .environment(Cow::Owned(
                 std::env::var(env::connections::ENVIRONMENT).unwrap_or("development".to_string()),
-            )),
-            ..Default::default()
-        },
+            ))
+            .before_send(instrumentation::sentry_before_send),
     ));
 
     if !is_feature_enabled(Feature::Tracing)
@@ -195,6 +240,15 @@ fn main() -> anyhow::Result<()> {
             internal_tracing_enabled,
             &runtime_handle,
         );
+
+    // Unset is fine (only LLM profiles, the data plane and Slack need it); malformed is not.
+    if std::env::var(env::secrets::AEAD_SECRET_KEY).is_ok()
+        && let Err(e) = data_plane::crypto::check_key()
+    {
+        log::error!(
+            "{e}. LLM profile, data plane and Slack credentials cannot be encrypted or decrypted until it is fixed."
+        );
+    }
 
     let http_payload_limit: usize = env::server::HTTP_PAYLOAD_LIMIT.get();
 
@@ -221,7 +275,12 @@ fn main() -> anyhow::Result<()> {
     // it in ResilientRedisConnection which PINGs periodically, listens for
     // op-level error notifications from callers, and atomically swaps in a
     // fresh connection on failure with uncapped exponential backoff.
-    let redis_client = if let Ok(redis_url) = std::env::var(env::connections::REDIS_URL) {
+    // Empty counts as unset: docker compose passes `REDIS_URL=` when the opt-in
+    // line in the root .env is left commented out.
+    let redis_client = if let Some(redis_url) = std::env::var(env::connections::REDIS_URL)
+        .ok()
+        .filter(|s| !s.is_empty())
+    {
         log::info!("Initializing Redis client");
         match redis::Client::open(redis_url.as_str()) {
             Ok(client) => Some(client),
@@ -277,28 +336,32 @@ fn main() -> anyhow::Result<()> {
     let inner_db = runtime_handle.block_on(db::DB::connect_from_env())?;
     let db = Arc::new(inner_db);
 
+    #[cfg(feature = "signals")]
+    runtime_handle.block_on(license::init(&db));
+
     // === 3. Message queues ===
     let (publisher_connection, consumer_connection) =
         if is_feature_enabled(Feature::RabbitMQ) && is_feature_enabled(Feature::FullBuild) {
             let rabbitmq_url = std::env::var(env::mq::URL).expect("RABBITMQ_URL must be set");
-            let auto_reconnect = env::mq::AUTO_RECONNECT.get();
-            let mut props = ConnectionProperties::default();
-            if auto_reconnect {
-                props = props.enable_auto_recover();
-            }
             runtime_handle.block_on(async {
-                let publisher_conn = Arc::new(
-                    Connection::connect(&rabbitmq_url, props.clone())
-                        .await
-                        .unwrap(),
-                );
+                // Topology is declared on the publisher connection only: it
+                // exists in every pod role, and once per reconnect is enough.
+                let publisher_conn = ResilientRabbitConnection::connect(
+                    rabbitmq_url.clone(),
+                    "publisher",
+                    Some(mq::rabbitmq::declare_topology),
+                )
+                .await
+                .unwrap();
 
                 // Only create consumer connection if consumer mode is enabled
                 let consumer_conn = if enable_consumer() {
                     log::info!("Consumer mode enabled - creating consumer connection");
-                    Some(Arc::new(
-                        Connection::connect(&rabbitmq_url, props).await.unwrap(),
-                    ))
+                    Some(
+                        ResilientRabbitConnection::connect(rabbitmq_url, "consumer", None)
+                            .await
+                            .unwrap(),
+                    )
                 } else {
                     log::info!("Producer-only mode - skipping consumer connection");
                     None
@@ -311,470 +374,16 @@ fn main() -> anyhow::Result<()> {
         };
 
     let queue: Arc<MessageQueue> = if let Some(publisher_conn) = publisher_connection.as_ref() {
-        runtime_handle.block_on(async {
-            let channel = publisher_conn.create_channel().await.unwrap();
+        let max_channel_pool_size = env::mq::MAX_CHANNEL_POOL_SIZE.get();
 
-            // Create quorum queue arguments (reused for all queues)
-            let mut quorum_queue_args = FieldTable::default();
-            quorum_queue_args.insert(
-                "x-queue-type".into(),
-                lapin::types::AMQPValue::LongString("quorum".into()),
-            );
+        log::info!("RabbitMQ channels: {}", max_channel_pool_size);
 
-            // Register queues
-            // ==== 3.1 Spans message queue ====
-            channel
-                .exchange_declare(
-                    OBSERVATIONS_EXCHANGE.into(),
-                    ExchangeKind::Fanout,
-                    ExchangeDeclareOptions {
-                        durable: true,
-                        ..Default::default()
-                    },
-                    FieldTable::default(),
-                )
-                .await
-                .unwrap();
-
-            channel
-                .queue_declare(
-                    OBSERVATIONS_QUEUE.into(),
-                    QueueDeclareOptions {
-                        durable: true,
-                        ..Default::default()
-                    },
-                    quorum_queue_args.clone(),
-                )
-                .await
-                .unwrap();
-
-            // ==== 3.1a Spans data plane message queue ====
-            channel
-                .exchange_declare(
-                    SPANS_DATA_PLANE_EXCHANGE.into(),
-                    ExchangeKind::Fanout,
-                    ExchangeDeclareOptions {
-                        durable: true,
-                        ..Default::default()
-                    },
-                    FieldTable::default(),
-                )
-                .await
-                .unwrap();
-
-            channel
-                .queue_declare(
-                    SPANS_DATA_PLANE_QUEUE.into(),
-                    QueueDeclareOptions {
-                        durable: true,
-                        ..Default::default()
-                    },
-                    quorum_queue_args.clone(),
-                )
-                .await
-                .unwrap();
-
-            // ==== 3.1b Spans indexer message queue ====
-            channel
-                .exchange_declare(
-                    SPANS_INDEXER_EXCHANGE.into(),
-                    ExchangeKind::Fanout,
-                    ExchangeDeclareOptions {
-                        durable: true,
-                        ..Default::default()
-                    },
-                    FieldTable::default(),
-                )
-                .await
-                .unwrap();
-
-            channel
-                .queue_declare(
-                    SPANS_INDEXER_QUEUE.into(),
-                    QueueDeclareOptions {
-                        durable: true,
-                        ..Default::default()
-                    },
-                    quorum_queue_args.clone(),
-                )
-                .await
-                .unwrap();
-
-            // ==== 3.2 Browser events message queue ====
-            channel
-                .exchange_declare(
-                    BROWSER_SESSIONS_EXCHANGE.into(),
-                    ExchangeKind::Fanout,
-                    ExchangeDeclareOptions {
-                        durable: true,
-                        ..Default::default()
-                    },
-                    FieldTable::default(),
-                )
-                .await
-                .unwrap();
-
-            channel
-                .queue_declare(
-                    BROWSER_SESSIONS_QUEUE.into(),
-                    QueueDeclareOptions {
-                        durable: true,
-                        ..Default::default()
-                    },
-                    quorum_queue_args.clone(),
-                )
-                .await
-                .unwrap();
-
-            // ==== 3.5 Signals message queue ====
-            #[cfg(feature = "signals")]
-            {
-                channel
-                    .exchange_declare(
-                        SIGNALS_EXCHANGE.into(),
-                        ExchangeKind::Fanout,
-                        ExchangeDeclareOptions {
-                            durable: true,
-                            ..Default::default()
-                        },
-                        FieldTable::default(),
-                    )
-                    .await
-                    .unwrap();
-
-                channel
-                    .queue_declare(
-                        SIGNALS_QUEUE.into(),
-                        QueueDeclareOptions {
-                            durable: true,
-                            ..Default::default()
-                        },
-                        quorum_queue_args.clone(),
-                    )
-                    .await
-                    .unwrap();
-            }
-
-            // ==== 3.6 Notifications message queue ====
-            channel
-                .exchange_declare(
-                    NOTIFICATIONS_EXCHANGE.into(),
-                    ExchangeKind::Fanout,
-                    ExchangeDeclareOptions {
-                        durable: true,
-                        ..Default::default()
-                    },
-                    FieldTable::default(),
-                )
-                .await
-                .unwrap();
-
-            channel
-                .queue_declare(
-                    NOTIFICATIONS_QUEUE.into(),
-                    QueueDeclareOptions {
-                        durable: true,
-                        ..Default::default()
-                    },
-                    quorum_queue_args.clone(),
-                )
-                .await
-                .unwrap();
-
-            // ==== 3.6b Notification Deliveries message queue ====
-            channel
-                .exchange_declare(
-                    NOTIFICATION_DELIVERIES_EXCHANGE.into(),
-                    ExchangeKind::Fanout,
-                    ExchangeDeclareOptions {
-                        durable: true,
-                        ..Default::default()
-                    },
-                    FieldTable::default(),
-                )
-                .await
-                .unwrap();
-
-            channel
-                .queue_declare(
-                    NOTIFICATION_DELIVERIES_QUEUE.into(),
-                    QueueDeclareOptions {
-                        durable: true,
-                        ..Default::default()
-                    },
-                    quorum_queue_args.clone(),
-                )
-                .await
-                .unwrap();
-
-            // ==== 3.7 Event Clustering message queue ====
-            #[cfg(feature = "signals")]
-            {
-                channel
-                    .exchange_declare(
-                        EVENT_CLUSTERING_EXCHANGE.into(),
-                        ExchangeKind::Fanout,
-                        ExchangeDeclareOptions {
-                            durable: true,
-                            ..Default::default()
-                        },
-                        FieldTable::default(),
-                    )
-                    .await
-                    .unwrap();
-
-                channel
-                    .queue_declare(
-                        EVENT_CLUSTERING_QUEUE.into(),
-                        QueueDeclareOptions {
-                            durable: true,
-                            ..Default::default()
-                        },
-                        quorum_queue_args.clone(),
-                    )
-                    .await
-                    .unwrap();
-
-                // ==== 3.7b Event Clustering Batch message queue ====
-                channel
-                    .exchange_declare(
-                        EVENT_CLUSTERING_BATCH_EXCHANGE.into(),
-                        ExchangeKind::Fanout,
-                        ExchangeDeclareOptions {
-                            durable: true,
-                            ..Default::default()
-                        },
-                        FieldTable::default(),
-                    )
-                    .await
-                    .unwrap();
-
-                channel
-                    .queue_declare(
-                        EVENT_CLUSTERING_BATCH_QUEUE.into(),
-                        QueueDeclareOptions {
-                            durable: true,
-                            ..Default::default()
-                        },
-                        quorum_queue_args.clone(),
-                    )
-                    .await
-                    .unwrap();
-            }
-
-            // ==== 3.8 Trace Analysis LLM Batch Submissions message queue ====
-            #[cfg(feature = "signals")]
-            {
-                channel
-                    .exchange_declare(
-                        SIGNAL_JOB_SUBMISSION_BATCH_EXCHANGE.into(),
-                        ExchangeKind::Fanout,
-                        ExchangeDeclareOptions {
-                            durable: true,
-                            ..Default::default()
-                        },
-                        FieldTable::default(),
-                    )
-                    .await
-                    .unwrap();
-
-                channel
-                    .queue_declare(
-                        SIGNAL_JOB_SUBMISSION_BATCH_QUEUE.into(),
-                        QueueDeclareOptions {
-                            durable: true,
-                            ..Default::default()
-                        },
-                        quorum_queue_args.clone(),
-                    )
-                    .await
-                    .unwrap();
-
-                // ==== 3.9 Trace Analysis LLM Batch Pending message queue ====
-                channel
-                    .exchange_declare(
-                        SIGNAL_JOB_PENDING_BATCH_EXCHANGE.into(),
-                        ExchangeKind::Fanout,
-                        ExchangeDeclareOptions {
-                            durable: true,
-                            ..Default::default()
-                        },
-                        FieldTable::default(),
-                    )
-                    .await
-                    .unwrap();
-
-                channel
-                    .queue_declare(
-                        SIGNAL_JOB_PENDING_BATCH_QUEUE.into(),
-                        QueueDeclareOptions {
-                            durable: true,
-                            ..Default::default()
-                        },
-                        quorum_queue_args.clone(),
-                    )
-                    .await
-                    .unwrap();
-
-                // ==== 3.10 Trace Analysis LLM Batch Waiting message queue ====
-                channel
-                    .exchange_declare(
-                        SIGNAL_JOB_WAITING_BATCH_EXCHANGE.into(),
-                        ExchangeKind::Fanout,
-                        ExchangeDeclareOptions {
-                            durable: true,
-                            ..Default::default()
-                        },
-                        FieldTable::default(),
-                    )
-                    .await
-                    .unwrap();
-
-                let mut waiting_queue_args = quorum_queue_args.clone();
-                waiting_queue_args.insert(
-                    "x-dead-letter-exchange".into(),
-                    lapin::types::AMQPValue::LongString(SIGNAL_JOB_PENDING_BATCH_EXCHANGE.into()),
-                );
-
-                channel
-                    .queue_declare(
-                        SIGNAL_JOB_WAITING_BATCH_QUEUE.into(),
-                        QueueDeclareOptions {
-                            durable: true,
-                            ..Default::default()
-                        },
-                        waiting_queue_args,
-                    )
-                    .await
-                    .unwrap();
-
-                // Bind waiting queue to its exchange (no consumer, messages expire via TTL to DLX)
-                channel
-                    .queue_bind(
-                        SIGNAL_JOB_WAITING_BATCH_QUEUE.into(),
-                        SIGNAL_JOB_WAITING_BATCH_EXCHANGE.into(),
-                        SIGNAL_JOB_WAITING_BATCH_ROUTING_KEY.into(),
-                        lapin::options::QueueBindOptions::default(),
-                        FieldTable::default(),
-                    )
-                    .await
-                    .unwrap();
-
-                channel
-                    .exchange_declare(
-                        SIGNALS_REALTIME_EXCHANGE.into(),
-                        ExchangeKind::Fanout,
-                        ExchangeDeclareOptions {
-                            durable: true,
-                            ..Default::default()
-                        },
-                        FieldTable::default(),
-                    )
-                    .await
-                    .unwrap();
-
-                channel
-                    .queue_declare(
-                        SIGNALS_REALTIME_QUEUE.into(),
-                        QueueDeclareOptions {
-                            durable: true,
-                            ..Default::default()
-                        },
-                        quorum_queue_args.clone(),
-                    )
-                    .await
-                    .unwrap();
-            }
-
-            // ==== 3.11 Logs message queue ====
-            channel
-                .exchange_declare(
-                    LOGS_EXCHANGE.into(),
-                    ExchangeKind::Fanout,
-                    ExchangeDeclareOptions {
-                        durable: true,
-                        ..Default::default()
-                    },
-                    FieldTable::default(),
-                )
-                .await
-                .unwrap();
-
-            channel
-                .queue_declare(
-                    LOGS_QUEUE.into(),
-                    QueueDeclareOptions {
-                        durable: true,
-                        ..Default::default()
-                    },
-                    quorum_queue_args.clone(),
-                )
-                .await
-                .unwrap();
-
-            // ==== 3.12 Reports message queue ====
-            channel
-                .exchange_declare(
-                    REPORT_TRIGGERS_EXCHANGE.into(),
-                    ExchangeKind::Fanout,
-                    ExchangeDeclareOptions {
-                        durable: true,
-                        ..Default::default()
-                    },
-                    FieldTable::default(),
-                )
-                .await
-                .unwrap();
-
-            channel
-                .queue_declare(
-                    REPORT_TRIGGERS_QUEUE.into(),
-                    QueueDeclareOptions {
-                        durable: true,
-                        ..Default::default()
-                    },
-                    quorum_queue_args.clone(),
-                )
-                .await
-                .unwrap();
-
-            // ==== 3.13 Checkpoints message queue ====
-            channel
-                .exchange_declare(
-                    CHECKPOINTS_EXCHANGE.into(),
-                    ExchangeKind::Fanout,
-                    ExchangeDeclareOptions {
-                        durable: true,
-                        ..Default::default()
-                    },
-                    FieldTable::default(),
-                )
-                .await
-                .unwrap();
-
-            channel
-                .queue_declare(
-                    CHECKPOINTS_QUEUE.into(),
-                    QueueDeclareOptions {
-                        durable: true,
-                        ..Default::default()
-                    },
-                    quorum_queue_args.clone(),
-                )
-                .await
-                .unwrap();
-
-            let max_channel_pool_size = env::mq::MAX_CHANNEL_POOL_SIZE.get();
-
-            log::info!("RabbitMQ channels: {}", max_channel_pool_size);
-
-            let rabbit_mq = mq::rabbit::RabbitMQ::new(
-                publisher_conn.clone(),
-                consumer_connection.clone(),
-                max_channel_pool_size,
-            );
-            Arc::new(rabbit_mq.into())
-        })
+        let rabbit_mq = mq::rabbitmq::RabbitMQ::new(
+            publisher_conn.clone(),
+            consumer_connection.clone(),
+            max_channel_pool_size,
+        );
+        Arc::new(rabbit_mq.into())
     } else {
         let queue = mq::tokio_mpsc::TokioMpscQueue::new();
         // register queues
@@ -786,9 +395,12 @@ fn main() -> anyhow::Result<()> {
         queue.register_queue(SPANS_INDEXER_EXCHANGE, SPANS_INDEXER_QUEUE);
         // ==== 3.2 Browser events message queue ====
         queue.register_queue(BROWSER_SESSIONS_EXCHANGE, BROWSER_SESSIONS_QUEUE);
-        // ==== 3.5 Signals event message queue ====
-        #[cfg(feature = "signals")]
-        queue.register_queue(SIGNALS_EXCHANGE, SIGNALS_QUEUE);
+        // ==== 3.2a Audit events message queue ====
+        queue.register_queue(AUDIT_EXCHANGE, AUDIT_QUEUE);
+        // ==== 3.5b Input extraction message queue ====
+        queue.register_queue(INPUT_EXTRACTION_EXCHANGE, INPUT_EXTRACTION_QUEUE);
+        // ==== 3.5c User-task regex agent queue ====
+        queue.register_queue(USER_TASK_REGEX_EXCHANGE, USER_TASK_REGEX_QUEUE);
         // ==== 3.6 Notifications message queue ====
         queue.register_queue(NOTIFICATIONS_EXCHANGE, NOTIFICATIONS_QUEUE);
         // ==== 3.6b Notification Deliveries message queue ====
@@ -806,46 +418,30 @@ fn main() -> anyhow::Result<()> {
                 EVENT_CLUSTERING_BATCH_QUEUE,
             );
         }
-        // ==== 3.8 Signal Job Submission Batch message queue ====
+        // ==== 3.8 Signals Admission message queue ====
         #[cfg(feature = "signals")]
         {
-            queue.register_queue(
-                SIGNAL_JOB_SUBMISSION_BATCH_EXCHANGE,
-                SIGNAL_JOB_SUBMISSION_BATCH_QUEUE,
-            );
-            // ==== 3.9 Signal Job Pending Batch message queue ====
-            queue.register_queue(
-                SIGNAL_JOB_PENDING_BATCH_EXCHANGE,
-                SIGNAL_JOB_PENDING_BATCH_QUEUE,
-            );
-            // ==== 3.10 Signal Job Waiting Batch message queue ====
-            queue.register_queue(
-                SIGNAL_JOB_WAITING_BATCH_EXCHANGE,
-                SIGNAL_JOB_WAITING_BATCH_QUEUE,
-            );
-            // ==== 3.10b Signals Realtime message queue ====
+            queue.register_queue(SIGNALS_ADMISSION_EXCHANGE, SIGNALS_ADMISSION_QUEUE);
+            // ==== 3.8b Signals Realtime message queue ====
             queue.register_queue(SIGNALS_REALTIME_EXCHANGE, SIGNALS_REALTIME_QUEUE);
+            // ==== 3.8c Signals Backfill message queue ====
+            queue.register_queue(SIGNALS_BACKFILL_EXCHANGE, SIGNALS_BACKFILL_QUEUE);
         }
         // ==== 3.11 Logs message queue ====
         queue.register_queue(LOGS_EXCHANGE, LOGS_QUEUE);
         // ==== 3.12 Reports message queue ====
         queue.register_queue(REPORT_TRIGGERS_EXCHANGE, REPORT_TRIGGERS_QUEUE);
-        // ==== 3.13 Checkpoints message queue ====
-        queue.register_queue(CHECKPOINTS_EXCHANGE, CHECKPOINTS_QUEUE);
+        // ==== 3.14 Static prompt message queue ====
+        queue.register_queue(STATIC_PROMPT_EXCHANGE, STATIC_PROMPT_QUEUE);
+        // ==== 3.15 Versioning message queues ====
+        for kind in VersionKind::ALL {
+            queue.register_queue(kind.queues().exchange, kind.queues().queue);
+        }
+        // ==== 3.16 SP regex extraction (demand-driven) queue ====
+        queue.register_queue(SP_REGEX_EXTRACTION_EXCHANGE, SP_REGEX_EXTRACTION_QUEUE);
         log::info!("Using tokio mpsc queue");
         Arc::new(queue.into())
     };
-
-    // Now that the queue/DB/cache exist, hand them to the internal self-tracing
-    // exporter. Until this runs the exporter drops spans; nothing emits internal
-    // spans this early on a normal boot (the agent only runs once serving starts).
-    if internal_tracing_enabled {
-        let _ = internal_ingest_deps.set(instrumentation::internal_exporter::IngestDeps {
-            queue: queue.clone(),
-            db: db.clone(),
-            cache: cache.clone(),
-        });
-    }
 
     // ==== 3.5 SSE connections map ====
     let sse_connections: SseConnectionMap = Arc::new(dashmap::DashMap::new());
@@ -884,6 +480,9 @@ fn main() -> anyhow::Result<()> {
         log::info!("using mock storage");
         Arc::new(MockStorage {}.into())
     };
+
+    // == Hosted evals ==
+    let hosted_evals = web::Data::new(hosted_evals::HostedEvals::from_env(&aws_sdk_config));
 
     // == Query engine ==
     let query_engine: Arc<QueryEngine> = Arc::new(QueryEngine::new());
@@ -945,7 +544,7 @@ fn main() -> anyhow::Result<()> {
 
     // == Quickwit ==
     // Quickwit is optional - if unavailable, the server will start but search/indexing will be disabled
-    let quickwit_client =
+    let quickwit_client = if is_feature_enabled(Feature::Quickwit) {
         match runtime_handle.block_on(QuickwitClient::connect(QuickwitConfig::from_env())) {
             Ok(client) => {
                 log::info!("Quickwit client connected successfully");
@@ -958,12 +557,134 @@ fn main() -> anyhow::Result<()> {
                 );
                 None
             }
-        };
+        }
+    } else {
+        log::info!("QUICKWIT_ENABLED is false - search/indexing disabled");
+        None
+    };
+
+    // ==== 3.15 RabbitMQ Streams transport (LAM-2024) ====
+    // Additive to the queues above: producers prefer a stream when its publisher
+    // was built, and fall back to the quorum queue otherwise. A failure here is
+    // logged and leaves every publisher `None`, so ingest degrades to the queue
+    // path rather than failing the boot.
+    //
+    // Publishers are built in BOTH pod roles, NOT just under
+    // `enable_producer()`. Ingest (`api/v1/spans.rs`) is producer-side, but the
+    // CONSUMER also publishes spans: `publish_for_indexing` runs inside
+    // `process_span_messages`, and the metadata façades
+    // (`publish_trace_{input,output}_update` / `publish_trace_metadata_patch`) are
+    // called from the input-extraction consumer. Gating on
+    // `enable_producer()` left both publishers `None` on `OPERATION_MODE=consumer`,
+    // so every one of those paths silently stayed on the quorum queue — the exact
+    // path this transport exists to unload.
+    // Publishers are built only after every super stream declared successfully,
+    // so a topology failure can't leave producers writing to unread streams. The
+    // two publishers are threaded to their publish sites as explicit
+    // `Option<Arc<StreamPublisher>>` parameters (no global registry).
+    let (stream_runtime, spans_stream_publisher, indexer_stream_publisher): (
+        Option<mq::stream::StreamEnvironment>,
+        Option<Arc<mq::stream::StreamPublisher>>,
+        Option<Arc<mq::stream::StreamPublisher>>,
+    ) = if mq::stream::enabled() && is_feature_enabled(Feature::FullBuild) {
+        runtime_handle.block_on(async {
+                match mq::stream::StreamEnvironment::connect().await {
+                    Ok(environment) => {
+                        let topology = mq::stream::StreamTopology::from_env();
+                        // Declare the indexer stream only when the publisher
+                        // below would actually be built: otherwise we'd create a
+                        // 32-partition super stream nobody touches and let a
+                        // failure on it abort the observations transport too.
+                        let mut streams = vec![mq::stream::OBSERVATIONS_STREAM];
+                        if env::streams::SPANS_INDEXER_ENABLED.get() && quickwit_client.is_some() {
+                            streams.push(mq::stream::SPANS_INDEXER_STREAM);
+                        }
+                        for name in streams {
+                            if let Err(e) = topology.declare(&environment, name).await {
+                                log::error!("Failed to declare super stream '{}': {:?}", name, e);
+                                return (None, None, None);
+                            }
+                        }
+
+                        let mut spans_publisher = None;
+                        let mut indexer_publisher = None;
+                        match mq::stream::StreamPublisher::new(
+                            &environment,
+                            mq::stream::OBSERVATIONS_STREAM,
+                        )
+                        .await
+                        {
+                            Ok(publisher) => spans_publisher = Some(Arc::new(publisher)),
+                            Err(e) => {
+                                log::error!("Failed to build observations publisher: {:?}", e)
+                            }
+                        }
+                        // Only build the indexer stream publisher on THIS pod's
+                        // own client, actually connected: producer and consumer
+                        // are separate deployments with separate configs, so
+                        // there's no cross-pod guarantee to lean on anyway.
+                        // Unset/unhealthy keeps `publish_for_indexing` on the
+                        // queue fallback.
+                        if env::streams::SPANS_INDEXER_ENABLED.get() && quickwit_client.is_some() {
+                            match mq::stream::StreamPublisher::new(
+                                &environment,
+                                mq::stream::SPANS_INDEXER_STREAM,
+                            )
+                            .await
+                            {
+                                Ok(publisher) => {
+                                    indexer_publisher = Some(Arc::new(publisher))
+                                }
+                                Err(e) => log::error!(
+                                    "Failed to build spans indexer publisher: {:?}",
+                                    e
+                                ),
+                            }
+                        } else {
+                            log::warn!(
+                                "RABBITMQ_STREAM_SPANS_INDEXER_ENABLED is off (or Quickwit is disabled/unreachable) - not building the spans indexer stream publisher; indexing stays on the quorum queue"
+                            );
+                        }
+                        log::info!("RabbitMQ Streams transport enabled");
+                        (Some(environment), spans_publisher, indexer_publisher)
+                    }
+                    Err(e) => {
+                        log::error!(
+                            "Failed to connect to RabbitMQ Streams, falling back to queues: {:?}",
+                            e
+                        );
+                        (None, None, None)
+                    }
+                }
+            })
+    } else {
+        (None, None, None)
+    };
+
+    // Whether anything downstream will ever drain a `publish_for_indexing`
+    // call: this pod's own `quickwit_client` is present (enabled and
+    // connected), matching the check that gates spawning the queue-path
+    // indexer workers below and the one that gated building
+    // `indexer_stream_publisher` above.
+    let quickwit_indexing_enabled = quickwit_client.is_some();
+
+    // Now that the queue/DB/cache (and the optional spans stream publisher)
+    // exist, hand them to the internal self-tracing exporter. Until this runs
+    // the exporter drops spans; nothing emits internal spans this early on a
+    // normal boot (the agent only runs once serving starts).
+    if internal_tracing_enabled {
+        let _ = internal_ingest_deps.set(instrumentation::internal_exporter::IngestDeps {
+            queue: queue.clone(),
+            db: db.clone(),
+            cache: cache.clone(),
+            spans_stream_publisher: spans_stream_publisher.clone(),
+        });
+    }
 
     // == PII redactor ==
     // Optional: when `PII_REDACTOR_URL` is set, span input/output fields are
     // redacted via the pii-redactor gRPC service for projects whose
-    // `projects.remove_pii` toggle is on. Failure to connect at startup
+    // `settings.piiMode` is not `off`. Failure to connect at startup
     // disables the feature without blocking app-server boot.
     let pii_redactor: Option<pii_redactor::PiiRedactorClient> = if is_feature_enabled(
         Feature::PiiRedaction,
@@ -992,6 +713,7 @@ fn main() -> anyhow::Result<()> {
     let http_client = reqwest::Client::new();
 
     let clickhouse_for_http = clickhouse.clone();
+    let spans_stream_publisher_for_http = spans_stream_publisher.clone();
 
     let storage_for_http = storage.clone();
     let sse_connections_for_http = sse_connections.clone();
@@ -1013,22 +735,38 @@ fn main() -> anyhow::Result<()> {
     }
 
     // == LLM Client ==
-    let llm_provider_client: Option<Arc<llm::LlmClient>> = if is_feature_enabled(Feature::Signals) {
+    // Shared by every LLM-backed feature — gate on the union of their flags,
+    // not on any single feature, so the flags' conditions can diverge later
+    // without silently killing the others' client.
+    let llm_client_needed = is_feature_enabled(Feature::Signals)
+        || is_feature_enabled(Feature::InputExtraction)
+        || is_feature_enabled(Feature::SignalsGateway)
+        || is_feature_enabled(Feature::AgentVersioning);
+    let llm_provider_client: Option<Arc<llm::LlmClient>> = if llm_client_needed {
         log::info!("Initializing LLM client");
-        match runtime_handle.block_on(llm::LlmClient::new()) {
+        let llm_profile_store = Arc::new(llm::profiles::LlmProfileStore::new(
+            db.clone(),
+            cache.clone(),
+        ));
+        match runtime_handle.block_on(llm::LlmClient::new(llm_profile_store)) {
             Ok(client) => Some(Arc::new(client)),
             Err(e) => {
                 log::warn!(
-                    "Failed to create LLM client (signals will be disabled): {:?}",
+                    "Failed to create LLM client (LLM-backed features will be disabled): {:?}",
                     e
                 );
                 None
             }
         }
     } else {
-        log::info!("Signals feature disabled - skipping LLM client initialization");
+        log::info!("No LLM-backed feature enabled - skipping LLM client initialization");
         None
     };
+    // Record whether the LLM client actually constructed (OnceLock, first
+    // call wins) — the user-task producer hook must not enqueue extraction
+    // work when the client failed to construct, since the extraction workers
+    // would never spawn and the messages would sit on the queue unconsumed.
+    llm::set_llm_client_available(llm_provider_client.is_some());
     let llm_provider_client_for_http = llm_provider_client.clone();
 
     if enable_consumer() {
@@ -1051,8 +789,39 @@ fn main() -> anyhow::Result<()> {
             log::info!("Reports feature disabled - skipping reports scheduler");
         }
 
-        let worker_pool = Arc::new(WorkerPool::new(queue.clone()));
-        let batch_worker_pool = Arc::new(BatchWorkerPool::new(queue.clone()));
+        if agent_versioning::is_enabled() {
+            log::info!("Agent versioning enabled - starting agent versioning job");
+            let job = agent_versioning::Job {
+                db: db.clone(),
+                cache: cache.clone(),
+                clickhouse: clickhouse.clone(),
+                llm_client: llm_provider_client.clone(),
+                http_client: http_client.clone(),
+            };
+            runtime_handle.spawn(job.run());
+        }
+
+        #[cfg(feature = "signals")]
+        {
+            // Does nothing until a signal turns auto-resolving on.
+            log::info!("Starting cluster auto-resolve job");
+            runtime_handle.spawn(clustering::private::auto_resolve::run(
+                db.clone(),
+                clickhouse.clone(),
+                cache.clone(),
+            ));
+        }
+
+        let worker_pool = Arc::new(WorkerPool::new(
+            queue.clone(),
+            shutdown.clone(),
+            worker_tasks.clone(),
+        ));
+        let batch_worker_pool = Arc::new(BatchWorkerPool::new(
+            queue.clone(),
+            shutdown.clone(),
+            worker_tasks.clone(),
+        ));
 
         let num_spans_workers = env::workers::NUM_SPANS.get();
 
@@ -1062,8 +831,6 @@ fn main() -> anyhow::Result<()> {
 
         let num_browser_events_workers = env::workers::NUM_BROWSER_EVENTS.get();
 
-        let num_signals_workers = env::workers::NUM_SEMANTIC_EVENT.get();
-
         let num_notification_workers = env::workers::NUM_NOTIFICATION.get();
 
         let num_notification_delivery_workers = env::workers::NUM_NOTIFICATION_DELIVERY.get();
@@ -1072,32 +839,33 @@ fn main() -> anyhow::Result<()> {
 
         let num_clustering_workers = env::workers::NUM_CLUSTERING.get();
 
-        let num_signal_job_submission_batch_workers =
-            env::workers::NUM_SIGNAL_JOB_SUBMISSION_BATCH.get();
-
-        let num_signal_job_pending_batch_workers = env::workers::NUM_SIGNAL_JOB_PENDING_BATCH.get();
-
         let num_logs_workers = env::workers::NUM_LOGS.get();
 
         let num_reports_workers = env::workers::NUM_REPORTS.get();
 
-        let num_checkpoints_workers = env::workers::NUM_CHECKPOINTS.get();
+        let num_static_prompt_workers = env::workers::NUM_STATIC_SP.get();
+
+        let num_sp_versioning_workers = env::workers::NUM_SP_VERSIONING.get();
+        let num_user_template_versioning_workers = env::user_template::NUM_WORKERS.get();
+
+        let num_sp_regex_extraction_workers = env::workers::NUM_SP_REGEX_EXTRACTION.get();
+        let num_user_task_regex_workers = env::workers::NUM_USER_TASK_REGEX.get();
+
+        let num_input_extraction_workers = env::workers::NUM_INPUT_EXTRACTION.get();
 
         log::info!(
-            "Spans workers: {}, Data plane spans workers: {}, Spans indexer workers: {}, Browser events workers: {}, Signals workers: {}, Notification workers: {}, Notification delivery workers: {}, Clustering batching workers: {}, Clustering workers: {}, Trace Analysis LLM Batch Submissions workers: {}, Trace Analysis LLM Batch Pending workers: {}, Logs workers: {}, Reports workers: {}",
+            "Spans workers: {}, Data plane spans workers: {}, Spans indexer workers: {}, Browser events workers: {}, Notification workers: {}, Notification delivery workers: {}, Clustering batching workers: {}, Clustering workers: {}, Logs workers: {}, Reports workers: {}, Input extraction workers: {}",
             num_spans_workers,
             num_data_plane_spans_workers,
             num_spans_indexer_workers,
             num_browser_events_workers,
-            num_signals_workers,
             num_notification_workers,
             num_notification_delivery_workers,
             num_clustering_batching_workers,
             num_clustering_workers,
-            num_signal_job_submission_batch_workers,
-            num_signal_job_pending_batch_workers,
             num_logs_workers,
-            num_reports_workers
+            num_reports_workers,
+            num_input_extraction_workers,
         );
 
         let queue_for_health = mq_for_http.clone();
@@ -1112,6 +880,12 @@ fn main() -> anyhow::Result<()> {
         let pii_redactor_for_consumer = pii_redactor.clone();
         let worker_pool_clone = worker_pool.clone();
         let batch_worker_pool_clone = batch_worker_pool.clone();
+        let stream_runtime_for_consumer = stream_runtime.clone();
+        let spans_stream_publisher_for_consumer = spans_stream_publisher.clone();
+        let indexer_stream_publisher_for_consumer = indexer_stream_publisher.clone();
+        let quickwit_indexing_enabled_for_consumer = quickwit_indexing_enabled;
+        let shutdown_for_consumer = shutdown.clone();
+        let worker_tasks_for_consumer = worker_tasks.clone();
 
         let consumer_handle = thread::Builder::new()
             .name("consumer".to_string())
@@ -1129,12 +903,14 @@ fn main() -> anyhow::Result<()> {
                         let clickhouse = clickhouse_for_consumer.clone();
                         let pubsub = pubsub_for_consumer.clone();
                         let pii_redactor = pii_redactor_for_consumer.clone();
+                        let indexer_stream_publisher =
+                            indexer_stream_publisher_for_consumer.clone();
 
                         let ch_cloud = CloudClickhouse::new(clickhouse.clone());
 
                         batch_worker_pool_clone.spawn(
                             BatchWorkerType::Spans,
-                            num_spans_workers as usize,
+                            num_spans_workers,
                             move || SpanHandler {
                                 db: db.clone(),
                                 cache: cache.clone(),
@@ -1143,6 +919,8 @@ fn main() -> anyhow::Result<()> {
                                 ch: ch_cloud.clone(),
                                 pubsub: pubsub.clone(),
                                 pii_redactor: pii_redactor.clone(),
+                                indexer_stream_publisher: indexer_stream_publisher.clone(),
+                                quickwit_indexing_enabled: quickwit_indexing_enabled_for_consumer,
                                 config: BatchingConfig {
                                     size,
                                     flush_interval,
@@ -1169,6 +947,8 @@ fn main() -> anyhow::Result<()> {
                         let clickhouse = clickhouse_for_consumer.clone();
                         let pubsub = pubsub_for_consumer.clone();
                         let pii_redactor = pii_redactor_for_consumer.clone();
+                        let indexer_stream_publisher =
+                            indexer_stream_publisher_for_consumer.clone();
 
                         let ch_data_plane = DataPlaneClickhouse::new(
                             http_client_for_consumer.clone(),
@@ -1177,7 +957,7 @@ fn main() -> anyhow::Result<()> {
 
                         batch_worker_pool_clone.spawn(
                             BatchWorkerType::DataPlaneSpans,
-                            num_data_plane_spans_workers as usize,
+                            num_data_plane_spans_workers,
                             move || DataPlaneSpanHandler {
                                 db: db.clone(),
                                 cache: cache.clone(),
@@ -1186,6 +966,8 @@ fn main() -> anyhow::Result<()> {
                                 ch: ch_data_plane.clone(),
                                 pubsub: pubsub.clone(),
                                 pii_redactor: pii_redactor.clone(),
+                                indexer_stream_publisher: indexer_stream_publisher.clone(),
+                                quickwit_indexing_enabled: quickwit_indexing_enabled_for_consumer,
                                 config: BatchingConfig {
                                     size,
                                     flush_interval,
@@ -1205,7 +987,7 @@ fn main() -> anyhow::Result<()> {
                         let quickwit = quickwit_client_for_indexer.clone();
                         worker_pool_clone.spawn(
                             WorkerType::SpansIndexer,
-                            num_spans_indexer_workers as usize,
+                            num_spans_indexer_workers,
                             move || QuickwitIndexerHandler {
                                 quickwit_client: quickwit.clone(),
                             },
@@ -1217,6 +999,131 @@ fn main() -> anyhow::Result<()> {
                         );
                     } else {
                         log::warn!("Quickwit not available - skipping spans indexer workers");
+                    }
+
+                    // ==== Stream readers (LAM-2024) ====
+                    // Run ALONGSIDE the queue workers above during the
+                    // transition: the quorum queues drain their backlog while
+                    // streams carry new traffic. Removing the queue workers is a
+                    // later release.
+                    if let Some(stream_environment) = stream_runtime_for_consumer.as_ref() {
+                        {
+                            let db = db_for_consumer.clone();
+                            let cache = cache_for_consumer.clone();
+                            let queue = mq_for_consumer.clone();
+                            let clickhouse = clickhouse_for_consumer.clone();
+                            let pubsub = pubsub_for_consumer.clone();
+                            let pii_redactor = pii_redactor_for_consumer.clone();
+                            let ch_cloud = CloudClickhouse::new(clickhouse.clone());
+
+                            let reader = mq::stream::StreamReader::new(
+                                mq::stream::OBSERVATIONS_STREAM,
+                                mq::stream::OBSERVATIONS_CONSUMER_NAME,
+                                stream_environment.clone(),
+                                StreamSpanHandler {
+                                    db,
+                                    cache,
+                                    queue,
+                                    clickhouse,
+                                    ch: ch_cloud,
+                                    pubsub,
+                                    pii_redactor,
+                                    indexer_stream_publisher:
+                                        indexer_stream_publisher_for_consumer.clone(),
+                                    quickwit_indexing_enabled:
+                                        quickwit_indexing_enabled_for_consumer,
+                                    config: BatchingConfig {
+                                        size: env::batching::SPANS_SIZE.get(),
+                                        flush_interval: Duration::from_millis(
+                                            env::batching::STREAM_SPANS_FLUSH_INTERVAL_MS.get(),
+                                        ),
+                                    },
+                                },
+                                env::streams::SPANS_BATCHERS.get(),
+                                shutdown_for_consumer.clone(),
+                            );
+                            worker_tasks_for_consumer.spawn(reader.run());
+
+                            // This pod's own decision, independent of whatever any
+                            // producer pod decided (producer/consumer are separate
+                            // deployments with separate configs, so there's no
+                            // cross-pod state to lean on). If THIS pod's own eager
+                            // dial failed at boot, still start the reader with a
+                            // LAZY client rather than skipping it outright: the
+                            // handler classifies `Unavailable` as transient, which
+                            // retries the batch in place without advancing the
+                            // offset and calls `reconnect()`, so the backlog waits
+                            // on broker disk and drains once Quickwit returns here.
+                            if env::streams::SPANS_INDEXER_ENABLED.get()
+                                && is_feature_enabled(Feature::Quickwit)
+                            {
+                                let indexer_quickwit_client = match quickwit_client_for_consumer
+                                    .as_ref()
+                                {
+                                    Some(client) => Some(client.clone()),
+                                    None => {
+                                        match QuickwitClient::connect_lazy(QuickwitConfig::from_env())
+                                        {
+                                            Ok(client) => {
+                                                log::warn!(
+                                                    "RABBITMQ_STREAM_SPANS_INDEXER_ENABLED is on but Quickwit was unreachable at boot - starting the spans indexer reader with a lazy client so published indexing jobs aren't lost to retention"
+                                                );
+                                                Some(client)
+                                            }
+                                            Err(e) => {
+                                                log::error!(
+                                                    "RABBITMQ_STREAM_SPANS_INDEXER_ENABLED is on but the Quickwit endpoint is unusable ({:?}) - the spans indexer stream has NO reader here; producer pods may be publishing indexing jobs that retention will delete unread",
+                                                    e
+                                                );
+                                                None
+                                            }
+                                        }
+                                    }
+                                };
+
+                                if let Some(quickwit_client_for_indexer) = indexer_quickwit_client {
+                                    let reader = mq::stream::StreamReader::new(
+                                        mq::stream::SPANS_INDEXER_STREAM,
+                                        mq::stream::SPANS_INDEXER_CONSUMER_NAME,
+                                        stream_environment.clone(),
+                                        StreamQuickwitIndexerHandler {
+                                            quickwit_client: quickwit_client_for_indexer,
+                                            batch_size: env::batching::STREAM_SPANS_INDEXER_SIZE
+                                                .get(),
+                                            flush_interval: Duration::from_millis(
+                                                env::batching::STREAM_SPANS_INDEXER_FLUSH_INTERVAL_MS
+                                                    .get(),
+                                            ),
+                                        },
+                                        env::streams::SPANS_INDEXER_BATCHERS.get(),
+                                        shutdown_for_consumer.clone(),
+                                    );
+                                    worker_tasks_for_consumer.spawn(reader.run());
+                                }
+                            }
+
+                            log::info!("Stream readers started");
+                        }
+                    }
+
+                    // Spawn audit event workers
+                    {
+                        let clickhouse = clickhouse_for_consumer.clone();
+                        let size = env::audit::BATCH_SIZE.get();
+                        let flush_interval =
+                            Duration::from_millis(env::audit::FLUSH_INTERVAL_MS.get());
+                        batch_worker_pool_clone.spawn(
+                            BatchWorkerType::AuditEvents,
+                            env::audit::NUM_WORKERS.get(),
+                            move || AuditEventHandler {
+                                clickhouse: clickhouse.clone(),
+                                config: BatchingConfig {
+                                    size,
+                                    flush_interval,
+                                },
+                            },
+                            QueueConfig::new(AUDIT_QUEUE, AUDIT_EXCHANGE, AUDIT_ROUTING_KEY),
+                        );
                     }
 
                     // Spawn browser events workers
@@ -1232,7 +1139,7 @@ fn main() -> anyhow::Result<()> {
                         let queue = mq_for_consumer.clone();
                         batch_worker_pool_clone.spawn(
                             BatchWorkerType::BrowserEvents,
-                            num_browser_events_workers as usize,
+                            num_browser_events_workers,
                             move || BrowserEventHandler {
                                 db: db.clone(),
                                 clickhouse: clickhouse.clone(),
@@ -1251,36 +1158,6 @@ fn main() -> anyhow::Result<()> {
                         );
                     }
 
-                    // Spawn signals workers using new worker pool
-                    #[cfg(feature = "signals")]
-                    if llm_provider_client.is_some() {
-                        let batch_size: usize = env::num_with_default(
-                            env::batching::SIGNALS_SIZE,
-                            crate::signals::private::queue::DEFAULT_BATCH_SIZE,
-                        );
-                        let batch_flush_interval_sec =
-                            env::batching::SIGNALS_FLUSH_INTERVAL_SEC.get();
-                        let queue = mq_for_consumer.clone();
-                        batch_worker_pool_clone.spawn(
-                            BatchWorkerType::SignalsBatching,
-                            num_signals_workers as usize,
-                            move || {
-                                SignalBatchingHandler::new(
-                                    queue.clone(),
-                                    BatchingConfig {
-                                        size: batch_size,
-                                        flush_interval: Duration::from_secs(
-                                            batch_flush_interval_sec,
-                                        ),
-                                    },
-                                )
-                            },
-                            QueueConfig::new(SIGNALS_QUEUE, SIGNALS_EXCHANGE, SIGNALS_ROUTING_KEY),
-                        );
-                    } else {
-                        log::warn!("LLM client not available - skipping signals workers");
-                    }
-
                     // Spawn notification workers (stage 1: persist + fan-out to targets)
                     {
                         let db = db_for_consumer.clone();
@@ -1295,7 +1172,7 @@ fn main() -> anyhow::Result<()> {
 
                         worker_pool_clone.spawn(
                             WorkerType::Notifications,
-                            num_notification_workers as usize,
+                            num_notification_workers,
                             move || {
                                 NotificationHandler::new(
                                     db.clone(),
@@ -1326,7 +1203,7 @@ fn main() -> anyhow::Result<()> {
 
                         worker_pool_clone.spawn(
                             WorkerType::NotificationDeliveries,
-                            num_notification_delivery_workers as usize,
+                            num_notification_delivery_workers,
                             move || {
                                 NotificationDeliveryHandler::new(
                                     db.clone(),
@@ -1375,7 +1252,7 @@ fn main() -> anyhow::Result<()> {
                                     let queue: Arc<MessageQueue> = mq_for_consumer.clone();
                                     batch_worker_pool_clone.spawn(
                                         BatchWorkerType::ClusteringBatching,
-                                        num_clustering_batching_workers as usize,
+                                        num_clustering_batching_workers,
                                         move || {
                                             ClusteringEventBatchingHandler::new(
                                                 queue.clone(),
@@ -1399,7 +1276,7 @@ fn main() -> anyhow::Result<()> {
                                 let queue = mq_for_consumer.clone();
                                 worker_pool_clone.spawn(
                                     WorkerType::Clustering,
-                                    num_clustering_workers as usize,
+                                    num_clustering_workers,
                                     move || {
                                         ClusteringHandler::new(
                                             cache.clone(),
@@ -1426,102 +1303,182 @@ fn main() -> anyhow::Result<()> {
                         }
                     }
 
-                    // Spawn LLM batch submissions workers
+                    // Spawn LLM agent workers: one pool per lane (realtime for
+                    // trigger runs, backfill for job runs), same handler, so
+                    // each lane scales independently.
                     #[cfg(feature = "signals")]
                     if let Some(llm_client) = llm_provider_client.as_ref() {
-                        let db = db_for_consumer.clone();
-                        let cache = cache_for_consumer.clone();
-                        let queue = mq_for_consumer.clone();
-                        let clickhouse = clickhouse_for_consumer.clone();
-                        let llm_client_clone = llm_client.clone();
                         let config = Arc::new(SignalWorkerConfig::from_env());
-                        worker_pool_clone.spawn(
-                            WorkerType::SignalJobSubmissionBatch,
-                            num_signal_job_submission_batch_workers as usize,
-                            move || {
-                                SignalJobSubmissionBatchHandler::new(
-                                    db.clone(),
-                                    cache.clone(),
-                                    queue.clone(),
-                                    clickhouse.clone(),
-                                    llm_client_clone.clone(),
-                                    config.clone(),
+                        for (worker_type, num_workers, queue_config) in [
+                            (
+                                WorkerType::SignalJobRealtime,
+                                env::workers::NUM_SIGNAL_JOB_REALTIME.get(),
+                                QueueConfig::new(
+                                    SIGNALS_REALTIME_QUEUE,
+                                    SIGNALS_REALTIME_EXCHANGE,
+                                    SIGNALS_REALTIME_ROUTING_KEY,
                                 )
-                            },
-                            QueueConfig::new(
-                                SIGNAL_JOB_SUBMISSION_BATCH_QUEUE,
-                                SIGNAL_JOB_SUBMISSION_BATCH_EXCHANGE,
-                                SIGNAL_JOB_SUBMISSION_BATCH_ROUTING_KEY,
+                                .with_retry(RetryConfig {
+                                    exchange: SIGNALS_REALTIME_RETRY_EXCHANGE,
+                                    routing_key: SIGNALS_REALTIME_RETRY_ROUTING_KEY,
+                                    delay_ms: env::private::signals::TRANSIENT_RETRY_DELAY_MS
+                                        .get(),
+                                    max_attempts:
+                                        env::private::signals::TRANSIENT_RETRY_MAX_ATTEMPTS.get(),
+                                }),
+                            ),
+                            (
+                                WorkerType::SignalJobBackfill,
+                                env::workers::NUM_SIGNAL_JOB_BACKFILL.get(),
+                                QueueConfig::new(
+                                    SIGNALS_BACKFILL_QUEUE,
+                                    SIGNALS_BACKFILL_EXCHANGE,
+                                    SIGNALS_BACKFILL_ROUTING_KEY,
+                                )
+                                .with_retry(RetryConfig {
+                                    exchange: SIGNALS_BACKFILL_RETRY_EXCHANGE,
+                                    routing_key: SIGNALS_BACKFILL_RETRY_ROUTING_KEY,
+                                    delay_ms: env::private::signals::TRANSIENT_RETRY_DELAY_MS
+                                        .get(),
+                                    max_attempts:
+                                        env::private::signals::TRANSIENT_RETRY_MAX_ATTEMPTS.get(),
+                                }),
+                            ),
+                        ] {
+                            let db = db_for_consumer.clone();
+                            let queue = mq_for_consumer.clone();
+                            let clickhouse = clickhouse_for_consumer.clone();
+                            let llm_client_clone = llm_client.clone();
+                            let cache = cache_for_consumer.clone();
+                            let config = config.clone();
+                            worker_pool_clone.spawn(
+                                worker_type,
+                                num_workers,
+                                move || {
+                                    SignalJobRealtimeHandler::new(
+                                        db.clone(),
+                                        cache.clone(),
+                                        queue.clone(),
+                                        clickhouse.clone(),
+                                        llm_client_clone.clone(),
+                                        config.clone(),
+                                    )
+                                },
+                                queue_config,
+                            );
+                        }
+                        // Tracked so shutdown waits out a pass in progress.
+                        worker_tasks_for_consumer.spawn(
+                            signals::private::dispatch::run_dispatch_sweep(
+                                db_for_consumer.clone(),
+                                cache_for_consumer.clone(),
+                                mq_for_consumer.clone(),
+                                clickhouse_for_consumer.clone(),
+                                shutdown_for_consumer.clone(),
                             ),
                         );
                     } else {
                         log::warn!(
-                            "LLM provider not available - skipping batch submissions workers"
+                            "LLM provider not available - skipping realtime and backfill workers"
                         );
                     }
 
-                    // Spawn LLM batch pending workers
+                    // Spawn admission workers (the gate in front of the agent).
+                    // Gated on the LLM client like the realtime workers even
+                    // though the gate never calls the provider: admitting runs
+                    // that nothing can then process would just fill the agent's
+                    // queue.
                     #[cfg(feature = "signals")]
-                    if let Some(llm_client) = llm_provider_client.as_ref() {
+                    if llm_provider_client.is_some() {
                         let db = db_for_consumer.clone();
                         let queue = mq_for_consumer.clone();
                         let clickhouse = clickhouse_for_consumer.clone();
-                        let llm_client_clone = llm_client.clone();
                         let cache = cache_for_consumer.clone();
                         let config = Arc::new(SignalWorkerConfig::from_env());
                         worker_pool_clone.spawn(
-                            WorkerType::SignalJobPendingBatch,
-                            num_signal_job_pending_batch_workers as usize,
+                            WorkerType::SignalAdmission,
+                            env::workers::NUM_SIGNAL_ADMISSION.get(),
                             move || {
-                                SignalJobPendingBatchHandler::new(
+                                SignalAdmissionHandler::new(
                                     db.clone(),
                                     cache.clone(),
                                     queue.clone(),
                                     clickhouse.clone(),
-                                    llm_client_clone.clone(),
                                     config.clone(),
                                 )
                             },
                             QueueConfig::new(
-                                SIGNAL_JOB_PENDING_BATCH_QUEUE,
-                                SIGNAL_JOB_PENDING_BATCH_EXCHANGE,
-                                SIGNAL_JOB_PENDING_BATCH_ROUTING_KEY,
-                            ),
+                                SIGNALS_ADMISSION_QUEUE,
+                                SIGNALS_ADMISSION_EXCHANGE,
+                                SIGNALS_ADMISSION_ROUTING_KEY,
+                            )
+                            .with_retry(RetryConfig {
+                                exchange: SIGNALS_ADMISSION_RETRY_EXCHANGE,
+                                routing_key: SIGNALS_ADMISSION_RETRY_ROUTING_KEY,
+                                delay_ms: env::private::signals::TRANSIENT_RETRY_DELAY_MS.get(),
+                                max_attempts: env::private::signals::TRANSIENT_RETRY_MAX_ATTEMPTS
+                                    .get(),
+                            }),
                         );
                     } else {
-                        log::warn!("LLM provider not available - skipping batch pending workers");
+                        log::warn!("LLM provider not available - skipping admission workers");
                     }
 
-                    // Spawn LLM realtime workers
-                    #[cfg(feature = "signals")]
+                    // Spawn input extraction workers (ingestion-time user-task regex)
                     if let Some(llm_client) = llm_provider_client.as_ref() {
                         let db = db_for_consumer.clone();
+                        let cache = cache_for_consumer.clone();
                         let queue = mq_for_consumer.clone();
                         let clickhouse = clickhouse_for_consumer.clone();
                         let llm_client_clone = llm_client.clone();
-                        let cache = cache_for_consumer.clone();
-                        let config = Arc::new(SignalWorkerConfig::from_env());
+                        let spans_stream_publisher =
+                            spans_stream_publisher_for_consumer.clone();
                         worker_pool_clone.spawn(
-                            WorkerType::SignalJobRealtime,
-                            env::workers::NUM_SIGNAL_JOB_REALTIME.get(),
-                            move || {
-                                SignalJobRealtimeHandler::new(
-                                    db.clone(),
-                                    cache.clone(),
-                                    queue.clone(),
-                                    clickhouse.clone(),
-                                    llm_client_clone.clone(),
-                                    config.clone(),
-                                )
+                            WorkerType::InputExtraction,
+                            num_input_extraction_workers,
+                            move || InputExtractionHandler {
+                                db: db.clone(),
+                                cache: cache.clone(),
+                                queue: queue.clone(),
+                                clickhouse: clickhouse.clone(),
+                                llm_client: llm_client_clone.clone(),
+                                spans_stream_publisher: spans_stream_publisher.clone(),
                             },
                             QueueConfig::new(
-                                SIGNALS_REALTIME_QUEUE,
-                                SIGNALS_REALTIME_EXCHANGE,
-                                SIGNALS_REALTIME_ROUTING_KEY,
+                                INPUT_EXTRACTION_QUEUE,
+                                INPUT_EXTRACTION_EXCHANGE,
+                                INPUT_EXTRACTION_ROUTING_KEY,
                             ),
                         );
                     } else {
-                        log::warn!("LLM provider not available - skipping realtime workers");
+                        log::warn!(
+                            "LLM provider not available - skipping input extraction workers"
+                        );
+                    }
+
+                    // Spawn user-task regex agent workers. Separate queue from
+                    // the extraction workers above: an agent run takes minutes
+                    // while an extraction takes seconds.
+                    if let Some(llm_client) = llm_provider_client.as_ref() {
+                        let cache = cache_for_consumer.clone();
+                        let llm_client = llm_client.clone();
+                        worker_pool_clone.spawn(
+                            WorkerType::UserTaskRegex,
+                            num_user_task_regex_workers,
+                            move || UserTaskRegexHandler {
+                                cache: cache.clone(),
+                                llm_client: llm_client.clone(),
+                            },
+                            QueueConfig::new(
+                                USER_TASK_REGEX_QUEUE,
+                                USER_TASK_REGEX_EXCHANGE,
+                                USER_TASK_REGEX_ROUTING_KEY,
+                            ),
+                        );
+                    } else {
+                        log::warn!(
+                            "LLM provider not available - skipping user-task regex agent workers"
+                        );
                     }
 
                     // Spawn logs workers
@@ -1532,7 +1489,7 @@ fn main() -> anyhow::Result<()> {
                         let queue = mq_for_consumer.clone();
                         worker_pool_clone.spawn(
                             WorkerType::Logs,
-                            num_logs_workers as usize,
+                            num_logs_workers,
                             move || LogsHandler {
                                 db: db.clone(),
                                 cache: cache.clone(),
@@ -1551,7 +1508,7 @@ fn main() -> anyhow::Result<()> {
                         let llm_client = llm_provider_client.clone();
                         worker_pool_clone.spawn(
                             WorkerType::Reports,
-                            num_reports_workers as usize,
+                            num_reports_workers,
                             move || ReportsGenerator {
                                 db: db.clone(),
                                 clickhouse: clickhouse.clone(),
@@ -1566,28 +1523,88 @@ fn main() -> anyhow::Result<()> {
                         );
                     }
 
-                    // Spawn checkpoints workers
-                    {
-                        let db = db_for_consumer.clone();
+                    // Spawn static prompt workers (legacy pipeline). Gate on
+                    // the shared LLM client exactly like input-extraction: a
+                    // handler without a client can only ack-and-drop messages,
+                    // so a node that failed to build the client must NOT
+                    // consume this queue — otherwise it silently discards work
+                    // another node enqueued instead of leaving it for a
+                    // consumer that can extract.
+                    if let Some(llm_client) = llm_provider_client.as_ref() {
                         let cache = cache_for_consumer.clone();
-                        let clickhouse = clickhouse_for_consumer.clone();
-                        let llm_client = llm_provider_client.clone();
-                        let queue = mq_for_consumer.clone();
+                        let llm_client = llm_client.clone();
                         worker_pool_clone.spawn(
-                            WorkerType::Checkpoints,
-                            num_checkpoints_workers as usize,
-                            move || CheckpointsHandler {
-                                db: db.clone(),
-                                cache: cache.clone(),
-                                clickhouse: clickhouse.clone(),
-                                llm_client: llm_client.clone(),
-                                queue: queue.clone(),
+                            WorkerType::StaticPrompt,
+                            num_static_prompt_workers,
+                            move || {
+                                StaticPromptHandler::new(cache.clone(), Some(llm_client.clone()))
                             },
                             QueueConfig::new(
-                                CHECKPOINTS_QUEUE,
-                                CHECKPOINTS_EXCHANGE,
-                                CHECKPOINTS_ROUTING_KEY,
+                                STATIC_PROMPT_QUEUE,
+                                STATIC_PROMPT_EXCHANGE,
+                                STATIC_PROMPT_ROUTING_KEY,
                             ),
+                        );
+                    } else {
+                        log::warn!("LLM provider not available - skipping static prompt workers");
+                    }
+
+                    // Spawn versioning classifier workers, one pool per kind.
+                    // LLM-free, so they run unconditionally.
+                    for kind in VersionKind::ALL {
+                        let (worker_type, num_workers) = match kind {
+                            VersionKind::SystemPrompt => {
+                                (WorkerType::SpVersioning, num_sp_versioning_workers)
+                            }
+                            VersionKind::UserTemplate => (
+                                WorkerType::UserTemplateVersioning,
+                                num_user_template_versioning_workers,
+                            ),
+                        };
+                        let cache = cache_for_consumer.clone();
+                        let clickhouse = clickhouse_for_consumer.clone();
+                        let queue = mq_for_consumer.clone();
+                        let queues = kind.queues();
+                        worker_pool_clone.spawn(
+                            worker_type,
+                            num_workers,
+                            move || {
+                                SpVersioningHandler::new(
+                                    kind,
+                                    cache.clone(),
+                                    clickhouse.clone(),
+                                    queue.clone(),
+                                )
+                            },
+                            QueueConfig::new(queues.queue, queues.exchange, queues.routing_key),
+                        );
+                    }
+
+                    // Spawn SP-regex extraction workers (demand-driven).
+                    // Same LLM-client gate as above.
+                    if let Some(llm_client) = llm_provider_client.as_ref() {
+                        let cache = cache_for_consumer.clone();
+                        let clickhouse = clickhouse_for_consumer.clone();
+                        let llm_client = llm_client.clone();
+                        worker_pool_clone.spawn(
+                            WorkerType::SpRegexExtraction,
+                            num_sp_regex_extraction_workers,
+                            move || {
+                                SpRegexExtractionHandler::new(
+                                    cache.clone(),
+                                    clickhouse.clone(),
+                                    Some(llm_client.clone()),
+                                )
+                            },
+                            QueueConfig::new(
+                                SP_REGEX_EXTRACTION_QUEUE,
+                                SP_REGEX_EXTRACTION_EXCHANGE,
+                                SP_REGEX_EXTRACTION_ROUTING_KEY,
+                            ),
+                        );
+                    } else {
+                        log::warn!(
+                            "LLM provider not available - skipping SP-regex extraction workers"
                         );
                     }
 
@@ -1607,6 +1624,7 @@ fn main() -> anyhow::Result<()> {
                             )
                     })
                     .bind(("0.0.0.0", consumer_port))?
+                    .shutdown_signal(shutdown_for_consumer.cancelled_owned())
                     .run()
                     .await
                 })
@@ -1634,6 +1652,8 @@ fn main() -> anyhow::Result<()> {
             // (shared by both /v1/sql and /v1/cli/sql) with an explicit
             // `ratelimit:<project_id>` key — no middleware key extractor needed
             // since project_id is only known after the auth extractor runs.
+            // The env limit is the global default; a per-project N override in
+            // cache (`sql_rate_limit:{id}`) swaps in an ad-hoc limiter.
             match Limiter::builder(&redis_url)
                 .limit(http_limit)
                 .period(Duration::from_secs(http_period_secs))
@@ -1645,7 +1665,11 @@ fn main() -> anyhow::Result<()> {
                         http_limit,
                         http_period_secs
                     );
-                    Some(limiter)
+                    Some(web::Data::new(api::v1::sql::SqlRateLimiter::new(
+                        limiter,
+                        redis_url,
+                        http_period_secs,
+                    )))
                 }
                 Err(e) => {
                     log::warn!("Failed to initialize rate limiter: {:?}", e);
@@ -1657,40 +1681,54 @@ fn main() -> anyhow::Result<()> {
             None
         };
 
-        let grpc_rate_limiter = if is_feature_enabled(Feature::GrpcRateLimiter) {
+        // Per-project data-ingestion rate limiter, shared by the gRPC and
+        // HTTP OTLP trace endpoints. The env limit/period are the global
+        // defaults; per-project overrides in cache
+        // (`ingestion_project_rate_limit:{id}` for N,
+        // `ingestion_project_rate_limit_period:{id}` for the window) swap in
+        // an ad-hoc limiter.
+        let ingestion_rate_limiter = if is_feature_enabled(Feature::IngestionRateLimiter) {
             let redis_url = std::env::var(env::connections::REDIS_URL).unwrap();
 
-            let grpc_limit: usize = std::env::var(env::rate_limit::GRPC_LIMIT)
+            let ingestion_limit: usize = std::env::var(env::rate_limit::INGESTION_LIMIT)
                 .unwrap()
                 .parse()
                 .unwrap();
-            let grpc_period_secs: u64 = std::env::var(env::rate_limit::GRPC_PERIOD_SECS)
+            let ingestion_period_secs: u64 = std::env::var(env::rate_limit::INGESTION_PERIOD_SECS)
                 .unwrap()
                 .parse()
                 .unwrap();
             // no key_by. .count() is called explicitly with a key manually
             match Limiter::builder(&redis_url)
-                .limit(grpc_limit)
-                .period(Duration::from_secs(grpc_period_secs))
+                .limit(ingestion_limit)
+                .period(Duration::from_secs(ingestion_period_secs))
                 .build()
             {
                 Ok(limiter) => {
                     log::info!(
-                        "gRPC Rate limiter initialized ({} req/{} s per project)",
-                        grpc_limit,
-                        grpc_period_secs
+                        "Ingestion rate limiter initialized ({} req/{} s per project)",
+                        ingestion_limit,
+                        ingestion_period_secs
                     );
-                    Some(limiter)
+                    Some(Arc::new(traces::rate_limit::IngestionRateLimiter::new(
+                        limiter,
+                        redis_url,
+                        ingestion_limit,
+                        ingestion_period_secs,
+                    )))
                 }
                 Err(e) => {
-                    log::warn!("Failed to initialize gRPC rate limiter: {:?}", e);
+                    log::warn!("Failed to initialize ingestion rate limiter: {:?}", e);
                     None
                 }
             }
         } else {
-            log::info!("gRPC rate limiter is disabled");
+            log::info!("Ingestion rate limiter is disabled");
             None
         };
+        let ingestion_rate_limiter_for_http = ingestion_rate_limiter.clone();
+        let shutdown_for_http = shutdown.clone();
+        let shutdown_for_grpc = shutdown.clone();
 
         // == HTTP server and listener workers ==
         let http_server_handle = thread::Builder::new()
@@ -1707,7 +1745,7 @@ fn main() -> anyhow::Result<()> {
                         Arc::new(http_client_for_http.clone()),
                         db_for_http.clone(),
                         cache_for_http.clone(),
-                        llm_provider_client_for_http.clone(),
+                        mq_for_http.clone(),
                     ));
 
                     // Shared in-process JWKS cache for the CLI user-token surface.
@@ -1715,6 +1753,8 @@ fn main() -> anyhow::Result<()> {
                     let jwks_cache = web::Data::new(Arc::new(auth::cli_user::JwksCache::from_env(
                         http_client_for_http.clone(),
                     )));
+                    let mcp_oauth_config =
+                        web::Data::new(auth::mcp_oauth::McpOAuthConfig::from_env());
 
                     log::info!("Spinning up full HTTP server");
                     HttpServer::new(move || {
@@ -1727,18 +1767,62 @@ fn main() -> anyhow::Result<()> {
                             HttpAuthentication::bearer(auth::cli_user::cli_auth_validator);
 
                         let mut app = App::new()
-                            .wrap(ErrorHandlers::new().handler(
-                                StatusCode::BAD_REQUEST,
-                                |res: dev::ServiceResponse| {
-                                    let path = res.request().path();
-                                    if path.ends_with("/sql/query") {
-                                        log::warn!("Bad request: {:?}", res.response().body());
-                                    } else {
-                                        log::error!("Bad request: {:?}", res.response().body());
-                                    }
-                                    Ok(ErrorHandlerResponse::Response(res.map_into_left_body()))
-                                },
-                            ))
+                            .wrap(
+                                ErrorHandlers::new()
+                                    .handler(
+                                        StatusCode::BAD_REQUEST,
+                                        |res: dev::ServiceResponse| {
+                                            let path = res.request().path();
+                                            if path.ends_with("/sql/query") {
+                                                log::warn!(
+                                                    "Bad request: {:?}",
+                                                    res.response().body()
+                                                );
+                                            } else {
+                                                log::error!(
+                                                    "Bad request: {:?}",
+                                                    res.response().body()
+                                                );
+                                            }
+                                            Ok(ErrorHandlerResponse::Response(
+                                                res.map_into_left_body(),
+                                            ))
+                                        },
+                                    )
+                                    // Actix's default 413 body depends on the extractor and the
+                                    // `Bytes` one ("payload reached size limit") is opaque, so
+                                    // SDKs log it verbatim. Normalize it for every route, but keep
+                                    // JSON 413s a handler wrote itself (e.g. hosted-evals' archive cap).
+                                    .handler(
+                                        StatusCode::PAYLOAD_TOO_LARGE,
+                                        |res: dev::ServiceResponse| {
+                                            log::warn!(
+                                                "Payload too large: {}",
+                                                res.request().path()
+                                            );
+                                            if res
+                                                .response()
+                                                .headers()
+                                                .get(header::CONTENT_TYPE)
+                                                .is_some_and(|v| {
+                                                    v.as_bytes().starts_with(b"application/json")
+                                                })
+                                            {
+                                                return Ok(ErrorHandlerResponse::Response(
+                                                    res.map_into_left_body(),
+                                                ));
+                                            }
+                                            Ok(ErrorHandlerResponse::Response(res.map_body(
+                                                |_, _| {
+                                                    EitherBody::right(BoxBody::new(
+                                                        PAYLOAD_TOO_LARGE_MESSAGE,
+                                                    ))
+                                                },
+                                            )))
+                                        },
+                                    ),
+                            )
+                            .wrap(actix_web::middleware::from_fn(audit::middleware::audit_v1))
                             .wrap(Logger::default().exclude("/health").exclude("/ready"))
                             .wrap(NormalizePath::trim())
                             .app_data(JsonConfig::default().limit(http_payload_limit))
@@ -1746,20 +1830,24 @@ fn main() -> anyhow::Result<()> {
                             .app_data(web::Data::from(cache_for_http.clone()))
                             .app_data(web::Data::from(db_for_http.clone()))
                             .app_data(web::Data::new(mq_for_http.clone()))
+                            .app_data(web::Data::new(spans_stream_publisher_for_http.clone()))
+                            .app_data(web::Data::new(ingestion_rate_limiter_for_http.clone()))
                             .app_data(web::Data::new(clickhouse_for_http.clone()))
                             .app_data(web::Data::new(clickhouse_readonly_client.clone()))
                             .app_data(web::Data::new(name_generator.clone()))
                             .app_data(web::Data::new(storage_for_http.clone()))
+                            .app_data(hosted_evals.clone())
                             .app_data(web::Data::new(query_engine.clone()))
                             .app_data(web::Data::new(sse_connections_for_http.clone()))
                             .app_data(web::Data::new(quickwit_client.clone()))
                             .app_data(web::Data::new(pubsub.clone()))
                             .app_data(web::Data::new(http_client_for_http.clone()))
                             .app_data(web::Data::new(llm_provider_client_for_http.clone()))
-                            .app_data(jwks_cache.clone());
+                            .app_data(jwks_cache.clone())
+                            .app_data(mcp_oauth_config.clone());
 
                         if let Some(ref limiter) = rate_limiter {
-                            app = app.app_data(web::Data::new(limiter.clone()));
+                            app = app.app_data(limiter.clone());
                         }
 
                         // Built as a binding so the signals-gated agent twin can be conditionally
@@ -1769,17 +1857,59 @@ fn main() -> anyhow::Result<()> {
                             .service(api::v1::cli::list_projects)
                             .service(api::v1::cli::resolve_project)
                             .service(
-                                web::scope("/sql").service(api::v1::cli::sql::execute_sql_query),
+                                web::scope("/sql")
+                                    .service(api::v1::cli::sql::execute_sql_query)
+                                    .service(api::v1::cli::sql::get_sql_schema),
                             )
+                            .service(web::scope("/tag").service(api::v1::cli::tag::tag_trace))
+                            .service(api::v1::cli::datasets::create_dataset)
                             .service(api::v1::cli::datasets::get_datasets)
                             .service(api::v1::cli::datasets::get_datapoints)
                             .service(api::v1::cli::datasets::create_datapoints)
-                            .service(
-                                web::scope("/traces")
-                                    .service(api::v1::cli::traces::update_trace_metadata),
-                            )
+                            .service(api::v1::cli::datasets::get_dataset)
+                            .service(api::v1::cli::datasets::update_dataset)
+                            .service(api::v1::cli::datasets::delete_dataset)
+                            .service(api::v1::cli::datasets_v2::missing_versions)
+                            .service(api::v1::cli::datasets_v2::upload_version)
+                            .service(api::v1::cli::datasets_v2::upload_version_index)
+                            .service(api::v1::cli::datasets_v2::download_version)
+                            .service(api::v1::cli::hosted_evals::missing_layers)
+                            .service(api::v1::cli::hosted_evals::upload_layer)
+                            .service(api::v1::cli::hosted_evals::create_image)
+                            .service(api::v1::cli::hosted_evals::create_upload)
+                            .service(api::v1::cli::hosted_evals::upload_index)
+                            .service(api::v1::cli::hosted_evals::start_run)
+                            .service(api::v1::cli::hosted_evals::get_run_logs)
+                            .service(api::v1::cli::hosted_evals::get_sandbox)
                             .service(api::v1::cli::rollouts::update_name)
-                            .service(api::v1::cli::rollouts::register_session);
+                            .service(api::v1::cli::rollouts::register_session)
+                            .service(api::v1::cli::rollouts::list_blocks)
+                            .service(api::v1::cli::rollouts::add_block)
+                            // `signals/{id}` is registered AFTER the bare
+                            // `signals` routes so the literal path isn't
+                            // shadowed by the dynamic segment.
+                            .service(api::v1::cli::signals::create_signal)
+                            .service(api::v1::cli::signals::list_signals)
+                            .service(api::v1::cli::signals::list_signal_versions)
+                            .service(api::v1::cli::signals::get_signal)
+                            .service(api::v1::cli::signals::update_signal)
+                            .service(api::v1::cli::signals::delete_signal)
+                            .service(api::v1::cli::llm_profiles::list_llm_profiles)
+                            .service(api::v1::cli::llm_profiles::create_llm_profile)
+                            .service(api::v1::cli::llm_profiles::get_llm_profile)
+                            .service(api::v1::cli::llm_profiles::update_llm_profile)
+                            .service(api::v1::cli::llm_profiles::delete_llm_profile)
+                            .service(api::v1::cli::alerts::create_alert)
+                            .service(api::v1::cli::alerts::update_alert)
+                            .service(api::v1::cli::alerts::delete_alert)
+                            .service(api::v1::cli::dashboards::create_dashboard)
+                            .service(api::v1::cli::dashboards::rename_dashboard)
+                            .service(api::v1::cli::dashboards::delete_dashboard)
+                            .service(api::v1::cli::dashboards::upsert_charts)
+                            .service(api::v1::cli::dashboards::delete_charts)
+                            .service(api::v1::cli::table_views::create_view)
+                            .service(api::v1::cli::table_views::update_view)
+                            .service(api::v1::cli::table_views::delete_view);
                         #[cfg(feature = "signals")]
                         let cli_scope = cli_scope
                             .service(web::scope("/agent").service(api::v1::cli::agent::agent_chat));
@@ -1829,9 +1959,16 @@ fn main() -> anyhow::Result<()> {
                                     .wrap(project_auth.clone())
                                     .service(api::v1::tag::tag_trace),
                             )
+                            // Public, so registered before the authenticated `/v1/mcp` scope.
+                            .route(
+                                "/v1/mcp/server-card",
+                                web::get().to(api::v1::mcp::server_card),
+                            )
                             .service(
                                 web::scope("/v1/mcp")
-                                    .wrap(project_auth.clone())
+                                    .wrap(actix_web::middleware::from_fn(
+                                        auth::mcp_oauth::mcp_auth,
+                                    ))
                                     .app_data(mcp_state.clone())
                                     .service(api::v1::mcp::mcp_handler)
                                     .default_service(
@@ -1843,6 +1980,21 @@ fn main() -> anyhow::Result<()> {
                                     .wrap(project_auth.clone())
                                     .service(api::v1::sql::execute_sql_query),
                             )
+                            // Trial-token auth (`hosted_evals::rystic`), so outside the
+                            // project-key `/v1` scope below.
+                            .service(
+                                web::scope("/v1/hosted-evals/rystic")
+                                    .service(api::v1::rystic::download)
+                                    .service(api::v1::rystic::license_check),
+                            );
+                        // Must precede the catch-all `/v1` scope, which would capture `/v1/chat/*`.
+                        #[cfg(feature = "signals")]
+                        let app = app.service(
+                            web::scope("/v1/chat")
+                                .wrap(project_auth.clone())
+                                .service(crate::signals::private::gateway::chat_completions),
+                        );
+                        let app = app
                             // CLI user-token surface: list_projects takes
                             // CliUserAuth, the rest take CliProjectAuth.
                             .service(cli_scope)
@@ -1850,18 +2002,60 @@ fn main() -> anyhow::Result<()> {
                                 web::scope("/v1")
                                     .wrap(project_auth.clone())
                                     .service(api::v1::projects::get_current_project)
+                                    .service(api::v1::llm_profiles::list_llm_profiles)
+                                    .service(api::v1::llm_profiles::create_llm_profile)
+                                    .service(api::v1::llm_profiles::get_llm_profile)
+                                    .service(api::v1::llm_profiles::update_llm_profile)
+                                    .service(api::v1::llm_profiles::delete_llm_profile)
+                                    .service(api::v1::datasets::create_dataset)
                                     .service(api::v1::datasets::get_datasets)
                                     .service(api::v1::datasets::get_datapoints)
                                     .service(api::v1::datasets::create_datapoints)
                                     .service(api::v1::datasets::get_parquet)
+                                    .service(api::v1::datasets::get_dataset)
+                                    .service(api::v1::datasets::update_dataset)
+                                    .service(api::v1::datasets::delete_dataset)
                                     .service(api::v1::evals::init_eval)
-                                    .service(api::v1::evals::save_eval_datapoints)
-                                    .service(api::v1::evals::update_eval_datapoint)
+                                    .service(api::v1::evals::update_eval)
+                                    .service(api::v1::evals::save_eval_trials)
+                                    .service(api::v1::evals::update_eval_trial)
+                                    .service(api::v1::datasets_v2::missing_versions)
+                                    .service(api::v1::datasets_v2::upload_version)
+                                    .service(api::v1::datasets_v2::upload_version_index)
+                                    .service(api::v1::datasets_v2::download_version)
+                                    .service(api::v1::hosted_evals::missing_layers)
+                                    .service(api::v1::hosted_evals::upload_layer)
+                                    .service(api::v1::hosted_evals::ensure_snapshot)
+                                    .service(api::v1::hosted_evals::create_image)
+                                    .service(api::v1::hosted_evals::create_sandbox)
+                                    .service(api::v1::hosted_evals::get_sandbox)
+                                    .service(api::v1::hosted_evals::delete_sandbox)
+                                    .service(api::v1::hosted_evals::start_command)
+                                    .service(api::v1::hosted_evals::get_command)
+                                    .service(api::v1::hosted_evals::upload_file)
+                                    .service(api::v1::hosted_evals::download_file)
+                                    .service(api::v1::hosted_evals::create_upload)
+                                    .service(api::v1::hosted_evals::download_upload)
+                                    .service(api::v1::hosted_evals::upload_index)
+                                    .service(api::v1::hosted_evals::upload_job)
+                                    .service(api::v1::hosted_evals::upload_job_index)
+                                    .service(api::v1::hosted_evals::start_run)
+                                    .service(api::v1::hosted_evals::append_run_logs)
+                                    .service(api::v1::hosted_evals::end_run_logs)
+                                    .service(api::v1::hosted_evals::get_run_logs)
+                                    .service(api::v1::signals::create_signal)
+                                    .service(api::v1::signals::list_signals)
+                                    .service(api::v1::signals::list_signal_versions)
+                                    .service(api::v1::signals::get_signal)
+                                    .service(api::v1::signals::update_signal)
+                                    .service(api::v1::signals::delete_signal)
                                     // Debugger session lifecycle — SDK-driven
                                     // (project API key). update_name is CLI-only,
                                     // so it lives under /v1/cli, not here.
                                     .service(api::v1::rollouts::register_session)
                                     .service(api::v1::rollouts::lookup_cache)
+                                    .service(api::v1::rollouts::list_blocks)
+                                    .service(api::v1::rollouts::add_block)
                                     .service(api::v1::rollouts::delete),
                             )
                             .service({
@@ -1874,26 +2068,49 @@ fn main() -> anyhow::Result<()> {
                                     .service(routes::sql::json_to_sql)
                                     .service(routes::spans::search_spans)
                                     .service(routes::signal_events::search_signal_events)
-                                    .service(routes::rollouts::update_session_name);
+                                    .service(routes::rollouts::update_session_name)
+                                    .service(routes::static_sp::extract_system_prompt);
                                 #[cfg(feature = "signals")]
                                 let scope = scope
                                     .service(crate::signals::private::routes::submit_signal_job)
                                     .service(crate::signals::private::routes::test_signal)
-                                    .service(crate::agent::routes::post_agent_chat);
+                                    .service(crate::signals::private::routes::eval_signal)
+                                    .service(crate::signals::private::routes::eval_signal_prewarm)
+                                    .service(
+                                        crate::clustering::private::routes::send_new_cluster_notification,
+                                    )
+                                    .service(crate::agent::toolkit_routes::get_agent_toolkit)
+                                    .service(crate::agent::toolkit_routes::call_agent_tool);
                                 scope
                             });
-                        // Internal Slack-event receiver — the frontend verifies the Slack signature
-                        // and forwards verified events here. No HTTP auth (cluster-internal), same as
-                        // agent/chat. Signals-gated: it drives the agent.
+                        let app = app.service(audit::routes::create_audit_event);
+                        // Instance license; the Next.js route checks workspace ownership.
                         #[cfg(feature = "signals")]
+                        let app = app
+                            .service(license::routes::get_license)
+                            .service(license::routes::put_license);
+                        // Workspace-scoped internal routes; like projects/{project_id}, the
+                        // Next.js route checks the caller's workspace membership.
                         let app = app.service(
-                            web::scope("/api/v1/slack")
-                                .service(crate::agent::slack_events::slack_process),
+                            web::scope("/api/v1/workspaces/{workspace_id}")
+                                .service(routes::llm_profiles::probe_llm_profile)
+                                .service(routes::llm_profiles::create_llm_profile)
+                                .service(routes::llm_profiles::update_llm_profile)
+                                .service(routes::llm_profiles::delete_llm_profile),
                         );
-                        app.service(routes::probes::check_health)
-                            .service(routes::probes::check_ready)
+                        app.route(
+                            "/.well-known/oauth-protected-resource",
+                            web::get().to(auth::mcp_oauth::protected_resource_metadata),
+                        )
+                        .route(
+                            "/.well-known/oauth-protected-resource/v1/mcp",
+                            web::get().to(auth::mcp_oauth::protected_resource_metadata),
+                        )
+                        .service(routes::probes::check_health)
+                        .service(routes::probes::check_ready)
                     })
                     .bind(("0.0.0.0", port))?
+                    .shutdown_signal(shutdown_for_http.cancelled_owned())
                     .run()
                     .await
                 })
@@ -1912,7 +2129,8 @@ fn main() -> anyhow::Result<()> {
                         cache.clone(),
                         clickhouse.clone(),
                         queue.clone(),
-                        grpc_rate_limiter,
+                        spans_stream_publisher.clone(),
+                        ingestion_rate_limiter,
                     );
 
                     let process_logs_service = ProcessLogsService::new(
@@ -1935,9 +2153,7 @@ fn main() -> anyhow::Result<()> {
                                 .send_compressed(tonic::codec::CompressionEncoding::Gzip)
                                 .max_decoding_message_size(grpc_payload_limit),
                         )
-                        .serve_with_shutdown(grpc_address, async {
-                            wait_stop_signal("gRPC service").await;
-                        })
+                        .serve_with_shutdown(grpc_address, shutdown_for_grpc.cancelled_owned())
                         .await
                         .map_err(tonic_error_to_io_error)
                 })
@@ -1952,6 +2168,22 @@ fn main() -> anyhow::Result<()> {
             handle.thread().name().unwrap()
         );
         handle.join().expect("thread is not panicking")?;
+    }
+
+    // Also covers a server exiting on its own, not just SIGTERM.
+    shutdown.cancel();
+    worker_tasks.close();
+    let shutdown_timeout = Duration::from_millis(env::server::GRACEFUL_SHUTDOWN_TIMEOUT_MS.get());
+    // Build the timeout inside the async block: `tokio::time::timeout` registers
+    // its timer on construction, which panics outside the runtime context.
+    if general_runtime
+        .block_on(async { tokio::time::timeout(shutdown_timeout, worker_tasks.wait()).await })
+        .is_err()
+    {
+        log::warn!(
+            "Queue/stream consumers did not stop within {:?}; exiting anyway",
+            shutdown_timeout
+        );
     }
 
     // Servers have stopped (SIGTERM); the runtime + ingest deps are still alive here.

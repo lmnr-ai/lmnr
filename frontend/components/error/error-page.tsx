@@ -31,11 +31,11 @@ export default function ErrorPage({ error, backAction, backLabel }: ErrorPagePro
     <div className="flex flex-col items-center justify-center min-h-screen px-4">
       <div className="flex flex-col max-w-md w-full items-center gap-6">
         <div className="flex items-center justify-center rounded-full bg-destructive/10 size-16">
-          <TriangleAlert className="size-7 text-destructive" />
+          <TriangleAlert className="size-7 text-destructive-text" />
         </div>
 
         <div className="flex flex-col items-center gap-2">
-          <h1 className="text-2xl font-semibold text-center text-foreground">Something went wrong</h1>
+          <h1 className="text-2xl font-semibold tracking-tight text-center text-foreground">Something went wrong</h1>
           <p className="text-sm text-center text-secondary-foreground leading-relaxed">
             An unexpected error occurred. Please try again, or go back.
           </p>
@@ -48,11 +48,11 @@ export default function ErrorPage({ error, backAction, backLabel }: ErrorPagePro
             size="lg"
             variant="outline"
           >
-            <ArrowLeft className="size-4 transition-transform group-active:-translate-x-0.5" />
+            <ArrowLeft data-icon="inline-start" className="size-4 transition-transform group-active:-translate-x-0.5" />
             {backLabel}
           </Button>
           <Button onClick={handleRetry} className="gap-2 pl-3 pr-5 transition-transform" size="lg" variant="default">
-            <RefreshCw ref={refreshIconRef} className="size-4" />
+            <RefreshCw data-icon="inline-start" ref={refreshIconRef} className="size-4" />
             Try again
           </Button>
         </div>

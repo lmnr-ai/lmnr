@@ -1,28 +1,18 @@
-import { TooltipPortal } from "@radix-ui/react-tooltip";
 import { type ColumnDef } from "@tanstack/react-table";
 
 import ClientTimestampFormatter from "@/components/client-timestamp-formatter";
+import { CostCell, DurationCell, TokensCell } from "@/components/traces/cells";
+import UserIdCell from "@/components/traces/user-preview/user-id-cell";
+import CopyTooltip from "@/components/ui/copy-tooltip";
 import { type ColumnFilter } from "@/components/ui/infinite-datatable/ui/datatable-filter/utils";
 import Mono from "@/components/ui/mono";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { type SessionRow } from "@/lib/traces/types";
 
-const format = new Intl.NumberFormat("en-US", {
-  style: "currency",
-  currency: "USD",
-  maximumFractionDigits: 5,
-  minimumFractionDigits: 1,
-});
+import FirstInputCell from "./first-input-cell";
 
-const detailedFormat = new Intl.NumberFormat("en-US", {
-  style: "currency",
-  currency: "USD",
-  maximumFractionDigits: 8,
-});
-
-const numberFormat = new Intl.NumberFormat("en-US");
-
-const formatTokens = (value: number | null | undefined) => (value == null ? "-" : numberFormat.format(value));
+// Ingestion maps NULL Postgres times to epoch 0 in ClickHouse, so an all-in-flight session would render as 1970.
+export const isRenderableActivity = (value: unknown): boolean =>
+  Boolean(value) && new Date(String(value)).getTime() > 0;
 
 export const filters: ColumnFilter[] = [
   {
@@ -63,12 +53,19 @@ export const columns: ColumnDef<SessionRow, any>[] = [
     header: "ID",
     id: "id",
     cell: (row) => (
-      <div className="min-h-6 flex items-center">
-        <Mono className="text-xs truncate">{row.getValue()}</Mono>
-      </div>
+      <CopyTooltip value={String(row.getValue())} className="block truncate">
+        <Mono className="text-xs">{row.getValue()}</Mono>
+      </CopyTooltip>
     ),
     size: 200,
     meta: { sql: "session_id" },
+  },
+  {
+    cell: (row) => <FirstInputCell value={row.getValue()} />,
+    accessorFn: (row) => row.firstInput,
+    header: "Input",
+    id: "first_input",
+    size: 360,
   },
   {
     accessorFn: (row) => row.startTime,
@@ -76,75 +73,57 @@ export const columns: ColumnDef<SessionRow, any>[] = [
     cell: (row) => <ClientTimestampFormatter timestamp={String(row.getValue())} />,
     id: "start_time",
     size: 150,
+    enableSorting: true,
     meta: { sql: "start_time" },
   },
   {
-    accessorFn: (row) => (row.duration ?? 0).toFixed(2) + "s",
+    accessorFn: (row) => row.endTime,
+    header: "Last activity",
+    cell: (row) =>
+      isRenderableActivity(row.getValue()) ? <ClientTimestampFormatter timestamp={String(row.getValue())} /> : "-",
+    id: "end_time",
+    size: 150,
+    enableSorting: true,
+    meta: { sql: "end_time" },
+  },
+  {
+    accessorFn: (row) => row.duration ?? 0,
     header: "Duration",
     id: "duration",
     size: 100,
+    enableSorting: true,
     meta: { sql: "duration" },
+    // SessionRow.duration is stored in seconds; convert to ms for the cell.
+    cell: (row) => <DurationCell durationMs={((row.getValue() as number) ?? 0) * 1000} />,
   },
   {
     accessorFn: (row) => row.totalCost,
     header: "Cost",
     id: "total_cost",
+    enableSorting: true,
     meta: { sql: "total_cost" },
-    cell: (row) => {
-      if (row.getValue() > 0) {
-        return (
-          <TooltipProvider delayDuration={100}>
-            <Tooltip>
-              <TooltipTrigger asChild className="relative p-0">
-                <div className="truncate">{format.format(row.getValue())}</div>
-              </TooltipTrigger>
-              <TooltipPortal>
-                <TooltipContent side="bottom" className="p-2 border">
-                  <div>
-                    <div className="flex justify-between space-x-2">
-                      <span>Input cost</span>
-                      <span>{detailedFormat.format(row.row.original.inputCost)}</span>
-                    </div>
-                    <div className="flex justify-between space-x-2">
-                      <span>Output cost</span>
-                      <span>{detailedFormat.format(row.row.original.outputCost)}</span>
-                    </div>
-                  </div>
-                </TooltipContent>
-              </TooltipPortal>
-            </Tooltip>
-          </TooltipProvider>
-        );
-      }
-
-      return "-";
-    },
-    size: 120,
+    cell: (row) => <CostCell stats={row.row.original} />,
+    size: 100,
   },
   {
-    accessorFn: (row) => row.totalTokens ?? "-",
+    accessorFn: (row) => row.totalTokens ?? 0,
     header: "Tokens",
     id: "total_tokens",
+    enableSorting: true,
     meta: { sql: "total_tokens" },
-    cell: (row) => (
-      <div className="truncate">
-        {formatTokens(row.row.original.inputTokens)}
-        {" → "}
-        {formatTokens(row.row.original.outputTokens)}
-        {` (${formatTokens(row.row.original.totalTokens)})`}
-      </div>
-    ),
-    size: 180,
+    cell: (row) => <TokensCell stats={row.row.original} showCacheInline />,
+    size: 220,
   },
   {
     accessorFn: (row) => row.traceCount ?? 0,
     header: "Traces",
     id: "trace_count",
     size: 100,
+    enableSorting: true,
     meta: { sql: "trace_count" },
   },
   {
-    cell: (row) => <Mono className="text-xs">{row.getValue()}</Mono>,
+    cell: (row) => <UserIdCell userId={row.getValue()} />,
     accessorFn: (row) => row.userId ?? "-",
     header: "User ID",
     id: "user_id",
@@ -154,10 +133,12 @@ export const columns: ColumnDef<SessionRow, any>[] = [
 
 export const defaultSessionsColumnOrder = [
   "id",
+  "first_input",
+  "user_id",
   "start_time",
+  "end_time",
   "duration",
   "total_cost",
   "total_tokens",
   "trace_count",
-  "user_id",
 ];

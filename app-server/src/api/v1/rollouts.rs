@@ -1,10 +1,12 @@
-use actix_web::{HttpResponse, delete, post, web};
+use actix_web::{HttpRequest, HttpResponse, delete, get, post, web};
 use std::sync::Arc;
 use uuid::Uuid;
 
+use super::debugger::{AddBlockRequest, handle_add_block, handle_list_blocks};
 use crate::{
-    db::project_api_keys::ProjectApiKey,
+    audit,
     cache::Cache,
+    db::project_api_keys::ProjectApiKey,
     db::{
         DB,
         debugger_sessions::{create_or_update_debugger_session, delete_debugger_session},
@@ -28,6 +30,7 @@ pub struct RegisterSessionRequest {
 /// sessions — registration is explicit.
 #[post("rollouts/{session_id}")]
 pub async fn register_session(
+    req: HttpRequest,
     path: web::Path<Uuid>,
     project_api_key: ProjectApiKey,
     body: web::Json<RegisterSessionRequest>,
@@ -40,6 +43,7 @@ pub async fn register_session(
 
     let session =
         create_or_update_debugger_session(&db.pool, &session_id, &project_id, name).await?;
+    audit::target_named(&req, session.id, session.name.clone());
 
     Ok(HttpResponse::Ok().json(session))
 }
@@ -86,8 +90,43 @@ pub async fn lookup_cache(
     Ok(HttpResponse::Ok().json(outcome))
 }
 
+/// `GET /v1/rollouts/{session_id}/blocks` — list a session's blocks, oldest
+/// first. Unknown or cross-project session → 404; a registered session with no
+/// blocks yet → 200 with an empty list.
+#[get("rollouts/{session_id}/blocks")]
+pub async fn list_blocks(
+    path: web::Path<Uuid>,
+    project_api_key: ProjectApiKey,
+    db: web::Data<DB>,
+) -> ResponseResult {
+    handle_list_blocks(project_api_key.project_id, path.into_inner(), &db).await
+}
+
+/// `POST /v1/rollouts/{session_id}/blocks` — append a block to a session,
+/// returning the new block id. Unknown or cross-project session → 404 (the
+/// insert is gated on the session existing in the project). Used by the CLI
+/// (`debug session add-note`) to attach standalone `text` notes.
+#[post("rollouts/{session_id}/blocks")]
+pub async fn add_block(
+    path: web::Path<Uuid>,
+    project_api_key: ProjectApiKey,
+    body: web::Json<AddBlockRequest>,
+    db: web::Data<DB>,
+    pubsub: web::Data<Arc<PubSub>>,
+) -> ResponseResult {
+    handle_add_block(
+        project_api_key.project_id,
+        path.into_inner(),
+        body.into_inner(),
+        &db,
+        pubsub.get_ref().as_ref(),
+    )
+    .await
+}
+
 #[delete("rollouts/{session_id}")]
 pub async fn delete(
+    req: HttpRequest,
     path: web::Path<String>,
     project_api_key: ProjectApiKey,
     db: web::Data<DB>,
@@ -98,6 +137,7 @@ pub async fn delete(
         Uuid::parse_str(&path.into_inner()).map_err(|_| anyhow::anyhow!("Invalid session ID"))?;
     let project_id = project_api_key.project_id;
 
+    audit::target(&req, [session_id]).await;
     delete_debugger_session(&db.pool, &session_id, &project_id).await?;
 
     // Send deletion event to frontend via SSE

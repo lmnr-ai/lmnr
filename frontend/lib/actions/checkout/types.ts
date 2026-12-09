@@ -5,9 +5,8 @@ export type TierConfigEntry = {
   overageMegabytesLookupKey: string;
   overageSignalCostLookupKey: string;
   includedBytes: number;
-  // Included signal budget in micro-USD (1e-6 USD). Signals are billed by the
-  // token cost the agent spends, so the allowance is a dollar amount stored as
-  // micro-USD to stay integer-safe. $15 Hobby, $50 Pro.
+  // Signals usage included every billing period, in micro-USD. Must match
+  // `subscription_tiers.signal_cost_included_micro_usd` and `TIERS[*].includedSignalCostUsd`.
   includedSignalCostMicroUsd: number;
 };
 
@@ -17,18 +16,23 @@ export const TIER_CONFIG = {
     overageMegabytesLookupKey: "hobby_monthly_2026_03_overage_megabytes",
     overageSignalCostLookupKey: "hobby_monthly_2026_06_overage_signal_cost",
     includedBytes: 3 * 1024 ** 3,
-    includedSignalCostMicroUsd: 15_000_000,
+    includedSignalCostMicroUsd: 0,
   },
   pro: {
     lookupKey: "pro_monthly_2026_02",
     overageMegabytesLookupKey: "pro_monthly_2026_03_overage_megabytes",
     overageSignalCostLookupKey: "pro_monthly_2026_06_overage_signal_cost",
-    includedBytes: 10 * 1024 ** 3,
+    includedBytes: 100 * 1024 ** 3,
     includedSignalCostMicroUsd: 50_000_000,
   },
 } as const;
 
 export type PaidTier = keyof typeof TIER_CONFIG;
+
+export const TRIAL_DAYS = 14;
+
+// Set on the return from trial card setup started by an upgrade: the tier whose dialog reopens.
+export const TRIAL_UPGRADE_PARAM = "upgrade";
 
 export const DATAPLANE_ADDON_LOOKUP_KEY = "pro_monthly_2026_02_addon_dataplane";
 
@@ -67,12 +71,14 @@ export const METER_EVENT_NAMES = {
 } as const;
 
 export const LOOKUP_KEY_DISPLAY_NAMES: Record<string, string> = {
-  // Base tiers
-  hobby_monthly_2026_02: "Hobby plan",
-  pro_monthly_2026_02: "Pro plan",
-  hobby_monthly_2025_04: "Hobby plan",
-  hobby_monthly_2026_02_legacy: "Hobby plan",
-  pro_monthly_2025_04: "Pro plan",
+  // Base tiers. "Pro" is the display name of the internal "hobby" tier and
+  // "Scale" of the internal "pro" tier; the Stripe lookup keys are immutable
+  // identifiers and keep the old names.
+  hobby_monthly_2026_02: "Pro plan",
+  pro_monthly_2026_02: "Scale plan",
+  hobby_monthly_2025_04: "Pro plan",
+  hobby_monthly_2026_02_legacy: "Pro plan",
+  pro_monthly_2025_04: "Scale plan",
   // Overage - bytes
   hobby_monthly_2026_03_overage_megabytes: "Data overage",
   pro_monthly_2026_03_overage_megabytes: "Data overage",
@@ -101,6 +107,14 @@ export interface SubscriptionDetails {
   currentPeriodEnd: number;
   cancelAtPeriodEnd: boolean;
   stripeCustomerId: string;
+  // Set only while the subscription is a trial (unix seconds).
+  trialEnd: number | null;
+  hasPaymentMethod: boolean;
+}
+
+export interface ActiveTrialInfo {
+  endsAt: string;
+  convertsToPaid: boolean;
 }
 
 export interface UpcomingInvoiceInfo {

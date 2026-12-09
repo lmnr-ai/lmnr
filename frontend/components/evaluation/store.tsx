@@ -7,8 +7,9 @@ import { persist } from "zustand/middleware";
 import { shallow } from "zustand/shallow";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 
-import { type CustomColumn } from "@/components/ui/columns-menu";
+import type { CustomColumn } from "@/components/ui/columns-menu/types";
 import { type EvalQueryColumn } from "@/lib/actions/evaluation/query-builder";
+import { scoreColumnSql } from "@/lib/evaluation/columns";
 import { type EvalRow } from "@/lib/evaluation/types";
 
 import { DataCell } from "./columns/data-cell";
@@ -52,10 +53,25 @@ export interface EvalStoreState {
   addScoreName: (name: string) => void;
 }
 
-export const selectVisibleColumnDefs = (
-  columnDefs: ColumnDef<EvalRow>[],
-  isComparison: boolean
-): ColumnDef<EvalRow>[] => columnDefs.filter((c) => !c.meta?.hidden && !(isComparison && c.id === "output"));
+export const BASE_COLUMN_ORDER = [
+  "status",
+  "taskId",
+  "index",
+  "data",
+  "target",
+  "metadata",
+  "output",
+  "duration",
+  "cost",
+];
+// Default visibility: status + task + data + score:*.
+export const DEFAULT_HIDDEN_COLUMNS = ["index", "target", "metadata", "output", "duration", "cost"];
+
+/** Fixed columns: no header drag/hide, and left out of the Columns menu. */
+export const EVAL_LOCKED_COLUMNS = ["status"];
+
+export const selectVisibleColumnDefs = (columnDefs: ColumnDef<EvalRow>[]): ColumnDef<EvalRow>[] =>
+  columnDefs.filter((c) => !c.meta?.hidden);
 
 export function buildColumnDefs({
   scoreNames,
@@ -68,8 +84,8 @@ export function buildColumnDefs({
 }): ColumnDef<EvalRow>[] {
   const scoreCols = scoreNames.map((name) => createScoreColumnDef(name));
 
-  // Don't include custom columns in shared evaluations to prevent
-  // browser-persisted custom SQL from being executed.
+  // Don't include custom columns in shared evaluations: the shared routes only resolve
+  // built-in and score column ids (`resolveEvalColumns`) and would drop them anyway.
   const customCols: ColumnDef<EvalRow>[] = isShared
     ? []
     : customColumns.map((cc) => ({
@@ -81,6 +97,8 @@ export function buildColumnDefs({
         meta: {
           sql: cc.sql,
           dataType: cc.dataType,
+          // Numeric typing makes filters compare as numbers and Task sorting average, matching the displayed mean.
+          ...(cc.dataType === "number" && { dbType: "Float64" }),
           filterable: true,
           comparable: true,
           isCustom: true,
@@ -119,12 +137,7 @@ export function buildStatsParams(
       if (id.startsWith("score:")) {
         const name = id.slice("score:".length);
         if (!scoreNames.includes(name)) return;
-        filterColPayload.push({
-          id,
-          sql: `simpleJSONExtractFloat(scores, '${name.replace(/[\\']/g, "\\$&")}')`,
-          comparable: true,
-          dbType: "Float64",
-        });
+        filterColPayload.push({ id, ...scoreColumnSql(name), comparable: true });
         return;
       }
       const col = columnDefs.find((c) => c.id === id);
@@ -179,7 +192,7 @@ function createEvalStore({ initialScoreNames, isShared = false }: EvalStoreInit)
   return createStore<EvalStoreState>()(
     persist(
       (set, get) => ({
-        heatmapEnabled: false,
+        heatmapEnabled: true,
         isShared,
         scoreNames: initialScoreNames,
 

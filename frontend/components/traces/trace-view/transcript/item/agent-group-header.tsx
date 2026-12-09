@@ -1,5 +1,5 @@
 import { Bot, ChevronRight } from "lucide-react";
-import React, { useCallback, useMemo } from "react";
+import React, { memo, useCallback, useMemo } from "react";
 
 import { SpanStatsShield } from "@/components/traces/trace-view/span-stats-shield";
 import { type TranscriptListGroup } from "@/components/traces/trace-view/store/base";
@@ -7,6 +7,7 @@ import {
   CollapsedPreviewBlock,
   type PreviewMap,
 } from "@/components/traces/trace-view/transcript/item/collapsed-preview-block";
+import { useElevation } from "@/components/ui/surface";
 import { cn } from "@/lib/utils";
 
 export interface AgentGroupHeaderProps {
@@ -19,7 +20,7 @@ export interface AgentGroupHeaderProps {
   className?: string;
 }
 
-export function AgentGroupHeader({
+function AgentGroupHeaderInner({
   group,
   collapsed,
   previews,
@@ -58,19 +59,25 @@ export function AgentGroupHeader({
   const isLoadingOutput = outputPreview === undefined;
   const outputText = typeof outputPreview === "string" && outputPreview !== "" ? outputPreview : null;
 
+  // The subagent card floats two surfaces above the transcript (no shadow); its expanded
+  // children paint the same surface via GroupChildWrapper.
+  const { className: elevationClassName, style: elevationStyle } = useElevation({ offset: 2 });
+
   return (
     <div
       className={cn(
-        "mx-2 border bg-muted/80 overflow-hidden cursor-pointer transition-colors hover:bg-muted",
+        "mx-2 border overflow-hidden cursor-pointer transition-colors hover:overlay-hover",
+        elevationClassName,
         collapsed ? "rounded-lg" : "rounded-t-lg",
         className
       )}
+      style={elevationStyle}
       onClick={handleToggle}
     >
       <div className={cn("flex flex-col flex-1 min-w-0 px-2 py-2", collapsed && "gap-1")}>
         <div className="flex gap-2 items-center min-w-0">
-          <div className="flex items-center justify-center z-10 rounded shrink-0 bg-subagent/70 size-5 min-w-5 min-h-5">
-            <Bot size={14} />
+          <div className="flex items-center justify-center z-10 rounded shrink-0 bg-subagent-icon-background size-5 min-w-5 min-h-5">
+            <Bot size={14} className="text-white" />
           </div>
           <span className="font-medium text-[13px] whitespace-nowrap truncate">{displayName}</span>
           <div className="flex items-center shrink-0 ml-auto gap-2">
@@ -109,6 +116,35 @@ export function AgentGroupHeader({
   );
 }
 
+// Compare only the map entries this header reads so an unrelated preview
+// landing doesn't re-render every header.
+function areAgentGroupHeaderPropsEqual(prev: AgentGroupHeaderProps, next: AgentGroupHeaderProps) {
+  if (
+    prev.group !== next.group ||
+    prev.collapsed !== next.collapsed ||
+    prev.onToggle !== next.onToggle ||
+    prev.className !== next.className
+  ) {
+    return false;
+  }
+
+  const firstLlmSpanId = next.group.firstLlmSpanId;
+  const outputSpanId = next.group.lastLlmSpanId ?? next.group.firstLlmSpanId;
+
+  const agentNameKey = firstLlmSpanId ?? "";
+  if (prev.agentNames[agentNameKey] !== next.agentNames[agentNameKey]) return false;
+
+  // Preview lookups only feed the collapsed layout.
+  if (next.collapsed) {
+    if (firstLlmSpanId && prev.inputPreviews[firstLlmSpanId] !== next.inputPreviews[firstLlmSpanId]) return false;
+    if (outputSpanId && prev.previews[outputSpanId] !== next.previews[outputSpanId]) return false;
+  }
+
+  return true;
+}
+
+export const AgentGroupHeader = memo(AgentGroupHeaderInner, areAgentGroupHeaderPropsEqual);
+
 export function GroupChildWrapper({
   isLast = false,
   children,
@@ -118,9 +154,17 @@ export function GroupChildWrapper({
   children: React.ReactNode;
   className?: string;
 }) {
+  const { className: elevationClassName, style: elevationStyle } = useElevation({ offset: 2 });
+
   return (
     <div
-      className={cn("mx-2 border-x transition-colors", { "border-b rounded-b-lg overflow-hidden": isLast }, className)}
+      className={cn(
+        "mx-2 border-x transition-colors",
+        elevationClassName,
+        { "border-b rounded-b-lg overflow-hidden": isLast },
+        className
+      )}
+      style={elevationStyle}
     >
       {children}
     </div>

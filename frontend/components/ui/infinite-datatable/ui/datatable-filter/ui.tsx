@@ -1,24 +1,22 @@
-import { TooltipPortal } from "@radix-ui/react-tooltip";
 import { find, get, head, isEmpty, isEqual, map } from "lodash";
-import { ListFilter, X } from "lucide-react";
 import { memo, type PropsWithChildren, useCallback, useMemo, useState } from "react";
 
-import { Badge } from "@/components/ui/badge.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import {
   BOOLEAN_OPERATIONS,
   type ColumnFilter,
   dataTypeOperationsMap,
+  getColumnOperations,
   JSON_OPERATIONS,
   NUMBER_OPERATIONS,
   STRING_OPERATIONS,
+  toFilterDataType,
 } from "@/components/ui/infinite-datatable/ui/datatable-filter/utils.ts";
 import { Input } from "@/components/ui/input.tsx";
 import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from "@/components/ui/popover.tsx";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select.tsx";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip.tsx";
 import { type Filter, type FilterDataType } from "@/lib/actions/common/filters";
-import { Operator } from "@/lib/actions/common/operators";
+import { EMPTINESS_OPTIONS, Operator, valueForOperator } from "@/lib/actions/common/operators";
 import { cn } from "@/lib/utils.ts";
 
 interface FilterUIProps {
@@ -70,9 +68,7 @@ const FilterPopover = ({
   const handleApplyFilters = useCallback(
     (filter: { column: string; operator: Operator; value: string | number | string[] }) => {
       const column = find(columns, ["key", filter.column]);
-      const uiDataType = column?.dataType || "string";
-      // Map "enum" to "string" for the filter schema — enum is a UI-only concept
-      const dataType: FilterDataType = uiDataType === "enum" ? "string" : uiDataType;
+      const dataType: FilterDataType = toFilterDataType(column?.dataType || "string");
 
       const filterValue = dataType === "array" && typeof filter.value === "string" ? [filter.value] : filter.value;
 
@@ -80,6 +76,9 @@ const FilterPopover = ({
       if (!filters.some((f) => isEqual(f, filterToAdd))) {
         onAddFilter(filterToAdd);
       }
+      // Clear the value so reopening the popover doesn't re-apply stale input;
+      // keep column/operator so adding several filters on one column (e.g. metadata keys) stays quick.
+      setFilter((prev) => ({ ...prev, value: "" }));
     },
     [columns, filters, onAddFilter]
   );
@@ -98,10 +97,15 @@ const FilterPopover = ({
           [field]: value,
         }));
       } else {
-        setFilter((prev) => ({
-          ...prev,
-          [field]: value,
-        }));
+        setFilter((prev) =>
+          field === "operator"
+            ? {
+                ...prev,
+                operator: value as Operator,
+                value: valueForOperator(value as Operator, prev.operator, prev.value),
+              }
+            : { ...prev, [field]: value }
+        );
       }
     },
     [columns]
@@ -141,7 +145,7 @@ const FilterPopover = ({
                         size="sm"
                         className={cn(
                           "h-7 text-xs font-mono px-2 py-1",
-                          isApplied && "bg-primary/10 border-primary text-primary cursor-default"
+                          isApplied && "bg-primary/10 border-primary text-primary-text cursor-default"
                         )}
                         onClick={() => handleApplyFilters(presetFilter)}
                         disabled={isApplied}
@@ -221,7 +225,7 @@ const FilterInputs = ({ filter, columns, onValueChange }: FilterInputsProps) => 
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
-          {dataTypeOperationsMap[dataType].map(({ key, label }) => (
+          {getColumnOperations(column, dataType).map(({ key, label }) => (
             <SelectItem key={key} value={key}>
               {label}
             </SelectItem>
@@ -229,8 +233,28 @@ const FilterInputs = ({ filter, columns, onValueChange }: FilterInputsProps) => 
         </SelectContent>
       </Select>
     ),
-    [dataType, filter.operator, onValueChange]
+    [column, dataType, filter.operator, onValueChange]
   );
+
+  if (filter.operator === Operator.Is) {
+    return (
+      <>
+        {renderOperatorSelect()}
+        <Select value={filter.value} onValueChange={(value) => onValueChange({ field: "value", value })}>
+          <SelectTrigger className="font-medium flex-1">
+            <SelectValue placeholder="Select..." />
+          </SelectTrigger>
+          <SelectContent>
+            {EMPTINESS_OPTIONS.map((option) => (
+              <SelectItem key={option.value} value={option.value}>
+                {option.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </>
+    );
+  }
 
   switch (column?.dataType) {
     case "json":
@@ -238,7 +262,7 @@ const FilterInputs = ({ filter, columns, onValueChange }: FilterInputsProps) => 
         <>
           <Input
             type="text"
-            className="h-7 hide-arrow"
+            className="h-7 hide-arrow bg-transparent"
             placeholder="key"
             value={currentKey}
             onChange={(e) => {
@@ -248,7 +272,7 @@ const FilterInputs = ({ filter, columns, onValueChange }: FilterInputsProps) => 
           />
           <Input
             type="text"
-            className="h-7 hide-arrow"
+            className="h-7 hide-arrow bg-transparent"
             placeholder="value"
             value={currentValue}
             onChange={(e) => {
@@ -304,7 +328,7 @@ const FilterInputs = ({ filter, columns, onValueChange }: FilterInputsProps) => 
           {renderOperatorSelect()}
           <Input
             type="number"
-            className="h-7 hide-arrow"
+            className="h-7 hide-arrow bg-transparent"
             placeholder="value"
             value={filter.value}
             onChange={(e) => onValueChange({ field: "value", value: e.target.value })}
@@ -318,7 +342,7 @@ const FilterInputs = ({ filter, columns, onValueChange }: FilterInputsProps) => 
           {renderOperatorSelect()}
           <Input
             type="text"
-            className="h-7 hide-arrow"
+            className="h-7 hide-arrow bg-transparent"
             placeholder="value"
             value={filter.value}
             onChange={(e) => onValueChange({ field: "value", value: e.target.value })}
@@ -327,68 +351,4 @@ const FilterInputs = ({ filter, columns, onValueChange }: FilterInputsProps) => 
       );
   }
 };
-
-const PureFilterList = ({
-  filters,
-  onRemoveFilter,
-  className,
-}: {
-  filters: Filter[];
-  onRemoveFilter: (filter: Filter) => void;
-  className?: string;
-}) => {
-  if (filters.length === 0) {
-    return null;
-  }
-
-  return (
-    <div className="flex gap-2 flex-wrap">
-      {filters.map((f, index) => (
-        <TooltipProvider key={`${index}-${f.column}-${f.value}-${f.operator}`}>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Badge
-                className={cn("flex gap-2 border-primary bg-primary/10 py-1 px-2 min-w-8", className)}
-                variant="outline"
-              >
-                <ListFilter className="w-3 h-3 text-primary" />
-                <span className="text-xs text-primary truncate font-mono">
-                  {f.column}{" "}
-                  {get(
-                    find(
-                      [...STRING_OPERATIONS, ...NUMBER_OPERATIONS, ...JSON_OPERATIONS, ...BOOLEAN_OPERATIONS],
-                      ["key", f.operator]
-                    ),
-                    "label",
-                    f.operator
-                  )}{" "}
-                  {f.value}
-                </span>
-                <Button onClick={() => onRemoveFilter(f)} className="p-0 h-fit group" variant="ghost">
-                  <X className="w-3 h-3 text-primary/70 group-hover:text-primary" />
-                </Button>
-              </Badge>
-            </TooltipTrigger>
-            <TooltipPortal>
-              <TooltipContent>
-                {f.column}{" "}
-                {get(
-                  find(
-                    [...STRING_OPERATIONS, ...NUMBER_OPERATIONS, ...JSON_OPERATIONS, ...BOOLEAN_OPERATIONS],
-                    ["key", f.operator]
-                  ),
-                  "label",
-                  f.operator
-                )}{" "}
-                {f.value}
-              </TooltipContent>
-            </TooltipPortal>
-          </Tooltip>
-        </TooltipProvider>
-      ))}
-    </div>
-  );
-};
-
-export const FilterList = memo(PureFilterList);
 export default memo(FilterPopover);

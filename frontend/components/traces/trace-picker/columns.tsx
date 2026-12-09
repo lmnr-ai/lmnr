@@ -1,6 +1,7 @@
 import { type ColumnDef } from "@tanstack/react-table";
 
 import ClientTimestampFormatter from "@/components/client-timestamp-formatter";
+import { DurationCell, TokensCell } from "@/components/traces/cells";
 import SpanTypeIcon from "@/components/traces/span-type-icon";
 import { Skeleton } from "@/components/ui/skeleton.tsx";
 import { SpanType, type TraceRow } from "@/lib/traces/types";
@@ -9,8 +10,8 @@ import { cn } from "@/lib/utils";
 
 const StatusCell = ({ value }: { value: unknown }) => (
   <div
-    className={cn("min-h-6 w-1.5 rounded-[2.5px] bg-success-bright", {
-      "bg-destructive-bright": value === "error",
+    className={cn("min-h-6 w-1.5 rounded-[2.5px] bg-success", {
+      "bg-destructive": value === "error",
     })}
   />
 );
@@ -42,20 +43,11 @@ const TopSpanCell = ({ row }: { row: TraceRow }) => {
           {row.topSpanName}
         </div>
       ) : (
-        <Skeleton className="w-14 h-4 text-secondary-foreground py-0.5 bg-secondary rounded-full text-sm" />
+        <Skeleton className="w-14 h-4 text-secondary-foreground py-0.5 rounded-full text-sm" />
       )}
     </div>
   );
 };
-
-const TokensCell = ({ row }: { row: TraceRow }) => (
-  <div className="truncate">
-    {`${row.inputTokens ?? "-"}`}
-    {" → "}
-    {`${row.outputTokens ?? "-"}`}
-    {` (${row.totalTokens ?? "-"})`}
-  </div>
-);
 
 export const tracePickerColumns: ColumnDef<TraceRow, any>[] = [
   {
@@ -80,22 +72,17 @@ export const tracePickerColumns: ColumnDef<TraceRow, any>[] = [
     size: 120,
   },
   {
-    accessorFn: (row) => {
-      const start = new Date(row.startTime);
-      const end = new Date(row.endTime);
-      if (isNaN(start.getTime()) || isNaN(end.getTime()) || end < start) return "-";
-      return `${((end.getTime() - start.getTime()) / 1000).toFixed(2)}s`;
-    },
     header: "Duration",
     id: "duration",
-    size: 120,
+    cell: (row) => <DurationCell startTime={row.row.original.startTime} endTime={row.row.original.endTime} />,
+    size: 100,
   },
   {
-    accessorFn: (row) => row.totalTokens ?? "-",
+    accessorFn: (row) => row.totalTokens ?? 0,
     header: "Tokens",
     id: "total_tokens",
-    cell: (row) => <TokensCell row={row.row.original} />,
-    size: 150,
+    cell: (row) => <TokensCell stats={row.row.original} />,
+    size: 160,
   },
 ];
 

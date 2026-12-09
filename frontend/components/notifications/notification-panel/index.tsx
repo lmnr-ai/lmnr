@@ -16,8 +16,8 @@ import { useNotificationPanelStore } from "@/components/notifications/notificati
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useProjectContext } from "@/contexts/project-context";
 import { type WebNotification } from "@/lib/actions/notifications";
+import { swrFetcher } from "@/lib/api/fetch-api";
 import { useToast } from "@/lib/hooks/use-toast";
-import { swrFetcher } from "@/lib/utils";
 
 // Re-exported so existing `@/components/notifications/notification-panel`
 // imports (e.g. notification-trigger.tsx) keep resolving without changes.
@@ -169,14 +169,15 @@ const NotificationPanel = () => {
                       href={`/project/${project.id}/settings?tab=alerts`}
                       onClick={close}
                       title="Alert settings"
-                      className="flex items-center justify-center rounded-md p-1 text-muted-foreground hover:text-foreground hover:bg-secondary/60 transition-colors"
+                      className="flex items-center justify-center rounded-md p-1 text-muted-foreground hover:text-foreground hover:overlay-hover transition-colors"
                     >
                       <Settings className="size-4" />
                     </Link>
                   )}
                   <button
+                    aria-label="Close"
                     onClick={close}
-                    className="flex items-center justify-center rounded-md p-1 text-muted-foreground hover:text-foreground hover:bg-secondary/60 transition-colors"
+                    className="flex items-center justify-center rounded-md p-1 text-muted-foreground hover:text-foreground hover:overlay-hover transition-colors"
                   >
                     <X className="size-4" />
                   </button>
@@ -205,7 +206,6 @@ const NotificationPanel = () => {
                         key={notification.id}
                         notification={notification}
                         formatted={formatted}
-                        projectId={project?.id}
                         onViewed={handleViewed}
                       />
                     ))}

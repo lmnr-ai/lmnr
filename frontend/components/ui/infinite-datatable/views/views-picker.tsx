@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, ChevronDown, FilePlus2, Layers2, Loader2, Pencil, Save, Search, Trash2, Undo2 } from "lucide-react";
+import { ChevronDown, FilePlus2, Layers2, Loader2, Save, Search, Undo2 } from "lucide-react";
 import { useCallback, useMemo, useRef, useState } from "react";
 import useSWR, { useSWRConfig } from "swr";
 
@@ -23,11 +23,13 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
+import { fetchApi, swrFetcher } from "@/lib/api/fetch-api";
 import { useToast } from "@/lib/hooks/use-toast";
-import { cn, swrFetcher } from "@/lib/utils";
+import { cn } from "@/lib/utils";
 
 import { useLastViewStore } from "./last-view-store";
 import { type View } from "./types";
+import ViewItem from "./view-item";
 import ViewNameDialog from "./view-name-dialog";
 
 interface ViewsPickerProps {
@@ -80,6 +82,7 @@ export default function ViewsPicker({
 
   const showDefault = !q || DEFAULT_LABEL.toLowerCase().includes(q);
   const noMatches = q.length > 0 && filteredViews.length === 0 && !showDefault;
+  const teamDefault = views?.find((v) => v.config.isDefault) ?? null;
 
   const contentRef = useRef<HTMLDivElement>(null);
 
@@ -111,9 +114,30 @@ export default function ViewsPicker({
     setLastViewId(projectId, resource, null);
   }, [onSelect, setLastViewId, projectId, resource]);
 
-  const handleManage = useCallback((view: View, action: "delete" | "rename", e: React.MouseEvent) => {
-    e.stopPropagation();
-    e.preventDefault();
+  // `view: null` makes the built-in Default view the project default by clearing the flag on the current default.
+  const handleSetDefault = useCallback(
+    async (view: View | null) => {
+      const target = view ?? teamDefault;
+      if (!target) return;
+      const { error } = await fetchApi<View>(`/api/projects/${projectId}/views/${target.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ isDefault: view !== null }),
+      });
+      if (error) {
+        toast({ variant: "destructive", title: error });
+        return;
+      }
+      await mutate(listKey);
+      toast({
+        title: `"${view?.name ?? DEFAULT_LABEL}" is now the project default view`,
+        description: "Teammates who haven't picked a view land on it.",
+      });
+    },
+    [projectId, listKey, mutate, toast, teamDefault]
+  );
+
+  const openDialog = useCallback((view: View, action: "delete" | "rename") => {
     setOpen(false);
     setPending({ view, action });
   }, []);
@@ -184,22 +208,27 @@ export default function ViewsPicker({
   const selected = views?.find((v) => v.id === currentViewId) ?? null;
   const triggerLabel = selected?.name ?? DEFAULT_LABEL;
 
+  const canSaveCurrent = currentViewId !== null && !!onSaveCurrent;
+  // Quick save only applies to an existing view; on the default view saving
+  // goes through the dropdown's "Save as new view" item.
+  const showQuickSave = dirty && canSaveCurrent;
+
   return (
-    <>
+    <div className="flex items-center">
       <DropdownMenu open={open} onOpenChange={handleOpenChange}>
         <DropdownMenuTrigger asChild>
-          <Button variant="outline" className="text-secondary-foreground gap-1 outline-0" disabled={isLoading}>
+          <Button
+            variant="outline"
+            className={cn("text-secondary-foreground gap-1 outline-0", showQuickSave && "rounded-r-none border-r-0")}
+            disabled={isLoading}
+          >
             <Layers2 className="size-3.5 shrink-0 opacity-70" />
             {isLoading ? (
               <Skeleton className="h-3.5 w-12" />
             ) : (
               <span className="truncate max-w-[180px]">{triggerLabel}</span>
             )}
-            {isSaving ? (
-              <Loader2 aria-label="Saving" className="size-3 shrink-0 animate-spin text-amber-500" />
-            ) : (
-              dirty && <span aria-label="Unsaved changes" className="size-1.5 shrink-0 rounded-full bg-amber-500" />
-            )}
+            {dirty && <span aria-label="Unsaved changes" className="size-1.5 shrink-0 rounded-full bg-amber-500" />}
             <ChevronDown className="size-3.5 shrink-0 opacity-60" />
           </Button>
         </DropdownMenuTrigger>
@@ -246,49 +275,42 @@ export default function ViewsPicker({
 
           <DropdownMenuLabel className={SECTION_LABEL_CLASS}>Views</DropdownMenuLabel>
           {showDefault && (
-            <DropdownMenuItem onSelect={handleReset} className="text-xs">
-              <span className="flex-1 truncate">{DEFAULT_LABEL}</span>
-              {currentViewId === null && <Check className="size-3.5 shrink-0" />}
-            </DropdownMenuItem>
+            <ViewItem
+              label={DEFAULT_LABEL}
+              active={currentViewId === null}
+              isDefault={!teamDefault && (views?.length ?? 0) > 0}
+              onPick={handleReset}
+              onSetDefault={teamDefault ? () => void handleSetDefault(null) : undefined}
+            />
           )}
-          {filteredViews.map((view) => {
-            const active = currentViewId === view.id;
-            return (
-              <DropdownMenuItem key={view.id} onSelect={() => handlePick(view)} className="group text-xs">
-                <span className="flex-1 truncate">{view.name}</span>
-                <span className="relative inline-flex h-5 w-11 shrink-0 items-center justify-end">
-                  {active && (
-                    <Check className="absolute inset-y-0 right-0 my-auto size-3.5 transition-opacity group-hover:opacity-0 group-focus-within:opacity-0" />
-                  )}
-                  <button
-                    type="button"
-                    aria-label={`Rename ${view.name}`}
-                    onClick={(e) => handleManage(view, "rename", e)}
-                    className={cn(
-                      "absolute right-6 inline-flex size-5 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity",
-                      "group-hover:opacity-100 focus-visible:opacity-100"
-                    )}
-                  >
-                    <Pencil className="size-3.5 shrink-0" />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`Delete ${view.name}`}
-                    onClick={(e) => handleManage(view, "delete", e)}
-                    className={cn(
-                      "absolute right-0 inline-flex size-5 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity",
-                      "group-hover:opacity-100 focus-visible:opacity-100"
-                    )}
-                  >
-                    <Trash2 className="size-3.5 shrink-0" />
-                  </button>
-                </span>
-              </DropdownMenuItem>
-            );
-          })}
+          {filteredViews.map((view) => (
+            <ViewItem
+              key={view.id}
+              label={view.name}
+              active={currentViewId === view.id}
+              isDefault={!!view.config.isDefault}
+              onPick={() => handlePick(view)}
+              onSetDefault={view.config.isDefault ? undefined : () => void handleSetDefault(view)}
+              onRename={() => openDialog(view, "rename")}
+              onDelete={() => openDialog(view, "delete")}
+            />
+          ))}
           {noMatches && <div className="px-2 py-3 text-center text-xs text-muted-foreground">No matches.</div>}
         </DropdownMenuContent>
       </DropdownMenu>
+      {showQuickSave && (
+        <Button
+          variant="outline"
+          size="icon"
+          aria-label="Save changes"
+          title="Save changes"
+          className="rounded-l-none border-l text-muted-foreground hover:text-secondary-foreground outline-0"
+          disabled={isSaving}
+          onClick={onSaveCurrent}
+        >
+          {isSaving ? <Loader2 className="size-3.5 shrink-0 animate-spin" /> : <Save className="size-3.5 shrink-0" />}
+        </Button>
+      )}
       <Dialog
         open={pending?.action === "delete"}
         onOpenChange={(next) => {
@@ -324,6 +346,6 @@ export default function ViewsPicker({
         submitLabel="Rename"
         onSave={handleRename}
       />
-    </>
+    </div>
   );
 }

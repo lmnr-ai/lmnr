@@ -3,6 +3,7 @@ import jwt from "jsonwebtoken";
 import { z } from "zod/v4";
 
 import { checkUserWorkspaceRole } from "@/lib/actions/workspace/utils";
+import { invalidateMemberAccessCache } from "@/lib/authorization";
 import { db } from "@/lib/db/drizzle";
 import {
   membersOfWorkspaces,
@@ -14,6 +15,7 @@ import {
 import { sendInvitationEmail } from "@/lib/emails/utils";
 import { Feature, isFeatureEnabled } from "@/lib/features/features";
 import { BASE_PATH } from "@/lib/utils";
+import { SSO_MANAGED_MEMBERSHIP_MESSAGE } from "@/lib/workspaces/types";
 
 const InviteUserSchema = z.object({
   workspaceId: z.guid(),
@@ -41,6 +43,7 @@ const createSelfHostedInvitation = async (workspaceId: string, email: string) =>
       workspaceId,
       memberRole: "member",
     });
+    await invalidateMemberAccessCache(workspaceId, [existingUser.id]);
 
     return { success: true, message: "User added to workspace successfully" };
   }
@@ -70,6 +73,10 @@ export const inviteUserToWorkspace = async (input: z.infer<typeof InviteUserSche
   const { workspaceId, email } = InviteUserSchema.parse(input);
 
   await checkUserWorkspaceRole({ workspaceId, roles: ["admin", "owner"] });
+
+  if (isFeatureEnabled(Feature.SSO_MANAGED_MEMBERSHIP)) {
+    throw new Error(SSO_MANAGED_MEMBERSHIP_MESSAGE);
+  }
 
   if (!isFeatureEnabled(Feature.SEND_EMAIL)) {
     return createSelfHostedInvitation(workspaceId, email);
@@ -121,7 +128,7 @@ export const inviteUserToWorkspace = async (input: z.infer<typeof InviteUserSche
       workspaceId,
     },
     (process.env.BETTER_AUTH_SECRET ?? process.env.NEXTAUTH_SECRET)!,
-    { expiresIn: "48h" }
+    { expiresIn: "7d" }
   );
 
   // Build from ORIGIN + the build-time-baked BASE_PATH, not the raw env URL: the

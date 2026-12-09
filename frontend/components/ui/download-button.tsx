@@ -6,7 +6,7 @@ import { cn } from "@/lib/utils";
 import { Button, type ButtonProps } from "./button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./dropdown-menu";
 
-const downloadFile = async (uri: string, filenameFallback: string, fileFormat?: string) => {
+export const downloadFile = async (uri: string, filenameFallback: string, fileFormat?: string) => {
   try {
     const response = await fetch(uri);
 
@@ -90,7 +90,7 @@ function DownloadButtonMultipleFormats({
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="end"
-        className="relative z-50 min-w-32 overflow-hidden rounded-md border bg-popover text-popover-foreground shadow-md"
+        className="relative z-50 min-w-32 overflow-hidden rounded-md border bg-surface-300 text-foreground-100 shadow-md"
       >
         {supportedFormats.map((format) => (
           <DropdownMenuItem

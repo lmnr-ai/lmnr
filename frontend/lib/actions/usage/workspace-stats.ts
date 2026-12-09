@@ -1,6 +1,7 @@
 import { eq } from "drizzle-orm";
 
 import { getWorkspaceUsage } from "@/lib/actions/workspace";
+import { billableSignalCostMicroUsd } from "@/lib/billing/usage-estimate";
 import { db } from "@/lib/db/drizzle";
 import { subscriptionTiers, workspaces } from "@/lib/db/migrations/schema";
 import { Feature, isFeatureEnabled } from "@/lib/features/features";
@@ -47,7 +48,7 @@ export async function getWorkspaceStats(workspaceId: string): Promise<WorkspaceS
   // Signal usage/limits are denominated in micro-USD (1e-6 USD): the cost is
   // already a dollar amount, so the overage cost is the overage itself in USD.
   const signalCostLimit = Number(limits.signalCostLimit);
-  const signalCostOverLimit = Math.max(signalCostUsedThisMonth - signalCostLimit, 0);
+  const signalCostOverLimit = billableSignalCostMicroUsd(usage.uncreditedSignalCostMicroUsd, signalCostLimit);
   const signalCostOverLimitUsd = signalCostOverLimit / 1_000_000;
 
   return {

@@ -1,14 +1,12 @@
 import { z } from "zod/v4";
 
 import { TimeRangeSchema } from "@/lib/actions/common/types";
+import type { SqlActor } from "@/lib/actions/sql";
 
 import { type AgentNamesResult, resolveAgentNames } from "./agent-names";
 import { extractUserInputsForSpans } from "./input-extraction";
-import { fetchSpanData, type InputSpanRow, PREVIEW_SPAN_TYPES } from "./queries";
+import { fetchSpanData, type InputSpanRow } from "./queries";
 import { type ResolveOptions, resolvePreviews, type SpanPreviewResult } from "./resolve";
-
-export { PREVIEW_SPAN_TYPES };
-export type { SpanPreviewResult };
 
 export const GetSpanPreviewsSchema = TimeRangeSchema.omit({ pastHours: true }).extend({
   projectId: z.guid(),
@@ -61,7 +59,7 @@ export async function processSpanPreviews(
  */
 export async function getSpanPreviews(
   input: z.infer<typeof GetSpanPreviewsSchema>,
-  options: ResolveOptions = {}
+  options: ResolveOptions & { actor?: SqlActor } = {}
 ): Promise<SpanPreviewsResult> {
   const { projectId, traceId, spanIds, spanTypes, startDate, endDate, inputSpanIds, promptHashes } =
     GetSpanPreviewsSchema.parse(input);
@@ -75,7 +73,8 @@ export async function getSpanPreviews(
     spanTypes,
     startDate,
     endDate,
-    inputSpanIds
+    inputSpanIds,
+    options.actor
   );
 
   const [previewsResult, agentNames] = await Promise.all([

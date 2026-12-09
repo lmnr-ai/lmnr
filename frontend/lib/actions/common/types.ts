@@ -1,8 +1,6 @@
 import { z } from "zod/v4";
 
-import { FilterSchema } from "./filters";
-
-export { FilterSchema };
+import { FilterSchema } from "./filter-schemas";
 
 const hasEmptyFilterValue = (value: unknown): boolean => {
   if (typeof value === "string") {

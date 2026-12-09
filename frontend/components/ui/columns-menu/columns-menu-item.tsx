@@ -37,7 +37,7 @@ export const ColumnsMenuItem = ({
     <div
       style={style}
       className={cn(
-        "relative flex cursor-default select-none items-center gap-2 rounded-sm px-2 py-1.5 text-xs transition-colors hover:bg-accent hover:text-accent-foreground w-full",
+        "relative flex cursor-default select-none items-center gap-2 rounded-sm px-2 py-1.5 text-xs transition-colors hover:overlay-hover hover:text-foreground-50 w-full",
         isLocked && "hidden"
       )}
     >
@@ -55,6 +55,7 @@ export const ColumnsMenuItem = ({
       <div className="flex items-center gap-2 flex-shrink-0 ml-auto">
         {onEdit && (
           <button
+            aria-label="Edit"
             className="text-muted-foreground hover:text-foreground"
             onClick={(e) => {
               e.stopPropagation();
@@ -66,7 +67,8 @@ export const ColumnsMenuItem = ({
         )}
         {onDelete && (
           <button
-            className="text-muted-foreground hover:text-destructive"
+            aria-label="Delete"
+            className="text-muted-foreground hover:text-destructive-text"
             onClick={(e) => {
               e.stopPropagation();
               onDelete();
