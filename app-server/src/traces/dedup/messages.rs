@@ -134,8 +134,8 @@ const AI_SDK_RESPONSE_ONLY_KEYS: [&str; 5] =
 ///   a programmatic (code-execution) caller is distinguished from;
 /// - AI SDK parts take the shape the SDK re-sends them in: `providerMetadata`
 ///   becomes `providerOptions`, and tool calls lose
-///   [`AI_SDK_RESPONSE_ONLY_KEYS`]. SDKs since lmnr-ts#398 record outputs in
-///   that shape already.
+///   [`AI_SDK_RESPONSE_ONLY_KEYS`]. Debug replay (lmnr-ts) maps
+///   `providerOptions` back.
 fn normalize_part(part: &mut Map<String, Value>) {
     if is_direct_tool_use(part) {
         part.shift_remove("caller");
@@ -598,8 +598,8 @@ mod tests {
     }
 
     /// AI SDK v7 (111d5aa8): the output is the step's content parts, the next
-    /// input the prompt the SDK built from them (`toResponseMessages`). SDKs
-    /// before lmnr-ts#398 record the parts as returned, later ones as re-sent.
+    /// input the prompt the SDK built from them (`toResponseMessages`). An
+    /// output already in the prompt's shape stays as is.
     #[tokio::test]
     async fn ai_sdk_turns_hash_like_their_next_prompt() {
         let metadata = json!({"anthropic": {"caller": {"type": "direct"}}});
