@@ -116,9 +116,12 @@ export const toDayKey = (date: Date): string => format(date, DAY_FORMAT);
 /** First day with its own section; earlier days are `older`. */
 export const olderCutoff = (now: Date): string => toDayKey(addDays(now, -(RECENT_DAYS - 1)));
 
-/** Local midnights of the days with their own section. */
+/**
+ * Local midnights of the days with their own section, latest first, led by tomorrow's: it caps Today
+ * where `dayRange` does, so a run past the browser's midnight (DB clock ahead) gets its own day.
+ */
 export const recentDayStarts = (now: Date): string[] =>
-  Array.from({ length: RECENT_DAYS }, (_, i) => startOfDay(addDays(now, -i)).toISOString());
+  Array.from({ length: RECENT_DAYS + 1 }, (_, i) => startOfDay(addDays(now, 1 - i)).toISOString());
 
 /** The sidebar section a calendar day falls in: the day itself while recent, else `older`. */
 export const toSectionKey = (day: string, now: Date = new Date()): string =>

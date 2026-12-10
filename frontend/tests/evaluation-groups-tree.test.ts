@@ -140,8 +140,11 @@ describe("evaluation groups by day", () => {
     const starts = recentDayStarts(now);
     assert.deepEqual(
       starts,
-      ["2026-12-07", "2026-12-06", "2026-12-05"].map((day) => dayRange(day, now)?.startTime)
+      ["2026-12-08", "2026-12-07", "2026-12-06", "2026-12-05"].map((day) => dayRange(day, now)?.startTime)
     );
+    // Today's bucket ends where its table range does; a run past it keeps its own day.
+    assert.equal(starts[0], dayRange("2026-12-07", now)?.endTime);
+    assert.equal(toSectionKey("2026-12-08", now), "2026-12-08");
     assert.equal(starts.at(-1), dayRange(OLDER_SECTION, now)?.endTime);
   });
 
