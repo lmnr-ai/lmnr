@@ -1,4 +1,4 @@
-import { type ValueFormat } from "@/lib/charts/value-format";
+import { type ValueFormat, ValueFormatTypeSchema } from "@/lib/charts/value-format";
 import { cn } from "@/lib/utils";
 
 import { FORMATS } from "./constants";
@@ -12,7 +12,8 @@ interface ValueFormatButtonsProps {
 /** One column's format; none selected keeps the default, and clicking the selected one clears it. */
 const ValueFormatButtons = ({ label, format, onChange }: ValueFormatButtonsProps) => (
   <div role="group" aria-label={label} className="grid grid-cols-5 gap-1.5">
-    {FORMATS.map(({ type, label: name, title, icon: Icon }) => {
+    {ValueFormatTypeSchema.options.map((type) => {
+      const { label: name, title, icon: Icon } = FORMATS[type];
       const selected = format?.type === type;
       return (
         <button

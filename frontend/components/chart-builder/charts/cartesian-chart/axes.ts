@@ -56,11 +56,8 @@ export const xScale = (kind: "line" | "bar", labels: XAxisLabels) => {
   };
 };
 
-/** Durations (seconds) tick on whole units of what they print in; everything else on round numbers. */
 const yTicks = (max: number, format?: ValueFormat) =>
-  format?.type === "duration"
-    ? durationTicks(max * 1000, Y_TICK_COUNT).map((ms) => Number((ms / 1000).toPrecision(12)))
-    : fixedCountTicks(max, Y_TICK_COUNT);
+  format?.type === "duration" ? durationTicks(max, Y_TICK_COUNT) : fixedCountTicks(max, Y_TICK_COUNT);
 
 /** `max` is the tallest point or stack; null (negative or all-zero data) keeps TanStack's nice ticks. */
 export const yScale = (max: number | null, format?: ValueFormat) => {

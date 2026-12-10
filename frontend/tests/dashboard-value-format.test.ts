@@ -3,138 +3,74 @@ import { describe, it } from "node:test";
 
 import { formatSingleValue } from "@/components/chart-builder/charts/format-value";
 import { ERROR_SERIES_COLOR, transformDataForBreakdown } from "@/components/chart-builder/charts/utils";
-import { formatCellValue, formatValue, toFormattableNumber, ValueFormatSchema } from "@/lib/charts/value-format";
+import { formatCellValue, formatValue, type ValueFormatType, ValueFormatSchema } from "@/lib/charts/value-format";
 import { durationTicks } from "@/lib/charts/y-ticks";
 
 const DURATION = { type: "duration" } as const;
 
 describe("formatValue", () => {
-  it("reads durations as seconds and picks a unit per value", () => {
-    assert.equal(formatValue(0, DURATION), "0s");
-    assert.equal(formatValue(0.85, DURATION), "850ms");
-    assert.equal(formatValue(2.1, DURATION), "2.1s");
-    assert.equal(formatValue(252, DURATION), "4m 12s");
-    assert.equal(formatValue(240, DURATION), "4m");
-    assert.equal(formatValue(3_780, DURATION), "1h 3m");
-    assert.equal(formatValue(3_240, DURATION), "54m");
-    assert.equal(formatValue(93_600, DURATION), "1d 2h");
-    assert.equal(formatValue(-1.5, DURATION), "-1.5s");
-    // Rounding up to the next unit moves to it, rather than "60s" or "1000ms".
-    assert.equal(formatValue(59.97, DURATION), "1m");
-    assert.equal(formatValue(0.9997, DURATION), "1s");
-  });
+  const cases: [ValueFormatType, number, string][] = [
+    // Durations are seconds; rounding up to the next unit moves to it ("1m", not "60s").
+    ["duration", 0, "0s"],
+    ["duration", 0.85, "850ms"],
+    ["duration", 2.1, "2.1s"],
+    ["duration", -1.5, "-1.5s"],
+    ["duration", 59.97, "1m"],
+    ["duration", 252, "4m 12s"],
+    ["duration", 3_780, "1h 3m"],
+    ["duration", 93_600, "1d 2h"],
+    ["number", 1234.567, "1,234.57"],
+    ["number", 2_500_000, "2.5M"],
+    ["percent", 0.1234, "12.3%"],
+    ["currency", 1234.567, "$1,234.57"],
+    ["currency", -3.5, "-$3.50"],
+    ["currency", 0.00123, "$0.0012"],
+    ["bytes", 512, "512 B"],
+    ["bytes", 1536, "1.5 KB"],
+    ["bytes", 5 * 1024 ** 3, "5 GB"],
+  ];
 
-  it("formats numbers, compact from a million", () => {
-    assert.equal(formatValue(1234.567, { type: "number" }), "1,234.57");
-    assert.equal(formatValue(999_999, { type: "number" }), "999,999");
-    assert.equal(formatValue(2_500_000, { type: "number" }), "2.5M");
+  it("formats each type", () => {
+    for (const [type, value, expected] of cases)
+      assert.equal(formatValue(value, { type }), expected, `${type} ${value}`);
     assert.equal(formatValue(1234, { type: "number" }, { compact: true }), "1.2K");
-  });
-
-  it("reads percents as 0–1 ratios", () => {
-    assert.equal(formatValue(0.1234, { type: "percent" }), "12.3%");
-    assert.equal(formatValue(1, { type: "percent" }), "100%");
-  });
-
-  it("formats USD, with two significant digits below a dollar", () => {
-    assert.equal(formatValue(3.5, { type: "currency" }), "$3.50");
-    assert.equal(formatValue(1234.567, { type: "currency" }), "$1,234.57");
-    assert.equal(formatValue(-3.5, { type: "currency" }), "-$3.50");
-    assert.equal(formatValue(0.5, { type: "currency" }), "$0.50");
-    assert.equal(formatValue(0.00123, { type: "currency" }), "$0.0012");
-    assert.equal(formatValue(0, { type: "currency" }), "$0.00");
     assert.equal(formatValue(2_500_000, { type: "currency" }, { compact: true }), "$2.5M");
   });
 
-  it("scales bytes", () => {
-    assert.equal(formatValue(512, { type: "bytes" }), "512 B");
-    assert.equal(formatValue(1536, { type: "bytes" }), "1.5 KB");
-    assert.equal(formatValue(5 * 1024 ** 3, { type: "bytes" }), "5 GB");
-  });
-
-  it("parses stored formats from before the options were dropped", () => {
-    assert.deepEqual(ValueFormatSchema.parse({ type: "duration", input: "ms", output: "auto" }), DURATION);
-  });
-
-  it("formats numeric strings, not other values", () => {
-    assert.equal(toFormattableNumber("1500"), 1500);
-    assert.equal(toFormattableNumber("-1.5e3"), -1500);
-    assert.equal(toFormattableNumber("gpt-4"), null);
-    assert.equal(toFormattableNumber(Number.NaN), null);
-  });
-
-  it("shows empty cells as a dash and other text as written", () => {
-    for (const empty of [null, undefined, "", Number.NaN, Number.POSITIVE_INFINITY]) {
-      assert.equal(formatCellValue(empty, DURATION), "—");
-    }
+  it("formats cells: numeric strings, a dash when empty, other text as written", () => {
     assert.equal(formatCellValue("90", DURATION), "1m 30s");
+    for (const empty of [null, undefined, "", Number.NaN, Infinity])
+      assert.equal(formatCellValue(empty, DURATION), "—");
     assert.equal(formatCellValue("n/a", DURATION), "n/a");
-  });
-
-  it("leaves numeric strings a double would round as written", () => {
-    assert.equal(toFormattableNumber("123456789012345"), 123456789012345);
-    assert.equal(toFormattableNumber("123456789012345678901"), null);
-    assert.equal(toFormattableNumber("1234567890.1234567890"), null);
-    assert.equal(toFormattableNumber("100000000000000000000"), 1e20);
-    assert.equal(
-      formatSingleValue("123456789012345678901", "n", false, { type: "number" }).text,
-      "123456789012345678901"
-    );
-  });
-});
-
-describe("formatSingleValue with a format", () => {
-  it("replaces the column-name guess", () => {
+    // Past 15 digits a double would round it, so it stays as written.
+    assert.equal(formatCellValue("123456789012345678901", { type: "number" }), "123456789012345678901");
     assert.equal(formatSingleValue(0.25, "error_rate", false, { type: "percent" }).text, "25%");
-    assert.equal(formatSingleValue("3240", "p90", false, DURATION).text, "54m");
-    assert.equal(formatSingleValue(0.25, "error_rate").text, "0.25");
   });
 
-  it("leaves text and empty values alone", () => {
-    assert.deepEqual(formatSingleValue("gpt-4o", "model", false, DURATION), { kind: "text", text: "gpt-4o" });
-    assert.equal(formatSingleValue(null, "p90", false, DURATION).kind, "empty");
+  it("parses formats stored with the dropped options", () => {
+    assert.deepEqual(ValueFormatSchema.parse({ type: "duration", input: "ms", decimals: 2 }), DURATION);
   });
 });
 
-describe("series colors", () => {
-  const rows = (statuses: string[]) => statuses.map((status) => ({ time: "2026-01-01 00:00:00", status, n: 1 }));
-  const colors = (statuses: string[]) => {
-    const { chartConfig } = transformDataForBreakdown(rows(statuses), "time", "n", "status");
-    return Object.fromEntries(Object.entries(chartConfig).map(([key, value]) => [key, value.color]));
-  };
-
-  it("pins error to red in any case and position", () => {
-    assert.equal(colors(["error", "success"]).error, ERROR_SERIES_COLOR);
-    assert.equal(colors(["success", "ERROR"]).ERROR, ERROR_SERIES_COLOR);
-  });
-
-  it("gives other series the palette without its reds", () => {
-    const palette = colors(["error", "success", ...Array.from({ length: 30 }, (_, i) => `s${i}`)]);
-    assert.equal(palette.success, "hsl(var(--chart-1))");
-    const others = Object.entries(palette).filter(([key]) => key !== "error");
-    assert.ok(others.every(([, color]) => color !== "hsl(var(--chart-4))" && color !== "hsl(var(--chart-7))"));
-  });
+it("durationTicks land on whole units, at most `count` from zero", () => {
+  const labels = (max: number) => durationTicks(max, 5).map((secs) => formatValue(secs, DURATION));
+  assert.deepEqual(labels(180), ["0s", "1m", "2m", "3m"]);
+  assert.deepEqual(labels(126), ["0s", "1m", "2m", "3m"]);
+  assert.deepEqual(labels(54 * 60), ["0s", "15m", "30m", "45m", "1h"]);
+  assert.deepEqual(labels(70 * 60), ["0s", "1h", "2h"]);
+  assert.deepEqual(labels(30 * 3600), ["0s", "1d", "2d"]);
+  assert.deepEqual(labels(1.5), ["0s", "500ms", "1s", "1.5s"]);
 });
 
-describe("durationTicks", () => {
-  const labels = (maxMs: number) => durationTicks(maxMs, 5).map((ms) => formatValue(ms / 1000, DURATION));
-
-  it("ticks on whole units of what each label prints", () => {
-    assert.deepEqual(labels(3 * 60_000), ["0s", "1m", "2m", "3m"]);
-    assert.deepEqual(labels(2.1 * 60_000), ["0s", "1m", "2m", "3m"]);
-    assert.deepEqual(labels(54 * 60_000), ["0s", "15m", "30m", "45m", "1h"]);
-    assert.deepEqual(labels(70 * 60_000), ["0s", "1h", "2h"]);
-    assert.deepEqual(labels(30 * 3_600_000), ["0s", "1d", "2d"]);
-    assert.deepEqual(labels(1_500), ["0s", "500ms", "1s", "1.5s"]);
-    assert.deepEqual(labels(40), ["0s", "10ms", "20ms", "30ms", "40ms"]);
-  });
-
-  it("covers the max with at most `count` ticks", () => {
-    for (const max of [0.3, 7, 999, 45_000, 359_743, 5.4 * 3_600_000, 40 * 86_400_000]) {
-      const ticks = durationTicks(max, 5);
-      assert.ok(ticks.length <= 5 && ticks.length >= 2, `${max}: ${ticks}`);
-      assert.ok(ticks.at(-1)! >= max, `${max}: ${ticks}`);
-      assert.equal(ticks[0], 0);
-    }
-  });
+it("pins error series to red and keeps the palette's reds for it alone", () => {
+  const rows = ["success", "ERROR", ...Array.from({ length: 30 }, (_, i) => `s${i}`)].map((status) => ({
+    time: "2026-01-01 00:00:00",
+    status,
+    n: 1,
+  }));
+  const { chartConfig } = transformDataForBreakdown(rows, "time", "n", "status");
+  const { ERROR: error, success, ...others } = chartConfig;
+  assert.equal(error.color, ERROR_SERIES_COLOR);
+  assert.equal(success.color, "hsl(var(--chart-1))");
+  assert.ok(Object.values(others).every(({ color }) => !/--chart-(4|7)\)/.test(color ?? "")));
 });

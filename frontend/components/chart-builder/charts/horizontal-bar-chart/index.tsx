@@ -17,13 +17,10 @@ interface HorizontalBarChartProps {
 
 /** One bar per row, scaled to the largest value; plain HTML so long lists scroll inside the card. */
 const HorizontalBarChart = ({ data, x, y, format, onBarClick }: HorizontalBarChartProps) => {
-  const formatters = useMemo(() => {
-    if (format) {
-      const formatted = (value: unknown) => formatCellValue(value, format);
-      return { label: formatted, tooltip: formatted };
-    }
-    return { label: createAxisFormatter(data, x), tooltip: (value: unknown) => (Number(value) || 0).toLocaleString() };
-  }, [data, x, format]);
+  const formatLabel = useMemo(
+    () => (format ? (value: unknown) => formatCellValue(value, format) : createAxisFormatter(data, x)),
+    [data, x, format]
+  );
   const max = useMemo(() => calculateDataMax(data, [x]), [data, x]);
 
   return (
@@ -35,8 +32,8 @@ const HorizontalBarChart = ({ data, x, y, format, onBarClick }: HorizontalBarCha
             key={i}
             category={category}
             value={Number(row[x]) || 0}
-            formattedValue={formatters.label(row[x])}
-            tooltipValue={formatters.tooltip(row[x])}
+            formattedValue={formatLabel(row[x])}
+            tooltipValue={format ? formatLabel(row[x]) : (Number(row[x]) || 0).toLocaleString()}
             isError={isErrorSeries(category)}
             max={max}
             valueLabel={x}

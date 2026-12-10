@@ -10,40 +10,31 @@ import ValueFormatButtons from "./value-format-buttons";
 /** The columns whose values the chart shows as numbers, so each can take a format. */
 const valueColumns = (config: ChartConfig, columns: ColumnInfo[]): string[] => {
   switch (config.type) {
-    case ChartType.Table: {
-      const formatted = Object.keys(config.columnFormats ?? {});
-      const numeric = columns.filter((column) => column.type === "number").map((column) => column.name);
-      return [...numeric, ...formatted.filter((name) => !numeric.includes(name))];
-    }
-    case ChartType.Value: {
-      const column = columns.find((c) => c.name === config.y) ?? columns[0];
-      if (column) return column.type === "string" ? [] : [column.name];
-      return config.y ? [config.y] : [];
-    }
+    case ChartType.Table:
+      return columns.filter((column) => column.type === "number").map((column) => column.name);
     case ChartType.HorizontalBarChart:
       return config.x ? [config.x] : [];
+    case ChartType.Value: {
+      // Like the renderer: a `y` missing from the result falls back to the first column.
+      const name = columns.some((column) => column.name === config.y) ? config.y : (columns[0]?.name ?? config.y);
+      return name ? [name] : [];
+    }
     default:
       return config.y ? [config.y] : [];
   }
 };
 
-interface ValueFormatFieldProps {
-  /**
-   * The config the preview renders. Standard mode derives its axes from the form and stores them
-   * only after the query regenerates, so the stored x/y can still name the previous column.
-   * Null means the preview has nothing to plot yet; undefined falls back to the stored config.
-   */
-  previewConfig?: ChartConfig | null;
-}
-
-/** Value formats for the chart's value columns: one for a chart, one per numeric column for a table. */
-const ValueFormatField = ({ previewConfig }: ValueFormatFieldProps) => {
+/**
+ * Value formats for the chart's value columns: one for a chart, one per numeric column for a table.
+ * `config` is what the preview renders (null: nothing to plot yet); in Standard mode its axes run
+ * ahead of the stored config's, which update only when the query regenerates.
+ */
+const ValueFormatField = ({ config }: { config: ChartConfig | null }) => {
   const { storedConfig, data, setColumnFormat } = useDashboardEditorStoreContext((state) => ({
     storedConfig: state.chart.settings.config,
     data: state.data,
     setColumnFormat: state.setColumnFormat,
   }));
-  const config = previewConfig === undefined ? storedConfig : previewConfig;
   const columns = useMemo(() => (config ? valueColumns(config, transformDataToColumns(data)) : []), [config, data]);
 
   if (!config || columns.length === 0) return null;

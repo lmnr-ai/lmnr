@@ -16,8 +16,8 @@ interface EditorSidebarProps {
   saveDisabled: boolean;
   /** The mode's own fields that depend on the chart type, shown after its query fields. */
   display?: ReactNode;
-  /** The config the preview renders, when it runs ahead of the stored one (Standard mode). */
-  previewConfig?: ChartConfig | null;
+  /** The config the preview renders; Standard mode's runs ahead of the stored one. */
+  previewConfig: ChartConfig | null;
 }
 
 /**
@@ -45,7 +45,7 @@ export default function EditorSidebar({
           <div className="flex flex-col gap-5 border-t pt-5">
             {display}
             {showDisplayValue && <DisplayValueField />}
-            <ValueFormatField previewConfig={previewConfig} />
+            <ValueFormatField config={previewConfig} />
           </div>
         </div>
       </ScrollArea>

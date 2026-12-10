@@ -5,12 +5,12 @@ import { z } from "zod/v4";
  * Laminar agent). Only the type is chosen; units and precision follow the value. Unset keeps each
  * surface's default (compact axis ticks, column-name guesses on value cards and totals).
  */
-export const VALUE_FORMAT_TYPES = ["number", "duration", "percent", "currency", "bytes"] as const;
+export const ValueFormatTypeSchema = z.enum(["number", "duration", "percent", "currency", "bytes"]);
 
-export const ValueFormatSchema = z.object({ type: z.enum(VALUE_FORMAT_TYPES) });
+export const ValueFormatSchema = z.object({ type: ValueFormatTypeSchema });
 
 export type ValueFormat = z.infer<typeof ValueFormatSchema>;
-export type ValueFormatType = ValueFormat["type"];
+export type ValueFormatType = z.infer<typeof ValueFormatTypeSchema>;
 
 /** Keyed by result column name. */
 export const ColumnFormatsSchema = z.record(z.string(), ValueFormatSchema);
@@ -94,31 +94,21 @@ export const formatValue = (value: number, format: ValueFormat, { compact = fals
   }
 };
 
-const NUMERIC = /^-?\d+(\.\d+)?([eE][-+]?\d+)?$/;
+// Numeric strings count too (ClickHouse quotes Int128+ and Decimal), up to the 15 digits a double
+// keeps exactly; longer ones stay as written rather than being rounded.
+const FormattableNumberSchema = z.union([
+  z.number(),
+  z
+    .string()
+    .trim()
+    .regex(/^-?\d+(\.\d+)?$/)
+    .refine((digits) => digits.replace(/\D/g, "").length <= 15)
+    .transform(Number),
+]);
 
-// A double round-trips any decimal of up to 15 significant digits.
-const MAX_EXACT_DIGITS = 15;
-
-const significantDigits = (numeric: string) =>
-  numeric
-    .replace(/^-/, "")
-    .replace(/[eE].*$/, "")
-    .replace(".", "")
-    .replace(/^0+/, "")
-    .replace(/0+$/, "").length;
-
-/**
- * The number a formatted cell shows, or null for anything else. Numeric strings count: a column
- * the user gave a format is numeric even when ClickHouse quotes it (Int128+, Decimal, `toString`).
- * Strings a double would round (past 15 significant digits) stay null, so they show as written.
- */
-export const toFormattableNumber = (value: unknown): number | null => {
-  if (typeof value === "number") return Number.isFinite(value) ? value : null;
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  if (!NUMERIC.test(trimmed) || significantDigits(trimmed) > MAX_EXACT_DIGITS) return null;
-  return Number(trimmed);
-};
+/** The number a formatted cell shows, or null for anything else (text, NaN, null). */
+export const toFormattableNumber = (value: unknown): number | null =>
+  FormattableNumberSchema.safeParse(value).data ?? null;
 
 /** A raw cell under a format: "—" when empty (null, "", NaN), and anything non-numeric as written. */
 export const formatCellValue = (value: unknown, format: ValueFormat): string => {
