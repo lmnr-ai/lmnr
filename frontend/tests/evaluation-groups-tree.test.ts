@@ -4,11 +4,13 @@ import { describe, it } from "node:test";
 import {
   buildDaySections,
   buildGroupTree,
+  dayParamToSectionKey,
   dayRange,
   filterGroups,
   formatDayLabel,
   recentDayStarts,
   splitGroupPath,
+  toDayParam,
   toSectionKey,
   type GroupTreeNode,
 } from "@/components/evaluations/groups-list/tree";
@@ -195,5 +197,28 @@ describe("evaluation groups by day", () => {
     assert.equal(range.endTime, new Date(2026, 11, 8).toISOString());
     assert.equal(dayRange("2026-13-45"), null);
     assert.equal(dayRange(null), null);
+  });
+
+  it("puts a section in the URL as its UTC start instant and reads it back", () => {
+    const param = toDayParam("2026-12-06");
+    assert.equal(param, new Date(2026, 11, 6).toISOString());
+    assert.deepEqual(dayRange(param, now), dayRange("2026-12-06", now));
+    assert.equal(dayParamToSectionKey(param, now), "2026-12-06");
+    assert.equal(toDayParam(OLDER_SECTION), OLDER_SECTION);
+    assert.equal(dayParamToSectionKey(OLDER_SECTION, now), OLDER_SECTION);
+    assert.equal(dayParamToSectionKey(toDayParam("2026-11-20"), now), OLDER_SECTION);
+    assert.equal(dayParamToSectionKey("garbage", now), null);
+  });
+
+  it("scopes a day shared from another time zone to the sender's window", () => {
+    // The sender's midnight, 9h into the receiver's day.
+    const start = new Date(2026, 11, 6, 9).toISOString();
+    assert.deepEqual(dayRange(start, now), {
+      startTime: start,
+      endTime: new Date(2026, 11, 7, 9).toISOString(),
+    });
+    assert.equal(dayParamToSectionKey(start, now), "2026-12-06");
+    // Starting 23h into the receiver's Dec 5, the window is almost all of their Dec 6.
+    assert.equal(dayParamToSectionKey(new Date(2026, 11, 5, 23).toISOString(), now), "2026-12-06");
   });
 });

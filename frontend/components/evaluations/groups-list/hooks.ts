@@ -85,7 +85,10 @@ export const useToday = (): Date => {
   return today;
 };
 
-/** The selected group and, when sectioned by date, the selected day (`YYYY-MM-DD`, browser time zone). */
+/**
+ * The selected group and, when sectioned by date, the selected day: its start as a UTC ISO instant
+ * (`toDayParam`), or `older`.
+ */
 export const useGroupSelection = () =>
   useQueryStates({
     groupId: parseAsString,

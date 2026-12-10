@@ -19,9 +19,18 @@ import {
   useGroupsSidebarSettings,
   useToday,
 } from "./hooks";
-import { buildDaySections, buildGroupTree, filterGroups, type GroupTreeOptions, toSectionKey } from "./tree";
+import {
+  buildDaySections,
+  buildGroupTree,
+  dayParamToSectionKey,
+  filterGroups,
+  type GroupTreeOptions,
+  toDayParam,
+  toSectionKey,
+} from "./tree";
 import type { GroupsSectionBy } from "./types";
 
+/** `day` as in the URL (see `toDayParam`). */
 type Selection = { groupId: string | null; day: string | null };
 
 export default function GroupsList() {
@@ -50,7 +59,7 @@ export default function GroupsList() {
     // so its latest day is also the latest day overall. Days past the recent ones map to `older`.
     const latestSection = (id: string) => {
       const latestDay = groups.find((g) => g.groupId === id)?.days[0]?.day;
-      return latestDay ? toSectionKey(latestDay, today) : null;
+      return latestDay ? toDayParam(toSectionKey(latestDay, today)) : null;
     };
     if (!groupId) {
       const first = groups[0].groupId;
@@ -66,15 +75,16 @@ export default function GroupsList() {
 
   const onSelect = useCallback(
     (selectedGroupId: string, selectedDay: string | null) =>
-      setSelection({ groupId: selectedGroupId, day: selectedDay }, { history: "push" }),
+      setSelection({ groupId: selectedGroupId, day: selectedDay && toDayParam(selectedDay) }, { history: "push" }),
     [setSelection]
   );
 
   const isSearching = search.trim() !== "";
   const ctx = useMemo<Omit<GroupTreeContext, "sectionKey" | "day">>(() => {
-    // An explicit old day (shared link) matches the group under Older.
+    // A day from another time zone (shared link) matches the local section it starts in; an explicit
+    // old day matches the group under Older.
     const matches = (sel: Selection, id: string, d: string | null) =>
-      id === sel.groupId && (!isDateSectioned || (!!sel.day && d === toSectionKey(sel.day, today)));
+      id === sel.groupId && (!isDateSectioned || (!!sel.day && d === dayParamToSectionKey(sel.day, today)));
     return {
       isSelected: (id, d) => matches({ groupId, day }, id, d),
       isRevealed: (id, d) => !!landing && matches(landing, id, d),

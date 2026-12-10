@@ -1,4 +1,4 @@
-import { addDays, format, isValid, parse, startOfDay } from "date-fns";
+import { addDays, addHours, format, isValid, parse, parseISO, startOfDay } from "date-fns";
 
 import { compareDaysDesc, OLDER_SECTION } from "@/lib/evaluation/days";
 
@@ -160,15 +160,38 @@ export const formatDayLabel = (day: string, now: Date = new Date()): string => {
   return date.getFullYear() === now.getFullYear() ? format(date, "EEE, MMM d") : format(date, "MMM d, yyyy");
 };
 
+/**
+ * The URL's `day` for a section: the day's local midnight as a UTC ISO instant (like `startDate`
+ * elsewhere), so a shared link covers the sender's day in any time zone; `older` stays as is.
+ */
+export const toDayParam = (sectionKey: string): string =>
+  sectionKey === OLDER_SECTION ? OLDER_SECTION : (parseDay(sectionKey)?.toISOString() ?? sectionKey);
+
+// parseISO reads a bare `YYYY-MM-DD` as local midnight.
+const parseDayParam = (day: string): Date | null => {
+  const date = parseISO(day);
+  return isValid(date) ? date : null;
+};
+
+/**
+ * The sidebar section a URL `day` maps to in this browser's time zone: the local day holding the
+ * window's midpoint, i.e. the one it mostly overlaps when the link came from another time zone.
+ */
+export const dayParamToSectionKey = (day: string, now: Date = new Date()): string | null => {
+  if (day === OLDER_SECTION) return OLDER_SECTION;
+  const date = parseDayParam(day);
+  return date ? toSectionKey(toDayKey(addHours(date, 12)), now) : null;
+};
+
 export type DayRange = { startTime?: string; endTime: string };
 
 /**
- * Created-at bounds for a section key as ISO timestamps (end exclusive): local-midnight bounds of
- * a day, or everything before the recent days for `older`.
+ * Created-at bounds for a URL `day` as ISO timestamps (end exclusive): a day from its start instant,
+ * or everything before the recent days for `older`.
  */
 export const dayRange = (day: string | null, now: Date = new Date()): DayRange | null => {
   if (day === OLDER_SECTION) return { endTime: parseDay(olderCutoff(now))!.toISOString() };
-  const date = day ? parseDay(day) : null;
+  const date = day ? parseDayParam(day) : null;
   if (!date) return null;
   return { startTime: date.toISOString(), endTime: addDays(date, 1).toISOString() };
 };
