@@ -8,6 +8,7 @@ import EditorModeTabs from "@/components/dashboards/editor/editor-mode-tabs";
 import ChartNameField from "@/components/dashboards/editor/fields/ChartNameField";
 import ChartTypeField from "@/components/dashboards/editor/fields/ChartTypeField";
 import DisplayValueField from "@/components/dashboards/editor/fields/DisplayValueField";
+import ValueFormatField from "@/components/dashboards/editor/fields/value-format-field";
 import { ScrollArea } from "@/components/ui/scroll-area";
 
 interface EditorSidebarProps {
@@ -38,12 +39,11 @@ export default function EditorSidebar({
           <ChartNameField />
           <ChartTypeField />
           {children}
-          {(display || showDisplayValue) && (
-            <div className="flex flex-col gap-5 border-t pt-5">
-              {display}
-              {showDisplayValue && <DisplayValueField />}
-            </div>
-          )}
+          <div className="flex flex-col gap-5 border-t pt-5">
+            {display}
+            {showDisplayValue && <DisplayValueField />}
+            <ValueFormatField />
+          </div>
         </div>
       </ScrollArea>
       <EditorFooter saveDisabled={saveDisabled} />

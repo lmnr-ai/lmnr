@@ -7,6 +7,7 @@ import {
   checkCharts,
   checkMappings,
   checkParameters,
+  ChartInputSchema,
   type RawChartConfig,
   type RunQuery,
   testParameters,
@@ -66,6 +67,31 @@ it("checkMappings names the result columns", () => {
   assert.equal(checkMappings(config("line", "time", "n"), columns), undefined);
   assert.match(checkMappings(config("line", "time", "count"), columns) ?? "", /returns only: n, time/);
   assert.equal(checkMappings(config("table"), columns), undefined);
+});
+
+describe("columnFormats", () => {
+  const duration = { type: "duration", input: "ms", output: "auto" } as const;
+
+  it("survives parsing a CLI chart", () => {
+    const parsed = ChartInputSchema.parse({
+      config: { ...config("line", "time", "n"), columnFormats: { n: duration } },
+    });
+    assert.deepEqual(parsed.config?.columnFormats, { n: duration });
+  });
+
+  it("rejects an unknown format", () => {
+    const bad = { config: { ...config("line", "time", "n"), columnFormats: { n: { type: "duration" } } } };
+    assert.equal(ChartInputSchema.safeParse(bad).success, false);
+  });
+
+  it("must name result columns", () => {
+    const columns = new Set(["time", "n"]);
+    assert.equal(checkMappings({ ...config("line", "time", "n"), columnFormats: { n: duration } }, columns), undefined);
+    assert.match(
+      checkMappings({ ...config("line", "time", "n"), columnFormats: { p90: duration } }, columns) ?? "",
+      /columnFormats` names `p90`/
+    );
+  });
 });
 
 it("checkAxes requires x and y except for tables", () => {

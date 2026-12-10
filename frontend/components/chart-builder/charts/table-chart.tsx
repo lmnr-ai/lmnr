@@ -8,6 +8,7 @@ import { type ColumnInfo } from "@/components/chart-builder/utils";
 import { InfiniteDataTable } from "@/components/ui/infinite-datatable";
 import { type TableConfig, useColumnConfig } from "@/components/ui/infinite-datatable/model/table-config-store";
 import { InfiniteDataTableProvider } from "@/components/ui/infinite-datatable/model/table-store";
+import { type ColumnFormats, formatValue, toFormattableNumber, type ValueFormat } from "@/lib/charts/value-format";
 import { formatRelativeTime } from "@/lib/utils";
 
 // Forwards column-state changes from the store back to the caller. Lives here
@@ -50,14 +51,17 @@ interface TableChartProps {
   hiddenColumns?: string[];
   onRowClick?: (rowData: Record<string, any>) => void;
   tableColumnConfig?: TableColumnConfig;
+  columnFormats?: ColumnFormats;
   onColumnConfigChange?: (config: TableColumnConfig) => void;
   hasMore?: boolean;
   isFetching?: boolean;
   fetchNextPage?: () => void;
 }
 
-const formatCell = (value: unknown): string => {
+const formatCell = (value: unknown, format?: ValueFormat): string => {
   if (isNil(value)) return "NULL";
+  const formattable = format ? toFormattableNumber(value) : null;
+  if (format && formattable !== null) return formatValue(formattable, format);
   if (isObject(value)) {
     try {
       const serialized = JSON.stringify(value);
@@ -80,6 +84,7 @@ const TableChart = ({
   hiddenColumns,
   onRowClick,
   tableColumnConfig,
+  columnFormats,
   onColumnConfigChange,
   hasMore = false,
   isFetching = false,
@@ -101,7 +106,7 @@ const TableChart = ({
         enableResizing: true,
         size: 150,
         cell: ({ getValue }) => {
-          const formatted = formatCell(getValue());
+          const formatted = formatCell(getValue(), columnFormats?.[name]);
           return (
             <span className="whitespace-nowrap max-w-xs truncate block" title={formatted}>
               {formatted}
@@ -109,7 +114,7 @@ const TableChart = ({
           );
         },
       })),
-    [visibleColumnNames]
+    [visibleColumnNames, columnFormats]
   );
 
   const initialColumnConfig = useMemo((): TableConfig => {

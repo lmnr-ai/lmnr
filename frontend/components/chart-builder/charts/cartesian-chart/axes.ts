@@ -4,6 +4,7 @@ import { type PointScale, scalePoint } from "@tanstack/charts/scales/point";
 
 import { numberFormatter } from "@/lib/charts/format";
 import { selectNiceTicksFromData } from "@/lib/charts/time";
+import { formatValue, type ValueFormat } from "@/lib/charts/value-format";
 import { fixedCountTicks } from "@/lib/charts/y-ticks";
 
 import { type XAxisLabels } from "./use-x-axis-labels";
@@ -55,9 +56,29 @@ export const xScale = (kind: "line" | "bar", labels: XAxisLabels) => {
   };
 };
 
+const DURATION_UNIT_MS = { s: 1000, m: 60_000, h: 3_600_000 };
+
+/**
+ * The step unit, in the column's own units, that y ticks are round multiples of. Durations step in
+ * the unit they're shown in, so ticks read "15m, 30m" rather than round milliseconds ("16m 40s").
+ */
+const tickUnit = (max: number, format?: ValueFormat) => {
+  if (format?.type !== "duration") return 1;
+  const inputMs = format.input === "s" ? 1000 : 1;
+  const output = format.output ?? "auto";
+  if (output !== "auto") return DURATION_UNIT_MS[output] / inputMs;
+  const maxMs = max * inputMs;
+  const unitMs = maxMs >= 2 * 3_600_000 ? 3_600_000 : maxMs >= 2 * 60_000 ? 60_000 : maxMs >= 2000 ? 1000 : 1;
+  return unitMs / inputMs;
+};
+
 /** `max` is the tallest point or stack; null (negative or all-zero data) keeps TanStack's nice ticks. */
-export const yScale = (max: number | null) => {
-  const values = max === null ? undefined : fixedCountTicks(max, Y_TICK_COUNT);
+export const yScale = (max: number | null, format?: ValueFormat) => {
+  const unit = max === null ? 1 : tickUnit(max, format);
+  const values =
+    max === null
+      ? undefined
+      : fixedCountTicks(max / unit, Y_TICK_COUNT).map((tick) => Number((tick * unit).toPrecision(12)));
   return {
     scale: values ? scaleLinear().domain([0, values.at(-1)!]) : scaleLinear,
     nice: !values,
@@ -67,7 +88,7 @@ export const yScale = (max: number | null) => {
         size: 0,
         padding: TICK_PADDING,
         ...(values ? { values } : { count: Y_TICK_COUNT }),
-        format: (v: number) => numberFormatter.format(v),
+        format: (v: number) => (format ? formatValue(v, format) : numberFormatter.format(v)),
         fill: MUTED,
       },
       tickLabels: TICK_LABELS,

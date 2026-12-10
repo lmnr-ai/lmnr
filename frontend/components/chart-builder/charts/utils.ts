@@ -2,19 +2,26 @@ import { isNil, mean } from "lodash";
 
 import { type ChartConfig } from "@/components/ui/chart";
 
-// Series colors, assigned by position and wrapping past the last.
-const CHART_PALETTE_SIZE = 20;
+// Series colors, assigned by position and wrapping past the last. The red slots (`--chart-4`,
+// `--chart-7`) are left out so only an error series reads as an error.
+const CHART_PALETTE = Array.from({ length: 20 }, (_, i) => i + 1)
+  .filter((n) => n !== 4 && n !== 7)
+  .map((n) => `hsl(var(--chart-${n}))`);
 
-const CHART_PALETTE = Array.from({ length: CHART_PALETTE_SIZE }, (_, i) => `hsl(var(--chart-${i + 1}))`);
+export const ERROR_SERIES_COLOR = "hsl(var(--chart-4))";
 
-export const generateChartConfig = (columns: string[], palette: string[] = CHART_PALETTE): ChartConfig =>
-  columns.reduce((config, columnName, index) => {
-    config[columnName] = {
-      label: columnName,
-      color: palette[index % palette.length],
-    };
-    return config;
-  }, {} as ChartConfig);
+export const isErrorSeries = (name: string) => name.trim().toLowerCase() === "error";
+
+/** An `error` series is always red; the rest take the palette in order, skipping it. */
+const seriesColors = (columns: string[], palette: string[]) => {
+  let next = 0;
+  return columns.map((column) => (isErrorSeries(column) ? ERROR_SERIES_COLOR : palette[next++ % palette.length]));
+};
+
+export const generateChartConfig = (columns: string[], palette: string[] = CHART_PALETTE): ChartConfig => {
+  const colors = seriesColors(columns, palette);
+  return Object.fromEntries(columns.map((column, index) => [column, { label: column, color: colors[index] }]));
+};
 
 export const calculateDataMax = (data: Record<string, any>[], yColumns: string[]): number =>
   data.reduce((max, d) => {
@@ -22,17 +29,12 @@ export const calculateDataMax = (data: Record<string, any>[], yColumns: string[]
     return Math.max(max, ...values);
   }, 0);
 
-const createChartConfig = (columns: string[], palette: string[] = CHART_PALETTE): ChartConfig =>
-  Object.fromEntries(
-    columns.map((column, index) => [
-      column,
-      {
-        color: palette[index % palette.length],
-        label: column,
-        stackId: "stack",
-      },
-    ])
+const createChartConfig = (columns: string[], palette: string[] = CHART_PALETTE): ChartConfig => {
+  const colors = seriesColors(columns, palette);
+  return Object.fromEntries(
+    columns.map((column, index) => [column, { color: colors[index], label: column, stackId: "stack" }])
   );
+};
 
 /** Series label for rows whose breakdown column is empty or null. */
 export const EMPTY_BREAKDOWN = "(none)";

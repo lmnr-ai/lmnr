@@ -133,4 +133,29 @@ describe("mergeSettings", () => {
     const merged = mergeSettings(current, { query: "SELECT 2" }, l(0, 0, 4, 6));
     assert.equal(merged.queryStructure, null);
   });
+
+  it("keeps stored formats and table columns a config leaves out", () => {
+    const columnFormats = { p90: { type: "duration", input: "ms" } };
+    const tableColumnConfig = { columnOrder: ["a", "b"] };
+    const current = { config: { type: "table", columnFormats, tableColumnConfig }, layout: l(0, 0, 4, 6) };
+    const merged = mergeSettings(current, { query: "SELECT 2", config: { type: "table" } }, l(0, 0, 4, 6));
+    assert.deepEqual(merged.config, { type: "table", columnFormats, tableColumnConfig });
+  });
+
+  it("replaces or clears formats a config sets", () => {
+    const current = { config: { type: "line", columnFormats: { n: { type: "bytes" } } }, layout: l(0, 0, 4, 6) };
+    const bytes = { n: { type: "bytes", decimals: 1 } };
+    const set = mergeSettings(
+      current,
+      { query: "SELECT 2", config: { type: "line", columnFormats: bytes } },
+      l(0, 0, 4, 6)
+    );
+    assert.deepEqual((set.config as Record<string, unknown>).columnFormats, bytes);
+    const cleared = mergeSettings(
+      current,
+      { query: "SELECT 2", config: { type: "line", columnFormats: null } },
+      l(0, 0, 4, 6)
+    );
+    assert.equal((cleared.config as Record<string, unknown>).columnFormats, null);
+  });
 });

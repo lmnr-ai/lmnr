@@ -155,12 +155,21 @@ export const resolveLayouts = (charts: ChartUpsert[], existing: StoredChart[]) =
   return { entries, moved };
 };
 
+// Config keys set in the editor that a CLI or agent write usually leaves out; omitting one keeps it.
+const KEPT_CONFIG_KEYS = ["columnFormats", "tableColumnConfig"];
+
+const asRecord = (value: unknown): Record<string, unknown> =>
+  value && typeof value === "object" && !Array.isArray(value) ? { ...value } : {};
+
 /** Patches the stored settings so fields the upsert leaves out survive. */
 export const mergeSettings = (current: unknown, upsert: ChartUpsert, layout: Layout) => {
-  const settings: Record<string, unknown> =
-    current && typeof current === "object" && !Array.isArray(current) ? { ...current } : {};
+  const settings = asRecord(current);
   settings.layout = layout;
-  if (upsert.config != null) settings.config = upsert.config;
+  if (upsert.config != null) {
+    const stored = asRecord(settings.config);
+    const kept = KEPT_CONFIG_KEYS.filter((key) => upsert.config![key] === undefined && stored[key] !== undefined);
+    settings.config = { ...upsert.config, ...Object.fromEntries(kept.map((key) => [key, stored[key]])) };
+  }
   if (upsert.query != null) settings.queryStructure = upsert.queryStructure ?? null;
   return settings;
 };
