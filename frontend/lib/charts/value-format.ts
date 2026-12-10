@@ -94,16 +94,24 @@ export const formatValue = (value: number, format: ValueFormat, { compact = fals
   }
 };
 
-// Numeric strings count too (ClickHouse quotes Int128+ and Decimal), up to the 15 digits a double
-// keeps exactly; longer ones stay as written rather than being rounded.
+// The mantissa's digits without leading or trailing zeros: "1234567.000" and "1.5e3" have 7 and 2.
+const significantDigits = (numeric: string) =>
+  numeric
+    .replace(/[eE].*/, "")
+    .replace(/\D/g, "")
+    .replace(/^0+|0+$/g, "").length;
+
+// Numeric strings count too (ClickHouse quotes Int128+ and Decimal), up to the 15 significant digits
+// a double keeps exactly; longer ones stay as written rather than being rounded.
 const FormattableNumberSchema = z.union([
   z.number(),
   z
     .string()
     .trim()
-    .regex(/^-?\d+(\.\d+)?$/)
-    .refine((digits) => digits.replace(/\D/g, "").length <= 15)
-    .transform(Number),
+    .regex(/^-?\d+(\.\d+)?([eE][-+]?\d+)?$/)
+    .refine((numeric) => significantDigits(numeric) <= 15)
+    .transform(Number)
+    .pipe(z.number()),
 ]);
 
 /** The number a formatted cell shows, or null for anything else (text, NaN, null). */

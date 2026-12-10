@@ -11,7 +11,10 @@ import ValueFormatButtons from "./value-format-buttons";
 const valueColumns = (config: ChartConfig, columns: ColumnInfo[]): string[] => {
   switch (config.type) {
     case ChartType.Table:
-      return columns.filter((column) => column.type === "number").map((column) => column.name);
+      // A formatted column stays listed even when typed as text (quoted Int128/Decimal), so it can be cleared.
+      return columns
+        .filter((column) => column.type === "number" || config.columnFormats?.[column.name])
+        .map((column) => column.name);
     case ChartType.HorizontalBarChart:
       return config.x ? [config.x] : [];
     case ChartType.Value: {

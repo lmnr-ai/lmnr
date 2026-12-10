@@ -23,13 +23,18 @@ const DURATION_STEPS = [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1,
 // From a minute up, durations print as pairs ("1m 30s") unless on a whole minute, hour or day.
 const isOneUnit = (secs: number) => secs < MIN || secs % (secs >= DAY ? DAY : secs >= HOUR ? HOUR : MIN) === 0;
 
+const ticksFor = (max: number, step: number) => {
+  const intervals = Math.max(1, Math.ceil(Number((max / step).toPrecision(12))));
+  return Array.from({ length: intervals + 1 }, (_, i) => Number((i * step).toPrecision(12)));
+};
+
 /** Y ticks for a duration axis (seconds): at most `count` from zero, each one unit ("15m, 30m, 45m, 1h"). */
 export const durationTicks = (max: number, count: number): number[] => {
   for (const step of DURATION_STEPS) {
-    const intervals = Math.max(1, Math.ceil(Number((max / step).toPrecision(12))));
-    if (intervals >= count) continue;
-    const ticks = Array.from({ length: intervals + 1 }, (_, i) => Number((i * step).toPrecision(12)));
+    if (Math.ceil(Number((max / step).toPrecision(12))) >= count) continue;
+    const ticks = ticksFor(max, step);
     if (ticks.every(isOneUnit)) return ticks;
   }
-  return fixedCountTicks(max, count);
+  // Past the longest step: whole days.
+  return ticksFor(max, Math.ceil(max / (count - 1) / DAY) * DAY);
 };

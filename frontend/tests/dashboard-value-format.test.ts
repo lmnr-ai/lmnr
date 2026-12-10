@@ -42,8 +42,10 @@ describe("formatValue", () => {
     for (const empty of [null, undefined, "", Number.NaN, Infinity])
       assert.equal(formatCellValue(empty, DURATION), "—");
     assert.equal(formatCellValue("n/a", DURATION), "n/a");
-    // Past 15 digits a double would round it, so it stays as written.
+    // Past 15 significant digits a double would round it, so it stays as written; padding zeros don't count.
     assert.equal(formatCellValue("123456789012345678901", { type: "number" }), "123456789012345678901");
+    assert.equal(formatCellValue("1234.500000000000", { type: "number" }), "1,234.5");
+    assert.equal(formatCellValue("1.5e3", { type: "number" }), "1,500");
     assert.equal(formatSingleValue(0.25, "error_rate", false, { type: "percent" }).text, "25%");
   });
 
@@ -60,6 +62,7 @@ it("durationTicks land on whole units, at most `count` from zero", () => {
   assert.deepEqual(labels(70 * 60), ["0s", "1h", "2h"]);
   assert.deepEqual(labels(30 * 3600), ["0s", "1d", "2d"]);
   assert.deepEqual(labels(1.5), ["0s", "500ms", "1s", "1.5s"]);
+  assert.deepEqual(labels(40 * 86400), ["0s", "10d", "20d", "30d", "40d"]);
 });
 
 it("pins error series to red and keeps the palette's reds for it alone", () => {
