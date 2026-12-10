@@ -24,7 +24,7 @@ const item = (groupId: string, lastEvaluationCreatedAt: string, runCount = 1) =>
 
 // name → children names, leaves as `name*`
 const shape = (nodes: GroupTreeNode[]): unknown[] =>
-  nodes.map((n) => (n.children.length === 0 ? `${n.name}*` : { [n.name]: shape(n.children) }));
+  nodes.map((n) => (n.kind === "group" ? `${n.name}*` : { [n.name]: shape(n.children) }));
 
 describe("evaluation groups tree", () => {
   it("nests `/`-separated group ids into folders", () => {
@@ -59,16 +59,32 @@ describe("evaluation groups tree", () => {
     assert.deepEqual(shape(tree), [{ z: ["x*"] }, "run-9*", "run-10*"]);
   });
 
-  it("keeps a group that is also a folder prefix on the folder node", () => {
-    const [daily] = buildGroupTree(
-      [item("daily", "2026-12-07T00:00:00Z"), item("daily/olzhas", "2026-12-07T01:00:00Z")],
-      { sortBy: "activity", nested: true }
-    );
-    assert.deepEqual(
-      daily.groups.map((g) => g.groupId),
-      ["daily"]
-    );
-    assert.deepEqual(shape(daily.children), ["olzhas*"]);
+  it("puts a group that is also a folder prefix beside its folder", () => {
+    const tree = buildGroupTree([item("daily", "2026-12-07T00:00:00Z"), item("daily/olzhas", "2026-12-07T01:00:00Z")], {
+      sortBy: "activity",
+      nested: true,
+    });
+    assert.deepEqual(shape(tree), [{ daily: ["olzhas*"] }, "daily*"]);
+  });
+
+  it("sorts a prefix group on its own activity and name, not its folder's", () => {
+    const items = [
+      item("agent/support", "2026-12-07T10:00:00Z"),
+      item("agent/support/refund", "2026-12-07T12:00:00Z"),
+      item("agent/billing", "2026-12-07T11:00:00Z"),
+      item("agent/alpha", "2026-12-07T09:00:00Z"),
+    ];
+    const agent = (sortBy: "activity" | "name") => shape(buildGroupTree(items, { sortBy, nested: true }))[0];
+    assert.deepEqual(agent("activity"), { agent: [{ support: ["refund*"] }, "billing*", "support*", "alpha*"] });
+    assert.deepEqual(agent("name"), { agent: [{ support: ["refund*"] }, "alpha*", "billing*", "support*"] });
+  });
+
+  it("labels ids that collapse to the same path with their full ids", () => {
+    const tree = buildGroupTree([item("a/b", "2026-12-07T01:00:00Z"), item("a//b", "2026-12-07T00:00:00Z")], {
+      sortBy: "activity",
+      nested: true,
+    });
+    assert.deepEqual(shape(tree), [{ a: ["a/b*", "a//b*"] }]);
   });
 
   it("keeps a flat list of full group ids when not nested", () => {

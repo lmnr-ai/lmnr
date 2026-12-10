@@ -4,16 +4,21 @@ import { compareDaysDesc, OLDER_SECTION } from "@/lib/evaluation/days";
 
 import type { EvaluationGroup, GroupItem, GroupsSortBy } from "./types";
 
-export type GroupTreeNode = {
-  /** Path segment shown as the node label. */
-  name: string;
-  /** Normalized `/`-joined path of this node; unique within one tree. */
-  path: string;
-  /** Groups whose id resolves to exactly this path (usually 0 or 1). */
-  groups: GroupItem[];
-  children: GroupTreeNode[];
-  lastEvaluationCreatedAt: string;
-};
+/**
+ * One sidebar row: a group, or a folder of path segments. A group id that is also a folder prefix
+ * (`agent/support` next to `agent/support/refund`) is a group entry beside the folder, sorted on its own.
+ */
+export type GroupTreeNode =
+  | { kind: "group"; name: string; item: GroupItem; lastEvaluationCreatedAt: string }
+  | {
+      kind: "folder";
+      name: string;
+      /** Normalized `/`-joined path of this folder; unique within one tree. */
+      path: string;
+      children: GroupTreeNode[];
+      /** Latest run anywhere below the folder. */
+      lastEvaluationCreatedAt: string;
+    };
 
 export type DaySection = {
   day: string;
@@ -31,39 +36,51 @@ export const splitGroupPath = (groupId: string): string[] => {
   return segments.length > 0 ? segments : [groupId];
 };
 
-type MutableNode = Omit<GroupTreeNode, "children"> & { children: Map<string, MutableNode> };
+type MutableNode = {
+  name: string;
+  path: string;
+  /** Groups whose id resolves to exactly this path (usually 0 or 1). */
+  groups: GroupItem[];
+  children: Map<string, MutableNode>;
+};
 
-const newNode = (name: string, path: string): MutableNode => ({
-  name,
-  path,
-  groups: [],
-  children: new Map(),
-  lastEvaluationCreatedAt: "",
-});
+const newNode = (name: string, path: string): MutableNode => ({ name, path, groups: [], children: new Map() });
 
-const finalize = (node: MutableNode, sortBy: GroupsSortBy): GroupTreeNode => {
-  const children = [...node.children.values()].map((c) => finalize(c, sortBy));
-  const groups = [...node.groups];
-  if (sortBy === "name") {
-    // Folders first, like a file explorer.
-    children.sort((a, b) => {
-      const aFolder = a.children.length > 0 ? 0 : 1;
-      const bFolder = b.children.length > 0 ? 0 : 1;
-      return aFolder - bFolder || collator.compare(a.name, b.name);
-    });
-    groups.sort((a, b) => collator.compare(a.groupId, b.groupId));
-  } else {
-    children.sort(byActivity);
-    groups.sort(byActivity);
-  }
-
-  const timestamps = [...groups, ...children].map((x) => x.lastEvaluationCreatedAt).filter(Boolean);
-  const lastEvaluationCreatedAt = timestamps.reduce(
-    (max, t) => (max === "" || new Date(t).getTime() > new Date(max).getTime() ? t : max),
+const latestOf = (entries: GroupTreeNode[]): string =>
+  entries.reduce(
+    (max, e) =>
+      e.lastEvaluationCreatedAt &&
+      (max === "" || new Date(e.lastEvaluationCreatedAt).getTime() > new Date(max).getTime())
+        ? e.lastEvaluationCreatedAt
+        : max,
     ""
   );
 
-  return { ...node, children, groups, lastEvaluationCreatedAt };
+// Folders first, like a file explorer.
+const byName = (a: GroupTreeNode, b: GroupTreeNode) =>
+  (a.kind === "folder" ? 0 : 1) - (b.kind === "folder" ? 0 : 1) || collator.compare(a.name, b.name);
+
+const finalizeLevel = (node: MutableNode, sortBy: GroupsSortBy): GroupTreeNode[] => {
+  const entries: GroupTreeNode[] = [];
+  for (const child of node.children.values()) {
+    for (const item of child.groups) {
+      // Ids that differ only in empty segments (`a//b`, `a/b`) share a path; full ids tell them apart.
+      const name = child.groups.length > 1 ? item.groupId : child.name;
+      entries.push({ kind: "group", name, item, lastEvaluationCreatedAt: item.lastEvaluationCreatedAt });
+    }
+    if (child.children.size > 0) {
+      const children = finalizeLevel(child, sortBy);
+      entries.push({
+        kind: "folder",
+        name: child.name,
+        path: child.path,
+        children,
+        lastEvaluationCreatedAt: latestOf(children),
+      });
+    }
+  }
+  // Stable, so a prefix group stays just before its folder when they tie.
+  return entries.sort(sortBy === "name" ? byName : byActivity);
 };
 
 export type GroupTreeOptions = {
@@ -88,11 +105,11 @@ export const buildGroupTree = (items: GroupItem[], { sortBy, nested }: GroupTree
     }
     node.groups.push(item);
   }
-  return finalize(root, sortBy).children;
+  return finalizeLevel(root, sortBy);
 };
 
 export const holdsGroup = (node: GroupTreeNode, match: (groupId: string) => boolean): boolean =>
-  node.groups.some((g) => match(g.groupId)) || node.children.some((c) => holdsGroup(c, match));
+  node.kind === "group" ? match(node.item.groupId) : node.children.some((c) => holdsGroup(c, match));
 
 export const filterGroups = <T extends { groupId: string }>(groups: T[], search: string): T[] => {
   const query = search.trim().toLowerCase();
