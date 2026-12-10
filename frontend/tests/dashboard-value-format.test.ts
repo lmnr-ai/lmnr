@@ -3,49 +3,46 @@ import { describe, it } from "node:test";
 
 import { formatSingleValue } from "@/components/chart-builder/charts/format-value";
 import { ERROR_SERIES_COLOR, transformDataForBreakdown } from "@/components/chart-builder/charts/utils";
-import { formatValue, toFormattableNumber } from "@/lib/charts/value-format";
+import { formatValue, toFormattableNumber, ValueFormatSchema } from "@/lib/charts/value-format";
 import { durationTicks } from "@/lib/charts/y-ticks";
 
+const DURATION = { type: "duration" } as const;
+
 describe("formatValue", () => {
-  it("picks a duration unit per value", () => {
-    const ms = { type: "duration", input: "ms" } as const;
-    assert.equal(formatValue(0, ms), "0s");
-    assert.equal(formatValue(850, ms), "850ms");
-    assert.equal(formatValue(2_100, ms), "2.1s");
-    assert.equal(formatValue(252_000, ms), "4m 12s");
-    assert.equal(formatValue(240_000, ms), "4m");
-    assert.equal(formatValue(3_780_000, ms), "1h 3m");
-    assert.equal(formatValue(3_240_000, ms), "54m");
-    assert.equal(formatValue(93_600_000, ms), "1d 2h");
-    assert.equal(formatValue(-1_500, ms), "-1.5s");
+  it("reads durations as seconds and picks a unit per value", () => {
+    assert.equal(formatValue(0, DURATION), "0s");
+    assert.equal(formatValue(0.85, DURATION), "850ms");
+    assert.equal(formatValue(2.1, DURATION), "2.1s");
+    assert.equal(formatValue(252, DURATION), "4m 12s");
+    assert.equal(formatValue(240, DURATION), "4m");
+    assert.equal(formatValue(3_780, DURATION), "1h 3m");
+    assert.equal(formatValue(3_240, DURATION), "54m");
+    assert.equal(formatValue(93_600, DURATION), "1d 2h");
+    assert.equal(formatValue(-1.5, DURATION), "-1.5s");
     // Rounding up to the next unit moves to it, rather than "60s" or "1000ms".
-    assert.equal(formatValue(59_970, ms), "1m");
-    assert.equal(formatValue(999.7, ms), "1s");
-    assert.equal(formatValue(2.1, { type: "duration", input: "s" }), "2.1s");
+    assert.equal(formatValue(59.97, DURATION), "1m");
+    assert.equal(formatValue(0.9997, DURATION), "1s");
   });
 
-  it("pins a duration unit", () => {
-    assert.equal(formatValue(90, { type: "duration", input: "s", output: "m" }), "1.5 min");
-    assert.equal(formatValue(5_400_000, { type: "duration", input: "ms", output: "h", decimals: 2 }), "1.50h");
-    assert.equal(formatValue(1234, { type: "duration", input: "ms", output: "s" }), "1.23s");
-  });
-
-  it("formats numbers plain or compact", () => {
-    assert.equal(formatValue(1234567.891, { type: "number" }), "1,234,567.89");
-    assert.equal(formatValue(1234.5, { type: "number", decimals: 2 }), "1,234.50");
-    assert.equal(formatValue(1234, { type: "number", compact: true }), "1.2K");
+  it("formats numbers, compact from a million", () => {
+    assert.equal(formatValue(1234.567, { type: "number" }), "1,234.57");
+    assert.equal(formatValue(999_999, { type: "number" }), "999,999");
+    assert.equal(formatValue(2_500_000, { type: "number" }), "2.5M");
     assert.equal(formatValue(1234, { type: "number" }, { compact: true }), "1.2K");
   });
 
-  it("formats percents from 0–100 or a ratio", () => {
-    assert.equal(formatValue(12.34, { type: "percent", input: "percent" }), "12.3%");
-    assert.equal(formatValue(0.1234, { type: "percent", input: "ratio", decimals: 2 }), "12.34%");
+  it("reads percents as 0–1 ratios", () => {
+    assert.equal(formatValue(0.1234, { type: "percent" }), "12.3%");
+    assert.equal(formatValue(1, { type: "percent" }), "100%");
   });
 
-  it("formats USD", () => {
+  it("formats USD, with two significant digits below a dollar", () => {
     assert.equal(formatValue(3.5, { type: "currency" }), "$3.50");
+    assert.equal(formatValue(1234.567, { type: "currency" }), "$1,234.57");
     assert.equal(formatValue(-3.5, { type: "currency" }), "-$3.50");
-    assert.equal(formatValue(0.00123, { type: "currency", decimals: 4 }), "$0.0012");
+    assert.equal(formatValue(0.5, { type: "currency" }), "$0.50");
+    assert.equal(formatValue(0.00123, { type: "currency" }), "$0.0012");
+    assert.equal(formatValue(0, { type: "currency" }), "$0.00");
     assert.equal(formatValue(2_500_000, { type: "currency" }, { compact: true }), "$2.5M");
   });
 
@@ -53,7 +50,10 @@ describe("formatValue", () => {
     assert.equal(formatValue(512, { type: "bytes" }), "512 B");
     assert.equal(formatValue(1536, { type: "bytes" }), "1.5 KB");
     assert.equal(formatValue(5 * 1024 ** 3, { type: "bytes" }), "5 GB");
-    assert.equal(formatValue(5 * 1024 ** 2, { type: "bytes", decimals: 1 }), "5.0 MB");
+  });
+
+  it("parses stored formats from before the options were dropped", () => {
+    assert.deepEqual(ValueFormatSchema.parse({ type: "duration", input: "ms", output: "auto" }), DURATION);
   });
 
   it("formats numeric strings, not other values", () => {
@@ -76,17 +76,15 @@ describe("formatValue", () => {
 });
 
 describe("formatSingleValue with a format", () => {
-  const ms = { type: "duration", input: "ms" } as const;
-
   it("replaces the column-name guess", () => {
-    assert.equal(formatSingleValue(3_240_000, "p90_duration", false, ms).text, "54m");
-    assert.equal(formatSingleValue("3240000", "p90", false, ms).text, "54m");
-    assert.equal(formatSingleValue(3_240_000, "p90_duration").text, "900h");
+    assert.equal(formatSingleValue(0.25, "error_rate", false, { type: "percent" }).text, "25%");
+    assert.equal(formatSingleValue("3240", "p90", false, DURATION).text, "54m");
+    assert.equal(formatSingleValue(0.25, "error_rate").text, "0.25");
   });
 
   it("leaves text and empty values alone", () => {
-    assert.deepEqual(formatSingleValue("gpt-4o", "model", false, ms), { kind: "text", text: "gpt-4o" });
-    assert.equal(formatSingleValue(null, "p90", false, ms).kind, "empty");
+    assert.deepEqual(formatSingleValue("gpt-4o", "model", false, DURATION), { kind: "text", text: "gpt-4o" });
+    assert.equal(formatSingleValue(null, "p90", false, DURATION).kind, "empty");
   });
 });
 
@@ -111,8 +109,7 @@ describe("series colors", () => {
 });
 
 describe("durationTicks", () => {
-  const labels = (maxMs: number) =>
-    durationTicks(maxMs, 5).map((ms) => formatValue(ms, { type: "duration", input: "ms" }));
+  const labels = (maxMs: number) => durationTicks(maxMs, 5).map((ms) => formatValue(ms / 1000, DURATION));
 
   it("ticks on whole units of what each label prints", () => {
     assert.deepEqual(labels(3 * 60_000), ["0s", "1m", "2m", "3m"]);

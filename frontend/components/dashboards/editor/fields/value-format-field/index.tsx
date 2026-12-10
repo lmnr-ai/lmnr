@@ -5,7 +5,7 @@ import { type ColumnInfo, transformDataToColumns } from "@/components/chart-buil
 import { useDashboardEditorStoreContext } from "@/components/dashboards/editor/dashboard-editor-store";
 import { Label } from "@/components/ui/label";
 
-import ValueFormatPicker from "./value-format-picker";
+import ValueFormatButtons from "./value-format-buttons";
 
 /** The columns whose values the chart shows as numbers, so each can take a format. */
 const valueColumns = (config: ChartConfig, columns: ColumnInfo[]): string[] => {
@@ -51,8 +51,11 @@ const ValueFormatField = ({ previewConfig }: ValueFormatFieldProps) => {
   if (config.type !== ChartType.Table) {
     return (
       <div className="grid gap-1">
-        <Label className="font-semibold text-xs">Value format</Label>
-        <ValueFormatPicker
+        <Label className="font-semibold text-xs">
+          Value format <span className="font-normal text-muted-foreground">(optional)</span>
+        </Label>
+        <ValueFormatButtons
+          label="Value format"
           format={storedConfig.columnFormats?.[columns[0]]}
           onChange={(format) => setColumnFormat(columns[0], format)}
         />
@@ -62,11 +65,14 @@ const ValueFormatField = ({ previewConfig }: ValueFormatFieldProps) => {
 
   return (
     <div className="grid gap-3">
-      <Label className="font-semibold text-xs">Column formats</Label>
+      <Label className="font-semibold text-xs">
+        Column formats <span className="font-normal text-muted-foreground">(optional)</span>
+      </Label>
       {columns.map((column) => (
         <div key={column} className="grid gap-1">
           <span className="truncate font-mono text-xs">{column}</span>
-          <ValueFormatPicker
+          <ValueFormatButtons
+            label={`${column} format`}
             format={storedConfig.columnFormats?.[column]}
             onChange={(format) => setColumnFormat(column, format)}
           />

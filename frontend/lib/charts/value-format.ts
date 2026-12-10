@@ -2,25 +2,12 @@ import { z } from "zod/v4";
 
 /**
  * A chart value's format, chosen per result column in the chart editor (or set by the CLI and the
- * Laminar agent). Unset keeps each surface's default (compact axis ticks, column-name guesses on
- * value cards and totals). Optional fields are nullish because agent tool calls send null for unset.
+ * Laminar agent). Only the type is chosen; units and precision follow the value. Unset keeps each
+ * surface's default (compact axis ticks, column-name guesses on value cards and totals).
  */
-const decimals = z.number().int().min(0).max(6).nullish();
+export const VALUE_FORMAT_TYPES = ["number", "duration", "percent", "currency", "bytes"] as const;
 
-export const ValueFormatSchema = z.discriminatedUnion("type", [
-  z.object({
-    type: z.literal("duration"),
-    input: z.enum(["ms", "s"]),
-    // Auto picks the unit per value ("850ms", "2.1s", "4m 12s", "1h 3m"); the rest pin one.
-    output: z.enum(["auto", "s", "m", "h"]).nullish(),
-    decimals,
-  }),
-  z.object({ type: z.literal("number"), compact: z.boolean().nullish(), decimals }),
-  // `percent` values are already 0–100; `ratio` values are 0–1.
-  z.object({ type: z.literal("percent"), input: z.enum(["percent", "ratio"]), decimals }),
-  z.object({ type: z.literal("currency"), decimals }),
-  z.object({ type: z.literal("bytes"), decimals }),
-]);
+export const ValueFormatSchema = z.object({ type: z.enum(VALUE_FORMAT_TYPES) });
 
 export type ValueFormat = z.infer<typeof ValueFormatSchema>;
 export type ValueFormatType = ValueFormat["type"];
@@ -32,15 +19,13 @@ export type ColumnFormats = z.infer<typeof ColumnFormatsSchema>;
 
 const EMPTY = "—";
 
-const fixed = (value: number, digits: number | null | undefined, maxAuto: number, options?: Intl.NumberFormatOptions) =>
-  new Intl.NumberFormat("en-US", {
-    ...options,
-    ...(digits == null
-      ? { minimumFractionDigits: 0, maximumFractionDigits: maxAuto }
-      : { minimumFractionDigits: digits, maximumFractionDigits: digits }),
-  }).format(value);
+// Plain numbers past this go compact ("2.5M"), like a value card's unformatted numbers.
+const COMPACT_FROM = 1_000_000;
 
-const autoDuration = (ms: number): string => {
+const fmt = (value: number, options: Intl.NumberFormatOptions) => new Intl.NumberFormat("en-US", options).format(value);
+
+/** Picks the unit per value: "850ms", "2.1s", "4m 12s", "1h 3m", "2d 3h". */
+const duration = (ms: number): string => {
   const abs = Math.abs(ms);
   const sign = ms < 0 ? "-" : "";
   if (abs === 0) return "0s";
@@ -64,51 +49,48 @@ const autoDuration = (ms: number): string => {
   return pair(Math.floor(totalHours / 24), "d", totalHours % 24, "h");
 };
 
-const DURATION_UNITS = {
-  s: { ms: 1000, suffix: "s" },
-  m: { ms: 60_000, suffix: " min" },
-  h: { ms: 3_600_000, suffix: "h" },
+// Cents, plus enough digits for two significant ones below a dollar: LLM costs are often "$0.0012".
+const currency = (value: number) => {
+  const abs = Math.abs(value);
+  const digits = abs > 0 && abs < 1 ? Math.min(6, Math.max(2, 1 - Math.floor(Math.log10(abs)))) : 2;
+  return fmt(value, { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: digits });
 };
 
 const BYTE_UNITS = ["B", "KB", "MB", "GB", "TB", "PB"];
 
-const bytes = (value: number, digits: number | null | undefined) => {
+const bytes = (value: number) => {
   let scaled = Math.abs(value);
   let unit = 0;
   while (scaled >= 1024 && unit < BYTE_UNITS.length - 1) {
     scaled /= 1024;
     unit += 1;
   }
-  return `${value < 0 ? "-" : ""}${fixed(scaled, unit === 0 ? 0 : digits, 1)} ${BYTE_UNITS[unit]}`;
+  return `${value < 0 ? "-" : ""}${fmt(scaled, { maximumFractionDigits: unit === 0 ? 0 : 1 })} ${BYTE_UNITS[unit]}`;
 };
 
 /**
- * `compact` shortens numbers and currency ("1.2K", "$2.5M"), for a value card too small to show
- * the full value; the other formats are already short.
+ * Durations are in seconds, like Laminar's `duration` columns; percents are 0–1 ratios, like
+ * `countIf(...) / count()`. `compact` shortens numbers and currency of any size ("1.2K", "$2.5M"),
+ * for a value card too small to show the full value; the other formats are already short.
  */
 export const formatValue = (value: number, format: ValueFormat, { compact = false } = {}): string => {
   if (!Number.isFinite(value)) return EMPTY;
 
   switch (format.type) {
-    case "duration": {
-      const ms = format.input === "s" ? value * 1000 : value;
-      const output = format.output ?? "auto";
-      if (output === "auto") return autoDuration(ms);
-      const unit = DURATION_UNITS[output];
-      return `${fixed(ms / unit.ms, format.decimals, 2)}${unit.suffix}`;
-    }
     case "number":
-      return format.compact || compact
-        ? fixed(value, format.decimals, 1, { notation: "compact" })
-        : fixed(value, format.decimals, 2);
+      return compact || Math.abs(value) >= COMPACT_FROM
+        ? fmt(value, { notation: "compact", maximumFractionDigits: 1 })
+        : fmt(value, { maximumFractionDigits: 2 });
+    case "duration":
+      return duration(value * 1000);
     case "percent":
-      return `${fixed(format.input === "ratio" ? value * 100 : value, format.decimals, 1)}%`;
+      return `${fmt(value * 100, { maximumFractionDigits: 1 })}%`;
     case "currency":
       return compact
-        ? fixed(value, format.decimals, 1, { style: "currency", currency: "USD", notation: "compact" })
-        : fixed(value, format.decimals ?? 2, 2, { style: "currency", currency: "USD" });
+        ? fmt(value, { style: "currency", currency: "USD", notation: "compact", maximumFractionDigits: 1 })
+        : currency(value);
     case "bytes":
-      return bytes(value, format.decimals);
+      return bytes(value);
   }
 };
 

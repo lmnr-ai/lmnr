@@ -70,7 +70,7 @@ it("checkMappings names the result columns", () => {
 });
 
 describe("columnFormats", () => {
-  const duration = { type: "duration", input: "ms", output: "auto" } as const;
+  const duration = { type: "duration" } as const;
 
   it("survives parsing a CLI chart", () => {
     const parsed = ChartInputSchema.parse({
@@ -80,7 +80,7 @@ describe("columnFormats", () => {
   });
 
   it("rejects an unknown format", () => {
-    const bad = { config: { ...config("line", "time", "n"), columnFormats: { n: { type: "duration" } } } };
+    const bad = { config: { ...config("line", "time", "n"), columnFormats: { n: { type: "seconds" } } } };
     assert.equal(ChartInputSchema.safeParse(bad).success, false);
   });
 

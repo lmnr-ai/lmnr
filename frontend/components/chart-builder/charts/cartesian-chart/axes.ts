@@ -56,21 +56,11 @@ export const xScale = (kind: "line" | "bar", labels: XAxisLabels) => {
   };
 };
 
-const DURATION_UNIT_MS = { s: 1000, m: 60_000, h: 3_600_000 };
-
-/** Durations tick on round values of the unit they print in; everything else on round numbers. */
-const yTicks = (max: number, format?: ValueFormat) => {
-  if (format?.type !== "duration") return fixedCountTicks(max, Y_TICK_COUNT);
-  const inputMs = format.input === "s" ? 1000 : 1;
-  const output = format.output ?? "auto";
-  const ticksMs =
-    output === "auto"
-      ? durationTicks(max * inputMs, Y_TICK_COUNT)
-      : fixedCountTicks((max * inputMs) / DURATION_UNIT_MS[output], Y_TICK_COUNT).map(
-          (tick) => tick * DURATION_UNIT_MS[output]
-        );
-  return ticksMs.map((tick) => Number((tick / inputMs).toPrecision(12)));
-};
+/** Durations (seconds) tick on whole units of what they print in; everything else on round numbers. */
+const yTicks = (max: number, format?: ValueFormat) =>
+  format?.type === "duration"
+    ? durationTicks(max * 1000, Y_TICK_COUNT).map((ms) => Number((ms / 1000).toPrecision(12)))
+    : fixedCountTicks(max, Y_TICK_COUNT);
 
 /** `max` is the tallest point or stack; null (negative or all-zero data) keeps TanStack's nice ticks. */
 export const yScale = (max: number | null, format?: ValueFormat) => {

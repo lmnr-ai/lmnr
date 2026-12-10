@@ -135,7 +135,7 @@ describe("mergeSettings", () => {
   });
 
   it("keeps stored formats and table columns a config leaves out", () => {
-    const columnFormats = { p90: { type: "duration", input: "ms" } };
+    const columnFormats = { p90: { type: "duration" } };
     const tableColumnConfig = { columnOrder: ["a", "b"] };
     const current = { config: { type: "table", columnFormats, tableColumnConfig }, layout: l(0, 0, 4, 6) };
     const merged = mergeSettings(current, { query: "SELECT 2", config: { type: "table" } }, l(0, 0, 4, 6));
@@ -144,7 +144,7 @@ describe("mergeSettings", () => {
 
   it("replaces or clears formats a config sets", () => {
     const current = { config: { type: "line", columnFormats: { n: { type: "bytes" } } }, layout: l(0, 0, 4, 6) };
-    const bytes = { n: { type: "bytes", decimals: 1 } };
+    const bytes = { n: { type: "number" } };
     const set = mergeSettings(
       current,
       { query: "SELECT 2", config: { type: "line", columnFormats: bytes } },
