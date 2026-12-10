@@ -9,10 +9,10 @@ export type GroupItem = {
   runCount: number;
 };
 
-export type GroupsGroupBy = "date" | "none";
+export type GroupsSectionBy = "date" | "none";
 export type GroupsSortBy = "activity" | "name";
 
 export type GroupsSidebarSettings = {
-  groupBy: GroupsGroupBy;
+  sectionBy: GroupsSectionBy;
   sortBy: GroupsSortBy;
 };

@@ -157,7 +157,7 @@ function EvaluationsContent() {
     () => ({ filters: effective.filters, search: effective.search }),
     [effective.filters, effective.search]
   );
-  // Canonical group (and day, when grouping by date) selection lives in the URL via nuqs —
+  // Canonical group (and day, when sectioned by date) selection lives in the URL via nuqs —
   // read here, written by the groups list. nuqs merges into (never clobbers) the other query params.
   const [{ groupId, day: dayParam }] = useGroupSelection();
   const filter = useMemo(() => effective.filters.map((f) => JSON.stringify(f)), [effective.filters]);
@@ -165,13 +165,13 @@ function EvaluationsContent() {
 
   const today = useToday();
   const { data: groups, isLoading: isGroupsLoading } = useEvaluationGroups(params?.projectId, today);
-  const [{ groupBy }] = useGroupsSidebarSettings(params?.projectId);
-  // A leftover `day` (shared link, stale URL) doesn't scope anything when not grouping by date.
-  const day = groupBy === "date" ? dayParam : null;
+  const [{ sectionBy }] = useGroupsSidebarSettings(params?.projectId);
+  // A leftover `day` (shared link, stale URL) doesn't scope anything when not sectioned by date.
+  const day = sectionBy === "date" ? dayParam : null;
   const range = useMemo(() => dayRange(day, today), [day, today]);
-  // The groups list fills in the default group, and the group's latest day when grouping by date.
+  // The groups list fills in the default group, and the group's latest day when sectioned by date.
   const isDayDefaultPending =
-    groupBy === "date" && !!groupId && !day && !!groups?.find((g) => g.groupId === groupId)?.days.length;
+    sectionBy === "date" && !!groupId && !day && !!groups?.find((g) => g.groupId === groupId)?.days.length;
   const isGroupDefaultPending = isGroupsLoading || (!groupId && (groups?.length ?? 0) > 0) || isDayDefaultPending;
 
   useEffect(() => {

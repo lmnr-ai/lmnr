@@ -8,7 +8,7 @@ const PAGE_SIZE = 50;
 export type GroupTreeContext = {
   /** Prefix for expansion keys so the same folder collapses independently per day section. */
   sectionKey: string;
-  /** Day the section's runs belong to; null when not grouping by date. */
+  /** Day the section's runs belong to; null when not sectioned by date. */
   day: string | null;
   isSelected: (groupId: string, day: string | null) => boolean;
   /** Whether this is the group selected on load, whose folders start expanded. */

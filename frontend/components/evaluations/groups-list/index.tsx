@@ -20,7 +20,7 @@ import {
   useToday,
 } from "./hooks";
 import { buildDaySections, buildGroupTree, filterGroups, type GroupTreeOptions, toSectionKey } from "./tree";
-import type { GroupsGroupBy } from "./types";
+import type { GroupsSectionBy } from "./types";
 
 type Selection = { groupId: string | null; day: string | null };
 
@@ -34,14 +34,14 @@ export default function GroupsList() {
   const [{ groupId, day }, setSelection] = useGroupSelection();
   const [search, setSearch] = useState("");
   const [expandedOverrides, setExpandedOverrides] = useState<Map<string, boolean>>(() => new Map());
-  const isDateGrouped = settings.groupBy === "date";
+  const isDateSectioned = settings.sectionBy === "date";
 
-  // Folders start collapsed, except the ones holding the group selected when this grouping was first
-  // shown. Captured per grouping: a None-mode capture has no day, so it can't reveal anything by date.
-  const [landings, setLandings] = useState<Partial<Record<GroupsGroupBy, Selection>>>({});
-  const landing = landings[settings.groupBy] ?? null;
-  if (!landing && groupId && (!isDateGrouped || day)) {
-    setLandings((prev) => ({ ...prev, [settings.groupBy]: { groupId, day } }));
+  // Folders start collapsed, except the ones holding the group selected when this sectioning was first
+  // shown. Captured per sectioning: a None-mode capture has no day, so it can't reveal anything by date.
+  const [landings, setLandings] = useState<Partial<Record<GroupsSectionBy, Selection>>>({});
+  const landing = landings[settings.sectionBy] ?? null;
+  if (!landing && groupId && (!isDateSectioned || day)) {
+    setLandings((prev) => ({ ...prev, [settings.sectionBy]: { groupId, day } }));
   }
 
   useEffect(() => {
@@ -54,15 +54,15 @@ export default function GroupsList() {
     };
     if (!groupId) {
       const first = groups[0].groupId;
-      setSelection({ groupId: first, day: isDateGrouped ? latestSection(first) : null }, { history: "replace" });
-    } else if (isDateGrouped && !day) {
+      setSelection({ groupId: first, day: isDateSectioned ? latestSection(first) : null }, { history: "replace" });
+    } else if (isDateSectioned && !day) {
       const section = latestSection(groupId);
       if (section) setSelection({ day: section }, { history: "replace" });
-    } else if (!isDateGrouped && day) {
-      // Ungrouped shows a group's whole history, so a leftover day (menu switch, shared link) goes.
+    } else if (!isDateSectioned && day) {
+      // Unsectioned shows a group's whole history, so a leftover day (menu switch, shared link) goes.
       setSelection({ day: null }, { history: "replace" });
     }
-  }, [groups, groupId, day, isDateGrouped, today, setSelection]);
+  }, [groups, groupId, day, isDateSectioned, today, setSelection]);
 
   const onSelect = useCallback(
     (selectedGroupId: string, selectedDay: string | null) =>
@@ -74,7 +74,7 @@ export default function GroupsList() {
   const ctx = useMemo<Omit<GroupTreeContext, "sectionKey" | "day">>(() => {
     // An explicit old day (shared link) matches the group under Older.
     const matches = (sel: Selection, id: string, d: string | null) =>
-      id === sel.groupId && (!isDateGrouped || (!!sel.day && d === toSectionKey(sel.day, today)));
+      id === sel.groupId && (!isDateSectioned || (!!sel.day && d === toSectionKey(sel.day, today)));
     return {
       isSelected: (id, d) => matches({ groupId, day }, id, d),
       isRevealed: (id, d) => !!landing && matches(landing, id, d),
@@ -82,17 +82,17 @@ export default function GroupsList() {
       setExpanded: (key, expanded) => setExpandedOverrides((prev) => new Map(prev).set(key, expanded)),
       onSelect,
     };
-  }, [isDateGrouped, groupId, day, today, landing, isSearching, expandedOverrides, onSelect]);
+  }, [isDateSectioned, groupId, day, today, landing, isSearching, expandedOverrides, onSelect]);
 
   const filtered = useMemo(() => filterGroups(groups ?? [], search), [groups, search]);
   const treeOptions = useMemo<GroupTreeOptions>(() => ({ sortBy: settings.sortBy, nested }), [settings.sortBy, nested]);
   const sections = useMemo(
-    () => (isDateGrouped ? buildDaySections(filtered, today) : []),
-    [isDateGrouped, filtered, today]
+    () => (isDateSectioned ? buildDaySections(filtered, today) : []),
+    [isDateSectioned, filtered, today]
   );
   const tree = useMemo(
-    () => (isDateGrouped ? [] : buildGroupTree(filtered, treeOptions)),
-    [isDateGrouped, filtered, treeOptions]
+    () => (isDateSectioned ? [] : buildGroupTree(filtered, treeOptions)),
+    [isDateSectioned, filtered, treeOptions]
   );
 
   return (
@@ -132,7 +132,7 @@ export default function GroupsList() {
           <div className="px-2 py-4 text-xs text-muted-foreground">No groups match “{search.trim()}”.</div>
         ) : (
           <div className="py-1">
-            {isDateGrouped ? (
+            {isDateSectioned ? (
               <DaySections sections={sections} treeOptions={treeOptions} today={today} ctx={ctx} />
             ) : (
               <GroupTree nodes={tree} depth={0} ctx={{ ...ctx, sectionKey: "all", day: null }} />

@@ -11,7 +11,7 @@ import {
 import { Switch } from "@/components/ui/switch";
 
 import OptionSubmenu from "./option-submenu";
-import type { GroupsGroupBy, GroupsSidebarSettings, GroupsSortBy } from "./types";
+import type { GroupsSectionBy, GroupsSidebarSettings, GroupsSortBy } from "./types";
 
 type Props = {
   settings: GroupsSidebarSettings;
@@ -22,22 +22,22 @@ type Props = {
   onNestedChange: (nested: boolean) => void;
 };
 
-const GROUP_BY_LABELS: Record<GroupsGroupBy, string> = { date: "Date", none: "None" };
+const SECTION_BY_LABELS: Record<GroupsSectionBy, string> = { date: "Date", none: "None" };
 const SORT_BY_LABELS: Record<GroupsSortBy, string> = { activity: "Last activity", name: "Name" };
 
 const GroupsMenu = ({ settings, onChange, onReset, nested, onNestedChange }: Props) => (
   <DropdownMenu>
     <DropdownMenuTrigger asChild>
-      <Button variant="outline" size="icon" className="size-7 shrink-0" title="Group and sort">
+      <Button variant="outline" size="icon" className="size-7 shrink-0" title="Section and sort">
         <SlidersHorizontal className="size-3.5" />
       </Button>
     </DropdownMenuTrigger>
     <DropdownMenuContent align="end" className="w-56">
       <OptionSubmenu
-        label="Group by"
-        value={settings.groupBy}
-        options={GROUP_BY_LABELS}
-        onChange={(groupBy) => onChange({ groupBy })}
+        label="Section by"
+        value={settings.sectionBy}
+        options={SECTION_BY_LABELS}
+        onChange={(sectionBy) => onChange({ sectionBy })}
       />
       <OptionSubmenu
         label="Sort by"

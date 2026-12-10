@@ -12,7 +12,7 @@ import { useToast } from "@/lib/hooks/use-toast";
 import { recentDayStarts, toDayKey } from "./tree";
 import type { EvaluationGroup, GroupsSidebarSettings } from "./types";
 
-export const DEFAULT_GROUPS_SIDEBAR_SETTINGS: GroupsSidebarSettings = { groupBy: "date", sortBy: "activity" };
+export const DEFAULT_GROUPS_SIDEBAR_SETTINGS: GroupsSidebarSettings = { sectionBy: "date", sortBy: "activity" };
 
 // Buckets come keyed by day start; the sidebar keys days as `YYYY-MM-DD`.
 const fetchGroups = async (url: string): Promise<EvaluationGroup[]> => {
@@ -43,10 +43,10 @@ export const useGroupsSidebarSettings = (projectId: string | undefined) => {
   );
   const settings = useMemo<GroupsSidebarSettings>(
     () => ({
-      groupBy: stored.groupBy === "none" ? "none" : "date",
+      sectionBy: stored.sectionBy === "none" ? "none" : "date",
       sortBy: stored.sortBy === "name" ? "name" : "activity",
     }),
-    [stored.groupBy, stored.sortBy]
+    [stored.sectionBy, stored.sortBy]
   );
   const update = useCallback(
     (patch: Partial<GroupsSidebarSettings>) => setStored((prev) => ({ ...prev, ...patch })),
@@ -85,7 +85,7 @@ export const useToday = (): Date => {
   return today;
 };
 
-/** The selected group and, when grouping by date, the selected day (`YYYY-MM-DD`, browser time zone). */
+/** The selected group and, when sectioned by date, the selected day (`YYYY-MM-DD`, browser time zone). */
 export const useGroupSelection = () =>
   useQueryStates({
     groupId: parseAsString,
