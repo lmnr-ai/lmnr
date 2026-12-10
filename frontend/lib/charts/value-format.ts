@@ -119,3 +119,10 @@ export const toFormattableNumber = (value: unknown): number | null => {
   if (!NUMERIC.test(trimmed) || significantDigits(trimmed) > MAX_EXACT_DIGITS) return null;
   return Number(trimmed);
 };
+
+/** A raw cell under a format: "—" when empty (null, "", NaN), and anything non-numeric as written. */
+export const formatCellValue = (value: unknown, format: ValueFormat): string => {
+  const number = toFormattableNumber(value);
+  if (number !== null) return formatValue(number, format);
+  return value == null || value === "" || typeof value === "number" ? EMPTY : String(value);
+};

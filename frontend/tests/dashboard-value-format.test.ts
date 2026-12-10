@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 
 import { formatSingleValue } from "@/components/chart-builder/charts/format-value";
 import { ERROR_SERIES_COLOR, transformDataForBreakdown } from "@/components/chart-builder/charts/utils";
-import { formatValue, toFormattableNumber, ValueFormatSchema } from "@/lib/charts/value-format";
+import { formatCellValue, formatValue, toFormattableNumber, ValueFormatSchema } from "@/lib/charts/value-format";
 import { durationTicks } from "@/lib/charts/y-ticks";
 
 const DURATION = { type: "duration" } as const;
@@ -61,6 +61,14 @@ describe("formatValue", () => {
     assert.equal(toFormattableNumber("-1.5e3"), -1500);
     assert.equal(toFormattableNumber("gpt-4"), null);
     assert.equal(toFormattableNumber(Number.NaN), null);
+  });
+
+  it("shows empty cells as a dash and other text as written", () => {
+    for (const empty of [null, undefined, "", Number.NaN, Number.POSITIVE_INFINITY]) {
+      assert.equal(formatCellValue(empty, DURATION), "—");
+    }
+    assert.equal(formatCellValue("90", DURATION), "1m 30s");
+    assert.equal(formatCellValue("n/a", DURATION), "n/a");
   });
 
   it("leaves numeric strings a double would round as written", () => {
