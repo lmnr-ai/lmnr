@@ -1,4 +1,4 @@
-import { addDays, format, isValid, parse } from "date-fns";
+import { addDays, format, isValid, parse, startOfDay } from "date-fns";
 
 import { compareDaysDesc, OLDER_SECTION } from "@/lib/evaluation/days";
 
@@ -116,6 +116,10 @@ export const toDayKey = (date: Date): string => format(date, DAY_FORMAT);
 /** First day with its own section; earlier days are `older`. */
 export const olderCutoff = (now: Date): string => toDayKey(addDays(now, -(RECENT_DAYS - 1)));
 
+/** Local midnights of the days with their own section. */
+export const recentDayStarts = (now: Date): string[] =>
+  Array.from({ length: RECENT_DAYS }, (_, i) => startOfDay(addDays(now, -i)).toISOString());
+
 /** The sidebar section a calendar day falls in: the day itself while recent, else `older`. */
 export const toSectionKey = (day: string, now: Date = new Date()): string =>
   day === OLDER_SECTION || day < olderCutoff(now) ? OLDER_SECTION : day;
@@ -165,5 +169,3 @@ export const dayRange = (day: string | null, now: Date = new Date()): DayRange |
   if (!date) return null;
   return { startTime: date.toISOString(), endTime: addDays(date, 1).toISOString() };
 };
-
-export const browserTimeZone = (): string => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";

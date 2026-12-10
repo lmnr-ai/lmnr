@@ -7,6 +7,7 @@ import {
   dayRange,
   filterGroups,
   formatDayLabel,
+  recentDayStarts,
   splitGroupPath,
   toSectionKey,
   type GroupTreeNode,
@@ -133,6 +134,15 @@ describe("evaluation groups by day", () => {
   it("gives Older an open start that ends where the recent days begin", () => {
     assert.deepEqual(dayRange(OLDER_SECTION, now), { endTime: new Date(2026, 11, 5).toISOString() });
     assert.equal(formatDayLabel(OLDER_SECTION, now), "Older");
+  });
+
+  it("sends the groups API the same day bounds the table is scoped by", () => {
+    const starts = recentDayStarts(now);
+    assert.deepEqual(
+      starts,
+      ["2026-12-07", "2026-12-06", "2026-12-05"].map((day) => dayRange(day, now)?.startTime)
+    );
+    assert.equal(starts.at(-1), dayRange(OLDER_SECTION, now)?.endTime);
   });
 
   it("regroups per-group day buckets into day sections, latest first", () => {

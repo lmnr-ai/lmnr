@@ -16,7 +16,7 @@ export type Evaluation = {
 };
 
 export type EvaluationGroupDay = {
-  /** Calendar day (`YYYY-MM-DD`) in the time zone the groups were requested in, or `OLDER_SECTION`. */
+  /** `YYYY-MM-DD` in the browser's time zone (the day's start instant on the wire), or `OLDER_SECTION`. */
   day: string;
   lastEvaluationCreatedAt: string;
   runCount: number;

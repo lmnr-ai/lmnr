@@ -6,23 +6,32 @@ import useSWR from "swr";
 import { useProjectContext } from "@/contexts/project-context";
 import { useLocalStorage } from "@/hooks/use-local-storage";
 import { fetchApi, swrFetcher } from "@/lib/api/fetch-api";
+import { OLDER_SECTION } from "@/lib/evaluation/days";
 import { useToast } from "@/lib/hooks/use-toast";
 
-import { browserTimeZone, olderCutoff, toDayKey } from "./tree";
+import { recentDayStarts, toDayKey } from "./tree";
 import type { EvaluationGroup, GroupsSidebarSettings } from "./types";
 
 export const DEFAULT_GROUPS_SIDEBAR_SETTINGS: GroupsSidebarSettings = { groupBy: "date", sortBy: "activity" };
 
+// Buckets come keyed by day start; the sidebar keys days as `YYYY-MM-DD`.
+const fetchGroups = async (url: string): Promise<EvaluationGroup[]> => {
+  const groups = await swrFetcher<EvaluationGroup[]>(url);
+  return groups.map((g) => ({
+    ...g,
+    days: g.days.map((d) => (d.day === OLDER_SECTION ? d : { ...d, day: toDayKey(new Date(d.day)) })),
+  }));
+};
+
 /**
  * Shared by the sidebar and the page so both hit the same SWR key (the request dedupes). `today`
- * (from `useToday`) moves the Older cutoff at midnight; the previous data shows while it refetches.
+ * (from `useToday`) moves the day starts at midnight; the previous data shows while it refetches.
  */
 export const useEvaluationGroups = (projectId: string | undefined, today: Date) => {
-  const timeZone = useMemo(() => browserTimeZone(), []);
-  const params = new URLSearchParams({ tz: timeZone, since: olderCutoff(today) });
+  const params = new URLSearchParams(recentDayStarts(today).map((start) => ["dayStart", start]));
   return useSWR<EvaluationGroup[]>(
     projectId ? `/api/projects/${projectId}/evaluation-groups?${params}` : null,
-    swrFetcher,
+    fetchGroups,
     { keepPreviousData: true }
   );
 };

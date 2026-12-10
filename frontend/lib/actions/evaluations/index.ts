@@ -22,27 +22,9 @@ export const GetEvaluationsSchema = PaginationFiltersSchema.extend({
   endTime: z.iso.datetime().nullable().optional(),
 });
 
-const isValidTimeZone = (timeZone: string) => {
-  try {
-    new Intl.DateTimeFormat("en-US", { timeZone });
-    return true;
-  } catch {
-    return false;
-  }
-};
-
-// IANA names only: Postgres reads offset-style strings (`+03:00`, `UTC+3`) as POSIX zones
-// with the sign inverted, so they'd bucket days differently from the browser.
-export const TimeZoneSchema = z
-  .string()
-  .max(64)
-  .regex(/^[A-Za-z][A-Za-z0-9_+-]*(\/[A-Za-z0-9_+-]+)*$/)
-  .refine(isValidTimeZone, "Unknown time zone");
-
 export const GetEvaluationGroupsSchema = z.object({
   projectId: z.guid(),
-  timeZone: TimeZoneSchema.default("UTC"),
-  since: z.iso.date().optional(),
+  dayStarts: z.array(z.iso.datetime()).max(31).default([]),
 });
 
 export const DeleteEvaluationsSchema = z.object({
@@ -270,16 +252,20 @@ export async function getGroupEvaluationsInfo(
 }
 
 /**
- * Every group in the project with its runs bucketed by calendar day in `timeZone`, days before
- * `since` merged into one `OLDER_SECTION` bucket. Latest group first, latest day first within each.
+ * Every group in the project with its runs bucketed by the latest of `dayStarts` they reach, earlier
+ * runs merged into one `OLDER_SECTION` bucket. Latest group first, latest day first within each.
  */
 export async function getEvaluationGroups(input: z.input<typeof GetEvaluationGroupsSchema>) {
-  const { projectId, timeZone, since } = GetEvaluationGroupsSchema.parse(input);
+  const { projectId, dayStarts } = GetEvaluationGroupsSchema.parse(input);
 
-  const localDay = sql<string>`to_char(${evaluations.createdAt} AT TIME ZONE ${timeZone}, 'YYYY-MM-DD')`;
-  const day = since
-    ? sql<string>`CASE WHEN ${localDay} >= ${since} THEN ${localDay} ELSE ${OLDER_SECTION} END`
-    : localDay;
+  // Latest first: a run takes the first start it reaches.
+  const starts = dayStarts.map((start) => new Date(start).toISOString()).sort(compareDaysDesc);
+  const day = starts.length
+    ? sql<string>`CASE ${sql.join(
+        starts.map((start) => sql`WHEN ${evaluations.createdAt} >= ${start} THEN ${start}`),
+        sql` `
+      )} ELSE ${OLDER_SECTION} END`
+    : sql<string>`${OLDER_SECTION}::text`;
   const rows = await db
     .select({
       groupId: evaluations.groupId,
@@ -290,7 +276,7 @@ export async function getEvaluationGroups(input: z.input<typeof GetEvaluationGro
     })
     .from(evaluations)
     .where(eq(evaluations.projectId, projectId))
-    // By alias: the tz is a bound param, so repeating the expression would not match the SELECT's.
+    // By alias: the starts are bound params, so repeating the expression would not match the SELECT's.
     .groupBy(evaluations.groupId, sql`"day"`);
 
   const toIso = (value: string | Date) => new Date(value).toISOString();
