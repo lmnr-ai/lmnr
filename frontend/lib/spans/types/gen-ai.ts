@@ -12,7 +12,7 @@ import { z } from "zod/v4";
  *   - `text`              : `{ type, content }`
  *   - `thinking`          : `{ type, content }`           (surfaced as text)
  *   - `tool_call`         : `{ type, id, name, arguments }`
- *   - `tool_call_response`: `{ type, id, name, result }`
+ *   - `tool_call_response`: `{ type, id, name, response }` (spec; pydantic_ai sends `result`)
  *   - `uri`               : `{ type, uri, modality?, mime_type? }`
  *   - `blob`              : `{ type, content (base64), mime_type, modality? }`
  *
@@ -40,6 +40,7 @@ const GenAIToolCallResponsePartSchema = z.object({
   type: z.literal("tool_call_response"),
   id: z.string().optional(),
   name: z.string().optional(),
+  response: z.unknown().optional(),
   result: z.unknown().optional(),
 });
 
@@ -158,7 +159,7 @@ const convertOne = (
         const tr = part as z.infer<typeof GenAIToolCallResponsePartSchema>;
         const toolCallId = tr.id ?? "";
         const toolName = tr.name ?? toolNames.get(toolCallId) ?? "";
-        const result = tr.result;
+        const result = tr.response ?? tr.result;
         const output =
           typeof result === "string"
             ? { type: "text", value: result }
