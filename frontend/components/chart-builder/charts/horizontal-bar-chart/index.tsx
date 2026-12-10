@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 
 import { createAxisFormatter } from "@/lib/charts/time";
-import { formatValue, type ValueFormat } from "@/lib/charts/value-format";
+import { formatValue, toFormattableNumber, type ValueFormat } from "@/lib/charts/value-format";
 
 import { calculateDataMax, isErrorSeries } from "../utils";
 import BarRow from "./bar-row";
@@ -19,7 +19,10 @@ interface HorizontalBarChartProps {
 const HorizontalBarChart = ({ data, x, y, format, onBarClick }: HorizontalBarChartProps) => {
   const formatters = useMemo(() => {
     if (format) {
-      const formatted = (value: unknown) => formatValue(Number(value) || 0, format);
+      const formatted = (value: unknown) => {
+        const number = toFormattableNumber(value);
+        return number === null ? String(value) : formatValue(number, format);
+      };
       return { label: formatted, tooltip: formatted };
     }
     return { label: createAxisFormatter(data, x), tooltip: (value: unknown) => (Number(value) || 0).toLocaleString() };

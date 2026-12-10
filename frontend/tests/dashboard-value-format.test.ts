@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import { formatSingleValue } from "@/components/chart-builder/charts/format-value";
 import { ERROR_SERIES_COLOR, transformDataForBreakdown } from "@/components/chart-builder/charts/utils";
 import { formatValue, toFormattableNumber } from "@/lib/charts/value-format";
+import { durationTicks } from "@/lib/charts/y-ticks";
 
 describe("formatValue", () => {
   it("picks a duration unit per value", () => {
@@ -61,6 +62,17 @@ describe("formatValue", () => {
     assert.equal(toFormattableNumber("gpt-4"), null);
     assert.equal(toFormattableNumber(Number.NaN), null);
   });
+
+  it("leaves numeric strings a double would round as written", () => {
+    assert.equal(toFormattableNumber("123456789012345"), 123456789012345);
+    assert.equal(toFormattableNumber("123456789012345678901"), null);
+    assert.equal(toFormattableNumber("1234567890.1234567890"), null);
+    assert.equal(toFormattableNumber("100000000000000000000"), 1e20);
+    assert.equal(
+      formatSingleValue("123456789012345678901", "n", false, { type: "number" }).text,
+      "123456789012345678901"
+    );
+  });
 });
 
 describe("formatSingleValue with a format", () => {
@@ -95,5 +107,29 @@ describe("series colors", () => {
     assert.equal(palette.success, "hsl(var(--chart-1))");
     const others = Object.entries(palette).filter(([key]) => key !== "error");
     assert.ok(others.every(([, color]) => color !== "hsl(var(--chart-4))" && color !== "hsl(var(--chart-7))"));
+  });
+});
+
+describe("durationTicks", () => {
+  const labels = (maxMs: number) =>
+    durationTicks(maxMs, 5).map((ms) => formatValue(ms, { type: "duration", input: "ms" }));
+
+  it("ticks on whole units of what each label prints", () => {
+    assert.deepEqual(labels(3 * 60_000), ["0s", "1m", "2m", "3m"]);
+    assert.deepEqual(labels(2.1 * 60_000), ["0s", "1m", "2m", "3m"]);
+    assert.deepEqual(labels(54 * 60_000), ["0s", "15m", "30m", "45m", "1h"]);
+    assert.deepEqual(labels(70 * 60_000), ["0s", "1h", "2h"]);
+    assert.deepEqual(labels(30 * 3_600_000), ["0s", "1d", "2d"]);
+    assert.deepEqual(labels(1_500), ["0s", "500ms", "1s", "1.5s"]);
+    assert.deepEqual(labels(40), ["0s", "10ms", "20ms", "30ms", "40ms"]);
+  });
+
+  it("covers the max with at most `count` ticks", () => {
+    for (const max of [0.3, 7, 999, 45_000, 359_743, 5.4 * 3_600_000, 40 * 86_400_000]) {
+      const ticks = durationTicks(max, 5);
+      assert.ok(ticks.length <= 5 && ticks.length >= 2, `${max}: ${ticks}`);
+      assert.ok(ticks.at(-1)! >= max, `${max}: ${ticks}`);
+      assert.equal(ticks[0], 0);
+    }
   });
 });

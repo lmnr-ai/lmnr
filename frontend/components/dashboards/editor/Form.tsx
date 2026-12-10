@@ -227,7 +227,11 @@ const VisualForm = ({ isLoadingChart }: { isLoadingChart: boolean }) => {
   return (
     <EditorLayout
       sidebar={
-        <EditorSidebar isLoading={isLoadingChart} saveDisabled={!formState.isValid || !chartConfig}>
+        <EditorSidebar
+          isLoading={isLoadingChart}
+          saveDisabled={!formState.isValid || !chartConfig}
+          previewConfig={chartConfigForRendering}
+        >
           <QueryBuilderFields />
         </EditorSidebar>
       }

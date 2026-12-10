@@ -114,12 +114,26 @@ export const formatValue = (value: number, format: ValueFormat, { compact = fals
 
 const NUMERIC = /^-?\d+(\.\d+)?([eE][-+]?\d+)?$/;
 
+// A double round-trips any decimal of up to 15 significant digits.
+const MAX_EXACT_DIGITS = 15;
+
+const significantDigits = (numeric: string) =>
+  numeric
+    .replace(/^-/, "")
+    .replace(/[eE].*$/, "")
+    .replace(".", "")
+    .replace(/^0+/, "")
+    .replace(/0+$/, "").length;
+
 /**
  * The number a formatted cell shows, or null for anything else. Numeric strings count: a column
  * the user gave a format is numeric even when ClickHouse quotes it (Int128+, Decimal, `toString`).
+ * Strings a double would round (past 15 significant digits) stay null, so they show as written.
  */
 export const toFormattableNumber = (value: unknown): number | null => {
   if (typeof value === "number") return Number.isFinite(value) ? value : null;
-  if (typeof value === "string" && NUMERIC.test(value.trim())) return Number(value);
-  return null;
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!NUMERIC.test(trimmed) || significantDigits(trimmed) > MAX_EXACT_DIGITS) return null;
+  return Number(trimmed);
 };

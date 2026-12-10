@@ -1,7 +1,7 @@
 import { Loader2 } from "lucide-react";
 import { type PropsWithChildren, type ReactNode } from "react";
 
-import { ChartType } from "@/components/chart-builder/types";
+import { type ChartConfig, ChartType } from "@/components/chart-builder/types";
 import { useDashboardEditorStoreContext } from "@/components/dashboards/editor/dashboard-editor-store";
 import EditorFooter from "@/components/dashboards/editor/editor-footer";
 import EditorModeTabs from "@/components/dashboards/editor/editor-mode-tabs";
@@ -16,6 +16,8 @@ interface EditorSidebarProps {
   saveDisabled: boolean;
   /** The mode's own fields that depend on the chart type, shown after its query fields. */
   display?: ReactNode;
+  /** The config the preview renders, when it runs ahead of the stored one (Standard mode). */
+  previewConfig?: ChartConfig | null;
 }
 
 /**
@@ -26,6 +28,7 @@ export default function EditorSidebar({
   isLoading,
   saveDisabled,
   display,
+  previewConfig,
   children,
 }: PropsWithChildren<EditorSidebarProps>) {
   const chartType = useDashboardEditorStoreContext((state) => state.chart.settings.config.type);
@@ -42,7 +45,7 @@ export default function EditorSidebar({
           <div className="flex flex-col gap-5 border-t pt-5">
             {display}
             {showDisplayValue && <DisplayValueField />}
-            <ValueFormatField />
+            <ValueFormatField previewConfig={previewConfig} />
           </div>
         </div>
       </ScrollArea>

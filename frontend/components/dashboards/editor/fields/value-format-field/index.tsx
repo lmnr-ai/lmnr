@@ -27,23 +27,33 @@ const valueColumns = (config: ChartConfig, columns: ColumnInfo[]): string[] => {
   }
 };
 
+interface ValueFormatFieldProps {
+  /**
+   * The config the preview renders. Standard mode derives its axes from the form and stores them
+   * only after the query regenerates, so the stored x/y can still name the previous column.
+   * Null means the preview has nothing to plot yet; undefined falls back to the stored config.
+   */
+  previewConfig?: ChartConfig | null;
+}
+
 /** Value formats for the chart's value columns: one for a chart, one per numeric column for a table. */
-const ValueFormatField = () => {
-  const { config, data, setColumnFormat } = useDashboardEditorStoreContext((state) => ({
-    config: state.chart.settings.config,
+const ValueFormatField = ({ previewConfig }: ValueFormatFieldProps) => {
+  const { storedConfig, data, setColumnFormat } = useDashboardEditorStoreContext((state) => ({
+    storedConfig: state.chart.settings.config,
     data: state.data,
     setColumnFormat: state.setColumnFormat,
   }));
-  const columns = useMemo(() => valueColumns(config, transformDataToColumns(data)), [config, data]);
+  const config = previewConfig === undefined ? storedConfig : previewConfig;
+  const columns = useMemo(() => (config ? valueColumns(config, transformDataToColumns(data)) : []), [config, data]);
 
-  if (columns.length === 0) return null;
+  if (!config || columns.length === 0) return null;
 
   if (config.type !== ChartType.Table) {
     return (
       <div className="grid gap-1">
         <Label className="font-semibold text-xs">Value format</Label>
         <ValueFormatPicker
-          format={config.columnFormats?.[columns[0]]}
+          format={storedConfig.columnFormats?.[columns[0]]}
           onChange={(format) => setColumnFormat(columns[0], format)}
         />
       </div>
@@ -57,7 +67,7 @@ const ValueFormatField = () => {
         <div key={column} className="grid gap-1">
           <span className="truncate font-mono text-xs">{column}</span>
           <ValueFormatPicker
-            format={config.columnFormats?.[column]}
+            format={storedConfig.columnFormats?.[column]}
             onChange={(format) => setColumnFormat(column, format)}
           />
         </div>
