@@ -716,7 +716,6 @@ fn main() -> anyhow::Result<()> {
     let storage_for_http = storage.clone();
     let sse_connections_for_http = sse_connections.clone();
     let http_client_for_http = http_client.clone();
-    let http_client_for_consumer = http_client.clone();
 
     // == Resend client for email notifications ==
     let resend_client = std::env::var(env::secrets::RESEND_API_KEY)
@@ -1007,10 +1006,7 @@ fn main() -> anyhow::Result<()> {
                         let indexer_stream_publisher =
                             indexer_stream_publisher_for_consumer.clone();
 
-                        let ch_data_plane = DataPlaneClickhouse::new(
-                            http_client_for_consumer.clone(),
-                            cache_for_consumer.clone(),
-                        );
+                        let ch_data_plane = DataPlaneClickhouse::new(cache_for_consumer.clone());
 
                         batch_worker_pool_clone.spawn(
                             BatchWorkerType::DataPlaneSpans,
@@ -1224,7 +1220,6 @@ fn main() -> anyhow::Result<()> {
                             clickhouse_for_consumer.clone(),
                             db_for_consumer.pool.clone(),
                             cache_for_consumer.clone(),
-                            reqwest::Client::new(),
                         ));
 
                         worker_pool_clone.spawn(
@@ -1255,7 +1250,6 @@ fn main() -> anyhow::Result<()> {
                             clickhouse_for_consumer.clone(),
                             db_for_consumer.pool.clone(),
                             cache_for_consumer.clone(),
-                            reqwest::Client::new(),
                         ));
 
                         worker_pool_clone.spawn(

@@ -85,7 +85,6 @@ pub async fn execute_sql_query(
     path: web::Path<Uuid>,
     clickhouse_ro: web::Data<Option<Arc<ClickhouseReadonlyClient>>>,
     query_engine: web::Data<Arc<QueryEngine>>,
-    http_client: web::Data<reqwest::Client>,
     db: web::Data<DB>,
     cache: web::Data<Cache>,
 ) -> ResponseResult {
@@ -119,7 +118,6 @@ pub async fn execute_sql_query(
                 policy,
                 ro_client.clone(),
                 query_engine.into_inner().as_ref().clone(),
-                http_client.into_inner(),
                 db,
                 cache,
             )
