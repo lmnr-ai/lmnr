@@ -14,7 +14,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useFeatureFlags } from "@/contexts/feature-flags-context";
-import { type LlmProfile, PROVIDER_LABELS } from "@/lib/actions/llm-profiles/schema";
+import { type ListedLlmProfile, PROVIDER_LABELS } from "@/lib/actions/llm-profiles/schema";
 import { swrFetcher } from "@/lib/api/fetch-api";
 import { Feature } from "@/lib/features/features";
 
@@ -27,15 +27,22 @@ interface LlmProfilesProps {
 }
 
 export default function LlmProfiles({ workspaceId }: LlmProfilesProps) {
-  const { data, isLoading, mutate } = useSWR<LlmProfile[]>(`/api/workspaces/${workspaceId}/llm-profiles`, swrFetcher);
-  const [editTarget, setEditTarget] = useState<LlmProfile | null>(null);
+  const { data, isLoading, mutate } = useSWR<ListedLlmProfile[]>(
+    `/api/workspaces/${workspaceId}/llm-profiles`,
+    swrFetcher
+  );
+  const [editTarget, setEditTarget] = useState<ListedLlmProfile | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
-  const [deleteTarget, setDeleteTarget] = useState<LlmProfile | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<ListedLlmProfile | null>(null);
   const isCloud = useFeatureFlags()[Feature.LAMINAR_CLOUD];
 
-  const openEditor = (profile: LlmProfile | null) => {
+  // Fresh model usage for the open profile, since the editor blocks removing a pinned model.
+  const editing = data?.find((p) => p.id === editTarget?.id) ?? editTarget;
+
+  const openEditor = (profile: ListedLlmProfile | null) => {
     setEditTarget(profile);
     setSheetOpen(true);
+    if (profile) mutate();
   };
 
   return (
@@ -64,18 +71,24 @@ export default function LlmProfiles({ workspaceId }: LlmProfilesProps) {
             className="cursor-pointer hover:overlay-hover"
             onClick={() => openEditor(profile)}
           >
-            <td className="px-4 text-sm font-medium">{profile.name}</td>
+            <td className="px-4 min-w-40 text-sm font-medium">{profile.name}</td>
             <td className="px-4 text-sm text-muted-foreground whitespace-nowrap">
               <span className="inline-flex items-center gap-2">
                 <ProviderIcon provider={profile.provider} />
                 {PROVIDER_LABELS[profile.provider]}
               </span>
             </td>
-            <td className="px-4">
+            {/* max-w-0 lets the column take the leftover width instead of growing to fit long model ids. */}
+            <td className="px-4 w-full max-w-0">
               <div className="flex flex-wrap gap-1 py-2">
                 {profile.models.map((model) => (
-                  <Badge key={model} variant="outline" className="h-5 px-1.5 text-xs font-normal">
-                    {model}
+                  <Badge
+                    key={model}
+                    variant="outline"
+                    className="h-5 max-w-full px-1.5 text-xs font-normal"
+                    title={model}
+                  >
+                    <span className="truncate">{model}</span>
                   </Badge>
                 ))}
               </div>
@@ -102,7 +115,7 @@ export default function LlmProfiles({ workspaceId }: LlmProfilesProps) {
 
       <ManageProfileSheet
         workspaceId={workspaceId}
-        profile={editTarget}
+        profile={editing}
         open={sheetOpen}
         onOpenChange={(open) => {
           setSheetOpen(open);
