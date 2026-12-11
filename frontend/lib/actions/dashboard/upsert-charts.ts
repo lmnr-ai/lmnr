@@ -54,12 +54,13 @@ export const upsertCharts = async (projectId: string, dashboardId: string, chart
     const { entries, moved } = resolveLayouts(charts, existing);
 
     const batchIds = new Set(charts.flatMap((chart) => (chart.id ? [chart.id] : [])));
-    for (const [id, layout] of moved) {
-      if (batchIds.has(id)) continue;
+    const displaced = Array.from(moved, ([id, layout]) => ({ id, layout })).filter(({ id }) => !batchIds.has(id));
+    if (displaced.length > 0) {
       await tx
         .update(dashboardCharts)
-        .set({ settings: sql`jsonb_set(${dashboardCharts.settings}, '{layout}', ${JSON.stringify(layout)}::jsonb)` })
-        .where(and(inDashboard, eq(dashboardCharts.id, id)));
+        .set({ settings: sql`jsonb_set(${dashboardCharts.settings}, '{layout}', displaced.layout)` })
+        .from(sql`jsonb_to_recordset(${JSON.stringify(displaced)}::jsonb) AS displaced(id uuid, layout jsonb)`)
+        .where(and(inDashboard, sql`${dashboardCharts.id} = displaced.id`));
     }
 
     const written: DashboardChart[] = [];
