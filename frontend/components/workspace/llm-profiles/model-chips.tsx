@@ -27,7 +27,13 @@ export function ModelChips({ models }: { models: string[] }) {
                 </Badge>
               </TooltipTrigger>
               <TooltipPortal>
-                <TooltipContent side="bottom" align="start" className="flex max-w-md flex-col gap-1 break-all">
+                {/* React events bubble through the portal to the row's onClick; stop them so the ids can be selected. */}
+                <TooltipContent
+                  side="bottom"
+                  align="start"
+                  className="flex max-w-md flex-col gap-1 break-all"
+                  onClick={(e) => e.stopPropagation()}
+                >
                   {hidden.map((model) => (
                     <span key={model}>{model}</span>
                   ))}
