@@ -3,10 +3,8 @@
 import { type ColumnDef } from "@tanstack/react-table";
 import { Eye, EyeOff } from "lucide-react";
 import { useParams, useRouter } from "next/navigation";
-import { useQueryState } from "nuqs";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useDefaultLayout } from "react-resizable-panels";
-import useSWR from "swr";
 
 import HeatmapValue from "@/components/evaluation/heatmap-value";
 import { formatScoreValue, isValidScore } from "@/components/evaluation/utils";
@@ -24,7 +22,6 @@ import JsonTooltip from "@/components/ui/json-tooltip.tsx";
 import { Switch } from "@/components/ui/switch";
 import { useIsHydrated } from "@/hooks/use-is-hydrated";
 import { useLocalStorage } from "@/hooks/use-local-storage.tsx";
-import { swrFetcher } from "@/lib/api/fetch-api";
 import { AggregationFunction, aggregationLabelMap } from "@/lib/clickhouse/types";
 import { type ScoreRange } from "@/lib/colors";
 import { type Evaluation } from "@/lib/evaluation/types";
@@ -41,6 +38,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 import { defaultEvaluationsColumnOrder, RESOURCE } from "./constants";
 import DatasetCell from "./dataset-cell";
 import GroupsList from "./groups-list";
+import { useEvaluationGroups, useGroupSelection, useGroupsSidebarSettings, useToday } from "./groups-list/hooks";
+import { dayRange } from "./groups-list/tree";
 import NameCell from "./name-cell";
 import { useEvaluationsProgression } from "./use-evaluations-progression";
 
@@ -158,17 +157,22 @@ function EvaluationsContent() {
     () => ({ filters: effective.filters, search: effective.search }),
     [effective.filters, effective.search]
   );
-  // Canonical group selection lives in the URL via nuqs — read here, written
-  // by the groups list. nuqs merges into (never clobbers) the other query params.
-  const [groupId] = useQueryState("groupId");
+  // Canonical group (and day, when sectioned by date) selection lives in the URL via nuqs —
+  // read here, written by the groups list. nuqs merges into (never clobbers) the other query params.
+  const [{ groupId, day: dayParam }] = useGroupSelection();
   const filter = useMemo(() => effective.filters.map((f) => JSON.stringify(f)), [effective.filters]);
   const search = effective.search.length > 0 ? effective.search : null;
 
-  const { data: groups, isLoading: isGroupsLoading } = useSWR<{ groupId: string }[]>(
-    `/api/projects/${params?.projectId}/evaluation-groups`,
-    swrFetcher
-  );
-  const isGroupDefaultPending = isGroupsLoading || (!groupId && (groups?.length ?? 0) > 0);
+  const today = useToday();
+  const { data: groups, isLoading: isGroupsLoading } = useEvaluationGroups(params?.projectId, today);
+  const [{ sectionBy }] = useGroupsSidebarSettings(params?.projectId);
+  // A leftover `day` (shared link, stale URL) doesn't scope anything when not sectioned by date.
+  const day = sectionBy === "date" ? dayParam : null;
+  const range = useMemo(() => dayRange(day, today), [day, today]);
+  // The groups list fills in the default group, and the group's latest day when sectioned by date.
+  const isDayDefaultPending =
+    sectionBy === "date" && !!groupId && !day && !!groups?.find((g) => g.groupId === groupId)?.days.length;
+  const isGroupDefaultPending = isGroupsLoading || (!groupId && (groups?.length ?? 0) > 0) || isDayDefaultPending;
 
   useEffect(() => {
     track("evaluations", "page_viewed");
@@ -230,7 +234,13 @@ function EvaluationsContent() {
     scoreRanges,
     allRunIds,
     metadataKeys,
-  } = useEvaluationsProgression(params?.projectId, groupId, aggregationFunction);
+  } = useEvaluationsProgression(
+    params?.projectId,
+    // Same gate as the table: don't load the whole group's history before its default day is set.
+    isGroupDefaultPending ? null : groupId,
+    aggregationFunction,
+    range
+  );
   // A saved key that no longer exists in this group's metadata falls back to ungrouped (kept while loading).
   const effectiveGroupBy =
     chartGroupBy && (!progression || metadataKeys.some((k) => k.key === chartGroupBy)) ? chartGroupBy : null;
@@ -421,7 +431,7 @@ function EvaluationsContent() {
             >
               <ProgressionChart
                 data={progression}
-                isLoading={isProgressionLoading}
+                isLoading={isProgressionLoading || isGroupDefaultPending}
                 evaluations={chartEvaluations}
                 hiddenEvaluationIds={hiddenEvaluationIds}
                 className="h-full"
@@ -450,6 +460,7 @@ function EvaluationsContent() {
                 filter={filter}
                 search={search}
                 groupId={groupId}
+                range={range}
                 isViewLoading={isViewLoading}
                 isGroupDefaultPending={isGroupDefaultPending}
                 columns={columns}
