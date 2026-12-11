@@ -153,14 +153,6 @@ pub const ALERT_SEND_LOCK_KEY: &str = "alert_send_lock";
 /// TTL is a backstop for a failed eviction. Must stay in sync with the
 /// frontend constant in `frontend/lib/cache.ts`.
 pub const HARD_LIMIT_NOTIFIED_CACHE_KEY: &str = "hard_limit_notified";
-#[cfg_attr(not(feature = "signals"), allow(dead_code))]
-/// `(project, static_signature) → String` summary of one system-prompt
-/// template. `_v3` is per prompt; `_v2` was per prompt SET with a struct
-/// value under the same `{prefix}:{project}:{8hex}` shape, so it must not be
-/// reused.
-pub const SYS_PROMPT_SUMMARY_CACHE_KEY: &str = "sys_prompt_summary_v3";
-#[cfg_attr(not(feature = "signals"), allow(dead_code))]
-pub const SPAN_KEEP_DEFAULT_RULES_CACHE_KEY: &str = "signals_span_keep_default_rules";
 pub const TRACE_EVALUATION_ID_CACHE_KEY: &str = "trace_evaluation_id";
 pub const USER_TASK_REGEX_CACHE_KEY: &str = "user_task_regex";
 /// `(project, agent_hash, template_version, has_history) → String` — the
@@ -208,15 +200,6 @@ pub const PROJECT_MEMBER_CACHE_KEY: &str = "project_member";
 /// Positive entries only; the frontend removes the key on role change and
 /// membership removal (`frontend/lib/actions/workspace`).
 pub const MEMBER_ROLE_CACHE_KEY: &str = "member_role";
-// Static system-prompt extraction (LAM-1899), namespaced by
-// `(project_id, prompt_hash)` — the naive signature — see
-// `traces/static_sp_extraction/mod.rs`.
-/// `naive_signature → Vec<{pattern, label}>` whose patterns' matches are the
-/// prompt's dynamic parts. `_v2` abandons pre-label entries whose shape was a
-/// bare `Vec<String>` — readers of the old key (the enterprise summarizer)
-/// degrade to their raw-prompt fallback as those entries expire, instead of
-/// failing to deserialize objects where strings were cached.
-pub const STATIC_SP_REGEX_CACHE_KEY: &str = "static_sp_regex_v2";
 
 // System-prompt version tracking (`Feature::StaticSpV2`) — the base layer
 // the derived-artifact caches (static-part regexes, later user-task regexes)
