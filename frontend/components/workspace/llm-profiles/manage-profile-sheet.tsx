@@ -7,7 +7,7 @@ import { Controller, FormProvider, useForm } from "react-hook-form";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
-import { type LlmProfile } from "@/lib/actions/llm-profiles/schema";
+import { type ListedLlmProfile } from "@/lib/actions/llm-profiles/schema";
 import { useToast } from "@/lib/hooks/use-toast";
 import { cn } from "@/lib/utils";
 
@@ -21,7 +21,7 @@ import { useTestConnection } from "./use-test-connection";
 
 interface ManageProfileSheetProps {
   workspaceId: string;
-  profile: LlmProfile | null;
+  profile: ListedLlmProfile | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSaved: () => void;
@@ -58,7 +58,7 @@ function ProfileForm({
   onSaved,
 }: {
   workspaceId: string;
-  profile: LlmProfile | null;
+  profile: ListedLlmProfile | null;
   onSaved: () => void;
 }) {
   const { toast } = useToast();
@@ -104,7 +104,8 @@ function ProfileForm({
   return (
     <FormProvider {...form}>
       <form className="flex flex-col flex-1 overflow-hidden" onSubmit={handleSubmit(onSubmit)}>
-        <ScrollArea className="flex-1">
+        {/* block! undoes Radix's `display: table` content wrapper, which grows to fit a long model id instead of truncating it. */}
+        <ScrollArea className="flex-1" viewportClassName="[&>div]:block!">
           <div className="flex flex-col gap-4 p-4">
             <TextField name="name" label="Name" placeholder="e.g. Production OpenAI" required />
             <ProviderSelect />
@@ -118,6 +119,7 @@ function ProfileForm({
                   models={field.value}
                   onChange={field.onChange}
                   statuses={connection.statuses}
+                  usage={profile?.modelUsage}
                   hint="Model ids as the provider expects them."
                   error={fieldState.error?.message}
                 />
