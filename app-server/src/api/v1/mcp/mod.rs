@@ -33,8 +33,11 @@ use crate::{
     features::{Feature, is_feature_enabled},
     mq::MessageQueue,
     posthog::usage::McpCall,
-    query_engine::QueryEngine,
-    sql::{self, ClickhouseReadonlyClient, SqlQueryError, SqlQuerySource},
+    query_engine::{QueryEngine, schema::build_schema_prompt},
+    sql::{
+        self, ClickhouseReadonlyClient, SqlQueryError, SqlQuerySource,
+        observed_keys::{KeySampler, ObservedKeys},
+    },
 };
 
 #[cfg(feature = "signals")]
@@ -130,6 +133,13 @@ pub struct QuerySqlParams {
     pub project: ProjectParam,
 }
 
+/// Parameters for the SQL schema tool.
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct GetSqlSchemaParams {
+    #[serde(flatten)]
+    pub project: ProjectParam,
+}
+
 /// A trace id as a hyphenated GUID or the 32 hex digits OpenTelemetry emits; `Uuid` parses both.
 const TRACE_ID_PATTERN: &str = r"^(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[0-9a-fA-F]{32})$";
 
@@ -199,22 +209,22 @@ Use the `parameters` argument for {name:Type} placeholders in the query, e.g. {t
 - Top clusters: SELECT name, num_signal_events FROM clusters ORDER BY num_signal_events DESC LIMIT 10
 </examples>"#;
 
-/// What `get_sql_schema` returns. It is a tool result rather than part of `query_laminar_sql`'s
+/// What `get_sql_schema` returns: the schema, with the project's `observed_keys` under the two
+/// columns they belong to. It is a tool result rather than part of `query_laminar_sql`'s
 /// description because Claude Code truncates descriptions past 2 KB.
-fn sql_schema_text() -> String {
+fn sql_schema_text(observed_keys: &ObservedKeys) -> String {
     format!(
         "{schema}\n\n{MCP_SQL_EXTRAS}",
-        schema = crate::query_engine::schema::build_schema_prompt(),
+        schema = build_schema_prompt(&observed_keys.column_notes()),
     )
 }
 
 /// Sent on `initialize`.
 const SERVER_INSTRUCTIONS: &str = "Laminar is an observability platform for AI agents: traces, \
-spans, evaluations and signals. Every tool except \
-`list_projects` and `get_sql_schema` acts on one Laminar project. With a project API key the \
-project is fixed. When signed in with OAuth, call `list_projects` and pass the project's id as \
-`projectId` to every other tool. To answer questions about traces, call `get_sql_schema` once, \
-then `query_laminar_sql`.";
+spans, evaluations and signals. Every tool except `list_projects` acts on one Laminar project. \
+With a project API key the project is fixed. When signed in with OAuth, call `list_projects` and \
+pass the project's id as `projectId` to every other tool. To answer questions about traces, call \
+`get_sql_schema` once, then `query_laminar_sql`.";
 
 // ============ MCP Server ============
 
@@ -331,8 +341,10 @@ impl LaminarMcpServer {
     }
 
     /// Get the schema `query_laminar_sql` runs against: every table with its columns and what
-    /// they mean, the accepted enum values, join keys and example queries. It is the same for
-    /// every project, so one call per session is enough.
+    /// they mean, the accepted enum values, join keys and example queries. Under `spans.attributes`
+    /// and `traces.metadata` it lists the custom keys seen in this project's recent data, with
+    /// their types and common values: check them for a filter the question needs. One call per
+    /// project per session is enough.
     #[tool(
         name = "get_sql_schema",
         title = "Get SQL schema",
@@ -345,9 +357,38 @@ impl LaminarMcpServer {
             open_world_hint = false
         )
     )]
-    async fn get_sql_schema(&self) -> Result<CallToolResponse, McpError> {
-        let schema = sql_schema_text();
-        Ok(ToolOutput::text(schema.clone(), &SqlSchema { schema }).response)
+    async fn get_sql_schema(
+        &self,
+        context: RequestContext<RoleServer>,
+        Parameters(params): Parameters<GetSqlSchemaParams>,
+    ) -> Result<CallToolResponse, McpError> {
+        self.run(
+            "get_sql_schema",
+            &context,
+            params.project.project_id,
+            None,
+            |scope: ProjectScope| async move {
+                let observed_keys = match self.clickhouse_ro.clone() {
+                    Some(clickhouse_ro) => {
+                        KeySampler {
+                            project_id: scope.project_id,
+                            policy: self.policy(&scope).await,
+                            clickhouse_ro,
+                            query_engine: self.query_engine.clone(),
+                            http_client: self.http_client.clone(),
+                            db: self.db.clone(),
+                            cache: self.cache.clone(),
+                        }
+                        .observed_keys()
+                        .await
+                    }
+                    None => ObservedKeys::default(),
+                };
+                let schema = sql_schema_text(&observed_keys);
+                Ok(ToolOutput::text(schema.clone(), &SqlSchema { schema }))
+            },
+        )
+        .await
     }
 
     /// List the Laminar projects this connection can act on, each with its `id`, `name` and
@@ -991,8 +1032,8 @@ mod tests {
         }
     }
 
-    /// Every tool but `list_projects` and `get_sql_schema` acts on a project, so each advertises
-    /// `projectId`, and flattened inputs (signal / LLM profile bodies) land as top-level properties.
+    /// Every tool but `list_projects` acts on a project, so each advertises `projectId`, and
+    /// flattened inputs (signal / LLM profile bodies) land as top-level properties.
     #[test]
     fn project_scoped_tools_advertise_project_id() {
         for tool in LaminarMcpServer::all_tools().list_all() {
@@ -1007,7 +1048,7 @@ mod tests {
                 "{} has no description",
                 tool.name
             );
-            if matches!(tool.name.as_ref(), "list_projects" | "get_sql_schema") {
+            if tool.name == "list_projects" {
                 continue;
             }
             assert!(

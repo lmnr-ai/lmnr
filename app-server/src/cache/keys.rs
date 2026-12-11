@@ -322,3 +322,10 @@ pub const TRACE_SESSION_HINT_CACHE_KEY: &str = "trace_session";
 pub const DEBUGGER_CACHE_KEY: &str = "debugger_replay_cache";
 pub const DEBUGGER_CACHE_READY_KEY: &str = "debugger_replay_ready";
 pub const DEBUGGER_CACHE_LOCK_KEY: &str = "debugger_replay_lock";
+
+/// `sql_observed_keys:{project_id}:{policy hash}` → the custom `spans.attributes` and
+/// `traces.metadata` keys sampled for the MCP `get_sql_schema` tool (`sql/observed_keys.rs`).
+/// Per policy because trace filters scope the sampled rows. Expires by TTL only.
+pub const SQL_OBSERVED_KEYS_CACHE_KEY: &str = "sql_observed_keys";
+/// `sql_observed_keys_lock:{project_id}:{policy hash}`: held while that sample runs.
+pub const SQL_OBSERVED_KEYS_LOCK_CACHE_KEY: &str = "sql_observed_keys_lock";
