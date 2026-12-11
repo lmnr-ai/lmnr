@@ -71,7 +71,12 @@ export default function LlmProfiles({ workspaceId }: LlmProfilesProps) {
             className="cursor-pointer hover:overlay-hover"
             onClick={() => openEditor(profile)}
           >
-            <td className="px-4 min-w-40 text-sm font-medium">{profile.name}</td>
+            <td className="px-4 min-w-40 text-sm font-medium">
+              {/* wrap-anywhere keeps a long unbroken name from widening the column. */}
+              <span className="line-clamp-2 wrap-anywhere" title={profile.name}>
+                {profile.name}
+              </span>
+            </td>
             <td className="px-4 text-sm text-muted-foreground whitespace-nowrap">
               <span className="inline-flex items-center gap-2">
                 <ProviderIcon provider={profile.provider} />
