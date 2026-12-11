@@ -12,7 +12,7 @@ const CH_DATETIME = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$/;
 const UTC_ISO = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2}(?:\.\d+)?)Z$/;
 
 /** ClickHouse's own `DateTime64` text, or anything `Date` parses (realtime rows carry ISO strings). */
-const chDateTime = z.string().transform((value, ctx) => {
+export const chDateTime = z.string().transform((value, ctx) => {
   if (CH_DATETIME.test(value)) return value;
   // Rewritten by hand: `Date` keeps only milliseconds, and a truncated page bound drops the newest trace.
   const iso = UTC_ISO.exec(value);

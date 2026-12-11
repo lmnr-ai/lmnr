@@ -80,6 +80,7 @@ function createCoreSlice(
   return {
     allowFreeTextSearch,
     autocompleteData: suggestions || new Map(),
+    autocompleteIds: new Map(),
     tags: context.initialTags,
     inputValue: context.initialSearch,
     isOpen: false,
@@ -92,7 +93,7 @@ function createCoreSlice(
     resource,
     uuidFilterColumn,
 
-    setAutocompleteData: (data) => set({ autocompleteData: data }),
+    setAutocompleteData: (data, ids) => set({ autocompleteData: data, autocompleteIds: ids ?? new Map() }),
     setInputValue: (value) => set({ inputValue: value, activeIndex: -1, activeRecentIndex: -1 }),
     // Opening onto a UUID pre-selects the id suggestion (always index 0, see
     // `buildSuggestions`) so Enter applies the id filter without an explicit

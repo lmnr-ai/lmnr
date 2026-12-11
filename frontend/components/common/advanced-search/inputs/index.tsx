@@ -74,7 +74,16 @@ const ValueInput = ({ tagId, columnFilter, suggestions, focused, mode, ref }: Va
         return <JsonValueInput ref={ref} tagId={tagId} mode={mode} />;
 
       case "array":
-        return <ArrayValueInput ref={ref} tagId={tagId} suggestions={suggestions} focused={focused} mode={mode} />;
+        return (
+          <ArrayValueInput
+            ref={ref}
+            tagId={tagId}
+            columnFilter={columnFilter}
+            suggestions={suggestions}
+            focused={focused}
+            mode={mode}
+          />
+        );
 
       default: // string
         return <StringValueInput ref={ref} tagId={tagId} suggestions={suggestions} focused={focused} mode={mode} />;
