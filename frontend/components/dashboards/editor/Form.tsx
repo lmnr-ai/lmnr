@@ -114,14 +114,16 @@ const VisualForm = ({ isLoadingChart }: { isLoadingChart: boolean }) => {
 
   const chartConfigForRendering = useMemo((): ChartConfig | null => {
     if (!chartConfig) return null;
+    const { columnFormats } = chart.settings.config;
     if (chartConfig.type === ChartType.Table && chart.settings.config.type === ChartType.Table) {
       return {
         ...chartConfig,
         displayMode,
+        columnFormats,
         tableColumnConfig: chart.settings.config.tableColumnConfig,
       };
     }
-    return { ...chartConfig, displayMode };
+    return { ...chartConfig, displayMode, columnFormats };
   }, [chartConfig, displayMode, chart.settings.config]);
 
   // Hidden columns are derived from the form's metrics plus any runtime-injected
@@ -172,6 +174,7 @@ const VisualForm = ({ isLoadingChart }: { isLoadingChart: boolean }) => {
         const updatedConfig = {
           ...chartConfig,
           displayMode,
+          columnFormats: liveConfig.columnFormats,
           ...(isTable && liveConfig.type === ChartType.Table
             ? { tableColumnConfig: liveConfig.tableColumnConfig }
             : {}),
@@ -224,7 +227,11 @@ const VisualForm = ({ isLoadingChart }: { isLoadingChart: boolean }) => {
   return (
     <EditorLayout
       sidebar={
-        <EditorSidebar isLoading={isLoadingChart} saveDisabled={!formState.isValid || !chartConfig}>
+        <EditorSidebar
+          isLoading={isLoadingChart}
+          saveDisabled={!formState.isValid || !chartConfig}
+          previewConfig={chartConfigForRendering}
+        >
           <QueryBuilderFields />
         </EditorSidebar>
       }

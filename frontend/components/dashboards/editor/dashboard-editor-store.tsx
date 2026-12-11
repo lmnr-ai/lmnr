@@ -10,6 +10,7 @@ import { type EditorMode } from "@/components/dashboards/editor/chart-editor-mod
 import { TABLE_PAGE_SIZE } from "@/components/dashboards/editor/constants";
 import { paginateQuery } from "@/components/dashboards/editor/utils";
 import { type DashboardChart } from "@/components/dashboards/types";
+import { type ValueFormat } from "@/lib/charts/value-format";
 import { type TimeParameters } from "@/lib/time";
 
 type DashboardEditorState = {
@@ -36,6 +37,7 @@ type DashboardEditorActions = {
   setName: (name: string) => void;
   setChartConfig: (config: DashboardChart["settings"]["config"]) => void;
   setDisplayMode: (displayMode: DisplayMode) => void;
+  setColumnFormat: (column: string, format: ValueFormat | null) => void;
   setLoading: (loading: boolean) => void;
   setError: (error: string | null) => void;
   setData: (data: Record<string, string | number | boolean>[]) => void;
@@ -154,6 +156,21 @@ const createDashboardEditorStore = (props: DashboardEditorProps) => {
           },
         },
       })),
+
+    // Clearing leaves `{}` rather than dropping the key: a save that omits it keeps the stored formats.
+    setColumnFormat: (column, format) =>
+      set((state) => {
+        const { [column]: _, ...rest } = state.chart.settings.config.columnFormats ?? {};
+        return {
+          chart: {
+            ...state.chart,
+            settings: {
+              ...state.chart.settings,
+              config: { ...state.chart.settings.config, columnFormats: format ? { ...rest, [column]: format } : rest },
+            },
+          },
+        };
+      }),
 
     setLoading: (isLoading) => {
       set({ isLoading });

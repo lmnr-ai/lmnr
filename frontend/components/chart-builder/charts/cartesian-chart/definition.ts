@@ -4,6 +4,8 @@ import { cursorHost } from "@tanstack/charts/cursor";
 import { tooltip } from "@tanstack/charts/tooltip";
 import { portal } from "@tanstack/charts/tooltip/portal";
 
+import { type ValueFormat } from "@/lib/charts/value-format";
+
 import { xScale, yScale } from "./axes";
 import { dashboardCursor } from "./dashboard-cursor";
 import { type XAxisLabels } from "./use-x-axis-labels";
@@ -23,6 +25,7 @@ interface DefinitionOptions {
   stackOrder: string[];
   colors: string[];
   xLabels: XAxisLabels;
+  format?: ValueFormat;
 }
 
 const RADIUS = 4;
@@ -57,7 +60,7 @@ const yMax = (kind: DefinitionOptions["kind"], rows: SeriesRow[]) => {
   return max > 0 ? max : null;
 };
 
-export const buildDefinition = ({ kind, rows, keys, stackOrder, colors, xLabels }: DefinitionOptions) => {
+export const buildDefinition = ({ kind, rows, keys, stackOrder, colors, xLabels, format }: DefinitionOptions) => {
   const corners = kind === "bar" ? stackCorners(rows, stackOrder) : new Map<SeriesRow, RectRadius>();
   const marks =
     kind === "line"
@@ -81,7 +84,7 @@ export const buildDefinition = ({ kind, rows, keys, stackOrder, colors, xLabels 
 
   return defineChart({
     marks,
-    scales: { x: xScale(kind, xLabels), y: yScale(yMax(kind, rows)) },
+    scales: { x: xScale(kind, xLabels), y: yScale(yMax(kind, rows), format) },
     color: { domain: keys, range: colors },
     focus: "group-x",
     focusRing: false,

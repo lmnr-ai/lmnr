@@ -1,6 +1,7 @@
 import { z } from "zod/v4";
 
 import { executeQuery, type SqlActor } from "@/lib/actions/sql";
+import { ColumnFormatsSchema } from "@/lib/charts/value-format";
 
 import { DashboardError } from "./errors";
 import { LayoutSchema } from "./layout";
@@ -30,6 +31,8 @@ export const RawChartConfigSchema = z.object({
   y: z.string().nullish(),
   breakdown: z.string().nullish(),
   displayMode: z.enum(["total", "average", "none"]).nullish(),
+  /** Omitted keeps the chart's stored formats (`mergeSettings`); null or `{}` clears them. */
+  columnFormats: ColumnFormatsSchema.nullish(),
 });
 
 export type RawChartConfig = z.infer<typeof RawChartConfigSchema>;
@@ -162,11 +165,16 @@ export const testParameters = (now: Date): Record<string, string> => {
 };
 
 export const checkMappings = (config: RawChartConfig, columns: Set<string>): string | undefined => {
+  const returned = () => [...columns].sort().join(", ");
   for (const field of ["x", "y", "breakdown"] as const) {
     const column = config[field];
     if (column != null && !columns.has(column)) {
-      return `\`config.${field}\` is \`${column}\`, but the query returns only: ${[...columns].sort().join(", ")}`;
+      return `\`config.${field}\` is \`${column}\`, but the query returns only: ${returned()}`;
     }
+  }
+  const unknown = Object.keys(config.columnFormats ?? {}).find((column) => !columns.has(column));
+  if (unknown !== undefined) {
+    return `\`config.columnFormats\` names \`${unknown}\`, but the query returns only: ${returned()}`;
   }
 };
 

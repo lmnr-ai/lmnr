@@ -4,7 +4,8 @@ import { type PointScale, scalePoint } from "@tanstack/charts/scales/point";
 
 import { numberFormatter } from "@/lib/charts/format";
 import { selectNiceTicksFromData } from "@/lib/charts/time";
-import { fixedCountTicks } from "@/lib/charts/y-ticks";
+import { formatValue, type ValueFormat } from "@/lib/charts/value-format";
+import { durationTicks, fixedCountTicks } from "@/lib/charts/y-ticks";
 
 import { type XAxisLabels } from "./use-x-axis-labels";
 
@@ -55,9 +56,12 @@ export const xScale = (kind: "line" | "bar", labels: XAxisLabels) => {
   };
 };
 
+const yTicks = (max: number, format?: ValueFormat) =>
+  format?.type === "duration" ? durationTicks(max, Y_TICK_COUNT) : fixedCountTicks(max, Y_TICK_COUNT);
+
 /** `max` is the tallest point or stack; null (negative or all-zero data) keeps TanStack's nice ticks. */
-export const yScale = (max: number | null) => {
-  const values = max === null ? undefined : fixedCountTicks(max, Y_TICK_COUNT);
+export const yScale = (max: number | null, format?: ValueFormat) => {
+  const values = max === null ? undefined : yTicks(max, format);
   return {
     scale: values ? scaleLinear().domain([0, values.at(-1)!]) : scaleLinear,
     nice: !values,
@@ -67,7 +71,7 @@ export const yScale = (max: number | null) => {
         size: 0,
         padding: TICK_PADDING,
         ...(values ? { values } : { count: Y_TICK_COUNT }),
-        format: (v: number) => numberFormatter.format(v),
+        format: (v: number) => (format ? formatValue(v, format) : numberFormatter.format(v)),
         fill: MUTED,
       },
       tickLabels: TICK_LABELS,

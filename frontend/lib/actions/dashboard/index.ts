@@ -4,6 +4,7 @@ import { z } from "zod/v4";
 import { ChartType } from "@/components/chart-builder/types";
 import { type DashboardChart, GRID_COLS } from "@/components/dashboards/types";
 import { QueryStructureSchema } from "@/lib/actions/sql/types";
+import { ColumnFormatsSchema } from "@/lib/charts/value-format";
 import { db } from "@/lib/db/drizzle";
 import { dashboardCharts, dashboards } from "@/lib/db/migrations/schema";
 
@@ -23,6 +24,7 @@ const ChartSettingsSchema = z.object({
     breakdown: z.string().optional(),
     total: z.boolean().optional(),
     displayMode: z.enum(["total", "average", "none"]).optional(),
+    columnFormats: ColumnFormatsSchema.nullish(),
     tableColumnConfig: z
       .object({
         columnOrder: z.array(z.string()).optional(),
