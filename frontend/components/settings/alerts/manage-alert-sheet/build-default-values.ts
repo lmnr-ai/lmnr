@@ -47,6 +47,7 @@ export function buildDefaultValues({
   return {
     type: alert.type,
     name: alert.name,
+    autoName: false,
     signalName: signal?.name ?? "",
     slackChannels: restoredSlackChannels,
     emailEnabled: !!emailTarget,
