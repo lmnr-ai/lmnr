@@ -11,7 +11,6 @@ import {
   SettingsTable,
   SettingsTableRow,
 } from "@/components/settings/settings-section";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useFeatureFlags } from "@/contexts/feature-flags-context";
 import { type ListedLlmProfile, PROVIDER_LABELS } from "@/lib/actions/llm-profiles/schema";
@@ -20,6 +19,7 @@ import { Feature } from "@/lib/features/features";
 
 import DeleteProfileDialog from "./delete-profile-dialog";
 import ManageProfileSheet from "./manage-profile-sheet";
+import { ModelChips } from "./model-chips";
 import { ProviderIcon } from "./provider-icon";
 
 interface LlmProfilesProps {
@@ -80,18 +80,7 @@ export default function LlmProfiles({ workspaceId }: LlmProfilesProps) {
             </td>
             {/* max-w-0 lets the column take the leftover width instead of growing to fit long model ids. */}
             <td className="px-4 w-full max-w-0">
-              <div className="flex flex-wrap gap-1 py-2">
-                {profile.models.map((model) => (
-                  <Badge
-                    key={model}
-                    variant="outline"
-                    className="h-5 max-w-full px-1.5 text-xs font-normal"
-                    title={model}
-                  >
-                    <span className="truncate">{model}</span>
-                  </Badge>
-                ))}
-              </div>
+              <ModelChips models={profile.models} />
             </td>
             <td className="px-4">
               <div className="flex justify-end">
