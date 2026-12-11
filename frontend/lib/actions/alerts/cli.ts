@@ -207,7 +207,7 @@ async function queryAlerts(ctx: CliAlertContext, where: ReturnType<typeof and>):
       createdAt: alerts.createdAt,
     })
     .from(alerts)
-    .leftJoin(signals, eq(alerts.sourceId, signals.id))
+    .leftJoin(signals, and(eq(alerts.sourceId, signals.id), eq(signals.projectId, alerts.projectId)))
     .where(where)
     .orderBy(asc(alerts.createdAt));
   if (rows.length === 0) return [];
