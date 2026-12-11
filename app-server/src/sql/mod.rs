@@ -148,7 +148,6 @@ pub async fn execute_sql_query(
     policy: AccessPolicy,
     clickhouse_ro: Arc<ClickhouseReadonlyClient>,
     query_engine: Arc<QueryEngine>,
-    http_client: Arc<reqwest::Client>,
     db: Arc<DB>,
     cache: Arc<Cache>,
 ) -> Result<Vec<Value>, SqlQueryError> {
@@ -160,7 +159,6 @@ pub async fn execute_sql_query(
         policy,
         clickhouse_ro,
         query_engine,
-        http_client,
         db,
         cache,
     )
@@ -177,7 +175,6 @@ pub async fn run_sql_query(
     policy: AccessPolicy,
     clickhouse_ro: Arc<ClickhouseReadonlyClient>,
     query_engine: Arc<QueryEngine>,
-    http_client: Arc<reqwest::Client>,
     db: Arc<DB>,
     cache: Arc<Cache>,
 ) -> Result<SqlQueryOutput, SqlQueryError> {
@@ -190,7 +187,6 @@ pub async fn run_sql_query(
         &db.pool,
         cache,
         clickhouse_ro,
-        http_client,
         project_id,
         validated_query,
         parameters,
@@ -328,7 +324,6 @@ pub async fn route_and_run_query(
     pool: &PgPool,
     cache: Arc<Cache>,
     clickhouse_ro: Arc<ClickhouseReadonlyClient>,
-    http_client: Arc<reqwest::Client>,
     project_id: Uuid,
     query: String,
     parameters: HashMap<String, Value>,
@@ -345,15 +340,7 @@ pub async fn route_and_run_query(
             ch::query(clickhouse_ro, project_id, query, parameters, source).await
         }
         DeploymentMode::HYBRID => {
-            data_plane::query(
-                cache,
-                http_client,
-                deployment_config,
-                project_id,
-                query,
-                parameters,
-            )
-            .await
+            data_plane::query(cache, deployment_config, project_id, query, parameters).await
         }
     }
 }

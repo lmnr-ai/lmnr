@@ -190,7 +190,6 @@ pub async fn fetch_datapoints_page(
     offset: i64,
     clickhouse_ro: Arc<ClickhouseReadonlyClient>,
     query_engine: Arc<QueryEngine>,
-    http_client: Arc<reqwest::Client>,
     db: Arc<DB>,
     cache: Arc<Cache>,
 ) -> anyhow::Result<Option<(Vec<Datapoint>, u64)>> {
@@ -246,7 +245,6 @@ pub async fn fetch_datapoints_page(
         AccessPolicy::UNRESTRICTED,
         clickhouse_ro.clone(),
         query_engine.clone(),
-        http_client.clone(),
         db.clone(),
         cache.clone(),
     )
@@ -268,7 +266,6 @@ pub async fn fetch_datapoints_page(
         AccessPolicy::UNRESTRICTED,
         clickhouse_ro,
         query_engine,
-        http_client,
         db,
         cache,
     )

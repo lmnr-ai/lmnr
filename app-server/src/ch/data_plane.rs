@@ -43,13 +43,12 @@ pub enum DataPlaneBatch {
 /// Data plane ClickHouse client that sends data to a remote data plane server.
 #[derive(Clone)]
 pub struct DataPlaneClickhouse {
-    http_client: reqwest::Client,
     cache: Arc<Cache>,
 }
 
 impl DataPlaneClickhouse {
-    pub fn new(http_client: reqwest::Client, cache: Arc<Cache>) -> Self {
-        Self { http_client, cache }
+    pub fn new(cache: Arc<Cache>) -> Self {
+        Self { cache }
     }
 }
 
@@ -74,8 +73,7 @@ impl ClickhouseTrait for DataPlaneClickhouse {
 
         let batch = T::to_data_plane_batch(items.to_vec());
 
-        let data_plane_client =
-            DataPlaneClient::new(self.cache.clone(), self.http_client.clone(), config.clone());
+        let data_plane_client = DataPlaneClient::new(self.cache.clone(), config.clone());
 
         let response = data_plane_client.post("v1/ingest", &batch).await?;
 
