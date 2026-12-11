@@ -150,6 +150,8 @@ try {
 - `ZodError` → 400 with `prettifyError`, not reported (it's the caller's mistake).
 - anything else → 500, captured to Sentry.
 
+**Ids in the body that reference another row** (an alert's `sourceId`, …) are caller input; the route only authorized the path's `projectId`. The action must check that the referenced row belongs to that project before writing it (`NotFoundError` otherwise), and joins that resolve such ids for display must match on `project_id` too, since older rows may predate the check.
+
 ```typescript
 import { apiHandler } from "@/lib/api/api-handler";
 import { NotFoundError } from "@/lib/api/errors";
