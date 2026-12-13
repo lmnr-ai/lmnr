@@ -28,8 +28,10 @@
 -- take ~0.5 s.
 --
 -- Filters on `trace_id` (`=`, `IN (subquery)`) reach the `spans` primary key.
--- Start-time bounds do not prune `spans`, which is keyed by trace first, so
--- an export by time reads the hash arrays of every LLM span in the project.
+-- Start-time bounds select the traces with an LLM call in the window, then
+-- read those traces whole, so a row is never a partial conversation and its
+-- `start_time` is the trace's first message. `spans` is keyed by trace first,
+-- so that selection scans the `start_time` of every span in the project.
 -- Not joined into `traces_v1`: ClickHouse keeps an unused JOIN in the plan,
 -- so every traces query would pay for it.
 CREATE VIEW IF NOT EXISTS trajectories_v1 SQL SECURITY INVOKER AS
@@ -199,8 +201,21 @@ FROM
                         FROM spans
                         WHERE project_id = {project_id:UUID}
                             AND span_type IN (1, 8)
-                            AND start_time >= {min_start_time:DateTime64(9)}
-                            AND start_time <= {max_start_time:DateTime64(9)}
+                            -- The bounds pick traces, never spans: a trace with a call in
+                            -- the window is read whole. The validator's defaults mean no
+                            -- bound, and skip the project-wide trace set.
+                            AND (
+                                ({min_start_time:DateTime64(9)} <= toDateTime64('1970-01-01 00:00:00', 9)
+                                    AND {max_start_time:DateTime64(9)} >= toDateTime64('2099-12-31 00:00:00', 9))
+                                OR trace_id IN (
+                                    SELECT trace_id
+                                    FROM spans
+                                    WHERE project_id = {project_id:UUID}
+                                        AND span_type IN (1, 8)
+                                        AND start_time >= {min_start_time:DateTime64(9)}
+                                        AND start_time <= {max_start_time:DateTime64(9)}
+                                )
+                            )
                             AND trace_visible(tupleElement(trace_scope, 1), tupleElement(trace_scope, 2), {policy:String})
                     )
                 )

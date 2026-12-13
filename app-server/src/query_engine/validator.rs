@@ -87,6 +87,7 @@ const EVENT_CLUSTERS_ALL_TABLE: &str = "event_clusters_all";
 /// directly.
 const CLUSTERS_TABLE: &str = "clusters";
 /// 1970-01-01 UTC — the lower default when the query has no lower time bound.
+/// `trajectories_v1` reads this pair of defaults as "no bound" (migration 95).
 const DEFAULT_MIN_START_TIME: &str = "1970-01-01 00:00:00";
 /// 2099-12-31 UTC — the upper default when the query has no upper time bound.
 const DEFAULT_MAX_START_TIME: &str = "2099-12-31 00:00:00";

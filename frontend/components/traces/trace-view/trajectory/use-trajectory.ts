@@ -17,14 +17,15 @@ export const useTrajectory = (traceId: string | undefined, spans: TraceViewSpan[
   const { projectId } = useParams<{ projectId: string }>();
   const llmCalls = useMemo(() => spans.filter(isFinishedLlmSpan).length, [spans]);
 
-  const { data, error, isLoading } = useSWR(
-    traceId && projectId && spans.length > 0 && !spansLoading
-      ? [`/api/projects/${projectId}/traces/${traceId}/trajectory`, llmCalls]
-      : null,
-    ([url]) => swrFetcher<TrajectoryElement[]>(url),
+  const enabled = !!traceId && !!projectId && spans.length > 0 && !spansLoading;
+  const { data, error } = useSWR(
+    enabled ? [`/api/projects/${projectId}/traces/${traceId}/trajectory`, traceId, llmCalls] : null,
+    async ([url, forTrace]) => ({ traceId: forTrace, elements: await swrFetcher<TrajectoryElement[]>(url) }),
     { keepPreviousData: true, revalidateOnFocus: false }
   );
 
-  const messages = useMemo<TrajectoryMessage[]>(() => (data ? parseTrajectory(data) : []), [data]);
-  return { messages, error: error as Error | undefined, isLoading: isLoading && !data };
+  // keepPreviousData spans a live trace's refetches; another trace's data is never shown.
+  const current = data?.traceId === traceId ? data : undefined;
+  const messages = useMemo<TrajectoryMessage[]>(() => (current ? parseTrajectory(current.elements) : []), [current]);
+  return { messages, error: error as Error | undefined, isLoading: enabled && !current && !error };
 };
