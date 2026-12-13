@@ -202,9 +202,9 @@ pub fn run_regex_tool(regexes: &[String], examples: &[String]) -> Value {
 
 /// Compile a single removal pattern with the canonical flags (`m` — multiline
 /// `^`/`$`, no dotall, lookbehind via `fancy_regex`). This is the ONE place the
-/// removal-regex compile convention lives; every applier (this tool, the
-/// signals summarizer) must go through it so the regexes are applied exactly as
-/// they were tested when the agent produced them.
+/// removal-regex compile convention lives; every applier must go through it so
+/// the regexes are applied exactly as they were tested when the agent produced
+/// them.
 pub fn compile_removal_regex(pattern: &str) -> Result<Regex, fancy_regex::Error> {
     Regex::new(&format!("(?m){pattern}"))
 }

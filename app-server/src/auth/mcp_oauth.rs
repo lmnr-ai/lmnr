@@ -124,6 +124,8 @@ fn default_issuer() -> String {
 #[derive(Clone, Debug)]
 pub struct McpUser {
     pub user_id: Uuid,
+    /// The OAuth client the token was issued to (`azp`).
+    pub client_id: String,
 }
 
 /// Who is calling `/v1/mcp`, inserted into request extensions by [`mcp_auth`].
@@ -136,8 +138,7 @@ pub enum McpCaller {
 #[derive(Debug, Deserialize)]
 struct AccessTokenClaims {
     sub: Uuid,
-    // Required so only tokens issued to an OAuth client pass; not read.
-    #[allow(dead_code)]
+    // Required, so only tokens issued to an OAuth client pass.
     azp: String,
 }
 
@@ -181,6 +182,7 @@ async fn verify_access_token(
     let claims = decode::<AccessTokenClaims>(token, &key, &validation)?.claims;
     Ok(McpUser {
         user_id: claims.sub,
+        client_id: claims.azp,
     })
 }
 

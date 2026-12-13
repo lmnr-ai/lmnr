@@ -1,6 +1,6 @@
 //! RabbitMQ connection + channel tuning.
 
-use super::NumEnv;
+use super::{BoolEnv, NumEnv};
 
 /// RabbitMQ connection URL. Required when the RabbitMQ feature is on.
 pub const URL: &str = "RABBITMQ_URL";
@@ -8,6 +8,12 @@ pub const URL: &str = "RABBITMQ_URL";
 pub const MAX_CHANNEL_POOL_SIZE: NumEnv<usize> = NumEnv::new("RABBITMQ_MAX_CHANNEL_POOL_SIZE", 64);
 /// Max message payload in bytes. Default 50 MB.
 pub const MAX_PAYLOAD: NumEnv<usize> = NumEnv::new("RABBITMQ_MAX_PAYLOAD", 52_428_800);
+/// Producer-side: publish spans of projects with PII redaction on to
+/// `spans_pii_queue` instead of the main spans transport. Turn on only after
+/// consumers with `NUM_PII_SPANS_WORKERS > 0` have run once: a plain queue is
+/// bound to its exchange by its first consumer, and until then the fanout
+/// exchange drops what is published to it.
+pub const PII_SPANS_QUEUE_ENABLED: BoolEnv = BoolEnv::new("PII_SPANS_QUEUE_ENABLED", false);
 /// Whole-chain timeout for consumer setup (`mq/rabbitmq/mod.rs`).
 pub const CONSUMER_SETUP_TIMEOUT_SECS: NumEnv<u64> =
     NumEnv::new("RABBITMQ_CONSUMER_SETUP_TIMEOUT_SECS", 60);

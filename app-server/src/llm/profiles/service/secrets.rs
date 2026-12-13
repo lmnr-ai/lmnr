@@ -11,12 +11,13 @@ use super::CrudError;
 
 /// Masks instead of secrets: `first3***last3` per stored value (fully starred
 /// when short), header names only.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SecretsPresence {
     pub api_key: Option<String>,
     pub secret_access_key: Option<String>,
     pub token: Option<String>,
+    /// Names of the custom gateway headers that have a stored value.
     pub headers: Vec<String>,
 }
 

@@ -20,7 +20,7 @@ use crate::{
     },
     language_model::{
         ChatMessage, ChatMessageContent, ChatMessageContentPart, ChatMessageText,
-        ChatMessageToolCall, InstrumentationChatMessageContentPart,
+        ChatMessageToolCall, content_parts_from_instrumentation,
     },
     opentelemetry_proto::opentelemetry_proto_trace_v1::Span as OtelSpan,
     traces::{
@@ -79,6 +79,16 @@ const AISDK_WRAPPER_CONTENT_ATTRIBUTES: &[&str] = &[
     "ai.response.reasoning",
     "ai.response.toolCalls",
     "ai.response.object",
+];
+
+/// Present on every span an openinference instrumentation records.
+const OPENINFERENCE_SPAN_KIND: &str = "openinference.span.kind";
+
+/// The GenAI messages attribute that openinference's GenAI semconv option derives from
+/// each family of flattened `llm.*_messages.N.message.*` keys.
+const OPENINFERENCE_MESSAGE_ATTRIBUTE_PREFIXES: &[(&str, &str)] = &[
+    (GEN_AI_INPUT_MESSAGES, "llm.input_messages."),
+    (GEN_AI_OUTPUT_MESSAGES, "llm.output_messages."),
 ];
 
 const INPUT_ATTRIBUTE_NAME: &str = "lmnr.span.input";
@@ -822,6 +832,8 @@ impl Span {
         }
 
         self.attributes.normalize_aisdk_attributes();
+        // Before the GenAI block below consumes `gen_ai.*.messages`.
+        self.drop_openinference_message_duplicates();
 
         if self.is_llm_span() {
             if self
@@ -1229,6 +1241,21 @@ impl Span {
     /// AI SDK operation span above the LLM call. `ai.prompt` is only ever set on these;
     /// the Laminar SDK replaces it with a `"_"` placeholder (AI SDK v7 integration, and
     /// v5/v6 wrappers once their content is stripped) so older app-servers still rename.
+    /// openinference with `OPENINFERENCE_ENABLE_GENAI_SEMCONV` writes each conversation twice:
+    /// the flattened `llm.*_messages.N.*` keys and their `gen_ai.*.messages` copy. Keep the
+    /// GenAI copy only, per direction, so a span without it keeps its openinference messages.
+    fn drop_openinference_message_duplicates(&mut self) {
+        let raw_attributes = &mut self.attributes.raw_attributes;
+        if !raw_attributes.contains_key(OPENINFERENCE_SPAN_KIND) {
+            return;
+        }
+        for (genai_key, prefix) in OPENINFERENCE_MESSAGE_ATTRIBUTE_PREFIXES {
+            if raw_attributes.contains_key(*genai_key) {
+                raw_attributes.retain(|key, _| !key.starts_with(prefix));
+            }
+        }
+    }
+
     fn is_ai_sdk_wrapper_span(&self) -> bool {
         self.attributes.raw_attributes.contains_key("ai.prompt")
             || self
@@ -1474,23 +1501,15 @@ fn input_chat_messages_from_genai_attributes(
         input_messages.push(ChatMessage {
             tool_call_id,
             role,
-            content: match serde_json::from_str::<Vec<InstrumentationChatMessageContentPart>>(
-                &content,
-            ) {
-                Ok(otel_parts) => {
-                    let mut parts = Vec::new();
-                    for part in otel_parts {
-                        parts.push(ChatMessageContentPart::from_instrumentation_content_part(
-                            part,
-                        ));
-                    }
+            content: match parts_from_json_string(&content) {
+                Some(mut parts) => {
                     for tool_call in tool_calls {
                         parts.push(ChatMessageContentPart::ToolCall(tool_call));
                     }
 
                     ChatMessageContent::ContentPartList(parts)
                 }
-                Err(_) => {
+                None => {
                     if !tool_calls.is_empty() {
                         let mut parts = Vec::new();
                         if !content.is_empty() {
@@ -1528,20 +1547,12 @@ fn input_chat_messages_from_json(input: &serde_json::Value) -> Result<Vec<ChatMe
                     .get("tool_call_id")
                     .and_then(|v| v.as_str())
                     .map(String::from);
-                let content = match serde_json::from_value::<
-                    Vec<InstrumentationChatMessageContentPart>,
-                >(otel_content.clone())
+                let content = match otel_content
+                    .as_array()
+                    .and_then(|parts| content_parts_from_instrumentation(parts))
                 {
-                    Ok(otel_parts) => {
-                        let mut parts = Vec::new();
-                        for part in otel_parts {
-                            parts.push(ChatMessageContentPart::from_instrumentation_content_part(
-                                part,
-                            ));
-                        }
-                        ChatMessageContent::ContentPartList(parts)
-                    }
-                    Err(_) => ChatMessageContent::Text(json_value_to_string(&otel_content)),
+                    Some(parts) => ChatMessageContent::ContentPartList(parts),
+                    None => ChatMessageContent::Text(json_value_to_string(&otel_content)),
                 };
                 Ok(ChatMessage {
                     role: role.to_string(),
@@ -1553,6 +1564,13 @@ fn input_chat_messages_from_json(input: &serde_json::Value) -> Result<Vec<ChatMe
     } else {
         Err(anyhow::anyhow!("Input is not a list"))
     }
+}
+
+/// Content parts from a content attribute holding a JSON array of parts.
+fn parts_from_json_string(content: &str) -> Option<Vec<ChatMessageContentPart>> {
+    serde_json::from_str::<Vec<Value>>(content)
+        .ok()
+        .and_then(|parts| content_parts_from_instrumentation(&parts))
 }
 
 /// Parse a `gen_ai.*` attribute that is either a JSON string (the common case
@@ -1669,12 +1687,8 @@ fn output_message_from_genai_attributes(
     let tool_calls = parse_tool_calls(attributes, prefix);
 
     let content_parts = if let Some(Value::String(s)) = msg_content {
-        if let Ok(content) = serde_json::from_str::<Vec<InstrumentationChatMessageContentPart>>(&s)
-        {
-            content
-                .into_iter()
-                .map(ChatMessageContentPart::from_instrumentation_content_part)
-                .collect()
+        if let Some(parts) = parts_from_json_string(&s) {
+            parts
         } else {
             if s.is_empty() || s == "\"\"" {
                 vec![]
@@ -4641,6 +4655,113 @@ mod tests {
         );
     }
 
+    /// What openinference-instrumentation-openai recorded for one call with
+    /// `OPENINFERENCE_ENABLE_GENAI_SEMCONV=true`, trimmed.
+    fn openinference_genai_semconv_attributes() -> HashMap<String, Value> {
+        HashMap::from([
+            ("openinference.span.kind".to_string(), json!("LLM")),
+            ("gen_ai.operation.name".to_string(), json!("chat")),
+            ("llm.model_name".to_string(), json!("gpt-4.1-mini")),
+            ("llm.token_count.prompt".to_string(), json!(12)),
+            (
+                "llm.input_messages.0.message.role".to_string(),
+                json!("user"),
+            ),
+            (
+                "llm.input_messages.0.message.content".to_string(),
+                json!("Weather in Paris?"),
+            ),
+            (
+                "llm.output_messages.0.message.role".to_string(),
+                json!("assistant"),
+            ),
+            (
+                "llm.output_messages.0.message.tool_calls.0.tool_call.function.name".to_string(),
+                json!("get_weather"),
+            ),
+            (
+                "gen_ai.input.messages".to_string(),
+                json!(
+                    json!([{"role": "user", "parts": [{"type": "text", "content": "Weather in Paris?"}]}])
+                        .to_string()
+                ),
+            ),
+            (
+                "gen_ai.output.messages".to_string(),
+                json!(
+                    json!([{"role": "assistant", "parts": [{"type": "tool_call", "id": "call_1", "name": "get_weather", "arguments": {"city": "Paris"}}]}])
+                        .to_string()
+                ),
+            ),
+        ])
+    }
+
+    fn llm_message_keys(span: &Span) -> Vec<&str> {
+        let mut keys: Vec<&str> = span
+            .attributes
+            .raw_attributes
+            .keys()
+            .map(String::as_str)
+            .filter(|key| {
+                key.starts_with("llm.input_messages.") || key.starts_with("llm.output_messages.")
+            })
+            .collect();
+        keys.sort();
+        keys
+    }
+
+    #[test]
+    fn test_openinference_genai_semconv_drops_flattened_message_copies() {
+        let mut span = make_llm_span(openinference_genai_semconv_attributes());
+        span.parse_and_enrich_attributes();
+
+        assert_eq!(
+            span.input,
+            Some(
+                json!([{"role": "user", "parts": [{"type": "text", "content": "Weather in Paris?"}]}])
+            )
+        );
+        assert!(span.output.is_some());
+        assert!(llm_message_keys(&span).is_empty());
+        // Only the message copies go; the rest of openinference's `llm.*` stays.
+        assert!(
+            span.attributes
+                .raw_attributes
+                .contains_key("llm.model_name")
+        );
+        assert!(
+            span.attributes
+                .raw_attributes
+                .contains_key("llm.token_count.prompt")
+        );
+    }
+
+    #[test]
+    fn test_openinference_keeps_flattened_messages_without_their_genai_copy() {
+        let mut attributes = openinference_genai_semconv_attributes();
+        attributes.remove("gen_ai.output.messages");
+        let mut span = make_llm_span(attributes);
+        span.parse_and_enrich_attributes();
+
+        assert_eq!(
+            llm_message_keys(&span),
+            vec![
+                "llm.output_messages.0.message.role",
+                "llm.output_messages.0.message.tool_calls.0.tool_call.function.name",
+            ]
+        );
+    }
+
+    #[test]
+    fn test_flattened_messages_kept_without_openinference_span_kind() {
+        let mut attributes = openinference_genai_semconv_attributes();
+        attributes.remove("openinference.span.kind");
+        let mut span = make_llm_span(attributes);
+        span.parse_and_enrich_attributes();
+
+        assert_eq!(llm_message_keys(&span).len(), 4);
+    }
+
     #[test]
     fn test_verbatim_genai_messages_take_precedence_over_ai_prompt_messages() {
         // Transition safety (LAM-1922 rollout): if a span carries BOTH the legacy
@@ -4750,6 +4871,87 @@ mod tests {
                 .attributes
                 .raw_attributes
                 .contains_key(OUTPUT_ATTRIBUTE_NAME)
+        );
+    }
+
+    #[test]
+    fn lmnr_span_input_keeps_parts_it_cannot_parse() {
+        // The opencode plugin's history: a reasoning part has no variant, and a
+        // tool call without `toolName` does not parse as one.
+        let input = json!([{
+            "role": "assistant",
+            "content": [
+                {"type": "reasoning", "text": ""},
+                {"type": "text", "text": "Searching."},
+                {"type": "tool-call", "toolCallId": "c1", "toolName": "grep", "input": {"pattern": "a"}},
+                {"type": "tool-call", "id": "c2", "name": "grep", "input": {"pattern": "b"}}
+            ]
+        }]);
+        let attributes =
+            HashMap::from([(INPUT_ATTRIBUTE_NAME.to_string(), json!(input.to_string()))]);
+        let mut span = make_llm_span(attributes);
+        span.parse_and_enrich_attributes();
+
+        assert_eq!(
+            span.input,
+            Some(json!([{
+                "role": "assistant",
+                "content": [
+                    {"type": "reasoning", "text": ""},
+                    {"type": "text", "text": "Searching."},
+                    {"type": "tool_call", "name": "grep", "id": "c1", "arguments": {"pattern": "a"}},
+                    {"type": "tool-call", "id": "c2", "name": "grep", "input": {"pattern": "b"}}
+                ]
+            }]))
+        );
+    }
+
+    #[test]
+    fn content_that_is_not_a_part_list_stays_text() {
+        let input = json!([
+            {"role": "user", "content": [1, 2]},
+            {"role": "user", "content": [{"type": "text", "text": "a"}, "b"]}
+        ]);
+        let attributes =
+            HashMap::from([(INPUT_ATTRIBUTE_NAME.to_string(), json!(input.to_string()))]);
+        let mut span = make_llm_span(attributes);
+        span.parse_and_enrich_attributes();
+
+        assert_eq!(
+            span.input,
+            Some(json!([
+                {"role": "user", "content": "[1,2]"},
+                {"role": "user", "content": r#"[{"type":"text","text":"a"},"b"]"#}
+            ]))
+        );
+    }
+
+    #[test]
+    fn genai_prompt_content_keeps_parts_it_cannot_parse() {
+        let attributes = HashMap::from([
+            ("gen_ai.prompt.0.role".to_string(), json!("assistant")),
+            (
+                "gen_ai.prompt.0.content".to_string(),
+                json!(r#"[{"type":"thinking","thinking":"hm"},{"type":"text","text":"ok"}]"#),
+            ),
+            ("gen_ai.prompt.1.role".to_string(), json!("user")),
+            ("gen_ai.prompt.1.content".to_string(), json!("[1, 2, 3]")),
+        ]);
+        let mut span = make_llm_span(attributes);
+        span.parse_and_enrich_attributes();
+
+        assert_eq!(
+            span.input,
+            Some(json!([
+                {
+                    "role": "assistant",
+                    "content": [
+                        {"type": "thinking", "thinking": "hm"},
+                        {"type": "text", "text": "ok"}
+                    ]
+                },
+                {"role": "user", "content": "[1, 2, 3]"}
+            ]))
         );
     }
 

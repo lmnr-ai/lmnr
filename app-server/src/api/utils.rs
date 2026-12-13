@@ -1,15 +1,20 @@
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use chrono::Utc;
 use sqlx::PgPool;
 
 use crate::project_api_keys::hash_api_key;
 use crate::{
-    cache::{Cache, CacheTrait, keys::PROJECT_API_KEY_CACHE_KEY},
+    cache::{
+        Cache, CacheTrait,
+        keys::{PROJECT_API_KEY_CACHE_KEY, PROJECT_API_KEY_LAST_USED_CACHE_KEY},
+    },
     db::{self, project_api_keys::ProjectApiKey},
+    env,
 };
 
 const PROJECT_API_KEY_TTL: u64 = 86400; // seconds == 1 day
+static LAST_USED_INTERVAL_SECS: LazyLock<u64> = LazyLock::new(env::auth::last_used_interval_secs);
 
 pub async fn get_api_key_from_raw_value(
     pool: &PgPool,
@@ -40,5 +45,28 @@ pub async fn get_api_key_from_raw_value(
         return Err(anyhow::anyhow!("project API key expired"));
     }
 
+    record_last_used(pool, cache, &api_key);
+
     Ok(api_key)
+}
+
+/// Fire-and-forget, so a slow write never delays auth. The shared claim keeps
+/// it to one write per key per interval across all instances.
+fn record_last_used(pool: &PgPool, cache: Arc<Cache>, api_key: &ProjectApiKey) {
+    let pool = pool.clone();
+    let project_id = api_key.project_id;
+    let key_id = api_key.id;
+    tokio::spawn(async move {
+        let claim_key = format!("{PROJECT_API_KEY_LAST_USED_CACHE_KEY}:{key_id}");
+        // Skipped on a cache error too: writing then would mean one UPDATE per request.
+        let claimed = cache
+            .try_acquire_lock(&claim_key, *LAST_USED_INTERVAL_SECS)
+            .await;
+        if !matches!(claimed, Ok(true)) {
+            return;
+        }
+        if let Err(e) = db::project_api_keys::set_last_used_now(&pool, project_id, key_id).await {
+            log::error!("Failed to record last use of project API key {key_id}: {e:?}");
+        }
+    });
 }

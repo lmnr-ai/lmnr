@@ -21,6 +21,10 @@ Frontend lint is oxlint (`frontend/.oxlintrc.json`), format is oxfmt (`frontend/
 
 `ChartConfig` is shared by all chart types but the controls only expose a subset per type — a breakdown picker exists for line charts only (`supportsBreakdown`). Any field whose picker is hidden for the selected type has to be dropped in `reconcileChartConfig` (`components/chart-builder/utils.ts`), not in the setter that happened to change the type: `ChartRendererCore` pivots on `config.breakdown` for every axis chart, so a breakdown surviving a line→bar switch renders a stacked series the user can't see or undo. Reconcile runs on type change, on new result columns, and on persisted-config rehydration, so fixing it there also cleans configs stored by an older build. Derive the control's visibility from the same predicate the reconcile uses.
 
+### `ChartContainer` emits no stylesheet — never build CSS from series names
+
+`ChartConfig` keys (`components/ui/chart.tsx`) are series names: eval score names, eval group values, SQL columns and breakdown values. All of these arrive through the public API or user queries. The stock shadcn `ChartStyle` wrote them into a `<style>` block as `--color-<key>`, and a key containing `}` could inject page-wide CSS, so it was removed along with the `theme` option. Read `config[key].color` (or the palette) directly instead of `var(--color-<key>)`. `tests/chart-container-style.test.ts` guards that no `<style>` is rendered. Never interpolate stored names into `<style>`, `dangerouslySetInnerHTML`, or class strings.
+
 ### `data-icon` is decorative — Button does NOT space its own icons
 
 No CSS rule matches `[data-icon]` and `buttonVariants` has no `gap`, so an icon+label `<Button>` needs `className="gap-2"` (or a margin on the icon) at the call site. Only the `icon={…}` prop form spaces itself. Sizes: `sm` `h-[22px]`, `default` `h-7`, `md` `h-8`, `lg` `h-10`.
@@ -145,6 +149,8 @@ try {
 - `ApiError` (`@/lib/api/errors`) → its `status`, not reported to Sentry. Expected failures are thrown from the action as an `ApiError` subclass (`NotFoundError` 404, `AuthorizationError` 401/403, `DashboardError`, `AlertApiError`, …), never matched by message in the route.
 - `ZodError` → 400 with `prettifyError`, not reported (it's the caller's mistake).
 - anything else → 500, captured to Sentry.
+
+**Ids in the body that reference another row** (an alert's `sourceId`, …) are caller input; the route only authorized the path's `projectId`. The action must check that the referenced row belongs to that project before writing it (`NotFoundError` otherwise), and joins that resolve such ids for display must match on `project_id` too, since older rows may predate the check.
 
 ```typescript
 import { apiHandler } from "@/lib/api/api-handler";

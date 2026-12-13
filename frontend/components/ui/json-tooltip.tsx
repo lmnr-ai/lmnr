@@ -1,6 +1,6 @@
 import { TooltipPortal } from "@radix-ui/react-tooltip";
 import { Loader2 } from "lucide-react";
-import { memo, useCallback, useMemo, useRef, useState } from "react";
+import { memo, type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 import { defaultRehypePlugins, Streamdown } from "streamdown";
 
 import { CopyButton } from "@/components/ui/copy-button.tsx";
@@ -13,6 +13,8 @@ interface JsonTooltipProps {
   columnSize?: number;
   className?: string;
   onOpen?: () => Promise<unknown>;
+  /** Custom trigger; defaults to a one-line monospace preview of `data`. */
+  children?: ReactNode;
 }
 
 const breakStyle = { wordBreak: "break-all" as const, overflowWrap: "anywhere" as const };
@@ -106,7 +108,7 @@ const ObjectWithMarkdown = ({ data }: { data: Record<string, any> }) => (
   </div>
 );
 
-const JsonTooltip = ({ data, columnSize, className, onOpen }: JsonTooltipProps) => {
+const JsonTooltip = ({ data, columnSize, className, onOpen, children }: JsonTooltipProps) => {
   const [fullData, setFullData] = useState<unknown>(undefined);
   const [isLoading, setIsLoading] = useState(false);
   const fetchedRef = useRef(false);
@@ -167,20 +169,24 @@ const JsonTooltip = ({ data, columnSize, className, onOpen }: JsonTooltipProps) 
 
   return (
     <Tooltip delayDuration={100} onOpenChange={handleOpenChange}>
-      <TooltipTrigger asChild className="relative p-0">
-        <pre
-          style={
-            columnSize
-              ? {
-                  width: columnSize - 32,
-                }
-              : {}
-          }
-          className={cn("font-mono text-secondary-foreground overflow-hidden text-xs truncate", className)}
-        >
-          {displayValue}
-        </pre>
-      </TooltipTrigger>
+      {children ? (
+        <TooltipTrigger asChild>{children}</TooltipTrigger>
+      ) : (
+        <TooltipTrigger asChild className="relative p-0">
+          <pre
+            style={
+              columnSize
+                ? {
+                    width: columnSize - 32,
+                  }
+                : {}
+            }
+            className={cn("font-mono text-secondary-foreground overflow-hidden text-xs truncate", className)}
+          >
+            {displayValue}
+          </pre>
+        </TooltipTrigger>
+      )}
       <TooltipPortal>
         <TooltipContent
           side="bottom"

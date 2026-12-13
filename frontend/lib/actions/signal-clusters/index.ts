@@ -3,6 +3,8 @@ import { and, eq, inArray, isNull } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod/v4";
 
+import { getShownClusterIds } from "@/lib/actions/clusters";
+import { outsideShownClustersCondition, SHOWN_CLUSTER_CONDITION } from "@/lib/actions/clusters/visibility";
 import { executeQuery } from "@/lib/actions/sql";
 import { ApiError, AuthorizationError } from "@/lib/api/errors";
 import { getServerSession } from "@/lib/auth-session";
@@ -87,7 +89,7 @@ async function lastIngestedByCluster(projectId: string, signalIds: string[] = []
   return rows.map((r) => ({ ...r, lastIngested: chToIso(r.lastIngested) }));
 }
 
-/** A signal's L1 clusters (the finest named level), with resolution and read state. */
+/** A signal's shown L1 clusters (the finest named level, `clusters/visibility.ts`), with resolution and read state. */
 export async function getSignalClusters(input: z.infer<typeof SignalScopeSchema>): Promise<SignalClustersResponse> {
   const { projectId, signalId } = SignalScopeSchema.parse(input);
   const userId = await requireUserId();
@@ -96,7 +98,7 @@ export async function getSignalClusters(input: z.infer<typeof SignalScopeSchema>
   const [clusters, stats, daily, resolutions, views, unclustered, unclusteredDaily, archives, ingested] =
     await Promise.all([
       executeQuery<{ id: string; name: string; createdAt: string }>({
-        query: `SELECT id, name, formatDateTime(created_at, '%Y-%m-%d %H:%i:%S.%f') AS createdAt FROM clusters WHERE signal_id = {signalId: UUID} AND level = 1`,
+        query: `SELECT id, name, formatDateTime(created_at, '%Y-%m-%d %H:%i:%S.%f') AS createdAt FROM clusters WHERE signal_id = {signalId: UUID} AND ${SHOWN_CLUSTER_CONDITION}`,
         parameters: { signalId },
         projectId,
       }),
@@ -160,7 +162,7 @@ export async function getSignalClusters(input: z.infer<typeof SignalScopeSchema>
         query: `
         SELECT count() AS total, formatDateTime(max(timestamp), '%Y-%m-%d %H:%i:%S.%f') AS lastSeen
         FROM signal_events
-        WHERE signal_id = {signalId: UUID} AND empty(clusters)
+        WHERE signal_id = {signalId: UUID} AND ${outsideShownClustersCondition("signal_id = {signalId: UUID}")}
       `,
         parameters: { signalId },
         projectId,
@@ -169,7 +171,7 @@ export async function getSignalClusters(input: z.infer<typeof SignalScopeSchema>
         query: `
         SELECT toString(toDate(timestamp)) AS day, count() AS count
         FROM signal_events
-        WHERE signal_id = {signalId: UUID} AND empty(clusters) AND timestamp >= toDateTime64({from: String}, 9, 'UTC')
+        WHERE signal_id = {signalId: UUID} AND ${outsideShownClustersCondition("signal_id = {signalId: UUID}")} AND timestamp >= toDateTime64({from: String}, 9, 'UTC')
         GROUP BY day
       `,
         parameters: { signalId, from: `${days[0]} 00:00:00` },
@@ -252,7 +254,7 @@ export async function getSignalClusters(input: z.infer<typeof SignalScopeSchema>
   };
 }
 
-/** Unread L1 clusters per signal in the project, for the sidebar badges. */
+/** Unread shown L1 clusters per signal in the project, for the sidebar badges. */
 export async function getUnreadClusterCounts(input: { projectId: string }): Promise<Record<string, number>> {
   const { projectId } = z.object({ projectId: z.guid() }).parse(input);
   const userId = await requireUserId();
@@ -272,11 +274,18 @@ export async function getUnreadClusterCounts(input: { projectId: string }): Prom
 
   const viewedAt = new Map(views.map((v) => [v.clusterId, v.lastViewedAt]));
   const archived = new Set(archives.map((a) => a.clusterId));
+  const unread = ingested.filter(
+    (row) => !archived.has(row.clusterId) && isUnread(row.lastIngested, viewedAt.get(row.clusterId))
+  );
+  // Visibility reads the clusters' events, so only for the few that would count.
+  const shown = await getShownClusterIds({
+    projectId,
+    signalIds: [...new Set(unread.map((row) => row.signalId))],
+    clusterIds: unread.map((row) => row.clusterId),
+  });
   const counts: Record<string, number> = {};
-  for (const row of ingested) {
-    if (!archived.has(row.clusterId) && isUnread(row.lastIngested, viewedAt.get(row.clusterId))) {
-      counts[row.signalId] = (counts[row.signalId] ?? 0) + 1;
-    }
+  for (const row of unread.filter((r) => shown.has(r.clusterId))) {
+    counts[row.signalId] = (counts[row.signalId] ?? 0) + 1;
   }
   return counts;
 }

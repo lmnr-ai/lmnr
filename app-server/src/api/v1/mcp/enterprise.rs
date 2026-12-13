@@ -4,9 +4,14 @@
 use std::sync::Arc;
 
 use rmcp::{
-    ErrorData as McpError, RoleServer, handler::server::wrapper::Parameters,
-    model::CallToolResponse, schemars, service::RequestContext, tool, tool_router,
+    ErrorData as McpError, RoleServer,
+    handler::server::{tool::schema_for_output, wrapper::Parameters},
+    model::CallToolResponse,
+    schemars,
+    service::RequestContext,
+    tool, tool_router,
 };
+use serde::Serialize;
 use uuid::Uuid;
 
 use super::{
@@ -46,6 +51,21 @@ pub struct AskAgentParams {
     pub project: ProjectParam,
 }
 
+#[derive(Serialize, schemars::JsonSchema)]
+struct TraceContext {
+    /// The rendered span tree.
+    context: String,
+}
+
+#[derive(Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct AgentAnswer {
+    /// The agent's answer, in Markdown.
+    answer: String,
+    /// Pass it back as `conversationId` to continue this conversation.
+    conversation_id: String,
+}
+
 #[tool_router(router = enterprise_tools, vis = "pub(super)")]
 impl LaminarMcpServer {
     /// Get an LLM-optimized summary of a trace. Returns span hierarchy with timing,
@@ -65,6 +85,7 @@ impl LaminarMcpServer {
     #[tool(
         name = "get_trace_context",
         title = "Get trace context",
+        output_schema = schema_for_output::<TraceContext>(),
         annotations(
             title = "Get trace context",
             read_only_hint = true,
@@ -86,10 +107,11 @@ impl LaminarMcpServer {
             params.project.project_id,
             Some(audit),
             |scope: ProjectScope| async move {
-                self.get_trace_context_for_mcp(&scope, params.trace_id)
+                let context = self
+                    .get_trace_context_for_mcp(&scope, params.trace_id)
                     .await
-                    .map(ToolOutput::text)
-                    .map_err(|e| ToolError::message(format!("Failed to retrieve trace: {e}")))
+                    .map_err(|e| ToolError::message(format!("Failed to retrieve trace: {e}")))?;
+                Ok(ToolOutput::text(context.clone(), &TraceContext { context }))
             },
         )
         .await
@@ -101,6 +123,7 @@ impl LaminarMcpServer {
     #[tool(
         name = "ask_agent",
         title = "Ask Laminar Agent",
+        output_schema = schema_for_output::<AgentAnswer>(),
         annotations(
             title = "Ask Laminar Agent",
             read_only_hint = true,
@@ -124,10 +147,18 @@ impl LaminarMcpServer {
                     .run_agent_for_mcp(&scope, params.prompt, params.conversation_id)
                     .await
                     .map_err(|e| ToolError::message(format!("Agent failed: {e}")))?;
-                Ok(ToolOutput::text(format!(
+                let text = format!(
                     "{answer}\n\n---\nconversationId: {conversation_id}\n(Pass this `conversationId` to the next `ask_agent` call to continue this conversation.)"
-                ))
-                .target(AuditTarget::id(conversation_id)))
+                );
+                let target = AuditTarget::id(&conversation_id);
+                Ok(ToolOutput::text(
+                    text,
+                    &AgentAnswer {
+                        answer,
+                        conversation_id,
+                    },
+                )
+                .target(target))
             },
         )
         .await

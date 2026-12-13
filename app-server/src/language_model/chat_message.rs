@@ -3,6 +3,7 @@ use std::{collections::HashMap, sync::LazyLock};
 use base64::Engine;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::utils::{infer_image_type, is_url};
 
@@ -158,6 +159,11 @@ pub enum ChatMessageContentPart {
     ToolCall(ChatMessageToolCall),
     #[serde(rename = "tool-result")]
     AISDKToolResult(ChatMessageAISDKToolResult),
+    /// An instrumentation part with no variant above (e.g. `reasoning`), or
+    /// one that did not parse as its type, kept as sent. Never deserialized,
+    /// so `Vec<ChatMessage>` still only parses the shapes listed above.
+    #[serde(untagged, skip_deserializing)]
+    Raw(Value),
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -412,6 +418,31 @@ impl ChatMessageContentPart {
             }
         }
     }
+}
+
+/// Converts instrumentation content parts one by one: a part that does not
+/// parse stays [`ChatMessageContentPart::Raw`] instead of failing the whole
+/// message. `None` unless every element is an object with a string `type`, so
+/// text that happens to be a JSON array stays text.
+pub fn content_parts_from_instrumentation(parts: &[Value]) -> Option<Vec<ChatMessageContentPart>> {
+    if !parts
+        .iter()
+        .all(|part| part.get("type").is_some_and(Value::is_string))
+    {
+        return None;
+    }
+    Some(
+        parts
+            .iter()
+            .map(|part| {
+                match serde_json::from_value::<InstrumentationChatMessageContentPart>(part.clone())
+                {
+                    Ok(part) => ChatMessageContentPart::from_instrumentation_content_part(part),
+                    Err(_) => ChatMessageContentPart::Raw(part.clone()),
+                }
+            })
+            .collect(),
+    )
 }
 
 /// Extract the raw base64 data from a data URL.

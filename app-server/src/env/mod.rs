@@ -28,17 +28,20 @@ use std::str::FromStr;
 
 pub mod agent_versioning;
 pub mod audit;
+pub mod auth;
 pub mod batching;
 pub mod clickhouse;
 pub mod connections;
 pub mod database;
 pub mod debugger;
+pub mod dedup;
 pub mod hosted_evals;
 pub mod llm;
 pub mod mock;
 pub mod mq;
 pub mod notifications;
 pub mod observability;
+pub mod posthog;
 #[cfg(feature = "signals")]
 pub mod private;
 pub mod quickwit;
@@ -50,6 +53,7 @@ pub mod sql;
 pub mod static_sp;
 pub mod storage;
 pub mod streams;
+pub mod usage_limits;
 pub mod user_task;
 pub mod user_template;
 pub mod workers;

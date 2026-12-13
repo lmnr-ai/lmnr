@@ -66,7 +66,8 @@ use signals::private::{
 use tonic::transport::Server;
 use traces::{
     OBSERVATIONS_EXCHANGE, OBSERVATIONS_QUEUE, OBSERVATIONS_ROUTING_KEY, SPANS_DATA_PLANE_EXCHANGE,
-    SPANS_DATA_PLANE_QUEUE, SPANS_DATA_PLANE_ROUTING_KEY,
+    SPANS_DATA_PLANE_QUEUE, SPANS_DATA_PLANE_ROUTING_KEY, SPANS_PII_EXCHANGE, SPANS_PII_QUEUE,
+    SPANS_PII_ROUTING_KEY,
     consumer::SpanHandler,
     data_plane_consumer::DataPlaneSpanHandler,
     grpc_service::ProcessTracesService,
@@ -79,13 +80,9 @@ use traces::{
         },
     },
     sp_versioning::{VersionKind, consumer::SpVersioningHandler},
-    static_sp_extraction::{
-        STATIC_PROMPT_EXCHANGE, STATIC_PROMPT_QUEUE, STATIC_PROMPT_ROUTING_KEY,
-        consumer::StaticPromptHandler,
-        worker::{
-            SP_REGEX_EXTRACTION_EXCHANGE, SP_REGEX_EXTRACTION_QUEUE,
-            SP_REGEX_EXTRACTION_ROUTING_KEY, SpRegexExtractionHandler,
-        },
+    static_sp_extraction::worker::{
+        SP_REGEX_EXTRACTION_EXCHANGE, SP_REGEX_EXTRACTION_QUEUE, SP_REGEX_EXTRACTION_ROUTING_KEY,
+        SpRegexExtractionHandler,
     },
     stream_consumer::StreamSpanHandler,
 };
@@ -156,6 +153,7 @@ mod next_api;
 mod notifications;
 mod opentelemetry_proto;
 mod pii_redactor;
+mod posthog;
 mod project_api_keys;
 mod pubsub;
 mod query_engine;
@@ -391,6 +389,8 @@ fn main() -> anyhow::Result<()> {
         queue.register_queue(OBSERVATIONS_EXCHANGE, OBSERVATIONS_QUEUE);
         // ==== 3.1a Spans data plane message queue ====
         queue.register_queue(SPANS_DATA_PLANE_EXCHANGE, SPANS_DATA_PLANE_QUEUE);
+        // ==== 3.1aa PII-redacted spans message queue ====
+        queue.register_queue(SPANS_PII_EXCHANGE, SPANS_PII_QUEUE);
         // ==== 3.1b Spans indexer message queue ====
         queue.register_queue(SPANS_INDEXER_EXCHANGE, SPANS_INDEXER_QUEUE);
         // ==== 3.2 Browser events message queue ====
@@ -431,8 +431,6 @@ fn main() -> anyhow::Result<()> {
         queue.register_queue(LOGS_EXCHANGE, LOGS_QUEUE);
         // ==== 3.12 Reports message queue ====
         queue.register_queue(REPORT_TRIGGERS_EXCHANGE, REPORT_TRIGGERS_QUEUE);
-        // ==== 3.14 Static prompt message queue ====
-        queue.register_queue(STATIC_PROMPT_EXCHANGE, STATIC_PROMPT_QUEUE);
         // ==== 3.15 Versioning message queues ====
         for kind in VersionKind::ALL {
             queue.register_queue(kind.queues().exchange, kind.queues().queue);
@@ -718,7 +716,6 @@ fn main() -> anyhow::Result<()> {
     let storage_for_http = storage.clone();
     let sse_connections_for_http = sse_connections.clone();
     let http_client_for_http = http_client.clone();
-    let http_client_for_consumer = http_client.clone();
 
     // == Resend client for email notifications ==
     let resend_client = std::env::var(env::secrets::RESEND_API_KEY)
@@ -747,6 +744,7 @@ fn main() -> anyhow::Result<()> {
         let llm_profile_store = Arc::new(llm::profiles::LlmProfileStore::new(
             db.clone(),
             cache.clone(),
+            queue.clone(),
         ));
         match runtime_handle.block_on(llm::LlmClient::new(llm_profile_store)) {
             Ok(client) => Some(Arc::new(client)),
@@ -768,6 +766,18 @@ fn main() -> anyhow::Result<()> {
     // would never spawn and the messages would sit on the queue unconsumed.
     llm::set_llm_client_available(llm_provider_client.is_some());
     let llm_provider_client_for_http = llm_provider_client.clone();
+
+    // `NUM_FLOW_WORKERS` flow workers on this pod.
+    {
+        let _runtime = runtime_handle.enter();
+        llm::flow::start_workers(
+            &queue,
+            llm_provider_client.clone(),
+            cache.clone(),
+            shutdown.clone(),
+            &worker_tasks,
+        );
+    }
 
     if enable_consumer() {
         log::info!("Enabling consumer mode, spinning up queue workers");
@@ -827,6 +837,8 @@ fn main() -> anyhow::Result<()> {
 
         let num_data_plane_spans_workers = env::workers::NUM_DATA_PLANE_SPANS.get();
 
+        let num_pii_spans_workers = env::workers::NUM_PII_SPANS.get();
+
         let num_spans_indexer_workers = env::workers::NUM_SPANS_INDEXER.get();
 
         let num_browser_events_workers = env::workers::NUM_BROWSER_EVENTS.get();
@@ -843,8 +855,6 @@ fn main() -> anyhow::Result<()> {
 
         let num_reports_workers = env::workers::NUM_REPORTS.get();
 
-        let num_static_prompt_workers = env::workers::NUM_STATIC_SP.get();
-
         let num_sp_versioning_workers = env::workers::NUM_SP_VERSIONING.get();
         let num_user_template_versioning_workers = env::user_template::NUM_WORKERS.get();
 
@@ -854,9 +864,10 @@ fn main() -> anyhow::Result<()> {
         let num_input_extraction_workers = env::workers::NUM_INPUT_EXTRACTION.get();
 
         log::info!(
-            "Spans workers: {}, Data plane spans workers: {}, Spans indexer workers: {}, Browser events workers: {}, Notification workers: {}, Notification delivery workers: {}, Clustering batching workers: {}, Clustering workers: {}, Logs workers: {}, Reports workers: {}, Input extraction workers: {}",
+            "Spans workers: {}, Data plane spans workers: {}, PII spans workers: {}, Spans indexer workers: {}, Browser events workers: {}, Notification workers: {}, Notification delivery workers: {}, Clustering batching workers: {}, Clustering workers: {}, Logs workers: {}, Reports workers: {}, Input extraction workers: {}",
             num_spans_workers,
             num_data_plane_spans_workers,
+            num_pii_spans_workers,
             num_spans_indexer_workers,
             num_browser_events_workers,
             num_notification_workers,
@@ -934,6 +945,51 @@ fn main() -> anyhow::Result<()> {
                         );
                     }
 
+                    // Same handler as the spans workers, on the queue that
+                    // carries projects with PII redaction on, so a slow
+                    // redactor only backs up that queue.
+                    {
+                        let size = env::batching::PII_SPANS_SIZE.get();
+                        let flush_interval_ms = env::batching::PII_SPANS_FLUSH_INTERVAL_MS.get();
+                        let flush_interval = Duration::from_millis(flush_interval_ms);
+
+                        let db = db_for_consumer.clone();
+                        let cache = cache_for_consumer.clone();
+                        let queue: Arc<MessageQueue> = mq_for_consumer.clone();
+                        let clickhouse = clickhouse_for_consumer.clone();
+                        let pubsub = pubsub_for_consumer.clone();
+                        let pii_redactor = pii_redactor_for_consumer.clone();
+                        let indexer_stream_publisher =
+                            indexer_stream_publisher_for_consumer.clone();
+
+                        let ch_cloud = CloudClickhouse::new(clickhouse.clone());
+
+                        batch_worker_pool_clone.spawn(
+                            BatchWorkerType::PiiSpans,
+                            num_pii_spans_workers,
+                            move || SpanHandler {
+                                db: db.clone(),
+                                cache: cache.clone(),
+                                queue: queue.clone(),
+                                clickhouse: clickhouse.clone(),
+                                ch: ch_cloud.clone(),
+                                pubsub: pubsub.clone(),
+                                pii_redactor: pii_redactor.clone(),
+                                indexer_stream_publisher: indexer_stream_publisher.clone(),
+                                quickwit_indexing_enabled: quickwit_indexing_enabled_for_consumer,
+                                config: BatchingConfig {
+                                    size,
+                                    flush_interval,
+                                },
+                            },
+                            QueueConfig::new(
+                                SPANS_PII_QUEUE,
+                                SPANS_PII_EXCHANGE,
+                                SPANS_PII_ROUTING_KEY,
+                            ),
+                        );
+                    }
+
                     // Spawn data plane span workers using batch worker pool
                     {
                         let size = env::batching::DATA_PLANE_SPANS_SIZE.get();
@@ -950,10 +1006,7 @@ fn main() -> anyhow::Result<()> {
                         let indexer_stream_publisher =
                             indexer_stream_publisher_for_consumer.clone();
 
-                        let ch_data_plane = DataPlaneClickhouse::new(
-                            http_client_for_consumer.clone(),
-                            cache_for_consumer.clone(),
-                        );
+                        let ch_data_plane = DataPlaneClickhouse::new(cache_for_consumer.clone());
 
                         batch_worker_pool_clone.spawn(
                             BatchWorkerType::DataPlaneSpans,
@@ -1167,7 +1220,6 @@ fn main() -> anyhow::Result<()> {
                             clickhouse_for_consumer.clone(),
                             db_for_consumer.pool.clone(),
                             cache_for_consumer.clone(),
-                            reqwest::Client::new(),
                         ));
 
                         worker_pool_clone.spawn(
@@ -1198,7 +1250,6 @@ fn main() -> anyhow::Result<()> {
                             clickhouse_for_consumer.clone(),
                             db_for_consumer.pool.clone(),
                             cache_for_consumer.clone(),
-                            reqwest::Client::new(),
                         ));
 
                         worker_pool_clone.spawn(
@@ -1238,7 +1289,7 @@ fn main() -> anyhow::Result<()> {
                                 build_runner_from_env(clickhouse_for_consumer.clone(), llm).await
                             }
                             None => Err(anyhow::anyhow!(
-                                "LlmClient unavailable; clustering naming requires it",
+                                "LlmClient unavailable; clustering requires it",
                             )),
                         };
                         match runner_build {
@@ -1523,32 +1574,6 @@ fn main() -> anyhow::Result<()> {
                         );
                     }
 
-                    // Spawn static prompt workers (legacy pipeline). Gate on
-                    // the shared LLM client exactly like input-extraction: a
-                    // handler without a client can only ack-and-drop messages,
-                    // so a node that failed to build the client must NOT
-                    // consume this queue — otherwise it silently discards work
-                    // another node enqueued instead of leaving it for a
-                    // consumer that can extract.
-                    if let Some(llm_client) = llm_provider_client.as_ref() {
-                        let cache = cache_for_consumer.clone();
-                        let llm_client = llm_client.clone();
-                        worker_pool_clone.spawn(
-                            WorkerType::StaticPrompt,
-                            num_static_prompt_workers,
-                            move || {
-                                StaticPromptHandler::new(cache.clone(), Some(llm_client.clone()))
-                            },
-                            QueueConfig::new(
-                                STATIC_PROMPT_QUEUE,
-                                STATIC_PROMPT_EXCHANGE,
-                                STATIC_PROMPT_ROUTING_KEY,
-                            ),
-                        );
-                    } else {
-                        log::warn!("LLM provider not available - skipping static prompt workers");
-                    }
-
                     // Spawn versioning classifier workers, one pool per kind.
                     // LLM-free, so they run unconditionally.
                     for kind in VersionKind::ALL {
@@ -1580,8 +1605,10 @@ fn main() -> anyhow::Result<()> {
                         );
                     }
 
-                    // Spawn SP-regex extraction workers (demand-driven).
-                    // Same LLM-client gate as above.
+                    // Spawn SP-regex extraction workers (demand-driven). A
+                    // node without the shared LLM client must NOT consume this
+                    // queue — it could only ack-and-drop work another node
+                    // enqueued.
                     if let Some(llm_client) = llm_provider_client.as_ref() {
                         let cache = cache_for_consumer.clone();
                         let clickhouse = clickhouse_for_consumer.clone();
@@ -1748,6 +1775,11 @@ fn main() -> anyhow::Result<()> {
                         mq_for_http.clone(),
                     ));
 
+                    let posthog = web::Data::new(
+                        posthog::PostHog::new(db_for_http.clone(), cache_for_http.clone()).await,
+                    );
+                    let posthog_for_shutdown = posthog.clone();
+
                     // Shared in-process JWKS cache for the CLI user-token surface.
                     // Built once outside the HttpServer closure so all workers share it.
                     let jwks_cache = web::Data::new(Arc::new(auth::cli_user::JwksCache::from_env(
@@ -1837,6 +1869,7 @@ fn main() -> anyhow::Result<()> {
                             .app_data(web::Data::new(name_generator.clone()))
                             .app_data(web::Data::new(storage_for_http.clone()))
                             .app_data(hosted_evals.clone())
+                            .app_data(posthog.clone())
                             .app_data(web::Data::new(query_engine.clone()))
                             .app_data(web::Data::new(sse_connections_for_http.clone()))
                             .app_data(web::Data::new(quickwit_client.clone()))
@@ -1858,6 +1891,9 @@ fn main() -> anyhow::Result<()> {
                             .service(api::v1::cli::resolve_project)
                             .service(
                                 web::scope("/sql")
+                                    .wrap(actix_web::middleware::from_fn(
+                                        posthog::usage::sql_query_usage,
+                                    ))
                                     .service(api::v1::cli::sql::execute_sql_query)
                                     .service(api::v1::cli::sql::get_sql_schema),
                             )
@@ -1964,6 +2000,12 @@ fn main() -> anyhow::Result<()> {
                                 "/v1/mcp/server-card",
                                 web::get().to(api::v1::mcp::server_card),
                             )
+                            .route(
+                                "/v1/mcp",
+                                web::get()
+                                    .guard(actix_web::guard::fn_guard(api::v1::mcp::accepts_html))
+                                    .to(api::v1::mcp::setup_page),
+                            )
                             .service(
                                 web::scope("/v1/mcp")
                                     .wrap(actix_web::middleware::from_fn(
@@ -1978,6 +2020,9 @@ fn main() -> anyhow::Result<()> {
                             .service(
                                 web::scope("/v1/sql")
                                     .wrap(project_auth.clone())
+                                    .wrap(actix_web::middleware::from_fn(
+                                        posthog::usage::sql_query_usage,
+                                    ))
                                     .service(api::v1::sql::execute_sql_query),
                             )
                             // Trial-token auth (`hosted_evals::rystic`), so outside the
@@ -2112,7 +2157,9 @@ fn main() -> anyhow::Result<()> {
                     .bind(("0.0.0.0", port))?
                     .shutdown_signal(shutdown_for_http.cancelled_owned())
                     .run()
-                    .await
+                    .await?;
+                    posthog_for_shutdown.shutdown().await;
+                    Ok(())
                 })
             })
             .unwrap();

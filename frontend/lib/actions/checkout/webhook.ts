@@ -1,5 +1,6 @@
 import { and, eq, inArray, or, sql } from "drizzle-orm";
 import { type Stripe } from "stripe";
+import { z } from "zod/v4";
 
 import { deleteAllProjectsWorkspaceInfoFromCache } from "@/lib/actions/project";
 import {
@@ -12,6 +13,7 @@ import { invalidateWorkspaceMemberAccessCache } from "@/lib/authorization";
 import { cache, WORKSPACE_BYTES_USAGE_CACHE_KEY } from "@/lib/cache";
 import { db } from "@/lib/db/drizzle";
 import {
+  membersOfWorkspaces,
   subscriptionTiers,
   users,
   userSubscriptionInfo,
@@ -169,6 +171,42 @@ export const manageWorkspaceSubscriptionEvent = async ({
   }
 };
 
+// The workspaceId in subscription metadata is only a claim. Honor it when the workspace already
+// carries this subscription, or when the paying customer is an owner/admin of that workspace.
+export const isSubscriptionBoundToWorkspace = async ({
+  workspaceId,
+  subscriptionId,
+  stripeCustomerId,
+}: {
+  workspaceId: string;
+  subscriptionId: string;
+  stripeCustomerId: string | undefined;
+}): Promise<boolean> => {
+  if (!z.guid().safeParse(workspaceId).success) return false;
+
+  const workspace = await db.query.workspaces.findFirst({
+    where: eq(workspaces.id, workspaceId),
+    columns: { subscriptionId: true },
+  });
+  if (!workspace) return false;
+  if (workspace.subscriptionId === subscriptionId) return true;
+  if (!stripeCustomerId) return false;
+
+  const [billingMember] = await db
+    .select({ userId: membersOfWorkspaces.userId })
+    .from(membersOfWorkspaces)
+    .innerJoin(userSubscriptionInfo, eq(userSubscriptionInfo.userId, membersOfWorkspaces.userId))
+    .where(
+      and(
+        eq(membersOfWorkspaces.workspaceId, workspaceId),
+        eq(userSubscriptionInfo.stripeCustomerId, stripeCustomerId),
+        inArray(membersOfWorkspaces.memberRole, ["owner", "admin"])
+      )
+    )
+    .limit(1);
+  return !!billingMember;
+};
+
 export const getIdFromStripeObject = (stripeObject: string | { id: string } | null): string | undefined => {
   if (typeof stripeObject === "string") {
     return stripeObject;
@@ -201,6 +239,17 @@ export const handleSubscriptionChange = async (event: SubscriptionEvent, cancel:
     console.log(`Subscription ${subscription.id} status changed to`, status);
     return;
   }
+  const stripeCustomerId = getIdFromStripeObject(subscription.customer);
+  const workspaceId = subscription.metadata?.workspaceId;
+  if (
+    workspaceId &&
+    !(await isSubscriptionBoundToWorkspace({ workspaceId, subscriptionId: subscription.id, stripeCustomerId }))
+  ) {
+    console.warn(
+      `Ignoring subscription ${subscription.id}: customer ${stripeCustomerId} is not a billing member of workspace ${workspaceId}`
+    );
+    return;
+  }
   // A tier switch is performed in two separate Stripe update calls, so this handler may fire
   // in an intermediate state (e.g. old flat price + new metered items). Only use non-metered
   // items for tier resolution: metered overage prices are on different products that have no
@@ -216,9 +265,7 @@ export const handleSubscriptionChange = async (event: SubscriptionEvent, cancel:
       console.log(`subscription updated event. No product found. subscriptionItem: ${subscriptionItem}`);
       continue;
     }
-    const stripeCustomerId = getIdFromStripeObject(subscription.customer);
     const productId = getIdFromStripeObject(subscriptionItem.plan.product);
-    const workspaceId = subscription.metadata?.workspaceId;
 
     if (!stripeCustomerId) {
       console.log(`subscription updated event. No stripeCustomerId found.`);
@@ -265,7 +312,6 @@ export const handleSubscriptionChange = async (event: SubscriptionEvent, cancel:
     }
   }
 
-  const workspaceId = subscription.metadata?.workspaceId;
   if (workspaceId) {
     const hasDataplaneAddon = subscription.items.data.some(
       (item) => item.price.lookup_key === DATAPLANE_ADDON_LOOKUP_KEY

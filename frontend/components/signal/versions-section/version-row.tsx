@@ -9,7 +9,6 @@ import { type ChangelogEntry } from "./changelog";
 import VersionDetails from "./version-details";
 
 interface Props {
-  signalId: string;
   entry: ChangelogEntry;
   isLatest: boolean;
   isLast: boolean;
@@ -18,7 +17,7 @@ interface Props {
 }
 
 /** One version on the timeline: a pill on the throughline, and a collapsible summary of what changed. */
-export default function VersionRow({ signalId, entry, isLatest, isLast, open, onOpenChange }: Props) {
+export default function VersionRow({ entry, isLatest, isLast, open, onOpenChange }: Props) {
   return (
     <Collapsible open={open} onOpenChange={onOpenChange} id={`signal-version-${entry.version}`} className="flex gap-3">
       <div className="flex w-10 flex-shrink-0 flex-col items-center">
@@ -30,7 +29,7 @@ export default function VersionRow({ signalId, entry, isLatest, isLast, open, on
             isLatest ? "bg-emphasis-3 text-foreground" : "bg-emphasis-1 text-secondary-foreground"
           )}
         >
-          <span className="size-1.5 rounded-full" style={{ backgroundColor: versionColor(signalId, entry.version) }} />v
+          <span className="size-1.5 rounded-full" style={{ backgroundColor: versionColor(entry.version) }} />v
           {entry.version}
         </span>
         {!isLast && <div className="w-px flex-1 bg-border" />}

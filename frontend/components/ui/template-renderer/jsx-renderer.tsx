@@ -10,13 +10,21 @@ import { LAMINAR_IFRAME_THEME, laminarIframeThemeCss, laminarIframeThemeJson, to
 
 const MESSAGE_TYPE = "__TEMPLATE_DATA_UPDATE__";
 const SELECT_SPAN_MESSAGE_TYPE = "__TEMPLATE_SELECT_SPAN__";
+const THEME_MESSAGE_TYPE = "__TEMPLATE_THEME__";
+const HEIGHT_MESSAGE_TYPE = "__TEMPLATE_HEIGHT__";
 
-const createIframeContent = (templateCode: string, theme: AppTheme): string => {
+// Template code is untrusted, so the frame is sandboxed WITHOUT `allow-same-origin`:
+// it gets an opaque origin and cannot reach the app's DOM, cookies, or APIs.
+// An opaque origin can only be addressed as "*"; both sides check `event.source`
+// instead of `event.origin`.
+const FRAME_TARGET_ORIGIN = "*";
+
+const createIframeContent = (templateCode: string, theme: AppTheme, parentOrigin: string): string => {
   const escapedTemplateCode = templateCode
     .replace(/\\/g, "\\\\")
     .replace(/`/g, "\\`")
     .replace(/\$/g, "\\$")
-    .replace(/<\\\/script>/gi, "<\\\\/script>");
+    .replace(/<\/script/gi, "<\\/script");
 
   const themeJson = laminarIframeThemeJson();
   const bodyFontFamily = LAMINAR_IFRAME_THEME.fontFamily.sans.map((f) => (f.includes(" ") ? `'${f}'` : f)).join(", ");
@@ -83,11 +91,13 @@ const createIframeContent = (templateCode: string, theme: AppTheme): string => {
   <div id="root" />
   
   <script type="module">
-    const parentOrigin = window.origin;
+    const PARENT_ORIGIN = ${JSON.stringify(parentOrigin)};
     const LAMINAR_THEME = ${themeJson};
 
+    const postToParent = (message) => window.parent.postMessage(message, PARENT_ORIGIN);
+
     // Lets templates request a span selection in the parent trace view.
-    const selectSpan = (spanId) => { if (typeof spanId === 'string' && spanId) window.parent.postMessage({ type: '${SELECT_SPAN_MESSAGE_TYPE}', spanId }, parentOrigin); };
+    const selectSpan = (spanId) => { if (typeof spanId === 'string' && spanId) postToParent({ type: '${SELECT_SPAN_MESSAGE_TYPE}', spanId }); };
 
     class TemplateRenderer {
       constructor() {
@@ -179,26 +189,35 @@ const createIframeContent = (templateCode: string, theme: AppTheme): string => {
       }
       
       async init() {
+        // The parent cannot read this opaque-origin document, so report the height
+        // of #root (not body, whose size is clamped to the iframe viewport).
+        new ResizeObserver(() => {
+          postToParent({ type: '${HEIGHT_MESSAGE_TYPE}', height: this.root.scrollHeight });
+        }).observe(this.root);
+
+        window.addEventListener('message', (event) => {
+          if (event.source !== window.parent || !event.data) return;
+
+          if (event.data.type === '${THEME_MESSAGE_TYPE}') {
+            document.documentElement.setAttribute('data-theme', event.data.theme);
+            return;
+          }
+
+          if (event.data.type !== '${MESSAGE_TYPE}' || !this.ready) return;
+          try {
+            this.renderWithData(event.data.payload);
+          } catch (error) {
+            this.showError(error.message || 'Render error', error.stack);
+          }
+        });
+
         try {
           this.deps = await this.loadDependencies();
           this.compiledCode = this.compileTemplate(this.deps.babel);
           this.templateFn = this.buildTemplateFn();
           this.ready = true;
 
-          window.addEventListener('message', (event) => {
-            if (event.origin !== parentOrigin) return;
-            if (!event.data || event.data.type !== '${MESSAGE_TYPE}') return;
-
-            if (this.ready) {
-              try {
-                this.renderWithData(event.data.payload);
-              } catch (error) {
-                this.showError(error.message || 'Render error', error.stack);
-              }
-            }
-          });
-
-          window.parent.postMessage({ type: '${MESSAGE_TYPE}_READY' }, parentOrigin);
+          postToParent({ type: '${MESSAGE_TYPE}_READY' });
         } catch (error) {
           this.showError(error.message || 'Unknown error occurred', error.stack);
         }
@@ -259,14 +278,16 @@ const JsxRenderer = ({ code, data, className, autoHeight = false, onSelectSpan }
   // Read by the [code] effect so a theme switch restyles in place instead of
   // rebuilding the iframe (which would reset the template's own state).
   const themeRef = useRef(theme);
+  const autoHeightRef = useRef(autoHeight);
 
-  // Keep the latest callback + data available to the [code]-keyed message
-  // listener. Declared before the [code] effect so it runs first on each commit.
+  // Keep the latest props available to the [code]-keyed message listener.
+  // Declared before the [code] effect so it runs first on each commit.
   const onSelectSpanRef = useRef(onSelectSpan);
   useEffect(() => {
     onSelectSpanRef.current = onSelectSpan;
     latestDataRef.current = data;
     themeRef.current = theme;
+    autoHeightRef.current = autoHeight;
   });
 
   useEffect(() => {
@@ -278,24 +299,34 @@ const JsxRenderer = ({ code, data, className, autoHeight = false, onSelectSpan }
     // effect only fires on data change, so it misses the empty→populated mount.
     pendingDataRef.current = parseData(latestDataRef.current);
 
-    const handleReady = (event: MessageEvent) => {
+    const handleMessage = (event: MessageEvent) => {
       if (event.source !== iframe.contentWindow) return;
       if (event.data?.type === SELECT_SPAN_MESSAGE_TYPE && typeof event.data.spanId === "string") {
         onSelectSpanRef.current?.(event.data.spanId);
         return;
       }
+      if (event.data?.type === HEIGHT_MESSAGE_TYPE) {
+        const height = event.data.height;
+        if (autoHeightRef.current && typeof height === "number" && Number.isFinite(height)) {
+          // Set imperatively so re-renders don't clobber the measured value.
+          iframe.style.height = `${Math.max(0, height)}px`;
+        }
+        return;
+      }
       if (event.data?.type !== `${MESSAGE_TYPE}_READY`) return;
       iframeReadyRef.current = true;
 
+      // Covers a theme switch while the srcdoc was still loading.
+      iframe.contentWindow?.postMessage({ type: THEME_MESSAGE_TYPE, theme: themeRef.current }, FRAME_TARGET_ORIGIN);
       if (pendingDataRef.current !== null) {
-        iframe.contentWindow?.postMessage({ type: MESSAGE_TYPE, payload: pendingDataRef.current }, window.origin);
+        iframe.contentWindow?.postMessage({ type: MESSAGE_TYPE, payload: pendingDataRef.current }, FRAME_TARGET_ORIGIN);
       }
     };
 
-    window.addEventListener("message", handleReady);
+    window.addEventListener("message", handleMessage);
 
     try {
-      iframe.srcdoc = createIframeContent(normalizeTemplateCode(code), themeRef.current);
+      iframe.srcdoc = createIframeContent(normalizeTemplateCode(code), themeRef.current, window.location.origin);
     } catch (error) {
       iframe.srcdoc = createErrorContent(
         error instanceof Error ? error.message : "Failed to initialize template renderer",
@@ -303,18 +334,12 @@ const JsxRenderer = ({ code, data, className, autoHeight = false, onSelectSpan }
       );
     }
 
-    return () => window.removeEventListener("message", handleReady);
+    return () => window.removeEventListener("message", handleMessage);
   }, [code]);
 
-  // Same-origin iframe (`allow-same-origin`), so the theme flips in place.
   useEffect(() => {
-    const iframe = iframeRef.current;
-    if (!iframe) return;
-    const apply = () => iframe.contentDocument?.documentElement.setAttribute("data-theme", theme);
-    apply();
-    // Covers a theme switch while a new srcdoc is still loading.
-    iframe.addEventListener("load", apply);
-    return () => iframe.removeEventListener("load", apply);
+    if (!iframeReadyRef.current) return;
+    iframeRef.current?.contentWindow?.postMessage({ type: THEME_MESSAGE_TYPE, theme }, FRAME_TARGET_ORIGIN);
   }, [theme]);
 
   useEffect(() => {
@@ -325,47 +350,9 @@ const JsxRenderer = ({ code, data, className, autoHeight = false, onSelectSpan }
     pendingDataRef.current = parsedData;
 
     if (iframeReadyRef.current) {
-      iframe.contentWindow?.postMessage({ type: MESSAGE_TYPE, payload: parsedData }, window.origin);
+      iframe.contentWindow?.postMessage({ type: MESSAGE_TYPE, payload: parsedData }, FRAME_TARGET_ORIGIN);
     }
   }, [data]);
-
-  // Auto-resize the iframe to its content height by observing the template's
-  // mount point (#root) from the host document (allowed by `allow-same-origin`).
-  // Observing body/documentElement does NOT work: the HTML spec transfers
-  // `overflow-y: auto` from body to the iframe viewport, clamping their own
-  // contentRects to the (initially 0px) viewport — ResizeObserver never sees
-  // the content grow. `#root` is a plain div, free of that quirk.
-  // Height is set imperatively (not through React's style prop) so re-renders
-  // don't clobber the measured value.
-  useEffect(() => {
-    const iframe = iframeRef.current;
-    if (!iframe || !autoHeight) return;
-
-    iframe.style.height = "0px";
-
-    let observer: ResizeObserver | null = null;
-
-    const attach = () => {
-      observer?.disconnect();
-      const doc = iframe.contentDocument;
-      const root = doc?.getElementById("root");
-      if (!root) return;
-      const update = () => {
-        iframe.style.height = `${root.scrollHeight}px`;
-      };
-      update();
-      observer = new ResizeObserver(update);
-      observer.observe(root);
-    };
-
-    iframe.addEventListener("load", attach);
-    if (iframe.contentDocument?.readyState === "complete") attach();
-
-    return () => {
-      iframe.removeEventListener("load", attach);
-      observer?.disconnect();
-    };
-  }, [autoHeight]);
 
   // Nothing generated / written yet — show an empty state instead of a blank iframe.
   if (!code?.trim()) {
@@ -385,7 +372,7 @@ const JsxRenderer = ({ code, data, className, autoHeight = false, onSelectSpan }
       ref={iframeRef}
       className={cn("w-full", autoHeight ? null : "h-full", className)}
       style={{ contain: "layout style", isolation: "isolate" }}
-      sandbox="allow-scripts allow-same-origin"
+      sandbox="allow-scripts"
       title="Template Preview"
       referrerPolicy="no-referrer"
       loading="lazy"

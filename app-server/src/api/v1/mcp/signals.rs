@@ -3,10 +3,14 @@
 //! a key has no user, so a signal it creates gets an alert with no subscriber.
 
 use rmcp::{
-    ErrorData as McpError, RoleServer, handler::server::wrapper::Parameters,
-    model::CallToolResponse, schemars, service::RequestContext, tool, tool_router,
+    ErrorData as McpError, RoleServer,
+    handler::server::{tool::schema_for_output, wrapper::Parameters},
+    model::CallToolResponse,
+    schemars,
+    service::RequestContext,
+    tool, tool_router,
 };
-use serde_json::json;
+use serde::Serialize;
 use uuid::Uuid;
 
 use super::{
@@ -17,8 +21,21 @@ use crate::{
     audit::{AuditAction, AuditResource},
     db,
     features::{Feature, is_feature_enabled},
-    signals::service::{self, CrudError, SignalInput, UpdateSignalInput},
+    signals::service::{
+        self, CrudError, SignalInput, SignalResponse, SignalVersionResponse, UpdateSignalInput,
+    },
 };
+
+#[derive(Serialize, schemars::JsonSchema)]
+struct SignalList {
+    signals: Vec<SignalResponse>,
+}
+
+#[derive(Serialize, schemars::JsonSchema)]
+struct SignalVersionList {
+    /// Oldest first.
+    versions: Vec<SignalVersionResponse>,
+}
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -94,11 +111,13 @@ impl From<CrudError> for ToolError {
 #[tool_router(router = signal_tools, vis = "pub(super)")]
 impl LaminarMcpServer {
     /// List the project's signals (LLM judges that run on matching traces), each with its id,
-    /// prompt, payload schema, trigger, filters and mode. The events a signal produced are
-    /// queryable with `query_laminar_sql` (`signal_events`).
+    /// prompt, payload schema, trigger, filters and mode. Use it to find a signal's `id` for the
+    /// other signal tools, or to check what exists before `create_signal`. The events a signal
+    /// produced are queryable with `query_laminar_sql` (`signal_events`).
     #[tool(
         name = "list_signals",
         title = "List signals",
+        output_schema = schema_for_output::<SignalList>(),
         annotations(
             title = "List signals",
             read_only_hint = true,
@@ -121,7 +140,7 @@ impl LaminarMcpServer {
                 let signals =
                     service::list_signals(&self.db.pool, scope.project_id, params.name.as_deref())
                         .await?;
-                Ok(ToolOutput::json(&json!({ "signals": signals })))
+                Ok(ToolOutput::json(&SignalList { signals }))
             },
         )
         .await
@@ -133,6 +152,7 @@ impl LaminarMcpServer {
     #[tool(
         name = "get_signal",
         title = "Get signal",
+        output_schema = schema_for_output::<SignalResponse>(),
         annotations(
             title = "Get signal",
             read_only_hint = true,
@@ -161,10 +181,12 @@ impl LaminarMcpServer {
     }
 
     /// List a signal's definition versions, oldest first. Each holds the prompt and payload
-    /// schema it ran with; `signal_events` rows name the version that produced them.
+    /// schema it ran with; `signal_events` rows name the version that produced them. Use it to
+    /// see how a signal's definition changed, or which one produced older events.
     #[tool(
         name = "list_signal_versions",
         title = "List signal versions",
+        output_schema = schema_for_output::<SignalVersionList>(),
         annotations(
             title = "List signal versions",
             read_only_hint = true,
@@ -190,7 +212,7 @@ impl LaminarMcpServer {
                     params.signal_id,
                 )
                 .await?;
-                Ok(ToolOutput::json(&json!({ "versions": versions })))
+                Ok(ToolOutput::json(&SignalVersionList { versions }))
             },
         )
         .await
@@ -207,6 +229,7 @@ impl LaminarMcpServer {
     #[tool(
         name = "create_signal",
         title = "Create signal",
+        output_schema = schema_for_output::<SignalResponse>(),
         annotations(
             title = "Create signal",
             read_only_hint = false,
@@ -253,6 +276,7 @@ impl LaminarMcpServer {
     #[tool(
         name = "update_signal",
         title = "Update signal",
+        output_schema = schema_for_output::<SignalResponse>(),
         annotations(
             title = "Update signal",
             read_only_hint = false,
@@ -295,6 +319,7 @@ impl LaminarMcpServer {
     #[tool(
         name = "delete_signal",
         title = "Delete signal",
+        output_schema = schema_for_output::<SignalResponse>(),
         annotations(
             title = "Delete signal",
             read_only_hint = false,
@@ -334,6 +359,7 @@ impl LaminarMcpServer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn params(args: serde_json::Value) -> UpdateSignalParams {
         let mut body = json!({ "signalId": Uuid::new_v4() });

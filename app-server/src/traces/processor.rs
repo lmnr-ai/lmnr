@@ -19,6 +19,8 @@ use crate::{
         traces::TraceAggregation,
         traces_agg::{CHTraceAgg, PATCH_START_TIME_OFFSET_NS},
         traces_static::CHTraceStatic,
+        trajectory_content::CHTrajectoryContent,
+        unique_content::CHUniqueContent,
         utils::chrono_to_nanoseconds,
     },
     db::{
@@ -258,6 +260,7 @@ pub async fn process_span_messages(
     config: Option<&WorkspaceDeployment>,
     indexer_stream_publisher: Option<Arc<StreamPublisher>>,
     quickwit_indexing_enabled: bool,
+    trajectory_content_enabled: bool,
 ) -> Result<(), HandlerError> {
     let messages = enrich_attributes(messages);
     let (metadata_only, mut messages): (Vec<RabbitMqSpanMessage>, Vec<RabbitMqSpanMessage>) =
@@ -333,7 +336,15 @@ pub async fn process_span_messages(
         .iter()
         .map(|&i| &batch.spans[i])
         .collect();
-    let seen_marks = collect_seen_marks(&dedup, &recordable_refs, &pii_outcome);
+    // Content goes to `trajectory_content`, or to the legacy `unique_content`
+    // when that is off or absent (data planes), never to both.
+    let write_trajectory = trajectory_content_enabled && config.is_none();
+    let (unique_rows, trajectory_rows) = if write_trajectory {
+        (&[][..], dedup.shared_content.trajectory_rows())
+    } else {
+        (dedup.shared_content.rows(), Vec::new())
+    };
+    let seen_marks = collect_seen_marks(&dedup, &recordable_refs, &pii_outcome, !write_trajectory);
 
     // The trace tables run in parallel with the span path; the span path
     // itself is strictly ordered (see `write_span_tables`).
@@ -357,7 +368,8 @@ pub async fn process_span_messages(
     let span_branch = write_span_tables(
         &ch,
         config,
-        &dedup.shared_content,
+        unique_rows,
+        &trajectory_rows,
         &large_io_rows,
         &ch_spans,
         &seen_marks,
@@ -581,8 +593,8 @@ fn resolve_dedup_batches(batch: &SpanBatch, recordable_indices: &[usize]) -> Ded
         .collect();
 
     let mut shared_content = SharedContentBatch::default();
-    let input = MessageBatch::build(&spans, &input_dedups, &mut shared_content);
-    let output = MessageBatch::build(&spans, &output_dedups, &mut shared_content);
+    let input = MessageBatch::build(&spans, &input_dedups, false, &mut shared_content);
+    let output = MessageBatch::build(&spans, &output_dedups, true, &mut shared_content);
     let tool_content_bytes: Vec<usize> = recordable_indices
         .iter()
         .zip(&spans)
@@ -787,6 +799,12 @@ fn build_ch_span(
         ch_span.input = String::new();
         ch_span.input_masks = Vec::new();
         ch_span.input_message_hashes = input_hashes;
+        ch_span.input_message_roles = dedup
+            .input
+            .span_roles
+            .get(dedup_idx)
+            .cloned()
+            .unwrap_or_default();
         ch_span.input_new_message_indices = dedup
             .input
             .span_new_indices
@@ -846,20 +864,24 @@ fn offload_large_io(
 
 /// Storage marks for content presence, trace-new marks for the search "first
 /// occurrence per trace" semantic; stamped ONLY after both inserts (see
-/// `write_span_tables`). Rows whose redaction failed get no storage mark, so
-/// the next occurrence is a storage miss and re-inserts them (RMT keeps the
-/// latest), healing the row once the redactor is back. A span whose text was
-/// kept out of the index likewise gets no trace-new marks: its messages stay
-/// trace-new so a later span in the trace carries them to Quickwit.
+/// `write_span_tables`). With `heal_failed_rows` (writes go to
+/// `unique_content`), rows whose redaction failed get no storage mark, so the
+/// next occurrence is a storage miss and re-inserts them (RMT keeps the
+/// latest), healing the row once the redactor is back. `trajectory_content`
+/// keeps the earliest row, so a re-insert could not heal it there. A span
+/// whose text was kept out of the index likewise gets no trace-new marks: its
+/// messages stay trace-new so a later span in the trace carries them to
+/// Quickwit.
 fn collect_seen_marks(
     dedup: &DedupBatches,
     recordable: &[&Span],
     pii_outcome: &PiiOutcome,
+    heal_failed_rows: bool,
 ) -> SeenMarks {
     let mut marks = SeenMarks::default();
-    dedup
-        .shared_content
-        .storage_marks(&mut marks, |i| pii_outcome.shared_row_failed(i));
+    dedup.shared_content.storage_marks(&mut marks, |i| {
+        heal_failed_rows && pii_outcome.shared_row_failed(i)
+    });
     let unindexable = |dedup_idx: usize| !pii_outcome.is_indexable(dedup_idx);
     dedup
         .input
@@ -982,34 +1004,49 @@ fn build_traces_static_rows(
     rows
 }
 
-/// Strict order: unique_content -> spans_large_io -> spans -> stamp. `spans`
-/// is plain MergeTree, so a retry after a successful spans insert + failed
-/// content insert would duplicate every span row; an offloaded `spans` row
-/// also needs its `spans_large_io` row to exist first.
+/// Strict order: unique_content -> trajectory_content -> spans_large_io ->
+/// spans -> stamp. `spans` is plain MergeTree, so a retry after a successful
+/// spans insert + failed content insert would duplicate every span row; an
+/// offloaded `spans` row also needs its `spans_large_io` row to exist first.
 /// Stamping runs LAST because the two key axes are backed by different tables:
-/// `s2:` by `unique_content`, `tn:` by `spans.*_new_message_indices` — a `tn:`
+/// `s2:` by the content tables, `tn:` by `spans.*_new_message_indices` — a `tn:`
 /// key stamped before a permanently-dropped spans insert made later spans ship empty
 /// `*_new_message_indices`, so no span recorded the first occurrence. See
 /// `docs/internal/dedup-search.md` "Ingest order".
 async fn write_span_tables(
     ch: &impl ClickhouseTrait,
     config: Option<&WorkspaceDeployment>,
-    shared_content: &SharedContentBatch,
+    unique_rows: &[CHUniqueContent],
+    trajectory_rows: &[CHTrajectoryContent],
     large_io_rows: &[CHSpanLargeIo],
     ch_spans: &[CHSpan],
     seen_marks: &SeenMarks,
     cache: &Cache,
 ) -> Result<(), HandlerError> {
-    if !shared_content.is_empty()
-        && let Err(e) = ch.insert_batch(shared_content.rows(), config).await
+    if !unique_rows.is_empty()
+        && let Err(e) = ch.insert_batch(unique_rows, config).await
     {
         log::error!(
             "Failed to insert {} unique_content rows to ClickHouse: {:?}",
-            shared_content.len(),
+            unique_rows.len(),
             e
         );
         return Err(HandlerError::transient(anyhow::anyhow!(
             "Failed to insert unique_content to Clickhouse: {:?}",
+            e
+        )));
+    }
+
+    if !trajectory_rows.is_empty()
+        && let Err(e) = ch.insert_batch(trajectory_rows, config).await
+    {
+        log::error!(
+            "Failed to insert {} trajectory_content rows to ClickHouse: {:?}",
+            trajectory_rows.len(),
+            e
+        );
+        return Err(HandlerError::transient(anyhow::anyhow!(
+            "Failed to insert trajectory_content to Clickhouse: {:?}",
             e
         )));
     }

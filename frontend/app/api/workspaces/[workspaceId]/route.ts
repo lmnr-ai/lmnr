@@ -11,7 +11,7 @@ export const POST = handlerWithAudit<{ workspaceId: string }>(
     audit.set({ metadata: { fields: Object.keys(body ?? {}) } });
     await audit.target(workspaceId, { name: body?.name });
 
-    await updateWorkspace({ workspaceId, ...body });
+    await updateWorkspace({ ...body, workspaceId });
 
     return Response.json({ message: "Workspace renamed successfully." });
   }

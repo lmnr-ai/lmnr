@@ -5,7 +5,13 @@ export function ExpiresCell({ expiresAt }: { expiresAt: string | null }) {
   if (!expiresAt) return "Never";
 
   const date = new Date(expiresAt);
-  const dateLabel = date.toLocaleDateString();
+  // Fixed locale and zone: this is server-rendered, and the browser's locale would not hydrate.
+  const dateLabel = date.toLocaleDateString("en-US", {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
+  });
 
   if (date >= new Date()) return dateLabel;
 

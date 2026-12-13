@@ -8,8 +8,8 @@
 
 use sqlparser::ast::{
     BinaryOperator, Expr, Function, FunctionArg, FunctionArgExpr, FunctionArguments, GroupByExpr,
-    LimitClause, ObjectName, ObjectNamePart, OrderByExpr, OrderByKind, Query, Select, SelectItem,
-    SetExpr, Statement, Value, VisitMut, VisitorMut,
+    LimitClause, ObjectName, ObjectNamePart, OrderByExpr, OrderByKind, OrderBySort, Query, Select,
+    SelectItem, SetExpr, Statement, Value, VisitMut, VisitorMut,
 };
 use std::{collections::HashSet, ops::ControlFlow};
 
@@ -124,7 +124,7 @@ impl VisitorMut for Canonicalizer {
         if let Some(order_by) = &mut query.order_by {
             if let OrderByKind::Expressions(exprs) = &mut order_by.kind {
                 for order in exprs {
-                    order.options.asc.get_or_insert(true);
+                    order.options.sort.get_or_insert(OrderBySort::Asc);
                 }
             }
         }
@@ -638,7 +638,7 @@ fn parse_order_by_clause(query: &Query) -> Vec<OrderBy> {
                 }
                 other => other.to_string(),
             };
-            let dir = if o.options.asc == Some(false) {
+            let dir = if matches!(o.options.sort, Some(OrderBySort::Desc)) {
                 "desc"
             } else {
                 "asc"

@@ -11,9 +11,16 @@ interface TokensCellProps {
   stats: TokenStats;
   className?: string;
   showCacheInline?: boolean;
+  /** Color of the `/ total` tail. */
+  totalClassName?: string;
 }
 
-export function TokensCell({ stats, className, showCacheInline = false }: TokensCellProps) {
+export function TokensCell({
+  stats,
+  className,
+  showCacheInline = false,
+  totalClassName = "text-muted-foreground",
+}: TokensCellProps) {
   const inputTokens = stats.inputTokens ?? 0;
   const outputTokens = stats.outputTokens ?? 0;
   const totalTokens = stats.totalTokens ?? (inputTokens || outputTokens ? inputTokens + outputTokens : 0);
@@ -32,8 +39,8 @@ export function TokensCell({ stats, className, showCacheInline = false }: Tokens
             {showCacheInline && cacheReadInputTokens > 0 && (
               <span className="text-success-text"> ({formatTokensCompact(cacheReadInputTokens)})</span>
             )}{" "}
-            {"→"} {formatTokensCompact(stats.outputTokens)} <span className="text-muted-foreground">/ </span>
-            <span className="text-muted-foreground">{formatTokensCompact(totalTokens)}</span>
+            {"→"} {formatTokensCompact(stats.outputTokens)} <span className={totalClassName}>/ </span>
+            <span className={totalClassName}>{formatTokensCompact(totalTokens)}</span>
           </span>
         </TooltipTrigger>
         <TooltipPortal>

@@ -1,8 +1,8 @@
 import { and, eq } from "drizzle-orm";
-import { json2csv } from "json-2-csv";
 
 import { executeQuery } from "@/lib/actions/sql";
 import { handlerWithAudit } from "@/lib/audit";
+import { toSpreadsheetCsv } from "@/lib/csv";
 import { db } from "@/lib/db/drizzle";
 import { evaluations } from "@/lib/db/migrations/schema";
 import { DownloadFormat } from "@/lib/types";
@@ -85,10 +85,7 @@ export const GET = handlerWithAudit(
     }
 
     // if the format is csv, convert the results to csv
-    const csv = json2csv(flattenedResults, {
-      emptyFieldValue: "",
-      expandNestedObjects: false,
-    });
+    const csv = toSpreadsheetCsv(flattenedResults);
     const contentType = "text/csv";
     const filename = `${evaluation.name.replace(/[^a-zA-Z0-9-_.]/g, "_")}-${evaluationId}.csv`;
     const headers = new Headers();

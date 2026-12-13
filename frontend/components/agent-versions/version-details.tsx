@@ -6,8 +6,6 @@ import { type AgentVersionItem } from "@/lib/actions/agents";
 
 import ToolsDiff from "./tools-diff";
 import ToolsList from "./tools-diff/tools-list";
-import VersionModels from "./version-models";
-import VersionReleases from "./version-releases";
 
 interface VersionDetailsProps {
   version: AgentVersionItem;
@@ -41,14 +39,6 @@ function Field({ label, action, children }: { label: string; action?: React.Reac
 export default function VersionDetails({ version, previous, promptChanged, toolsChanged }: VersionDetailsProps) {
   return (
     <div className="flex flex-col gap-4 px-2 pt-2">
-      <Field label="Models">
-        <VersionModels models={version.models} />
-      </Field>
-      {version.releases.length > 0 && (
-        <Field label="Releases">
-          <VersionReleases releases={version.releases} />
-        </Field>
-      )}
       {previous ? (
         <>
           {promptChanged && (

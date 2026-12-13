@@ -19,6 +19,7 @@ use super::spans::CHSpan;
 use super::spans_large_io::CHSpanLargeIo;
 use super::traces_agg::CHTraceAgg;
 use super::traces_static::CHTraceStatic;
+use super::trajectory_content::CHTrajectoryContent;
 use super::unique_content::CHUniqueContent;
 use super::{ClickhouseInsertable, ClickhouseTrait};
 
@@ -35,18 +36,19 @@ pub enum DataPlaneBatch {
     UniqueContent(Vec<CHUniqueContent>),
     /// Never sent today: offloading is skipped for data-plane workspaces.
     SpansLargeIo(Vec<CHSpanLargeIo>),
+    /// Never sent today: trajectory writes are skipped for data-plane workspaces.
+    TrajectoryContent(Vec<CHTrajectoryContent>),
 }
 
 /// Data plane ClickHouse client that sends data to a remote data plane server.
 #[derive(Clone)]
 pub struct DataPlaneClickhouse {
-    http_client: reqwest::Client,
     cache: Arc<Cache>,
 }
 
 impl DataPlaneClickhouse {
-    pub fn new(http_client: reqwest::Client, cache: Arc<Cache>) -> Self {
-        Self { http_client, cache }
+    pub fn new(cache: Arc<Cache>) -> Self {
+        Self { cache }
     }
 }
 
@@ -71,8 +73,7 @@ impl ClickhouseTrait for DataPlaneClickhouse {
 
         let batch = T::to_data_plane_batch(items.to_vec());
 
-        let data_plane_client =
-            DataPlaneClient::new(self.cache.clone(), self.http_client.clone(), config.clone());
+        let data_plane_client = DataPlaneClient::new(self.cache.clone(), config.clone());
 
         let response = data_plane_client.post("v1/ingest", &batch).await?;
 

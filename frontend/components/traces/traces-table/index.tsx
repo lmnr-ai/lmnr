@@ -8,6 +8,7 @@ import { useTimeSeriesStatsUrl } from "@/components/charts/time-series-chart/use
 import { useTracesStoreContext } from "@/components/traces/traces-store";
 import {
   defaultTracesColumnOrder,
+  defaultTracesColumnVisibility,
   filters as staticFilters,
   PREVIEW_COLUMN,
 } from "@/components/traces/traces-table/columns";
@@ -20,12 +21,14 @@ import { InfiniteDataTableProvider } from "@/components/ui/infinite-datatable/mo
 import { type ColumnFilter } from "@/components/ui/infinite-datatable/ui/datatable-filter/utils";
 import { cn } from "@/lib/utils";
 
+const TABLE_DEFAULTS = { columnOrder: defaultTracesColumnOrder, columnVisibility: defaultTracesColumnVisibility };
+
 export default function TracesTable({ className, ...props }: ComponentProps<"div">) {
   const { projectId } = useParams();
   return (
     <div className={cn("flex flex-1 min-h-0 overflow-hidden", className)} {...props}>
       <InfiniteDataTableProvider
-        defaults={{ columnOrder: defaultTracesColumnOrder }}
+        defaults={TABLE_DEFAULTS}
         lockedColumns={["status", "preview"]}
         views={{ projectId: String(projectId), resource: RESOURCE }}
       >

@@ -118,6 +118,18 @@ impl AzureAnthropicClient {
         .map_err(Into::into)
     }
 
+    /// [`Self::direct`] at another host serving Anthropic's API (a recording
+    /// proxy); the clustering replay harness's `anthropic` provider.
+    #[cfg(test)]
+    pub(crate) fn direct_at(api_key: String, base_url: &str) -> ProviderResult<Self> {
+        Self::with_config(
+            api_key,
+            base_url.trim_end_matches('/').to_string(),
+            reqwest::header::HeaderMap::new(),
+        )
+        .map_err(Into::into)
+    }
+
     fn with_config(
         api_key: String,
         api_base_url: String,

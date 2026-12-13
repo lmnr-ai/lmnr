@@ -87,17 +87,29 @@ export const getWorkspaceUsage = async (workspaceId: string): Promise<WorkspaceU
     totalBytesIngested = bytesRows.length > 0 ? Number(bytesRows[0].total_bytes_ingested) : 0;
   }
 
+  // Each run's latest row decides, like FINAL, but rows before the period are
+  // dropped before grouping (they can't be a run's latest row in the period),
+  // instead of deduping the project's whole history.
   const signalRunsQuery = `SELECT
-      SUM(input_tokens) as inputTokens,
-      SUM(cache_read_tokens) as cacheReadTokens,
-      SUM(output_tokens) as outputTokens,
-      SUMIf(input_tokens, credit_applied) as creditedInputTokens,
-      SUMIf(cache_read_tokens, credit_applied) as creditedCacheReadTokens,
-      SUMIf(output_tokens, credit_applied) as creditedOutputTokens
-    FROM signal_runs FINAL
-    WHERE project_id IN { projectIds: Array(UUID) }
-    AND signal_runs.updated_at >= { latestResetTime: DateTime(3, "UTC") }
-    AND signal_runs.status = 1`;
+      SUM(run_input_tokens) as inputTokens,
+      SUM(run_cache_read_tokens) as cacheReadTokens,
+      SUM(run_output_tokens) as outputTokens,
+      SUMIf(run_input_tokens, run_credit_applied) as creditedInputTokens,
+      SUMIf(run_cache_read_tokens, run_credit_applied) as creditedCacheReadTokens,
+      SUMIf(run_output_tokens, run_credit_applied) as creditedOutputTokens
+    FROM (
+      SELECT
+        argMax(status, updated_at) AS run_status,
+        argMax(credit_applied, updated_at) AS run_credit_applied,
+        argMax(input_tokens, updated_at) AS run_input_tokens,
+        argMax(cache_read_tokens, updated_at) AS run_cache_read_tokens,
+        argMax(output_tokens, updated_at) AS run_output_tokens
+      FROM signal_runs
+      WHERE project_id IN { projectIds: Array(UUID) }
+      AND updated_at >= { latestResetTime: DateTime(3, "UTC") }
+      GROUP BY project_id, signal_id, run_id
+    )
+    WHERE run_status = 1`;
 
   const signalRunsResult = await clickhouseClient.query({
     query: signalRunsQuery,

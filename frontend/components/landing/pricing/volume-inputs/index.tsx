@@ -49,7 +49,7 @@ const VolumeInputs = ({
         <Operator glyph="×" />
         <Cell
           label="Agent runs per month"
-          value={runs.toLocaleString()}
+          value={runs.toLocaleString("en-US")}
           slider={{ value: runsIdx, max: RUN_STEPS.length - 1, onChange: onRunsIdx }}
         />
         <Operator glyph="=" />

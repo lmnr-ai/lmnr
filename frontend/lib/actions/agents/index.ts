@@ -84,6 +84,20 @@ export interface AgentVersionTracesPoint {
   [versionId: string]: number | string;
 }
 
+export interface AgentVersionSignalRate {
+  versionId: string;
+  /** Traces the signal finished evaluating. */
+  traces: number;
+  /** Of those, traces with at least one event. */
+  events: number;
+}
+
+export interface AgentSignalRates {
+  /** `null` when the project has none of the signals the page shows. */
+  signal: { id: string; name: string } | null;
+  items: AgentVersionSignalRate[];
+}
+
 /** The repo with an agent's latest release commit, from the GitHub integration (absent in OSS). */
 export type AgentGithubRepo =
   | { status: "not_connected" }

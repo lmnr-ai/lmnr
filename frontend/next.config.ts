@@ -8,6 +8,38 @@ import { type NextConfig } from "next";
 // Laminar under a sub-path without a dedicated domain.
 const basePath = process.env.NEXT_PUBLIC_BASE_PATH || undefined;
 
+// AI search answers link to misspelled or invented /article slugs. Each target maps to the slugs that should land on it;
+// "" is the /article index. Never list a slug that is a real article: the redirect runs before the page and would shadow it.
+const articleRedirects: Record<string, string[]> = {
+  "langfuse-alternatives-2026": [
+    "langfuse-alternatives",
+    "langfuse-alternative",
+    "langfuse-altern-2026",
+    "laminar-sh/article/langfuse-alternatives-2026",
+  ],
+  "langsmith-alternatives-2026": [
+    "langsmith-alternatives",
+    "langsmith-alternativ-2026",
+    "langsmith_alternatives-2026",
+    "langsmith-alternatives-agent-observability",
+  ],
+  "top-6-agent-observability-platforms": [
+    "top-6-agent-observability-platform",
+    "top-6-agent-observability-tools",
+    "type-6-agent-observability-platforms",
+    "top-agent-observability-platforms",
+    "top-agent-observability-platforms-2026-a-developer-ranking",
+  ],
+  "best-ai-agent-evaluation-platforms": [
+    "best-agent-evaluation-platforms-2026-9-tools-compared",
+    "best-ai-agent-evaluation-platforms-9-tools-compared",
+    "best-ai-agent-evaluation-platforms-in-2026-9-Tools-Compared",
+  ],
+  "braintrust-alternatives-2026": ["braintrust-alternatives"],
+  "arize-phoenix-alternatives-2026": ["arize-phoenix-alternatives"],
+  "": ["last-article-or-similar", "link_prompt_content"],
+};
+
 const nextConfig: NextConfig = {
   basePath,
   deploymentId: process.env.NEXT_DEPLOYMENT_ID || undefined,
@@ -38,6 +70,15 @@ const nextConfig: NextConfig = {
     // character class, so match the whole segment with a wildcard.
     "/policies/*": ["./lib/policies/content/*.md"],
   },
+  async redirects() {
+    return Object.entries(articleRedirects).flatMap(([target, sources]) =>
+      sources.map((source) => ({
+        source: `/article/${source}`,
+        destination: target ? `/article/${target}` : "/article",
+        permanent: true,
+      }))
+    );
+  },
   async rewrites() {
     // Forward LEGACY NextAuth callbacks whose ids differ from Better Auth's so
     // self-hosted Okta/Azure SSO keeps working with no IdP change (paired with the
@@ -64,7 +105,7 @@ const nextConfig: NextConfig = {
             key: "Content-Security-Policy",
             // base-uri is intentionally omitted: rrweb-player rebuilds browser session snapshots by injecting a <base href="<recorded-origin>"> so relative URLs inside the captured DOM resolve against the original site. base-uri 'self' blocked that and the replay lost every relative asset.
             value:
-              "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://unpkg.com https://esm.sh https://p.laminar.sh https://us.i.posthog.com https://www.gstatic.com http://www.gstatic.com; worker-src 'self' blob: https://unpkg.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https: data:; font-src 'self' https: data:; img-src 'self' data: https: blob:; connect-src 'self' https: wss: ws: https://p.laminar.sh https://us.i.posthog.com https://github.com https://api.github.com; frame-src 'self' https://unpkg.com https://www.youtube-nocookie.com; media-src 'self' https://*.mux.com https://*.muxed.com blob:; object-src 'none'; form-action 'self' https://github.com; frame-ancestors 'none';",
+              "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://unpkg.com https://esm.sh https://p.laminar.sh https://us.i.posthog.com https://www.gstatic.com http://www.gstatic.com; worker-src 'self' blob: https://unpkg.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https: data:; font-src 'self' https: data:; img-src 'self' data: https: blob:; connect-src 'self' https: wss: ws: https://p.laminar.sh https://us.i.posthog.com https://github.com https://api.github.com; frame-src 'self' https://www.youtube-nocookie.com; media-src 'self' https://*.mux.com https://*.muxed.com blob:; object-src 'none'; form-action 'self' https://github.com; frame-ancestors 'none';",
           },
           {
             key: "X-Content-Type-Options",

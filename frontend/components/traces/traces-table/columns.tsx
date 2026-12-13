@@ -6,16 +6,17 @@ import TagsCell from "@/components/tags/tags-cell";
 import TraceTagsCell from "@/components/tags/trace-tags-cell";
 import { CostCell, DurationCell, TokensCell } from "@/components/traces/cells";
 import { SnippetPreview } from "@/components/traces/snippet-preview";
-import SpanTypeIcon, { createSpanTypeIcon } from "@/components/traces/span-type-icon";
+import { createSpanTypeIcon } from "@/components/traces/span-type-icon";
+import ClustersCell from "@/components/traces/traces-table/clusters-cell";
+import InputCell from "@/components/traces/traces-table/input-cell";
+import RootSpanCell from "@/components/traces/traces-table/root-span-cell";
 import SessionIdCell from "@/components/traces/traces-table/session-id-cell";
 import UserIdCell from "@/components/traces/user-preview/user-id-cell";
 import CopyTooltip from "@/components/ui/copy-tooltip.tsx";
 import { type ColumnFilter } from "@/components/ui/infinite-datatable/ui/datatable-filter/utils";
 import JsonTooltip from "@/components/ui/json-tooltip";
 import Mono from "@/components/ui/mono";
-import { Skeleton } from "@/components/ui/skeleton.tsx";
 import { SpanType, type TraceRow } from "@/lib/traces/types";
-import { isStringDateOld } from "@/lib/traces/utils.ts";
 import { cn } from "@/lib/utils";
 
 export const PREVIEW_COLUMN: ColumnDef<TraceRow, any> = {
@@ -38,7 +39,7 @@ export const columns: ColumnDef<TraceRow, any>[] = [
   {
     cell: (row) => (
       <div
-        className={cn("min-h-6 w-1.5 rounded-[2.5px] bg-success", {
+        className={cn("mx-auto h-8 w-1 rounded-full bg-success", {
           "bg-destructive": row.getValue() === "error",
         })}
       />
@@ -47,8 +48,8 @@ export const columns: ColumnDef<TraceRow, any>[] = [
     header: () => <div />,
     id: "status",
     enableSorting: true,
-    meta: { sql: "status" },
-    size: 40,
+    meta: { sql: "status", cellClassName: "px-0" },
+    size: 32,
   },
   {
     cell: (row) => (
@@ -68,57 +69,32 @@ export const columns: ColumnDef<TraceRow, any>[] = [
     id: "top_span_type",
     enableSorting: true,
     meta: { sql: "top_span_type" },
-    cell: (row) => {
-      const topSpanId = row.row.original.topSpanId;
-      const hasTopSpan = !!topSpanId && topSpanId !== "00000000-0000-0000-0000-000000000000";
-      const isOld = isStringDateOld(row.row.original.endTime);
-      const shouldAnimate = !hasTopSpan && !isOld;
-
-      return (
-        <div className="cursor-pointer flex gap-2 items-center">
-          <div className="flex items-center gap-2">
-            {hasTopSpan ? (
-              <SpanTypeIcon className="z-10" spanType={row.getValue()} />
-            ) : (
-              <SpanTypeIcon className={cn("z-10", shouldAnimate && "animate-pulse")} spanType={SpanType.DEFAULT} />
-            )}
-          </div>
-          {hasTopSpan ? (
-            <div title={row.row.original.topSpanName} className="text-sm truncate">
-              {row.row.original.topSpanName}
-            </div>
-          ) : row.row.original.topSpanName ? (
-            <div
-              title={row.row.original.topSpanName}
-              className={cn("text-sm truncate text-muted-foreground", shouldAnimate && "animate-pulse")}
-            >
-              {row.row.original.topSpanName}
-            </div>
-          ) : (
-            <Skeleton className="w-14 h-4 text-secondary-foreground py-0.5 rounded-full text-sm" />
-          )}
-        </div>
-      );
-    },
-    size: 150,
+    cell: (row) => <RootSpanCell trace={row.row.original} />,
+    size: 160,
   },
   {
-    cell: (row) => <JsonTooltip data={row.getValue()} columnSize={row.column.getSize()} />,
+    cell: (row) => <InputCell agentInput={row.getValue()} spanType={row.row.original.topSpanType} />,
     accessorKey: "agentInput",
     header: "Input",
     id: "agent_input",
     enableSorting: true,
     meta: { sql: "agent_input" },
-    size: 150,
+    size: 335,
+  },
+  {
+    cell: (row) => <ClustersCell traceId={row.row.original.id} />,
+    header: "Clusters",
+    id: "clusters",
+    size: 320,
   },
   {
     accessorFn: (row) => row.startTime,
-    header: "Timestamp",
-    cell: (row) => <ClientTimestampFormatter timestamp={String(row.getValue())} />,
+    header: "Start time",
+    cell: (row) => <ClientTimestampFormatter className="text-foreground-100" timestamp={String(row.getValue())} />,
     id: "start_time",
     enableSorting: true,
     meta: { sql: "start_time" },
-    size: 150,
+    size: 80,
   },
   {
     accessorFn: (row) => new Date(row.endTime).getTime() - new Date(row.startTime).getTime(),
@@ -126,8 +102,14 @@ export const columns: ColumnDef<TraceRow, any>[] = [
     id: "duration",
     enableSorting: true,
     meta: { sql: "duration" },
-    cell: (row) => <DurationCell startTime={row.row.original.startTime} endTime={row.row.original.endTime} />,
-    size: 100,
+    cell: (row) => (
+      <DurationCell
+        className="text-foreground-100"
+        startTime={row.row.original.startTime}
+        endTime={row.row.original.endTime}
+      />
+    ),
+    size: 80,
   },
   {
     accessorFn: (row) => row.totalCost,
@@ -144,7 +126,14 @@ export const columns: ColumnDef<TraceRow, any>[] = [
     id: "total_tokens",
     enableSorting: true,
     meta: { sql: "total_tokens" },
-    cell: (row) => <TokensCell stats={row.row.original} showCacheInline />,
+    cell: (row) => (
+      <TokensCell
+        className="text-foreground-100"
+        totalClassName="text-foreground-300"
+        stats={row.row.original}
+        showCacheInline
+      />
+    ),
     size: 220,
   },
   {
@@ -183,6 +172,7 @@ export const columns: ColumnDef<TraceRow, any>[] = [
     id: "session_id",
     enableSorting: true,
     meta: { sql: "session_id" },
+    size: 160,
   },
   {
     cell: (row) => <UserIdCell userId={row.getValue()} />,
@@ -191,6 +181,7 @@ export const columns: ColumnDef<TraceRow, any>[] = [
     id: "user_id",
     enableSorting: true,
     meta: { sql: "user_id" },
+    size: 160,
   },
 ];
 
@@ -300,16 +291,26 @@ export const filters: ColumnFilter[] = [
 
 export const defaultTracesColumnOrder = [
   "status",
-  "id",
   "top_span_type",
   "agent_input",
+  "clusters",
   "start_time",
   "duration",
-  "cost",
   "total_tokens",
+  "session_id",
+  "user_id",
+  "id",
+  "cost",
   "trace_tags",
   "span_tags",
   "metadata",
-  "session_id",
-  "user_id",
 ];
+
+// Still in the columns menu; off by default to match the design's row.
+export const defaultTracesColumnVisibility: Record<string, boolean> = {
+  id: false,
+  cost: false,
+  trace_tags: false,
+  span_tags: false,
+  metadata: false,
+};

@@ -1,35 +1,23 @@
-//! Tunables for static system-prompt extraction (`traces/system_extraction`).
+//! Tunables for system-prompt versioning (`traces/sp_versioning`) and static
+//! system-prompt extraction (`traces/static_sp_extraction`).
 
 use super::{BoolEnv, NumEnv};
 
-/// Number of same-signature system prompts to accumulate before triggering the
-/// extraction agent. More samples let the agent tell static text from dynamic
-/// fragments reliably.
-pub const PROMPT_SAMPLES: NumEnv<usize> = NumEnv::new("SP_EXTRACTION_PROMPT_SAMPLES", 5);
-
-/// TTL (seconds) on the accumulated raw prompts, so signatures that never reach
-/// `PROMPT_SAMPLES` don't hold onto prompt bodies forever.
-pub const ACCUMULATOR_TTL_SECONDS: NumEnv<u64> =
-    NumEnv::new("SP_EXTRACTION_ACCUMULATOR_TTL_SECONDS", 3600);
-
-/// Fallback trigger: total same-signature occurrences after which we resolve a
-/// signature even though its unique samples never reached `PROMPT_SAMPLES` (a
-/// byte-identical prompt collapses to one unique sample forever, so it would
-/// otherwise never extract and the producer would re-enqueue on every trace).
+/// Fallback trigger: total occurrences after which an unlabeled prompt is
+/// resolved even though the window never diversified (a byte-identical prompt
+/// never grows the window).
 pub const OCCURRENCE_THRESHOLD: NumEnv<u64> =
     NumEnv::new("SP_EXTRACTION_OCCURRENCE_THRESHOLD", 100);
 
-// ==== v2 (version-tracking) pipeline, gated by `Feature::StaticSpV2` ====
-
-/// Master switch for the v2 pipeline: per-agent prompt windows, line-level
-/// version detection, and per-span version rows in ClickHouse. When false the
-/// legacy skeleton-hash pipeline runs unchanged.
+/// Master switch for system-prompt versioning: per-agent prompt windows,
+/// line-level version detection, and per-span version rows in ClickHouse.
+/// When false, ingest does not version system prompts at all.
 pub const V2_ENABLED: BoolEnv = BoolEnv::new("SP_VERSIONING_ENABLED", true);
 
-/// Lets signals keep resolving static prompts through the legacy
-/// per-naive-signature regex cache while versions are already being minted, so
-/// the classifier can be rolled out and observed before summarization depends
-/// on it. Requires `V2_ENABLED` to have any effect.
+/// Lets signals keep resolving static prompts through the per-naive-signature
+/// regex cache while versions are already being minted, so the classifier can
+/// be rolled out and observed before summarization depends on it. Requires
+/// `V2_ENABLED` to have any effect.
 pub const SIGNALS_ENABLED: BoolEnv = BoolEnv::new("SP_VERSIONING_SIGNALS_ENABLED", true);
 
 /// Distinct user-message samples accumulated per (user-template version,
@@ -156,6 +144,12 @@ pub const MIN_SAMPLE_POOL_TRACES: NumEnv<usize> =
 /// qualify on count alone.
 pub const MIN_SAMPLE_POOL_SPAN_SECONDS: NumEnv<i64> =
     NumEnv::new("SP_VERSIONING_MIN_SAMPLE_POOL_SPAN_SECONDS", 10 * 60);
+
+/// After the extraction agent fails for a version, further demand for it is
+/// dropped for this long. Without it every signal run reading the version
+/// re-runs the agent. `0` disables the cooldown.
+pub const REGEX_FAILURE_COOLDOWN_SECONDS: NumEnv<u64> =
+    NumEnv::new("SP_VERSIONING_REGEX_FAILURE_COOLDOWN_SECONDS", 6 * 3600);
 
 /// Park delay (ms) for classifier messages that can't resolve yet
 /// (cold-start window, mint in progress, transient error) — the delay

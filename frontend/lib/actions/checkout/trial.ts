@@ -343,7 +343,9 @@ export const handleTrialConversion = async (
 // Covers every trial that ends without converting, so the owners always hear about the move to Free.
 export const handleTrialDeleted = async (subscription: Stripe.Subscription) => {
   const workspaceId = subscription.metadata?.workspaceId;
-  if (!workspaceId || !(await endTrial(workspaceId, "canceled"))) return;
+  if (!workspaceId) return;
+  const trial = await getActiveTrial(workspaceId);
+  if (trial?.subscriptionId !== subscription.id || !(await endTrial(workspaceId, "canceled"))) return;
   const reason = subscription.cancel_at_period_end
     ? "canceled"
     : subscription.cancellation_details?.reason === "payment_failed"

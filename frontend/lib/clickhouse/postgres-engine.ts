@@ -350,6 +350,32 @@ async function ensurePgEntityDicts(
 }
 
 /**
+ * The user the query API connects as, or `null` when it is unset or shared with
+ * the admin user (the local-dev default), so `skipped` does not apply. The one
+ * value interpolated into SQL unquoted, so it stays validated — callers must use
+ * this checked copy, never the raw env string.
+ */
+export function getDedicatedReadonlyUser(skipped: string): string | null {
+  const roUser = process.env.CLICKHOUSE_RO_USER?.trim();
+  const adminUser = process.env.CLICKHOUSE_USER?.trim() || "ch_user";
+  if (!roUser) {
+    return null;
+  }
+  if (roUser === adminUser) {
+    console.warn(
+      `CLICKHOUSE_RO_USER equals CLICKHOUSE_USER; skipping ${skipped}. Use a dedicated read-only ClickHouse user in production.`
+    );
+    return null;
+  }
+  try {
+    return requireIdent(roUser, "CLICKHOUSE_RO_USER");
+  } catch (error) {
+    warnFailure(`Skipped ${skipped}`, error);
+    return null;
+  }
+}
+
+/**
  * Second layer behind the query-engine validator, on the user the query API
  * connects as: no off-box table functions, and no read on `pg`, which mirrors the
  * whole Postgres schema. `signals_v0` is `SQL SECURITY DEFINER` and a dictGet
@@ -357,24 +383,8 @@ async function ensurePgEntityDicts(
  * route to the entity data.
  */
 export async function ensureClickhouseReadonlyGrants(clickhouseClient: ClickHouseClient): Promise<void> {
-  const roUser = process.env.CLICKHOUSE_RO_USER?.trim();
-  const adminUser = process.env.CLICKHOUSE_USER?.trim() || "ch_user";
-  if (!roUser) {
-    return;
-  }
-  if (roUser === adminUser) {
-    console.warn(
-      "CLICKHOUSE_RO_USER equals CLICKHOUSE_USER; skipping source-privilege revoke. Use a dedicated read-only ClickHouse user in production."
-    );
-    return;
-  }
-  // The one value interpolated into SQL unquoted, so it stays validated — and it
-  // is the checked copy, never the raw env string, that reaches the SQL below.
-  let user: string;
-  try {
-    user = requireIdent(roUser, "CLICKHOUSE_RO_USER");
-  } catch (error) {
-    warnFailure("Skipped ClickHouse read-only hardening", error);
+  const user = getDedicatedReadonlyUser("source-privilege revoke");
+  if (!user) {
     return;
   }
 

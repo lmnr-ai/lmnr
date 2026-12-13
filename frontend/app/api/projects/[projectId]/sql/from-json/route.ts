@@ -11,7 +11,7 @@ export const POST = handlerNoAudit(
       const body = await request.json();
       const projectId = (await params).projectId;
 
-      const data = await jsonToSql({ projectId, ...body });
+      const data = await jsonToSql({ ...body, projectId });
 
       return Response.json({ success: true, sql: data });
     } catch (error) {

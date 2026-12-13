@@ -3,7 +3,8 @@ pub mod data_plane;
 
 use bytes::Bytes;
 use opentelemetry::{
-    KeyValue, global,
+    KeyValue,
+    global::{self, BoxedSpan},
     trace::{Span, Tracer},
 };
 use regex::Regex;
@@ -114,9 +115,27 @@ impl ClickhouseReadonlyClient {
         Self(client)
     }
 
-    pub fn query(&self, sql: &str) -> clickhouse::query::Query {
-        self.0.query(sql)
+    /// Every user query reaches ClickHouse through here, as final SQL that
+    /// takes values only via server-side `{name:Type}` parameters. The query id
+    /// carries the tenant for the row policies boot puts on the read-only user
+    /// (`frontend/lib/clickhouse/tenant-policies.ts`): unlike a setting, no SQL can change it.
+    pub fn query(&self, project_id: Uuid, sql: &str) -> clickhouse::query::Query {
+        self.0
+            .query(&escape_bind_markers(sql))
+            .with_setting("query_id", tenant_query_id(project_id))
     }
+}
+
+/// The row policies read the tenant back as the first 36 characters of
+/// `initialQueryID()`, which parallel replicas inherit from this query.
+fn tenant_query_id(project_id: Uuid) -> String {
+    format!("{project_id}-{}", Uuid::new_v4())
+}
+
+/// The `clickhouse` crate reads every bare `?`, even inside a string literal,
+/// as a client-side bind marker; `??` is its escape for a literal `?`.
+fn escape_bind_markers(sql: &str) -> String {
+    sql.replace('?', "??")
 }
 
 /// `policy` is the caller's read restrictions; it is baked into the
@@ -129,7 +148,6 @@ pub async fn execute_sql_query(
     policy: AccessPolicy,
     clickhouse_ro: Arc<ClickhouseReadonlyClient>,
     query_engine: Arc<QueryEngine>,
-    http_client: Arc<reqwest::Client>,
     db: Arc<DB>,
     cache: Arc<Cache>,
 ) -> Result<Vec<Value>, SqlQueryError> {
@@ -141,7 +159,6 @@ pub async fn execute_sql_query(
         policy,
         clickhouse_ro,
         query_engine,
-        http_client,
         db,
         cache,
     )
@@ -158,7 +175,6 @@ pub async fn run_sql_query(
     policy: AccessPolicy,
     clickhouse_ro: Arc<ClickhouseReadonlyClient>,
     query_engine: Arc<QueryEngine>,
-    http_client: Arc<reqwest::Client>,
     db: Arc<DB>,
     cache: Arc<Cache>,
 ) -> Result<SqlQueryOutput, SqlQueryError> {
@@ -171,7 +187,6 @@ pub async fn run_sql_query(
         &db.pool,
         cache,
         clickhouse_ro,
-        http_client,
         project_id,
         validated_query,
         parameters,
@@ -189,28 +204,35 @@ pub async fn run_sql_query(
         SqlQueryError::InternalError(e.to_string())
     })?;
 
-    let data_array = results
-        .get("data")
-        .ok_or_else(|| {
-            let msg = "Response missing 'data' field".to_string();
-            processing_span.record_error(&SqlQueryError::InternalError(msg.clone()));
-            processing_span.end();
-            SqlQueryError::InternalError(msg)
-        })?
-        .as_array()
-        .ok_or_else(|| {
-            let msg = "Response 'data' field is not an array".to_string();
-            processing_span.record_error(&SqlQueryError::InternalError(msg.clone()));
-            processing_span.end();
-            SqlQueryError::InternalError(msg)
-        })?;
+    match results {
+        Value::Object(mut obj) if obj.contains_key("data") => {
+            let data_array = obj.remove("data").unwrap();
+            if let Value::Array(arr) = data_array {
+                processing_span.end();
+                Ok(SqlQueryOutput { rows: arr, tables })
+            } else {
+                Err(end_processing_span_with_err_msg(
+                    &mut processing_span,
+                    "Response 'data' field is not an array",
+                ))
+            }
+        }
+        Value::Object(_) => Err(end_processing_span_with_err_msg(
+            &mut processing_span,
+            "Response missing 'data' field",
+        )),
+        _ => Err(end_processing_span_with_err_msg(
+            &mut processing_span,
+            "Response is not a JSON object",
+        )),
+    }
+}
 
+fn end_processing_span_with_err_msg(processing_span: &mut BoxedSpan, msg: &str) -> SqlQueryError {
+    let msg = msg.to_string();
+    processing_span.record_error(&SqlQueryError::InternalError(msg.clone()));
     processing_span.end();
-
-    Ok(SqlQueryOutput {
-        rows: data_array.clone(),
-        tables,
-    })
+    SqlQueryError::InternalError(msg)
 }
 
 fn find_query_start_idx(error_message: &str) -> Option<usize> {
@@ -302,7 +324,6 @@ pub async fn route_and_run_query(
     pool: &PgPool,
     cache: Arc<Cache>,
     clickhouse_ro: Arc<ClickhouseReadonlyClient>,
-    http_client: Arc<reqwest::Client>,
     project_id: Uuid,
     query: String,
     parameters: HashMap<String, Value>,
@@ -319,22 +340,23 @@ pub async fn route_and_run_query(
             ch::query(clickhouse_ro, project_id, query, parameters, source).await
         }
         DeploymentMode::HYBRID => {
-            data_plane::query(
-                cache,
-                http_client,
-                deployment_config,
-                project_id,
-                query,
-                parameters,
-            )
-            .await
+            data_plane::query(cache, deployment_config, project_id, query, parameters).await
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::SqlQueryError;
+    use super::{SqlQueryError, escape_bind_markers};
+
+    #[test]
+    fn escape_bind_markers_doubles_every_question_mark() {
+        assert_eq!(
+            escape_bind_markers("SELECT match(c, 'a.?b'), '?fields' WHERE x = '??'"),
+            "SELECT match(c, 'a.??b'), '??fields' WHERE x = '????'"
+        );
+        assert_eq!(escape_bind_markers("SELECT 1"), "SELECT 1");
+    }
 
     #[test]
     fn unavailable_message_is_shown_verbatim() {

@@ -12,7 +12,7 @@ use crate::{
         message_handler::{BatchMessageHandler, HandlerResult, MessageDelivery},
     },
     cache::Cache,
-    ch::cloud::CloudClickhouse,
+    ch::{cloud::CloudClickhouse, trajectory_content::TRAJECTORY_CONTENT_WRITE_ENABLED},
     db::DB,
     mq::{MessageQueue, stream::StreamPublisher},
     pii_redactor::PiiRedactorClient,
@@ -132,6 +132,7 @@ impl SpanHandler {
             None,
             self.indexer_stream_publisher.clone(),
             self.quickwit_indexing_enabled,
+            *TRAJECTORY_CONTENT_WRITE_ENABLED,
         )
         .await
     }

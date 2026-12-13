@@ -24,6 +24,9 @@ pub const DEFAULT_HEADERS_JSON: &str = "LLM_DEFAULT_HEADERS_JSON";
 /// replicated backend keeps every turn of a run on the replica that already
 /// cached its prefix. Unset = no header.
 pub const AFFINITY_HEADER: &str = "LLM_AFFINITY_HEADER";
+/// Whether flow workers send a call's trace hash as its affinity key. Off by
+/// default: the model server's router then spreads calls by load alone.
+pub const FLOW_AFFINITY_ENABLED: BoolEnv = BoolEnv::new("FLOW_AFFINITY_ENABLED", false);
 
 /// Azure AI Foundry resource name — the `<name>` in
 /// `https://<name>.services.ai.azure.com`. One host serves every API shape, so all
@@ -54,8 +57,9 @@ pub const FLEX_LLM_TIMEOUT_SECS: NumEnv<u64> = NumEnv::new("SIGNALS_FLEX_LLM_TIM
 /// SDK client as its per-attempt operation timeout. Large-input agent calls (e.g.
 /// system-extraction over 100k+ token example families) can run past the old 120s
 /// default, so it's raised and made configurable. Gemini flex-tier requests
-/// override this per-request with `FLEX_LLM_TIMEOUT_SECS`.
-pub const HTTP_TIMEOUT_SECS: NumEnv<u64> = NumEnv::new("LLM_HTTP_TIMEOUT_SECS", 300);
+/// override this per-request with `FLEX_LLM_TIMEOUT_SECS`. Also a flow call's
+/// deadline (queue wait plus the call).
+pub const HTTP_TIMEOUT_SECS: NumEnv<u64> = NumEnv::new("LLM_HTTP_TIMEOUT_SECS", 600);
 
 pub const OPENAI_ALLOW_REASONING_WITH_TOOLS: BoolEnv =
     BoolEnv::new("OPENAI_ALLOW_REASONING_WITH_TOOLS", false);

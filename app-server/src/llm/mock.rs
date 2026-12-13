@@ -219,11 +219,10 @@ fn mock_submit_identification() -> ProviderFunctionCall {
     ProviderFunctionCall {
         id: None,
         name: "submit_identification".to_string(),
-        // Flat shape: developer fields ride at the top level, `schema_`-prefixed,
-        // next to the evaluator's `identified` / `summaries` / `severity`.
+        // The developer's fields travel as one JSON string in `data`.
         args: Some(serde_json::json!({
             "identified": true,
-            "schema_foo": "bar",
+            "data": "{\"foo\": \"bar\"}",
             "summaries": ["This is a test summary"],
             "severity": "info"
         })),
@@ -234,12 +233,7 @@ fn mock_grep() -> ProviderFunctionCall {
     ProviderFunctionCall {
         id: None,
         name: "grep".to_string(),
-        args: Some(serde_json::json!({
-            "searches": [{
-                "reasoning": "mock intermediate step",
-                "pattern": "error|exception"
-            }]
-        })),
+        args: Some(serde_json::json!({ "pattern": "error|exception" })),
     }
 }
 

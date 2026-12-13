@@ -145,7 +145,12 @@ const TABLES: &[Table] = &[
             col(
                 "attributes",
                 "String",
-                "Span attributes as stringified JSON — LARGE: select as substring(col, 1, 2000), never raw, or the row is dropped",
+                "Span attributes as stringified JSON: Laminar's own lmnr.* keys plus any custom \
+                 attributes the app set on the span, as top-level keys. List the keys present with \
+                 SELECT arrayJoin(JSONExtractKeys(attributes)) AS key, count() AS n FROM spans \
+                 WHERE <time filter> GROUP BY key ORDER BY n DESC; read one with \
+                 JSONExtractString(attributes, '<key>') — LARGE: select as substring(col, 1, 2000), \
+                 never raw, or the row is dropped",
             ),
             col("tags", "Array(String)", "Span-level tags"),
             col(
@@ -174,7 +179,10 @@ const TABLES: &[Table] = &[
             col(
                 "metadata",
                 "String",
-                "Trace metadata as stringified JSON — LARGE: select as substring(col, 1, 2000), never raw, or the row is dropped",
+                "Trace metadata as stringified JSON: custom keys the app set on the trace. List the \
+                 keys present with SELECT arrayJoin(JSONExtractKeys(metadata)) AS key, count() AS n \
+                 FROM traces WHERE <time filter> GROUP BY key ORDER BY n DESC — LARGE: select as \
+                 substring(col, 1, 2000), never raw, or the row is dropped",
             ),
             col(
                 "start_time",

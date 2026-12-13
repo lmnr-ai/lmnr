@@ -60,7 +60,6 @@ export default function VersionsSection() {
       {entries.map((entry, i) => (
         <VersionRow
           key={entry.version}
-          signalId={signalId}
           entry={entry}
           isLatest={i === 0}
           isLast={i === entries.length - 1}

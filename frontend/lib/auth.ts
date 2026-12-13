@@ -49,6 +49,8 @@ export const MCP_RESOURCE_URL = process.env.MCP_RESOURCE_URL || undefined;
 // the app-server. Anonymous dynamically-registered clients can't ask for anything else.
 const MCP_OAUTH_SCOPES = ["openid", "profile", "email", "offline_access"];
 
+const NO_OAUTH_TOKENS = { accessToken: null, refreshToken: null, idToken: null };
+
 /**
  * Process any pending workspace invitations for the given user.
  * Adds the user to all workspaces they've been invited to, then deletes the invitations.
@@ -298,9 +300,10 @@ export const auth = betterAuth({
         }),
       },
     }),
-    // Accept Authorization: Bearer <session-token> so the device-flow access
-    // token (which IS a session token) round-trips through getSession().
-    bearer(),
+    // Accept Authorization: Bearer <session-token>.<hmac> so the device-flow access
+    // token round-trips through getSession(). Requiring the signature means a raw
+    // `sessions.token` read from the database is not a credential on its own.
+    bearer({ requireSignature: true }),
     // RFC 8628 device authorization for the CLI. /api/auth/device/{code,token}
     // run the protocol; /api/auth/device + /api/auth/device/{approve,deny} drive
     // the browser approval page at /device.
@@ -328,6 +331,16 @@ export const auth = betterAuth({
     nextCookies(),
   ],
   databaseHooks: {
+    // Sign-in only needs the IdP's identity, so never store its tokens. Every account
+    // write (social, generic OAuth, SSO, linking) goes through these two hooks.
+    account: {
+      create: {
+        before: async (account) => ({ data: { ...account, ...NO_OAUTH_TOKENS } }),
+      },
+      update: {
+        before: async (account) => ({ data: { ...account, ...NO_OAUTH_TOKENS } }),
+      },
+    },
     user: {
       create: {
         after: async (user) => {

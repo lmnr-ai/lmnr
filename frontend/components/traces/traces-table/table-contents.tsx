@@ -8,16 +8,24 @@ import { useSWRConfig } from "swr";
 
 import { useTraceViewNavigation } from "@/components/traces/trace-view/navigation-context";
 import { useTracesStoreContext } from "@/components/traces/traces-store";
-import { FETCH_SIZE } from "@/components/traces/traces-table/constants";
+import {
+  prefetchTraceClusters,
+  traceClustersKey,
+} from "@/components/traces/traces-table/clusters-cell/use-trace-clusters";
+import { FETCH_SIZE, ROW_HEIGHT } from "@/components/traces/traces-table/constants";
 import { TracesEmptyRow } from "@/components/traces/traces-table/empty-row";
 import { type buildColumnDefs, buildFetchParams } from "@/components/traces/traces-table/traces-table-store";
 import { InfiniteDataTable } from "@/components/ui/infinite-datatable";
 import { useInfiniteScroll } from "@/components/ui/infinite-datatable/hooks";
 import { useLocalStorage } from "@/hooks/use-local-storage.tsx";
+import { type TraceCluster } from "@/lib/actions/traces/clusters";
 import { useRealtime } from "@/lib/hooks/use-realtime";
 import { useToast } from "@/lib/hooks/use-toast";
 import { applyTracePartial, mergeTraceDelta, realtimeTraceToRow, type TracePartial } from "@/lib/traces/realtime";
 import { type RealtimeAgentInputPayload, type RealtimeTracePayload, type TraceRow } from "@/lib/traces/types";
+
+// Fixed height so the input and clusters cells get two lines; cells center within it.
+const getRowClassName = () => "h-[52px] [&>td]:items-center";
 
 export interface TracesTableContentsProps {
   refetchRef: RefObject<() => void>;
@@ -124,6 +132,13 @@ export const TracesTableContents = memo(function TracesTableContents({
           })
         );
 
+        // Off the critical path: rows render while their clusters load.
+        void prefetchTraceClusters(String(projectId), data.items, globalMutate).then((clustersError) => {
+          if (clustersError) {
+            toast({ title: "Failed to load clusters", description: clustersError, variant: "destructive" });
+          }
+        });
+
         return { items: data.items, count: 0 };
       } catch (error) {
         toast({
@@ -201,6 +216,12 @@ export const TracesTableContents = memo(function TracesTableContents({
         return applyTracePartial(row, pending);
       };
 
+      // Clusters normally arrive with the page's batch fetch; a realtime row has none yet (clustering runs
+      // later), so seed an empty list unless the trace already has one.
+      void globalMutate<TraceCluster[]>(traceClustersKey(String(projectId), payload.id), (current) => current ?? [], {
+        revalidate: false,
+      });
+
       updateData((currentTraces) => {
         if (!currentTraces) return currentTraces;
 
@@ -230,7 +251,7 @@ export const TracesTableContents = memo(function TracesTableContents({
         return newTraces;
       });
     },
-    [updateData, isTraceInTimeRange, incrementStat]
+    [updateData, isTraceInTimeRange, incrementStat, globalMutate, projectId]
   );
 
   // Merge a trace fragment onto its row, or buffer it if the row isn't loaded
@@ -323,6 +344,8 @@ export const TracesTableContents = memo(function TracesTableContents({
       getRowHref={getRowHref}
       emptyRow={<TracesEmptyRow hasFilters={filter.length > 0 || !!textSearchFilter} onClearFilters={onClearFilters} />}
       pinnedColumns={pinnedColumns}
+      estimatedRowHeight={ROW_HEIGHT}
+      getRowClassName={getRowClassName}
       sortBy={sortBy}
       sortDirection={sortDirection}
       onSort={onSort}

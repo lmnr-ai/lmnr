@@ -89,20 +89,36 @@ pub async fn get_workspace_signal_tokens_by_project_ids(
 ) -> Result<WorkspaceSignalTokens> {
     // Runs covered by the retired one-time credit (`credit_applied`) were free, so
     // only uncredited raw tokens count; callers derive their cost at current rates.
+    //
+    // Same result as `FINAL` (each run's latest row decides), which matters because a
+    // redelivered run can write Processing/Failed or a different Completed row after
+    // its first Completed one. Unlike `FINAL`, which dedups the whole history since
+    // `updated_at` is not in the sorting key, rows before the period are dropped
+    // before grouping: they can never be a run's latest row in the period.
     let query = "
     SELECT
-      SUM(input_tokens) as total_input_tokens,
-      SUM(cache_read_tokens) as total_cache_read_tokens,
-      SUM(output_tokens) as total_output_tokens
-    FROM signal_runs FINAL
-    WHERE project_id IN { project_ids: Array(UUID) }
-    AND signal_runs.updated_at >= { latest_reset_time: DateTime(6) }
-    AND signal_runs.status = 1
-    AND signal_runs.credit_applied = false
+      SUM(run_input_tokens) as total_input_tokens,
+      SUM(run_cache_read_tokens) as total_cache_read_tokens,
+      SUM(run_output_tokens) as total_output_tokens
+    FROM (
+      SELECT
+        argMax(status, updated_at) AS run_status,
+        argMax(credit_applied, updated_at) AS run_credit_applied,
+        argMax(input_tokens, updated_at) AS run_input_tokens,
+        argMax(cache_read_tokens, updated_at) AS run_cache_read_tokens,
+        argMax(output_tokens, updated_at) AS run_output_tokens
+      FROM signal_runs
+      WHERE project_id IN { project_ids: Array(UUID) }
+      AND updated_at >= { latest_reset_time: DateTime(6) }
+      GROUP BY project_id, signal_id, run_id
+    )
+    WHERE run_status = 1
+    AND run_credit_applied = false
     ";
 
     let result = clickhouse
         .query(&query)
+        .with_setting("log_comment", "workspace_signal_cost")
         .param("project_ids", project_ids)
         .param("latest_reset_time", billing_period_start.naive_utc())
         .fetch_optional::<WorkspaceSignalTokens>()

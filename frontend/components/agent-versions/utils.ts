@@ -1,5 +1,4 @@
 import { type AgentVersionItem } from "@/lib/actions/agents";
-import { CATEGORICAL_COLOR_PALETTE } from "@/lib/colors";
 
 import { diffTools, type ToolChangeStatus } from "./tools-diff/utils";
 
@@ -10,23 +9,21 @@ export function agentDisplayName(name: string | null): string {
   return name ?? "Unnamed agent";
 }
 
-// Walk the hue loop in jumps instead of placing similar hues side by side.
-// 29 is coprime with 100, so every palette entry appears before colors repeat.
-const VERSION_PALETTE = CATEGORICAL_COLOR_PALETTE.map(
-  (_, index) => CATEGORICAL_COLOR_PALETTE[(index * 29) % CATEGORICAL_COLOR_PALETTE.length]
-);
+// One lightness and mid chroma, hues spread so consecutive versions differ; no pure red or yellow.
+const VERSION_PALETTE = [
+  "oklch(0.74 0.13 250)",
+  "oklch(0.78 0.12 185)",
+  "oklch(0.8 0.13 75)",
+  "oklch(0.73 0.14 305)",
+  "oklch(0.78 0.13 140)",
+  "oklch(0.74 0.13 30)",
+];
 
 /** Same neutral as unclustered signal events: the absence of a version, not another version. */
 export const UNVERSIONED_COLOR = "var(--unclustered)";
 
-export function versionColor(agentId: string, versionNumber: number): string {
-  let hash = 2166136261;
-  for (let i = 0; i < agentId.length; i++) {
-    hash ^= agentId.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  const index = ((hash >>> 0) + versionNumber - 1) % VERSION_PALETTE.length;
-  return VERSION_PALETTE[index];
+export function versionColor(versionNumber: number): string {
+  return VERSION_PALETTE[(versionNumber - 1) % VERSION_PALETTE.length];
 }
 
 const TOOL_VERBS: Record<ToolChangeStatus, string> = { added: "added", modified: "updated", removed: "removed" };

@@ -11,32 +11,7 @@ use serde_json::Value;
 // Message roles
 // ---------------------------------------------------------------------------
 
-/// Normalized message role, folding provider aliases together.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Role {
-    User,
-    Assistant,
-    Tool,
-    System,
-    /// No role / unrecognized (e.g. an OpenAI Responses `function_call`
-    /// item, which is roleless).
-    Other,
-}
-
-/// Map a message's `role` onto [`Role`], folding provider aliases:
-/// `human`→User, `ai`/`model`→Assistant, `developer`→System.
-pub fn normalize_role(msg: &Value) -> Role {
-    match msg.get("role").and_then(Value::as_str) {
-        None => Role::Other,
-        Some(s) => match s.to_lowercase().as_str() {
-            "user" | "human" => Role::User,
-            "assistant" | "ai" | "model" => Role::Assistant,
-            "system" | "developer" => Role::System,
-            "tool" => Role::Tool,
-            _ => Role::Other,
-        },
-    }
-}
+pub use crate::traces::prompt_hash::{Role, normalize_role};
 
 // ---------------------------------------------------------------------------
 // Message-array discovery & part collection

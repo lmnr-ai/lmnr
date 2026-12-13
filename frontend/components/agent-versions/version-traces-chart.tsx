@@ -15,7 +15,6 @@ import { isValidZoomRange, normalizeTimeRange, selectNiceTicksFromData } from "@
 import { DEFAULT_PAST_HOURS, UNVERSIONED_COLOR, versionColor } from "./utils";
 
 interface VersionTracesChartProps {
-  agentId: string;
   versions: AgentVersionItem[];
   data: AgentVersionTracesPoint[];
 }
@@ -27,7 +26,7 @@ const tooltipFormatter = new Intl.DateTimeFormat("en-US", {
   minute: "numeric",
 });
 
-export default function VersionTracesChart({ agentId, versions, data }: VersionTracesChartProps) {
+export default function VersionTracesChart({ versions, data }: VersionTracesChartProps) {
   const router = useRouter();
   const pathName = usePathname();
   const searchParams = useSearchParams();
@@ -40,13 +39,10 @@ export default function VersionTracesChart({ agentId, versions, data }: VersionT
     () => ({
       [UNVERSIONED_KEY]: { label: "Unversioned", color: UNVERSIONED_COLOR },
       ...Object.fromEntries(
-        ordered.map((v) => [
-          v.id,
-          { label: `Version ${v.versionNumber}`, color: versionColor(agentId, v.versionNumber) },
-        ])
+        ordered.map((v) => [v.id, { label: `Version ${v.versionNumber}`, color: versionColor(v.versionNumber) }])
       ),
     }),
-    [agentId, ordered]
+    [ordered]
   );
 
   const rangeValue = useMemo(() => {
@@ -131,15 +127,9 @@ export default function VersionTracesChart({ agentId, versions, data }: VersionT
             }
           />
           <BarStack radius={[4, 4, 4, 4]}>
-            <Bar dataKey={UNVERSIONED_KEY} fill={UNVERSIONED_COLOR} fillOpacity={0.7} stackId="stack" />
+            <Bar dataKey={UNVERSIONED_KEY} fill={UNVERSIONED_COLOR} fillOpacity={0.8} stackId="stack" />
             {ordered.map((v) => (
-              <Bar
-                key={v.id}
-                dataKey={v.id}
-                fill={versionColor(agentId, v.versionNumber)}
-                fillOpacity={0.7}
-                stackId="stack"
-              />
+              <Bar key={v.id} dataKey={v.id} fill={versionColor(v.versionNumber)} fillOpacity={0.8} stackId="stack" />
             ))}
           </BarStack>
           {refArea.left && refArea.right && (

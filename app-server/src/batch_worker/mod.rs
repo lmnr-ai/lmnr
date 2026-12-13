@@ -14,6 +14,7 @@ pub enum BatchWorkerType {
     AuditEvents,
     Spans,
     DataPlaneSpans,
+    PiiSpans,
 }
 
 impl std::fmt::Display for BatchWorkerType {
@@ -24,6 +25,7 @@ impl std::fmt::Display for BatchWorkerType {
             BatchWorkerType::AuditEvents => write!(f, "audit_events"),
             BatchWorkerType::Spans => write!(f, "spans"),
             BatchWorkerType::DataPlaneSpans => write!(f, "data_plane_spans"),
+            BatchWorkerType::PiiSpans => write!(f, "pii_spans"),
         }
     }
 }

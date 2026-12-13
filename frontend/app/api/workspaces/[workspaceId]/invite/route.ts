@@ -9,8 +9,8 @@ export const POST = handlerWithAudit<{ workspaceId: string }>(
     await audit.target(null, { name: body.email });
 
     await inviteUserToWorkspace({
-      workspaceId,
       ...body,
+      workspaceId,
     });
 
     return Response.json({ success: true });

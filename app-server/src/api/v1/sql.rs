@@ -94,7 +94,6 @@ pub async fn execute_sql_query(
     db: web::Data<DB>,
     clickhouse_ro: web::Data<Option<Arc<ClickhouseReadonlyClient>>>,
     query_engine: web::Data<Arc<QueryEngine>>,
-    http_client: web::Data<reqwest::Client>,
     cache: web::Data<Cache>,
 ) -> ResponseResult {
     handle_sql_query(
@@ -106,7 +105,6 @@ pub async fn execute_sql_query(
         db,
         clickhouse_ro,
         query_engine,
-        http_client,
         cache,
     )
     .await
@@ -130,7 +128,6 @@ pub async fn handle_sql_query(
     db: web::Data<DB>,
     clickhouse_ro: web::Data<Option<Arc<ClickhouseReadonlyClient>>>,
     query_engine: web::Data<Arc<QueryEngine>>,
-    http_client: web::Data<reqwest::Client>,
     cache: web::Data<Cache>,
 ) -> ResponseResult {
     audit::metadata(http_req, "query", req.query.clone());
@@ -168,7 +165,6 @@ pub async fn handle_sql_query(
                 policy,
                 ro_client.clone(),
                 query_engine.into_inner().as_ref().clone(),
-                http_client.into_inner(),
                 db,
                 cache,
             )

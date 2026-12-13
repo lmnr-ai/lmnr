@@ -58,7 +58,7 @@ const isOpenCodePart = (part: { type?: string; id?: unknown; media?: { source?: 
 
 export const matchOpenCodeMessages = (data: unknown): OpenCodeMessage[] | null => {
   if (!Array.isArray(data)) return null;
-  // Ingestion stringifies content with parts it doesn't know (`input_chat_messages_from_json`).
+  // Older spans hold content with parts ingestion didn't know as a JSON string (`input_chat_messages_from_json`).
   const messages = data.map((m) => ({ ...m, content: maybeParseStringifiedParts(m?.content) }));
   if (!messages.some((m) => Array.isArray(m.content) && m.content.some(isOpenCodePart))) return null;
   const result = z.array(OpenCodeMessageSchema).safeParse(messages);

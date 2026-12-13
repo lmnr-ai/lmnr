@@ -381,6 +381,13 @@ impl TryInto<Option<LangChainChatMessageContentPart>> for ChatMessageContentPart
             // LangChain CAN accept tool calls inside content parts, but we put them
             // in the tool_calls field instead, similar to OpenAI, so we skip them here.
             ChatMessageContentPart::ToolCall(_) => Ok(None),
+            // Unreachable: `Raw` is never deserialized, so a span holding one
+            // fails the `Vec<ChatMessage>` parse and keeps its stored shape.
+            ChatMessageContentPart::Raw(part) => Ok(Some(LangChainChatMessageContentPart::Text(
+                LangChainChatMessageContentPartText {
+                    text: json_value_to_string(&part),
+                },
+            ))),
         }
     }
 }
@@ -950,6 +957,25 @@ mod tests {
         assert_eq!(output_array[0]["role"], "assistant");
         assert_eq!(output_array[0]["content"], "Hi there!");
         assert!(output_array[0]["tool_calls"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_convert_span_to_langchain_keeps_a_span_with_an_unparsed_part() {
+        let input = json!([
+            {"role": "user", "content": "Hello"},
+            {"role": "assistant", "content": [{"type": "reasoning", "text": "hm"}]}
+        ]);
+        let output = json!([{"role": "assistant", "content": "Hi there!"}]);
+        let mut span = Span {
+            input: Some(input.clone()),
+            output: Some(output.clone()),
+            ..Default::default()
+        };
+
+        convert_span_to_langchain(&mut span);
+
+        assert_eq!(span.input, Some(input));
+        assert_eq!(span.output, Some(output));
     }
 
     #[test]

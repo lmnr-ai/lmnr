@@ -5,7 +5,11 @@ use chrono::{DateTime, Months, Utc};
 use uuid::Uuid;
 
 #[cfg(feature = "signals")]
-use crate::ch::limits::{WorkspaceSignalTokens, get_workspace_signal_tokens_by_project_ids};
+use crate::{
+    cache::keys::WORKSPACE_SIGNAL_COST_CACHE_KEY,
+    ch::limits::{WorkspaceSignalTokens, get_workspace_signal_tokens_by_project_ids},
+    env::usage_limits,
+};
 
 use crate::{
     cache::{
@@ -193,23 +197,7 @@ pub async fn get_workspace_signal_runs_limit_exceeded(
     };
 
     let workspace_id = project_info.workspace_id;
-    let billing_start = current_billing_period_start(project_info.reset_time);
-    let WorkspaceSignalTokens {
-        input_tokens,
-        cache_read_tokens,
-        output_tokens,
-    } = get_workspace_signal_tokens_by_project_ids(
-        clickhouse,
-        project_info.workspace_project_ids.clone(),
-        billing_start,
-    )
-    .await?;
-
-    // Tokens are stored raw; price into micro-USD here so the hard limit
-    // compares against the same unit as `effective_limit` (also micro-USD).
-    let signal_cost =
-        crate::utils::signal_token_cost_micro_usd(input_tokens, cache_read_tokens, output_tokens)
-            as i64;
+    let signal_cost = get_workspace_signal_cost(clickhouse, &cache, &project_info).await?;
     log::debug!(
         "Workspace signal cost check: {}/{} micro-USD",
         signal_cost,
@@ -348,15 +336,85 @@ pub async fn update_workspace_bytes_ingested(
     Ok(())
 }
 
-/// Re-read Signals usage after a completed run and fire any soft-limit warnings
-/// and the hard-limit email the derived micro-USD cost crosses. Not cached.
 #[cfg(feature = "signals")]
-pub async fn check_workspace_signal_usage(
+fn signal_cost_cache_key(workspace_id: Uuid, billing_start: DateTime<Utc>) -> String {
+    format!(
+        "{WORKSPACE_SIGNAL_COST_CACHE_KEY}:{workspace_id}:{}",
+        billing_start.timestamp()
+    )
+}
+
+/// Billable Signals cost of the workspace this billing period, in micro-USD.
+/// Served from the `workspace_signal_cost` counter; a miss seeds it from
+/// ClickHouse for `WORKSPACE_SIGNAL_COST_TTL_SECONDS`.
+#[cfg(feature = "signals")]
+async fn get_workspace_signal_cost(
+    clickhouse: clickhouse::Client,
+    cache: &Cache,
+    project_info: &ProjectWithWorkspaceBillingInfo,
+) -> Result<i64> {
+    let billing_start = current_billing_period_start(project_info.reset_time);
+    let cache_key = signal_cost_cache_key(project_info.workspace_id, billing_start);
+
+    if let Ok(Some(cost)) = cache.get::<i64>(&cache_key).await {
+        return Ok(cost);
+    }
+
+    let WorkspaceSignalTokens {
+        input_tokens,
+        cache_read_tokens,
+        output_tokens,
+    } = get_workspace_signal_tokens_by_project_ids(
+        clickhouse,
+        project_info.workspace_project_ids.clone(),
+        billing_start,
+    )
+    .await?;
+    // Priced at current rates, so a rate change re-prices history on the next seed.
+    let cost =
+        crate::utils::signal_token_cost_micro_usd(input_tokens, cache_read_tokens, output_tokens)
+            as i64;
+
+    // NX: a concurrent seed (or a key a failed `get` hid) may already be taking
+    // increments, and overwriting it with this older snapshot would drop them
+    // for a whole fresh TTL. Defer to the live value instead.
+    match cache
+        .insert_with_ttl_if_absent::<i64>(
+            &cache_key,
+            cost,
+            usage_limits::WORKSPACE_SIGNAL_COST_TTL_SECONDS.get(),
+        )
+        .await
+    {
+        Ok(true) => Ok(cost),
+        Ok(false) => Ok(cache
+            .get::<i64>(&cache_key)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(cost)),
+        Err(e) => {
+            log::error!(
+                "Failed to cache signal cost for workspace [{}]: {:?}",
+                project_info.workspace_id,
+                e
+            );
+            Ok(cost)
+        }
+    }
+}
+
+/// Add a write's billable Signals cost to the workspace counter, then fire any
+/// soft-limit warnings and the hard-limit email the new total crosses.
+/// `cost_micro_usd` is 0 for writes covered by the one-time credit.
+#[cfg(feature = "signals")]
+pub async fn record_workspace_signal_cost(
     db: Arc<DB>,
     clickhouse: clickhouse::Client,
     cache: Arc<Cache>,
     queue: Arc<MessageQueue>,
     project_id: Uuid,
+    cost_micro_usd: i64,
 ) -> Result<()> {
     let project_info = match get_workspace_info_for_project_id(
         db.clone(),
@@ -387,36 +445,65 @@ pub async fn check_workspace_signal_usage(
         }
     };
 
+    // Free has no Signals, so nothing to meter or warn about.
+    if project_info.tier_name.is_free() {
+        return Ok(());
+    }
+
     let workspace_id = project_info.workspace_id;
-    let billing_start = if project_info.tier_name.is_free() {
-        project_info.reset_time
-    } else {
-        current_billing_period_start(project_info.reset_time)
-    };
-    let WorkspaceSignalTokens {
-        input_tokens,
-        cache_read_tokens,
-        output_tokens,
-    } = match get_workspace_signal_tokens_by_project_ids(
-        clickhouse,
-        project_info.workspace_project_ids.clone(),
-        billing_start,
-    )
-    .await
-    {
-        Ok(tokens) => tokens,
-        Err(e) => {
-            log::error!(
-                "Failed to get workspace signal tokens for project [{}]: {:?}",
-                project_id,
-                e
-            );
-            return Ok(());
+    let billing_start = current_billing_period_start(project_info.reset_time);
+    let cache_key = signal_cost_cache_key(workspace_id, billing_start);
+
+    // Increment even when no limit is set, so a counter seeded earlier stays
+    // current if a limit is added later in its TTL.
+    let incremented = if cost_micro_usd > 0 {
+        match cache.increment_if_exists(&cache_key, cost_micro_usd).await {
+            Ok(value) => value,
+            Err(e) => {
+                log::warn!(
+                    "Failed to increment signal cost for workspace [{}]: {:?}",
+                    workspace_id,
+                    e
+                );
+                None
+            }
         }
+    } else {
+        None
     };
-    let current_cost =
-        crate::utils::signal_token_cost_micro_usd(input_tokens, cache_read_tokens, output_tokens)
-            as i64;
+
+    let has_signal_cost_warnings =
+        match get_usage_warnings(db.clone(), cache.clone(), workspace_id).await {
+            Ok(warnings) => warnings
+                .iter()
+                .any(|w| w.usage_item == UsageItem::SignalCost),
+            Err(e) => {
+                log::warn!(
+                    "Failed to fetch usage warnings for workspace [{}]: {:?}",
+                    workspace_id,
+                    e
+                );
+                false
+            }
+        };
+    if project_info.signal_cost_hard_limit_micro_usd.is_none() && !has_signal_cost_warnings {
+        return Ok(());
+    }
+
+    let current_cost = match incremented {
+        Some(cost) => cost,
+        None => match get_workspace_signal_cost(clickhouse, &cache, &project_info).await {
+            Ok(cost) => cost,
+            Err(e) => {
+                log::error!(
+                    "Failed to get workspace signal cost for project [{}]: {:?}",
+                    project_id,
+                    e
+                );
+                return Ok(());
+            }
+        },
+    };
 
     check_soft_limits(
         db.clone(),
@@ -816,6 +903,9 @@ pub async fn get_workspace_info_for_project_id(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "signals")]
+    use chrono::TimeZone;
+
     use super::*;
 
     fn billing_info(
@@ -858,6 +948,29 @@ mod tests {
         let free = billing_info(WorkspaceTierName::Free, false);
         assert!(is_capped_at_allowance(&free));
         assert_eq!(get_effective_bytes_limit(&free), Some(free.bytes_limit));
+    }
+
+    /// A new billing period (rollover, or a `reset_time` change on checkout or
+    /// tier switch) must start a fresh counter rather than reuse the old total.
+    #[cfg(feature = "signals")]
+    #[test]
+    fn signal_cost_cache_key_changes_with_the_billing_period() {
+        let workspace_id = Uuid::from_u128(1);
+        let june = Utc.with_ymd_and_hms(2026, 6, 1, 0, 0, 0).unwrap();
+        let july = Utc.with_ymd_and_hms(2026, 7, 1, 0, 0, 0).unwrap();
+
+        assert_eq!(
+            signal_cost_cache_key(workspace_id, june),
+            format!("workspace_signal_cost:{workspace_id}:{}", june.timestamp())
+        );
+        assert_ne!(
+            signal_cost_cache_key(workspace_id, june),
+            signal_cost_cache_key(workspace_id, july)
+        );
+        assert_ne!(
+            signal_cost_cache_key(workspace_id, june),
+            signal_cost_cache_key(Uuid::from_u128(2), june)
+        );
     }
 
     #[test]

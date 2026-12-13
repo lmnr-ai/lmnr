@@ -86,7 +86,10 @@ impl From<u8> for TraceType {
 
 /// Field order matches the ClickHouse `spans` table column order so that
 /// `SELECT *` deserializes correctly.
-#[derive(Row, Serialize, Deserialize, Debug, Clone)]
+///
+/// Build spans outside this file with `..Default::default()` instead of
+/// listing every field, so adding a column doesn't break each call site.
+#[derive(Row, Serialize, Deserialize, Debug, Clone, Default)]
 pub struct CHSpan {
     #[serde(with = "clickhouse::serde::uuid")]
     pub span_id: Uuid,
@@ -131,9 +134,9 @@ pub struct CHSpan {
     pub events: Vec<(i64, String, String)>,
     /// Hashes of deduplicated LLM input messages. When non-empty, `input` is
     /// left empty and the view reconstructs the input JSON array through
-    /// `unique_content_dict`, keyed by the row's own group (`session_id`,
-    /// else `trace_id`), falling back to the legacy project-scoped
-    /// `deduped_content_dict` for rows written before migration 64.
+    /// `trajectory_content_dict`, then `unique_content_dict` (both keyed by
+    /// the row's own group: `session_id`, else `trace_id`), then the legacy
+    /// project-scoped `deduped_content_dict` (see [`content_lookup`]).
     #[serde(default)]
     pub input_message_hashes: Vec<[u8; 32]>,
     /// 0-based positions into `input_message_hashes` for messages this span
@@ -190,6 +193,10 @@ pub struct CHSpan {
     pub input_offloaded: bool,
     #[serde(default)]
     pub output_offloaded: bool,
+    /// `crate::traces::prompt_hash::Role` of each input message, aligned with
+    /// `input_message_hashes`; empty when the producer sent no roles.
+    #[serde(default)]
+    pub input_message_roles: Vec<i8>,
 }
 
 impl CHSpan {
@@ -273,6 +280,7 @@ impl CHSpan {
             original_size_bytes: 0,
             input_offloaded: false,
             output_offloaded: false,
+            input_message_roles: Vec::new(),
         }
     }
 }
@@ -318,10 +326,13 @@ pub async fn get_trace_id_by_span_id(
 
 /// One LLM/CACHED span of a replay trace, with the reconstructed input and the
 /// raw output-bearing attributes needed by the debugger warmup (LAM-1715).
+/// `debug_input_hash` is the producer's replay key for the input as sent, set
+/// only when turn normalisation changed the stored input; otherwise the key is
+/// computed from `input`.
 ///
 /// `input` is the reconstructed message-array JSON from `spans_v1` (dedup'd
 /// spans store an empty `spans.input`; the view rebuilds it from
-/// `unique_content_dict` / `deduped_content_dict`). `raw_response`, `gen_ai_output`
+/// the content dictionaries, see [`content_lookup`]). `raw_response`, `gen_ai_output`
 /// and `finish_reason` are extracted from the raw `attributes` blob via
 /// `JSONExtractRaw`, which yields an empty string when the key is absent.
 ///
@@ -344,6 +355,8 @@ pub struct DebugCacheSpanRow {
     pub finish_reasons: String,
     /// `gen_ai.response.model` attribute. Empty if absent.
     pub model: String,
+    /// `lmnr.span.debug_input_hash` attribute. Empty if absent.
+    pub debug_input_hash: String,
 }
 
 /// Fetch one page of a trace's LLM + CACHED spans in `start_time` ASC order,
@@ -370,7 +383,8 @@ pub async fn query_debug_cache_spans_page(
                 JSONExtractRaw(attributes, 'gen_ai.output.messages') AS gen_ai_output,
                 JSONExtractRaw(attributes, 'gen_ai.response.finish_reason') AS finish_reason,
                 JSONExtractRaw(attributes, 'gen_ai.response.finish_reasons') AS finish_reasons,
-                JSONExtractString(attributes, 'gen_ai.response.model') AS model
+                JSONExtractString(attributes, 'gen_ai.response.model') AS model,
+                JSONExtractString(attributes, 'lmnr.span.debug_input_hash') AS debug_input_hash
             FROM spans_v1(project_id={project_id:UUID}, policy='{}')
             WHERE trace_id = {trace_id:UUID}
               AND span_type IN ('LLM', 'CACHED')
@@ -387,19 +401,21 @@ pub async fn query_debug_cache_spans_page(
     Ok(rows)
 }
 
-/// Dictionary lookup for one content hash, mirroring `spans_v0`: the
-/// group-scoped `unique_content_dict` first, the legacy project-scoped
-/// `deduped_content_dict` only when `unique_content` has no row. `if` rather
-/// than `coalesce`/`ifNull`, which evaluate every branch eagerly: both dicts
-/// are `COMPLEX_KEY_CACHE`, so a `deduped_content_dict` lookup for a hash that
-/// only `unique_content` has (the common case post-migration) is a cache miss
-/// that queries the legacy table. `dedup_group` is the query's `WITH` alias.
+/// Dictionary lookup for one content hash, mirroring `spans_v0`:
+/// `trajectory_content_dict`, then the group-scoped `unique_content_dict`,
+/// then the legacy project-scoped `deduped_content_dict`, each only when the
+/// one before has no row. `multiIf` rather than `coalesce`/`ifNull`, which
+/// evaluate every branch eagerly: the dicts are `COMPLEX_KEY_CACHE`, so a
+/// lookup for a hash a table never had is a cache miss that queries it.
+/// `dedup_group` is the query's `WITH` alias.
 pub(crate) fn content_lookup(hash_expr: &str) -> String {
     format!(
-        "if(
-            isNull(dictGetOrNull('unique_content_dict', 'content', tuple(project_id, dedup_group, {hash_expr}))),
-            dictGetOrDefault('deduped_content_dict', 'content', tuple(project_id, {hash_expr}), 'null'),
-            dictGetOrDefault('unique_content_dict', 'content', tuple(project_id, dedup_group, {hash_expr}), 'null')
+        "multiIf(
+            dictHas('trajectory_content_dict', tuple(project_id, dedup_group, {hash_expr})),
+            dictGetOrDefault('trajectory_content_dict', 'content', tuple(project_id, dedup_group, {hash_expr}), 'null'),
+            dictHas('unique_content_dict', tuple(project_id, dedup_group, {hash_expr})),
+            dictGetOrDefault('unique_content_dict', 'content', tuple(project_id, dedup_group, {hash_expr}), 'null'),
+            dictGetOrDefault('deduped_content_dict', 'content', tuple(project_id, {hash_expr}), 'null')
         )"
     )
 }

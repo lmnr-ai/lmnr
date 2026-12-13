@@ -1,10 +1,14 @@
 //! Trace write tools: the MCP twin of `lmnr-cli trace tag add`.
 
 use rmcp::{
-    ErrorData as McpError, RoleServer, handler::server::wrapper::Parameters,
-    model::CallToolResponse, schemars, service::RequestContext, tool, tool_router,
+    ErrorData as McpError, RoleServer,
+    handler::server::{tool::schema_for_output, wrapper::Parameters},
+    model::CallToolResponse,
+    schemars,
+    service::RequestContext,
+    tool, tool_router,
 };
-use serde_json::json;
+use serde::Serialize;
 use uuid::Uuid;
 
 use super::{
@@ -18,21 +22,32 @@ pub struct AddTraceTagsParams {
     /// The trace to tag, as `traces.id` or `spans.trace_id` from `query_laminar_sql`.
     #[schemars(with = "String", regex(pattern = TRACE_ID_PATTERN))]
     pub trace_id: Uuid,
-    /// Tag names to add; tags the trace already has are kept.
+    /// Labels to attach, e.g. `reviewed` or `bad-tool-call`; find the trace by them later in
+    /// `traces.trace_tags`.
     #[schemars(length(min = 1))]
     pub tags: Vec<String>,
     #[serde(flatten)]
     pub project: ProjectParam,
 }
 
+#[derive(Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct TaggedTrace {
+    #[schemars(with = "String")]
+    trace_id: Uuid,
+    /// The tags this call added, trimmed.
+    tags: Vec<String>,
+}
+
 #[tool_router(router = trace_tools, vis = "pub(super)")]
 impl LaminarMcpServer {
     /// Add tags to a trace, e.g. to mark traces you reviewed. Existing tags are kept, and adding
     /// a tag the trace already has changes nothing. Tags are queryable with `query_laminar_sql`
-    /// (`traces.tags`). Returns the trace id and the tags added.
+    /// (`traces.trace_tags`). Returns the trace id and the tags added.
     #[tool(
         name = "add_trace_tags",
         title = "Add trace tags",
+        output_schema = schema_for_output::<TaggedTrace>(),
         annotations(
             title = "Add trace tags",
             read_only_hint = false,
@@ -69,9 +84,10 @@ impl LaminarMcpServer {
                     tags.clone(),
                 )
                 .await?;
-                Ok(ToolOutput::json(
-                    &json!({ "traceId": params.trace_id, "tags": tags }),
-                ))
+                Ok(ToolOutput::json(&TaggedTrace {
+                    trace_id: params.trace_id,
+                    tags,
+                }))
             },
         )
         .await

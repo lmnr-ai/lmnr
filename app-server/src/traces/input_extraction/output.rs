@@ -84,6 +84,7 @@ mod tests {
     fn dedup(hashes: Vec<[u8; 32]>) -> MessageDedup {
         MessageDedup {
             hashes,
+            roles: vec![],
             trace_new_indices: vec![],
             storage_miss_indices: vec![],
             contents: Default::default(),
