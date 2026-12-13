@@ -29,6 +29,12 @@
 - Not grouped by design: handoffs (OpenAI Agents `agents.handoff`, ADK `transfer_to_agent`, LangGraph supervisor/swarm `transfer_to_*`) run the next agent as a sibling, and subgraph/workflow nodes have no TOOL span. Live traces: a TOOL span is exported when it ends, so a running subagent stays inline (its parent is a DEFAULT-typed pending placeholder) until the tool finishes.
 - Groups are single-level (outermost spawn wins) because the transcript renders one level. If every LLM sits under spawn tools, that layer is peeled (the whole agent ran inside a tool span).
 
+## Trajectory tab
+
+- `trace-view/trajectory/` renders `trajectories_v1` (see `docs/internal/dedup-search.md`) through `GET /api/projects/[projectId]/traces/[traceId]/trajectory`, which returns the view's JSON string untouched. It sits next to Transcript, does not replace it, and carries a "Switch to transcript" CTA. The shared trace page and session views do not offer it.
+- `lib/traces/trajectory.ts` (`buildTrajectoryRows`) splits messages into runs of the same `(span_id, is_output)` and runs `processMessages` on each run, so provider detection sees a whole span's slice (an OpenAI choice wrapper on its own would not parse). Messages before the run start (the last user message before the first output, extended back over the system/tool-definition preamble) are history the trace replayed from earlier traces and are folded behind a "Show N earlier messages" row. System prompts and tool definitions are never folded. Subagent rails reuse `computeSubagentGroups`.
+- `useTrajectory` keys SWR on the count of finished LLM spans, so a live trace refetches per completed call. It waits until spans have loaded: the store starts with no spans and `isSpansLoading = false`, so keying earlier fetched twice per open.
+
 ## Max-width centered content in scrollable panels
 
 - When capping content width inside a panel that also owns the scrollbar (e.g. the chat session view's thread, `frontend/components/traces/chat-session-view/thread/`), apply `max-w-*` + `mx-auto` to the INNER virtualizer/content element — NOT to a wrapper around the scroll container. Wrapping the `overflow-y-auto` element makes the scrollbar render at the content edge instead of the panel edge, which looks wrong on wide viewports. Keep the scroll element full-width (`w-full`) and center a narrower inner `<div>` inside it.

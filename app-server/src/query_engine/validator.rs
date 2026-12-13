@@ -41,7 +41,7 @@ fn source_table(table_name: &str) -> &str {
 
 /// Whether `table_name` resolves to a `_v1` view that takes `policy`.
 fn takes_policy(table_name: &str) -> bool {
-    table_name == SPANS_TABLE || table_name == TRACES_TABLE
+    table_name == SPANS_TABLE || table_name == TRACES_TABLE || table_name == TRAJECTORIES_TABLE
 }
 
 fn view_version(table_name: &str) -> &'static str {
@@ -64,6 +64,9 @@ fn view_name(table_name: &str) -> String {
 /// see [`START_TIME_PADDING`]); when the query has no time filter on traces, the
 /// broad epoch defaults below are used so every trace is visible.
 const TRACES_TABLE: &str = "traces";
+/// One row per trace with its LLM messages (`trajectories_v1`, ClickHouse
+/// migration 95). Takes `policy` and the same start_time bounds as `traces`.
+const TRAJECTORIES_TABLE: &str = "trajectories";
 /// Takes the same start_time bounds plus `eval_ids`, whose empty-array sentinel
 /// means "no filter" (see [`scalar_ids_arg`]).
 const EVALUATION_DATAPOINTS_TABLE: &str = "evaluation_datapoints";
@@ -912,6 +915,11 @@ impl TableRegistry {
         // then fail in ClickHouse, while the real `start_time` was rejected here.
         let trace_outputs_columns = ["trace_id", "start_time", "agent_output"];
 
+        // `trajectory` is a JSON array of the trace's LLM messages, each once.
+        // Kept out of `traces`: the view joined there would run on every
+        // traces query, selected or not.
+        let trajectories_columns = ["trace_id", "start_time", "trajectory"];
+
         let dataset_datapoints_columns = [
             "id",
             "created_at",
@@ -1103,6 +1111,7 @@ impl TableRegistry {
         tables.insert("spans", schema(&spans_columns));
         tables.insert("traces", schema(&traces_columns));
         tables.insert("trace_outputs", schema(&trace_outputs_columns));
+        tables.insert(TRAJECTORIES_TABLE, schema(&trajectories_columns));
         tables.insert("dataset_datapoints", schema(&dataset_datapoints_columns));
         // same columns as dataset_datapoints, but the _v0 view only exposes the
         // latest version of each datapoint
@@ -2061,7 +2070,7 @@ impl VisitorMut for ViewRewriter<'_> {
             // post-aggregation HAVING predicates are intentionally excluded —
             // they can't be pushed to a pre-scan PREWHERE anyway.
             let where_clause = self.where_stack.last().and_then(|w| w.as_ref());
-            if source == TRACES_TABLE {
+            if source == TRACES_TABLE || source == TRAJECTORIES_TABLE {
                 let (min_expr, max_expr) = traces_time_bound_args(where_clause, &alias_ident.value);
                 view_args.push(named_arg("min_start_time", min_expr));
                 view_args.push(named_arg("max_start_time", max_expr));
@@ -2370,7 +2379,7 @@ fn merge(a: Option<String>, b: Option<String>, is_and: bool, lower: bool) -> Opt
 }
 
 /// Build the `min_start_time` / `max_start_time` argument expressions for a
-/// `traces_v1(...)` call from the enclosing WHERE clause. Derived bounds are
+/// `traces_v1(...)` or `trajectories_v1(...)` call from the enclosing WHERE clause. Derived bounds are
 /// padded ±[`START_TIME_PADDING`]; missing bounds fall back to the broad epoch
 /// defaults so every trace stays visible.
 fn traces_time_bound_args(where_clause: Option<&Expr>, alias: &str) -> (Expr, Expr) {

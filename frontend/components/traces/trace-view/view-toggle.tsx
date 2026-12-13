@@ -1,4 +1,13 @@
-import { ChevronDown, Eye, EyeOff, LayoutTemplate, List, ListTree, type LucideIcon } from "lucide-react";
+import {
+  ChevronDown,
+  Eye,
+  EyeOff,
+  LayoutTemplate,
+  List,
+  ListTree,
+  type LucideIcon,
+  MessagesSquare,
+} from "lucide-react";
 
 import { Button } from "@/components/ui/button.tsx";
 import {
@@ -9,11 +18,12 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils.ts";
 
-export type ViewTab = "tree" | "transcript" | "custom";
+export type ViewTab = "tree" | "transcript" | "trajectory" | "custom";
 
 const viewOptions: Record<ViewTab, { icon: LucideIcon; label: string }> = {
   tree: { icon: ListTree, label: "Tree" },
   transcript: { icon: List, label: "Transcript" },
+  trajectory: { icon: MessagesSquare, label: "Trajectory" },
   custom: { icon: LayoutTemplate, label: "Custom" },
 };
 

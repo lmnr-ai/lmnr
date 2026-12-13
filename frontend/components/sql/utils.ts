@@ -253,6 +253,24 @@ const tableSchemas: Record<string, TableSchema> = {
       },
     ],
   },
+  trajectories: {
+    description:
+      "The LLM conversation of each trace: every message its LLM calls sent or produced, once each, in the order the model first saw them. Filter by trace_id (= or IN a traces subquery); a start_time range alone reads every LLM span of the project",
+    columns: [
+      { name: "trace_id", type: "UUID", description: "ID of the trace" },
+      {
+        name: "start_time",
+        type: "DateTime64(9, 'UTC')",
+        description: "Start time of the trace's first LLM call",
+      },
+      {
+        name: "trajectory",
+        type: "String",
+        description:
+          "JSON array of messages, each {span_id, is_output, position, role, message}; message is stored as the instrumentation sent it. Assistant turns resent as history are left out",
+      },
+    ],
+  },
   dataset_datapoints: {
     description: "Data points in datasets with input data, targets, and metadata",
     columns: [

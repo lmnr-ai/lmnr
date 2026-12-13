@@ -216,6 +216,46 @@ fn test_schema_advertised_columns_are_allowlisted() {
     validate_ok("SELECT traces.has_browser_session FROM traces");
 }
 
+#[test]
+fn test_validate_trajectories_select() {
+    // Takes `policy` like `traces`, and its start_time bounds.
+    let result = validate_ok(
+        "SELECT trace_id, trajectory FROM trajectories WHERE trace_id = '00000000-0000-0000-0000-000000000001'",
+    );
+    assert!(
+        contains_ws(
+            &result,
+            &format!(
+                "FROM trajectories_v1(project_id = '{SAMPLE_PROJECT_ID}', policy = '{{}}', min_start_time = toDateTime64('1970-01-01 00:00:00', 9), max_start_time = toDateTime64('2099-12-31 00:00:00', 9)) AS trajectories"
+            )
+        ),
+        "got: {result}"
+    );
+}
+
+#[test]
+fn test_trajectories_time_range_query() {
+    let result = validate_ok(
+        "SELECT trace_id FROM trajectories WHERE start_time >= '2024-01-01' AND start_time <= '2024-01-02'",
+    );
+    assert!(
+        contains_ws(
+            &result,
+            &format!(
+                "trajectories_v1(project_id = '{SAMPLE_PROJECT_ID}', policy = '{{}}', min_start_time = toDateTime64('2024-01-01', 9) - INTERVAL 3 HOUR, max_start_time = toDateTime64('2024-01-02', 9) + INTERVAL 3 HOUR) AS trajectories"
+            )
+        ),
+        "got: {result}"
+    );
+}
+
+#[test]
+fn test_trajectories_reject_unknown_column() {
+    let err = validate("SELECT trajectories.input FROM trajectories")
+        .expect_err("input is not a trajectories column");
+    assert!(err.contains("input"), "got: {err}");
+}
+
 /// `trace_outputs` exposes `start_time`, not `updated_at`. The allowlist used to
 /// say the opposite, so a table-qualified `trace_outputs.updated_at` passed
 /// validation and then died in ClickHouse with UNKNOWN_IDENTIFIER, while the
@@ -2485,6 +2525,28 @@ fn test_policy_reaches_every_spans_and_traces_reference() {
                 "traces_v1(project_id = '{SAMPLE_PROJECT_ID}', policy = '{{\"maskPii\":true}}', min_start_time = toDateTime64('1970-01-01 00:00:00', 9), max_start_time = toDateTime64('2099-12-31 00:00:00', 9)) AS t"
             )
         ),
+        "got: {result}"
+    );
+}
+
+#[test]
+fn test_policy_reaches_trajectories() {
+    let result = validate_with_policy(
+        "SELECT j.trajectory FROM trajectories j WHERE j.trace_id IN (SELECT id FROM traces)",
+        r#"{"maskPii":true}"#,
+    );
+    assert!(
+        contains_ws(
+            &result,
+            &format!(
+                "trajectories_v1(project_id = '{SAMPLE_PROJECT_ID}', policy = '{{\"maskPii\":true}}', min_start_time = toDateTime64('1970-01-01 00:00:00', 9), max_start_time = toDateTime64('2099-12-31 00:00:00', 9)) AS j"
+            )
+        ),
+        "got: {result}"
+    );
+    assert_eq!(
+        result.matches(r#"policy = '{"maskPii":true}'"#).count(),
+        2,
         "got: {result}"
     );
 }

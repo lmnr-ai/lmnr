@@ -19,6 +19,7 @@ import SessionPlayer from "../session-player";
 import CondensedTimeline from "./condensed-timeline";
 import CustomView from "./custom-view";
 import Header from "./header";
+import Trajectory from "./trajectory";
 import Transcript from "./transcript";
 import Tree from "./tree";
 
@@ -172,6 +173,11 @@ function TracePanel({ traceId, handleClose, handleSpanSelect, fetchSpans, isLoad
               {tab === "transcript" && (
                 <div className="flex flex-1 h-full overflow-hidden relative">
                   <Transcript onSpanSelect={handleSpanSelect} />
+                </div>
+              )}
+              {tab === "trajectory" && (
+                <div className="flex flex-1 h-full overflow-hidden relative">
+                  <Trajectory onSpanSelect={handleSpanSelect} />
                 </div>
               )}
               {tab === "tree" && (

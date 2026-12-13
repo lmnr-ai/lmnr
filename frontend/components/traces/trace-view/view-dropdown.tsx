@@ -12,7 +12,7 @@ interface ViewDropdownProps {
   tabs?: ViewTab[];
 }
 
-export default function ViewDropdown({ tabs = ["tree", "transcript", "custom"] }: ViewDropdownProps) {
+export default function ViewDropdown({ tabs = ["tree", "transcript", "trajectory", "custom"] }: ViewDropdownProps) {
   const [tab, setTab] = useTraceViewTab();
   const { showTreeContent, setShowTreeContent } = useTraceViewBaseStore(
     (state) => ({

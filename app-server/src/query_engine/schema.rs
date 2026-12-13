@@ -288,6 +288,32 @@ const TABLES: &[Table] = &[
         ],
     },
     Table {
+        name: "trajectories",
+        description: "The LLM conversation of each trace, for export: every message the trace's \
+               LLM calls sent or produced, once each, in the order the model first saw them, \
+               including history the calls replayed. Messages are stored as the \
+               instrumentation sent them (provider format). Always filter by trace_id \
+               (`=` or `IN (SELECT id FROM traces WHERE ...)`): a start_time range alone reads \
+               every LLM span of the project. Do not join it to traces for listing.",
+        columns: &[
+            col("trace_id", "UUID", "Id of the trace"),
+            col(
+                "start_time",
+                "DateTime64(9,'UTC')",
+                "Start time of the trace's first LLM call",
+            ),
+            col(
+                "trajectory",
+                "String",
+                "JSON array of the trace's messages, each {span_id, is_output, position, role, message}: \
+                 span_id is the LLM span the message first appeared in, is_output whether it was that \
+                 span's output, position its index in the span's input or output, role one of system, \
+                 user, assistant, tool, tool_definitions, other, and message the message as sent. \
+                 Assistant turns resent as history are left out",
+            ),
+        ],
+    },
+    Table {
         name: "evaluation_trials",
         description: "Results from evaluations, one row per trial: scores, executor output, and denormalized trace data. \
                `evaluation_datapoints` is an alias for this table.",
