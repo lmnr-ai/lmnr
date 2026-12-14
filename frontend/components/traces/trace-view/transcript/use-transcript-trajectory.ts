@@ -15,9 +15,24 @@ const toolCallId = (span: TraceViewSpan): string | undefined =>
   span.attributes?.["gen_ai.tool.call.id"] ?? span.attributes?.["ai.toolCall.id"] ?? undefined;
 
 /**
- * The transcript's previews read from the trajectory, refetched when a live trace finishes another LLM or TOOL span.
- * Waits for the spans (the store starts empty and not loading), so it does not fetch once before they load and again
- * after. The transcript and its tree button share one request through the SWR key.
+ * FNV-1a over the span ids the request sends. A trace view search swaps the spans for a subset that can be the same
+ * size, so counts alone would reuse links made for other spans. A finished span's name, start time and call id do not
+ * change, so its id stands for them.
+ */
+const spanSetKey = (spans: { spanId: string }[]) => {
+  let hash = 0x811c9dc5;
+  for (const { spanId } of spans) {
+    for (let i = 0; i < spanId.length; i++) hash = Math.imul(hash ^ spanId.charCodeAt(i), 0x01000193) >>> 0;
+    hash = Math.imul(hash ^ 0x2c, 0x01000193) >>> 0;
+  }
+  return hash;
+};
+
+/**
+ * The transcript's previews read from the trajectory, refetched when the LLM or TOOL spans change (a live trace
+ * finishes another one, or a search narrows them). Waits for the spans (the store starts empty and not loading), so it
+ * does not fetch once before they load and again after. The transcript and its tree button share one request through
+ * the SWR key.
  */
 export const useTranscriptTrajectory = (
   traceId: string | undefined,
@@ -37,6 +52,7 @@ export const useTranscriptTrajectory = (
     }
     return { llmSpans, toolSpans };
   }, [spans]);
+  const spanSet = useMemo(() => `${spanSetKey(body.llmSpans)}:${spanSetKey(body.toolSpans)}`, [body]);
 
   // The shared page has no project in its URL; its route finds the project from the share.
   const url = isShared
@@ -44,7 +60,7 @@ export const useTranscriptTrajectory = (
     : `/api/projects/${projectId}/traces/${traceId}/trajectory`;
   const active = !!traceId && (isShared || !!projectId) && !isSpansLoading && body.llmSpans.length > 0;
   const { data, error, isValidating } = useSWR(
-    active ? ["transcript-trajectory", url, traceId, body.llmSpans.length, body.toolSpans.length] : null,
+    active ? ["transcript-trajectory", url, traceId, spanSet] : null,
     async ([, forUrl, forTrace]) => {
       const result = await fetchApi<TranscriptTrajectory>(forUrl, {
         method: "POST",
