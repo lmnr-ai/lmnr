@@ -314,6 +314,52 @@ const TABLES: &[Table] = &[
         ],
     },
     Table {
+        name: "trajectory_messages",
+        description: "The same messages as trajectories, one row per message, for reading part of a \
+               conversation. Order a trace's messages by message_index. Filtering on role \
+               (`role = ...` or `role IN (...)`) also skips reading the other messages' content, \
+               so use it to leave out large tool results. Always filter by trace_id \
+               (`=` or `IN (SELECT id FROM traces WHERE ...)`).",
+        columns: &[
+            col("trace_id", "UUID", "Id of the trace"),
+            col(
+                "start_time",
+                "DateTime64(9,'UTC')",
+                "Start time of the trace's first LLM call",
+            ),
+            col(
+                "message_index",
+                "UInt32",
+                "Order of the message in the trace's conversation (gaps where resent assistant turns were left out)",
+            ),
+            col(
+                "span_id",
+                "UUID",
+                "The LLM span the message first appeared in",
+            ),
+            col(
+                "is_output",
+                "Bool",
+                "Whether the message was that span's output",
+            ),
+            col(
+                "position",
+                "UInt32",
+                "Index of the message in the span's input or output",
+            ),
+            col(
+                "role",
+                "String",
+                "One of system, user, assistant, tool, tool_definitions, other",
+            ),
+            col(
+                "message",
+                "String",
+                "The message as the instrumentation sent it (JSON)",
+            ),
+        ],
+    },
+    Table {
         name: "evaluation_trials",
         description: "Results from evaluations, one row per trial: scores, executor output, and denormalized trace data. \
                `evaluation_datapoints` is an alias for this table.",

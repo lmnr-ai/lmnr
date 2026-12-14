@@ -41,7 +41,10 @@ fn source_table(table_name: &str) -> &str {
 
 /// Whether `table_name` resolves to a view that takes `policy`.
 fn takes_policy(table_name: &str) -> bool {
-    table_name == SPANS_TABLE || table_name == TRACES_TABLE || table_name == TRAJECTORIES_TABLE
+    table_name == SPANS_TABLE
+        || table_name == TRACES_TABLE
+        || table_name == TRAJECTORIES_TABLE
+        || table_name == TRAJECTORY_MESSAGES_TABLE
 }
 
 fn view_version(table_name: &str) -> &'static str {
@@ -67,6 +70,11 @@ const TRACES_TABLE: &str = "traces";
 /// One row per trace with its LLM messages (`trajectories_v0`, ClickHouse
 /// migration 95). Takes `policy` and the same start_time bounds as `traces`.
 const TRAJECTORIES_TABLE: &str = "trajectories";
+/// One row per message of the same conversations (`trajectory_messages_v0`). Takes
+/// `policy`, the same bounds, and `roles` (empty-array sentinel, see
+/// [`scalar_ids_arg`]) so a caller filtering on `role` skips reading the content
+/// of the other messages, such as large tool results.
+const TRAJECTORY_MESSAGES_TABLE: &str = "trajectory_messages";
 /// Takes the same start_time bounds plus `eval_ids`, whose empty-array sentinel
 /// means "no filter" (see [`scalar_ids_arg`]).
 const EVALUATION_DATAPOINTS_TABLE: &str = "evaluation_datapoints";
@@ -87,7 +95,8 @@ const EVENT_CLUSTERS_ALL_TABLE: &str = "event_clusters_all";
 /// directly.
 const CLUSTERS_TABLE: &str = "clusters";
 /// 1970-01-01 UTC — the lower default when the query has no lower time bound.
-/// `trajectories_v0` reads this pair of defaults as "no bound" (migration 95).
+/// `trajectories_v0` / `trajectory_messages_v0` read this pair of defaults as
+/// "no bound" (migration 95).
 const DEFAULT_MIN_START_TIME: &str = "1970-01-01 00:00:00";
 /// 2099-12-31 UTC — the upper default when the query has no upper time bound.
 const DEFAULT_MAX_START_TIME: &str = "2099-12-31 00:00:00";
@@ -920,6 +929,17 @@ impl TableRegistry {
         // Kept out of `traces`: the view joined there would run on every
         // traces query, selected or not.
         let trajectories_columns = ["trace_id", "start_time", "trajectory"];
+        // The same messages one per row; `role` filters skip other messages' content.
+        let trajectory_messages_columns = [
+            "trace_id",
+            "start_time",
+            "message_index",
+            "span_id",
+            "is_output",
+            "position",
+            "role",
+            "message",
+        ];
 
         let dataset_datapoints_columns = [
             "id",
@@ -1113,6 +1133,10 @@ impl TableRegistry {
         tables.insert("traces", schema(&traces_columns));
         tables.insert("trace_outputs", schema(&trace_outputs_columns));
         tables.insert(TRAJECTORIES_TABLE, schema(&trajectories_columns));
+        tables.insert(
+            TRAJECTORY_MESSAGES_TABLE,
+            schema(&trajectory_messages_columns),
+        );
         tables.insert("dataset_datapoints", schema(&dataset_datapoints_columns));
         // same columns as dataset_datapoints, but the _v0 view only exposes the
         // latest version of each datapoint
@@ -2071,17 +2095,26 @@ impl VisitorMut for ViewRewriter<'_> {
             // post-aggregation HAVING predicates are intentionally excluded —
             // they can't be pushed to a pre-scan PREWHERE anyway.
             let where_clause = self.where_stack.last().and_then(|w| w.as_ref());
-            if source == TRACES_TABLE || source == TRAJECTORIES_TABLE {
+            if source == TRACES_TABLE
+                || source == TRAJECTORIES_TABLE
+                || source == TRAJECTORY_MESSAGES_TABLE
+            {
                 let (min_expr, max_expr) = traces_time_bound_args(where_clause, &alias_ident.value);
                 view_args.push(named_arg("min_start_time", min_expr));
                 view_args.push(named_arg("max_start_time", max_expr));
+                if source == TRAJECTORY_MESSAGES_TABLE {
+                    view_args.push(named_arg(
+                        "roles",
+                        scalar_ids_arg(where_clause, &alias_ident.value, "role", "toString"),
+                    ));
+                }
             } else if source == EVALUATION_DATAPOINTS_TABLE {
                 // Same bounds derivation as traces — the view exposes the trace's
                 // `start_time`.
                 let (min_expr, max_expr) = traces_time_bound_args(where_clause, &alias_ident.value);
                 view_args.push(named_arg(
                     "eval_ids",
-                    scalar_ids_arg(where_clause, &alias_ident.value, "evaluation_id"),
+                    scalar_ids_arg(where_clause, &alias_ident.value, "evaluation_id", "toUUID"),
                 ));
                 view_args.push(named_arg("min_start_time", min_expr));
                 view_args.push(named_arg("max_start_time", max_expr));
@@ -2092,7 +2125,7 @@ impl VisitorMut for ViewRewriter<'_> {
             {
                 view_args.push(named_arg(
                     "signal_ids",
-                    scalar_ids_arg(where_clause, &alias_ident.value, "signal_id"),
+                    scalar_ids_arg(where_clause, &alias_ident.value, "signal_id", "toUUID"),
                 ));
             }
             *args = Some(TableFunctionArgs {
@@ -2380,7 +2413,7 @@ fn merge(a: Option<String>, b: Option<String>, is_and: bool, lower: bool) -> Opt
 }
 
 /// Build the `min_start_time` / `max_start_time` argument expressions for a
-/// `traces_v1(...)` or `trajectories_v0(...)` call from the enclosing WHERE clause. Derived bounds are
+/// `traces_v1(...)`, `trajectories_v0(...)` or `trajectory_messages_v0(...)` call from the enclosing WHERE clause. Derived bounds are
 /// padded ±[`START_TIME_PADDING`]; missing bounds fall back to the broad epoch
 /// defaults so every trace stays visible.
 fn traces_time_bound_args(where_clause: Option<&Expr>, alias: &str) -> (Expr, Expr) {
@@ -2407,7 +2440,8 @@ fn traces_time_bound_args(where_clause: Option<&Expr>, alias: &str) -> (Expr, Ex
 
 /// Values a WHERE subtree restricts a scalar column to. `None` widens to every
 /// value, so it is always the safe answer: it costs speed, never rows. Shared
-/// by `evaluation_id` (`eval_ids`) and `signal_id` (`signal_ids`).
+/// by `evaluation_id` (`eval_ids`), `signal_id` (`signal_ids`) and the
+/// trajectory messages' `role` (`roles`).
 type ScalarIds = Option<Vec<Expr>>;
 
 /// A qualifier naming another relation is rejected so a joined table's column
@@ -2495,8 +2529,8 @@ fn extract_scalar_ids(expr: &Expr, alias: &str, column: &str) -> ScalarIds {
     }
 }
 
-/// A `{name: Array(...)}` bind is already an array, so wrapping it in `toUUID`
-/// would yield `toUUID(<array>)`, which ClickHouse rejects.
+/// A `{name: Array(...)}` bind is already an array, so wrapping it in the cast
+/// would yield e.g. `toUUID(<array>)`, which ClickHouse rejects.
 fn is_array_placeholder(expr: &Expr) -> bool {
     let Expr::Dictionary(fields) = deparen(expr) else {
         return false;
@@ -2508,8 +2542,9 @@ fn is_array_placeholder(expr: &Expr) -> bool {
 }
 
 /// The empty array is the view's "no filter" sentinel for `column`, so a WHERE
-/// we cannot narrow safely degrades to the unoptimized scan.
-fn scalar_ids_arg(where_clause: Option<&Expr>, alias: &str, column: &str) -> Expr {
+/// we cannot narrow safely degrades to the unoptimized scan. `cast` turns each
+/// value into the view parameter's element type (`toUUID`, `toString`).
+fn scalar_ids_arg(where_clause: Option<&Expr>, alias: &str, column: &str, cast: &str) -> Expr {
     let ids = where_clause
         .and_then(|w| extract_scalar_ids(w, alias, column))
         .unwrap_or_default();
@@ -2524,12 +2559,11 @@ fn scalar_ids_arg(where_clause: Option<&Expr>, alias: &str, column: &str) -> Exp
             named: false,
         });
     }
-    // `toUUID` so a string literal or placeholder matches the view's
-    // `Array(UUID)` parameter.
+    // Cast so a literal or placeholder matches the view's array parameter.
     Expr::Array(sqlparser::ast::Array {
         elem: ids
             .into_iter()
-            .map(|e| function_call("toUUID", vec![e]))
+            .map(|e| function_call(cast, vec![e]))
             .collect(),
         named: false,
     })

@@ -35,6 +35,7 @@ export const enumValues = {
   status: ["success", "error"],
   signal_run_status: ["PENDING", "PROCESSING", "COMPLETED", "FAILED", "UNKNOWN"],
   signal_run_mode: ["BATCH", "REALTIME", "UNKNOWN"],
+  trajectory_role: ["system", "user", "assistant", "tool", "tool_definitions", "other"],
 } as const satisfies Record<string, readonly string[]>;
 
 type EnumType = keyof typeof enumValues;
@@ -269,6 +270,29 @@ const tableSchemas: Record<string, TableSchema> = {
         description:
           "JSON array of messages, each {span_id, is_output, position, role, message}; message is stored as the instrumentation sent it. Assistant turns resent as history are left out",
       },
+    ],
+  },
+  trajectory_messages: {
+    description:
+      "The same messages as trajectories, one row per message; order a trace's messages by message_index. Filtering on role (= or IN) also skips reading the other messages' content, e.g. large tool results. Filter by trace_id (= or IN a traces subquery)",
+    columns: [
+      { name: "trace_id", type: "UUID", description: "ID of the trace" },
+      {
+        name: "start_time",
+        type: "DateTime64(9, 'UTC')",
+        description: "Start time of the trace's first LLM call",
+      },
+      {
+        name: "message_index",
+        type: "UInt32",
+        description:
+          "Order of the message in the trace's conversation (gaps where resent assistant turns were left out)",
+      },
+      { name: "span_id", type: "UUID", description: "The LLM span the message first appeared in" },
+      { name: "is_output", type: "Bool", description: "Whether the message was that span's output" },
+      { name: "position", type: "UInt32", description: "Index of the message in the span's input or output" },
+      { name: "role", type: "String", description: "Role of the message", enumType: "trajectory_role" },
+      { name: "message", type: "String", description: "The message as the instrumentation sent it (JSON)" },
     ],
   },
   dataset_datapoints: {

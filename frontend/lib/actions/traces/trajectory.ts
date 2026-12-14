@@ -7,29 +7,40 @@ const GetTrajectorySchema = z.object({
   traceId: z.guid(),
 });
 
-// The tab shows neither system prompts, tool definitions nor tool results, and they are often most of the payload.
+// The tab shows neither system prompts, tool definitions nor tool results. The role filter becomes the view's
+// `roles` argument, so ClickHouse does not read their content either; tool results are often most of it.
 const TRAJECTORY_QUERY = `
-  SELECT '[' || arrayStringConcat(
-    arrayFilter(
-      e -> JSONExtractString(e, 'role') NOT IN ('system', 'tool_definitions', 'tool'),
-      JSONExtractArrayRaw(trajectory)
-    ),
-    ','
-  ) || ']' AS trajectory
-  FROM trajectories
-  WHERE trace_id = {traceId: UUID}
+  SELECT span_id, is_output, position, role, message
+  FROM trajectory_messages
+  WHERE trace_id = {traceId: UUID} AND role IN ('user', 'assistant', 'other')
+  ORDER BY message_index
 `;
 
+interface TrajectoryMessageRow {
+  span_id: string;
+  is_output: boolean;
+  position: number;
+  role: string;
+  /** Raw JSON. */
+  message: string;
+}
+
 /**
- * The trace's LLM messages from the `trajectories` view as a JSON array string (`[]` for a trace without LLM
- * calls), without the roles the tab hides. Returned unparsed: it can be megabytes, and the client parses it anyway.
+ * The trace's LLM messages, without the roles the tab hides, as a JSON array string of `trajectories` elements
+ * (`[]` for a trace without LLM calls). Messages are spliced in unparsed: they can be megabytes, and the client
+ * parses them anyway.
  */
 export const getTrajectory = async (input: z.infer<typeof GetTrajectorySchema>): Promise<string> => {
   const { projectId, traceId } = GetTrajectorySchema.parse(input);
-  const rows = await executeQuery<{ trajectory: string }>({
+  const rows = await executeQuery<TrajectoryMessageRow>({
     query: TRAJECTORY_QUERY,
     parameters: { traceId },
     projectId,
   });
-  return rows[0]?.trajectory ?? "[]";
+  const elements = rows.map(
+    (r) =>
+      `{"span_id":${JSON.stringify(r.span_id)},"is_output":${r.is_output === true},"position":${Number(r.position)},` +
+      `"role":${JSON.stringify(r.role)},"message":${r.message}}`
+  );
+  return `[${elements.join(",")}]`;
 };

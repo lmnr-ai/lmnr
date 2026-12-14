@@ -256,6 +256,89 @@ fn test_trajectories_reject_unknown_column() {
     assert!(err.contains("input"), "got: {err}");
 }
 
+fn roles_of(query: &str) -> String {
+    let sql = validate_ok(query);
+    let n = norm(&sql);
+    let start = n.find("roles = ").expect("no roles in output; got: {n}");
+    let after = &n[start + "roles = ".len()..];
+    // An array literal, or a lone `{name: Array(...)}` bind.
+    let close = if after.starts_with('{') { '}' } else { ']' };
+    let end = after.find(close).expect("unterminated roles argument") + 1;
+    after[..end].to_string()
+}
+
+#[test]
+fn test_validate_trajectory_messages_select() {
+    // Takes `policy`, the start_time bounds and `roles`; the WHERE stays as written.
+    let result = validate_ok(
+        "SELECT message FROM trajectory_messages \
+         WHERE trace_id = '00000000-0000-0000-0000-000000000001' AND role IN ('user', 'assistant') \
+         ORDER BY message_index",
+    );
+    assert!(
+        contains_ws(
+            &result,
+            &format!(
+                "FROM trajectory_messages_v0(project_id = '{SAMPLE_PROJECT_ID}', policy = '{{}}', min_start_time = toDateTime64('1970-01-01 00:00:00', 9), max_start_time = toDateTime64('2099-12-31 00:00:00', 9), roles = [toString('user'), toString('assistant')]) AS trajectory_messages"
+            )
+        ),
+        "got: {result}"
+    );
+    assert!(
+        contains_ws(&result, "role IN ('user', 'assistant')"),
+        "got: {result}"
+    );
+}
+
+#[test]
+fn test_trajectory_message_roles_picked_up_from_where() {
+    assert_eq!(
+        roles_of("SELECT message FROM trajectory_messages WHERE role = 'assistant'"),
+        "[toString('assistant')]"
+    );
+    assert_eq!(
+        roles_of(
+            "SELECT m.message FROM trajectory_messages AS m \
+             WHERE m.trace_id IN (SELECT id FROM traces) AND (m.role = 'user' OR m.role = 'assistant')"
+        ),
+        "[toString('user'), toString('assistant')]"
+    );
+    // A lone array bind is the view argument as-is.
+    assert_eq!(
+        roles_of("SELECT message FROM trajectory_messages WHERE role IN {roles: Array(String)}"),
+        "{roles: Array(String)}"
+    );
+}
+
+#[test]
+fn test_trajectory_message_roles_widen_to_sentinel_when_unsafe() {
+    // Each of these wants messages of other roles too, or cannot be proven not to,
+    // so the view must read every role; the WHERE still filters correctly.
+    for q in [
+        "SELECT message FROM trajectory_messages WHERE trace_id = '00000000-0000-0000-0000-000000000001'",
+        "SELECT message FROM trajectory_messages WHERE role != 'tool'",
+        "SELECT message FROM trajectory_messages WHERE role NOT IN ('tool', 'system')",
+        "SELECT message FROM trajectory_messages WHERE role = 'user' OR is_output",
+        "SELECT message FROM trajectory_messages WHERE lower(role) = 'user'",
+        // A per-row column cannot become a scalar view argument.
+        "SELECT message FROM trajectory_messages WHERE role = message",
+        // Another relation's role must not be borrowed.
+        "SELECT m.message FROM trajectory_messages AS m WHERE other.role = 'user'",
+    ] {
+        assert_eq!(roles_of(q), "[]", "should have widened, query: {q}");
+    }
+}
+
+#[test]
+fn test_trajectory_message_roles_cannot_be_passed_by_user() {
+    validate(&format!(
+        "SELECT message FROM trajectory_messages_v0(project_id = '{SAMPLE_PROJECT_ID}', roles = ['user'])"
+    ))
+    .expect_err("_v0 view functions must not be callable directly");
+    validate("SELECT message FROM trajectory_messages(roles = ['user'])")
+        .expect_err("an allowlisted table must not be usable as a table function");
+}
+
 /// `trace_outputs` exposes `start_time`, not `updated_at`. The allowlist used to
 /// say the opposite, so a table-qualified `trace_outputs.updated_at` passed
 /// validation and then died in ClickHouse with UNKNOWN_IDENTIFIER, while the

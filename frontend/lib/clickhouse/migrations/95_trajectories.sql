@@ -1,9 +1,19 @@
--- `trajectories_v0(project_id, policy, min_start_time, max_start_time)`
--- (LAM-2703): one row per trace, `trajectory` a JSON array of every message
--- the trace's LLM / CACHED calls sent or produced, once each, in the order the
--- model first saw them. Each element is
--- `{"span_id", "is_output", "position", "role", "message"}`, where `message` is
--- the stored message as the instrumentation sent it.
+-- `trajectory_messages_v0(project_id, policy, min_start_time, max_start_time, roles)`
+-- (LAM-2703): one row per message the trace's LLM / CACHED calls sent or
+-- produced, once each. `message_index` orders a trace's messages in the order
+-- the model first saw them (gaps where echoes were dropped), and `message` is
+-- the stored message as the instrumentation sent it. `start_time` is the
+-- trace's first message, as in `trajectories`.
+--
+-- `roles` is the set of roles to return, `[]` for all. The query validator
+-- derives it from `role = ...` / `role IN (...)` in the caller's WHERE and
+-- keeps the WHERE, so it only saves work: content is not looked up for a
+-- message whose role is known from its span's hash roles and is outside the
+-- set. A message whose role is only known from its content is always looked up.
+--
+-- `trajectories_v0(project_id, policy, min_start_time, max_start_time)`: one
+-- row per trace, `trajectory` a JSON array of every message in order, each
+-- `{"span_id", "is_output", "position", "role", "message"}`.
 --
 -- Order and origin come from the trace's own `spans` hash arrays, not from
 -- the origin columns of `trajectory_content`: those record the first span
@@ -29,22 +39,34 @@
 --
 -- Filters on `trace_id` (`=`, `IN (subquery)`) reach the `spans` primary key.
 -- Start-time bounds select the traces with an LLM call in the window, then
--- read those traces whole, so a row is never a partial conversation and its
+-- read those traces whole, so a trajectory is never a partial conversation and
 -- `start_time` is the trace's first message. `spans` is keyed by trace first,
 -- so that selection scans the `start_time` of every span in the project.
 -- Not joined into `traces_v1`: ClickHouse keeps an unused JOIN in the plan,
 -- so every traces query would pay for it.
-CREATE VIEW IF NOT EXISTS trajectories_v0 SQL SECURITY INVOKER AS
+CREATE VIEW IF NOT EXISTS trajectory_messages_v0 SQL SECURITY INVOKER AS
 SELECT
     trace_id,
     start_time,
-    '[' || arrayStringConcat(arraySort(e -> e.1, groupArray((sort_key, element))).2, ',') || ']' AS trajectory
+    message_index,
+    span_id,
+    is_output,
+    position,
+    role,
+    content AS message
 FROM
 (
     SELECT
         trace_id,
         start_time,
-        sort_key,
+        message_index,
+        span_id,
+        is_output,
+        position,
+        agent,
+        time,
+        first_outputs,
+        content,
         if(
             known_role NOT IN ('', 'other'),
             known_role,
@@ -60,18 +82,13 @@ FROM
                     'assistant', 'system', 'system', 'tool', 'tool', 'tool', 'tool'],
                 'other'
             )
-        ) AS role,
-        '{"span_id":"' || toString(span_id)
-            || '","is_output":' || if(is_output, 'true', 'false')
-            || ',"position":' || toString(position)
-            || ',"role":"' || role
-            || '","message":' || content || '}' AS element
+        ) AS role
     FROM
     (
         SELECT
             trace_id,
             start_time,
-            (m.time, m.is_output, m.kind, m.position) AS sort_key,
+            toUInt32(n - 1) AS message_index,
             m.span_id AS span_id,
             m.is_output AS is_output,
             m.position AS position,
@@ -79,26 +96,27 @@ FROM
             m.agent AS agent,
             m.time AS time,
             first_outputs,
-            if(
+            multiIf(
                 m.inline != '',
                 m.inline,
-                if(
-                    JSONExtractBool({policy:String}, 'maskPii'),
-                    arrayMap(
-                        t -> if(tupleElement(t, 3), apply_pii_masks(tupleElement(t, 1), tupleElement(t, 2)), '"[PII_MASKED_UNAVAILABLE]"'),
-                        [if(
-                            dictHas('trajectory_content_dict', tuple(project_id, m.group_id, m.hash)),
-                            dictGetOrDefault('trajectory_content_dict', ('content', 'content_masks', 'pii_checked'), tuple(project_id, m.group_id, m.hash), ('', [], false)),
-                            dictGetOrDefault('unique_content_dict', ('content', 'content_masks', 'pii_checked'), tuple(project_id, m.group_id, m.hash), ('', [], false))
-                        )]
-                    )[1],
-                    multiIf(
+                -- Outside the requested roles: never returned, so never read.
+                NOT (empty({roles:Array(String)}) OR has({roles:Array(String)}, m.role) OR m.role IN ('', 'other')),
+                'null',
+                JSONExtractBool({policy:String}, 'maskPii'),
+                arrayMap(
+                    t -> if(tupleElement(t, 3), apply_pii_masks(tupleElement(t, 1), tupleElement(t, 2)), '"[PII_MASKED_UNAVAILABLE]"'),
+                    [if(
                         dictHas('trajectory_content_dict', tuple(project_id, m.group_id, m.hash)),
-                        dictGetOrDefault('trajectory_content_dict', 'content', tuple(project_id, m.group_id, m.hash), 'null'),
-                        dictHas('unique_content_dict', tuple(project_id, m.group_id, m.hash)),
-                        dictGetOrDefault('unique_content_dict', 'content', tuple(project_id, m.group_id, m.hash), 'null'),
-                        dictGetOrDefault('deduped_content_dict', 'content', tuple(project_id, m.hash), 'null')
-                    )
+                        dictGetOrDefault('trajectory_content_dict', ('content', 'content_masks', 'pii_checked'), tuple(project_id, m.group_id, m.hash), ('', [], false)),
+                        dictGetOrDefault('unique_content_dict', ('content', 'content_masks', 'pii_checked'), tuple(project_id, m.group_id, m.hash), ('', [], false))
+                    )]
+                )[1],
+                multiIf(
+                    dictHas('trajectory_content_dict', tuple(project_id, m.group_id, m.hash)),
+                    dictGetOrDefault('trajectory_content_dict', 'content', tuple(project_id, m.group_id, m.hash), 'null'),
+                    dictHas('unique_content_dict', tuple(project_id, m.group_id, m.hash)),
+                    dictGetOrDefault('unique_content_dict', 'content', tuple(project_id, m.group_id, m.hash), 'null'),
+                    dictGetOrDefault('deduped_content_dict', 'content', tuple(project_id, m.hash), 'null')
                 )
             ) AS content
         FROM
@@ -107,15 +125,16 @@ FROM
                 project_id,
                 trace_id,
                 min(message.time) AS start_time,
-                groupArray(message) AS messages,
+                -- At one instant inputs precede outputs and tool definitions
+                -- precede messages.
+                arraySort(x -> (x.1, x.2, x.3, x.4), groupArray(message)) AS messages,
                 minMapIf(map(message.agent, message.time), message.is_output) AS first_outputs
             FROM
             (
                 SELECT
                     project_id,
                     trace_id,
-                    -- The earliest occurrence; at one instant inputs precede
-                    -- outputs and tool definitions precede messages.
+                    -- The earliest occurrence.
                     CAST(
                         argMin(item, (item.1, item.2, item.3, item.4)),
                         'Tuple(time DateTime64(9, \'UTC\'), is_output Bool, kind UInt8, position UInt32, role String, hash FixedString(32), group_id String, span_id UUID, agent FixedString(32), inline String)'
@@ -164,6 +183,58 @@ FROM
                         )) AS item
                     FROM
                     (
+                        -- Spans hashed on both sides never select `input` / `output`: tool
+                        -- spans in the same granules keep their payloads there, and coding
+                        -- agents' tool outputs are large. The second branch reads them for
+                        -- the other LLM spans; ClickHouse moves its size checks to PREWHERE,
+                        -- so granules without such a span skip both columns.
+                        WITH
+                            dictGetOrDefault(
+                                'trace_access_policy_dict',
+                                ('user_id', 'metadata'),
+                                (project_id, trace_id),
+                                ('', '')
+                            ) AS trace_scope
+                        SELECT
+                            project_id,
+                            trace_id,
+                            span_id,
+                            start_time,
+                            -- An unset OTLP end is the epoch.
+                            greatest(end_time, start_time) AS out_time,
+                            if(session_id != '', session_id, toString(trace_id)) AS group_id,
+                            input_message_hashes,
+                            output_message_hashes,
+                            tool_definitions_hash,
+                            if(
+                                length(input_message_roles) = length(input_message_hashes),
+                                arrayMap(x -> toString(x), input_message_roles),
+                                arrayResize([''], length(input_message_hashes), '')
+                            ) AS input_roles,
+                            '' AS raw_input,
+                            '' AS raw_output
+                        FROM spans
+                        WHERE project_id = {project_id:UUID}
+                            AND span_type IN (1, 8)
+                            -- The bounds pick traces, never spans: a trace with a call in
+                            -- the window is read whole. The validator's defaults mean no
+                            -- bound, and skip the project-wide trace set.
+                            AND (
+                                ({min_start_time:DateTime64(9)} <= toDateTime64('1970-01-01 00:00:00', 9)
+                                    AND {max_start_time:DateTime64(9)} >= toDateTime64('2099-12-31 00:00:00', 9))
+                                OR trace_id IN (
+                                    SELECT trace_id
+                                    FROM spans
+                                    WHERE project_id = {project_id:UUID}
+                                        AND span_type IN (1, 8)
+                                        AND start_time >= {min_start_time:DateTime64(9)}
+                                        AND start_time <= {max_start_time:DateTime64(9)}
+                                )
+                            )
+                            AND input_message_hashes.size0 > 0
+                            AND output_message_hashes.size0 > 0
+                            AND trace_visible(tupleElement(trace_scope, 1), tupleElement(trace_scope, 2), {policy:String})
+                        UNION ALL
                         WITH
                             JSONExtractBool({policy:String}, 'maskPii') AS mask_pii,
                             dictGetOrDefault(
@@ -201,6 +272,8 @@ FROM
                         FROM spans
                         WHERE project_id = {project_id:UUID}
                             AND span_type IN (1, 8)
+                            -- Sizes only: the hash arrays themselves are read once, by the branch above.
+                            AND (input_message_hashes.size0 = 0 OR output_message_hashes.size0 = 0)
                             -- The bounds pick traces, never spans: a trace with a call in
                             -- the window is read whole. The validator's defaults mean no
                             -- bound, and skip the project-wide trace set.
@@ -223,7 +296,7 @@ FROM
             )
             GROUP BY project_id, trace_id
         )
-        ARRAY JOIN messages AS m
+        ARRAY JOIN messages AS m, arrayEnumerate(messages) AS n
     )
     -- An assistant turn resent after its agent's first output is an echo.
     WHERE NOT (
@@ -231,6 +304,32 @@ FROM
         AND NOT is_output
         AND mapContains(first_outputs, agent)
         AND time > first_outputs[agent]
+    )
+        AND (empty({roles:Array(String)}) OR has({roles:Array(String)}, role))
+);
+
+CREATE VIEW IF NOT EXISTS trajectories_v0 SQL SECURITY INVOKER AS
+SELECT
+    trace_id,
+    start_time,
+    '[' || arrayStringConcat(arraySort(e -> e.1, groupArray((message_index, element))).2, ',') || ']' AS trajectory
+FROM
+(
+    SELECT
+        trace_id,
+        start_time,
+        message_index,
+        '{"span_id":"' || toString(span_id)
+            || '","is_output":' || if(is_output, 'true', 'false')
+            || ',"position":' || toString(position)
+            || ',"role":"' || role
+            || '","message":' || message || '}' AS element
+    FROM trajectory_messages_v0(
+        project_id = {project_id:UUID},
+        policy = {policy:String},
+        min_start_time = {min_start_time:DateTime64(9)},
+        max_start_time = {max_start_time:DateTime64(9)},
+        roles = []
     )
 )
 GROUP BY trace_id, start_time;
