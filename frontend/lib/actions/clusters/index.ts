@@ -8,28 +8,6 @@ import { outsideShownClustersCondition, SHOWN_CLUSTER_CONDITION, shownClusterIds
 
 export { type EventCluster } from "./types";
 
-/** The shown clusters (`visibility.ts`) among the given signals' clusters, or among `clusterIds`. */
-export async function getShownClusterIds({
-  projectId,
-  signalIds,
-  clusterIds,
-}: {
-  projectId: string;
-  signalIds: string[];
-  clusterIds?: string[];
-}): Promise<Set<string>> {
-  if (signalIds.length === 0 || clusterIds?.length === 0) return new Set();
-  const condition = clusterIds
-    ? "signal_id IN {signalIds: Array(UUID)} AND id IN {clusterIds: Array(UUID)}"
-    : "signal_id IN {signalIds: Array(UUID)}";
-  const rows = await executeQuery<{ id: string }>({
-    query: shownClusterIdsQuery(condition),
-    parameters: { signalIds, ...(clusterIds ? { clusterIds } : {}) },
-    projectId,
-  });
-  return new Set(rows.map((r) => r.id));
-}
-
 export const GetEventClustersSchema = z.object({
   ...TimeRangeSchema.shape,
   projectId: z.guid(),

@@ -9,6 +9,7 @@ import { ApiError } from "@/lib/api/errors";
 import { db } from "@/lib/db/drizzle";
 import { signalClusterArchives, signalClusterReports } from "@/lib/db/migrations/schema";
 
+import { NEW_CLUSTER_DELAY_MS, reportAfterDelay } from "./report-run";
 import { type ClusterScope, type ClusterScopeInput, resolveClusterScope } from "./scope";
 import { type ClusterReport, REPORT_STALE_MINUTES } from "./types";
 
@@ -109,29 +110,39 @@ async function sendClusterNotification(
 }
 
 async function writeReport(scope: ClusterScope, sessionId: string, notify: ClusterNotice | undefined) {
-  const report = await runReport(scope, sessionId);
+  const report = await runReport(scope, sessionId, notify);
   if (notify) await sendClusterNotification(scope, notify, report);
 }
 
 /** Runs the agent and settles the row; returns the report, or null when the run failed. */
-async function runReport(scope: ClusterScope, sessionId: string): Promise<string | null> {
+async function runReport(
+  scope: ClusterScope,
+  sessionId: string,
+  notify: ClusterNotice | undefined
+): Promise<string | null> {
   const { projectId, clusterId } = scope;
   try {
-    const { answer, error } = await answerHeadlessTurn({
-      source: "report",
-      projectId,
-      userId: null,
-      conversationId: sessionId,
-      message: reportPrompt(scope),
-      // Ends before the row counts as stale, so a retry never runs alongside a live run.
-      timeoutMs: (REPORT_STALE_MINUTES - 5) * 60_000,
+    const outcome = await reportAfterDelay({
+      runAgent: (timeoutMs) =>
+        answerHeadlessTurn({
+          source: "report",
+          projectId,
+          userId: null,
+          conversationId: sessionId,
+          message: reportPrompt(scope),
+          timeoutMs,
+        }),
+      // The delay and the agent end before the row counts as stale, so a retry never runs alongside a live run.
+      budgetMs: (REPORT_STALE_MINUTES - 5) * 60_000,
+      // Only a cluster clustering just created can be missing from `clusters_dict`.
+      delayMs: notify === "new" ? NEW_CLUSTER_DELAY_MS : 0,
     });
-    if (error || !answer.trim()) {
-      await settle(clusterId, sessionId, { status: "failed", error: error ?? "The agent finished without a report" });
+    if ("error" in outcome) {
+      await settle(clusterId, sessionId, { status: "failed", error: outcome.error });
       return null;
     }
-    await settle(clusterId, sessionId, { status: "done", content: answer, error: null });
-    return answer;
+    await settle(clusterId, sessionId, { status: "done", content: outcome.report, error: null });
+    return outcome.report;
   } catch (error) {
     console.error(`[cluster-report] ${clusterId} failed:`, error);
     await settle(clusterId, sessionId, {
