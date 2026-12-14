@@ -102,7 +102,7 @@ const createTraceViewStore = (options?: {
       },
       {
         name: options?.storeKey ?? "trace-view-state",
-        version: 2,
+        version: 3,
         migrate: (persistedState, version) => {
           if (!persistedState || typeof persistedState !== "object") return persistedState as TraceViewStore;
           const s = persistedState as Record<string, unknown>;
@@ -120,10 +120,13 @@ const createTraceViewStore = (options?: {
             delete s.chatPanelWidth;
           }
 
+          // Trajectory became the default view; tree and custom stay a deliberate pick.
+          if (version < 3 && (s.tab === undefined || s.tab === "transcript")) s.tab = "trajectory";
+
           return persistedState as TraceViewStore;
         },
         partialize: (state) => {
-          const persistentTabs = ["tree", "transcript", "custom"] as const;
+          const persistentTabs = ["tree", "transcript", "trajectory", "custom"] as const;
           const tabToPersist = persistentTabs.includes(state.tab as any) ? state.tab : undefined;
 
           return {
@@ -135,11 +138,11 @@ const createTraceViewStore = (options?: {
         },
         merge: (persistedState, currentState) => {
           const persisted = (persistedState ?? {}) as Record<string, unknown>;
-          const validTabs = ["tree", "transcript", "custom"] as const;
+          const validTabs = ["tree", "transcript", "trajectory", "custom"] as const;
           const tab =
             persisted.tab && validTabs.includes(persisted.tab as (typeof validTabs)[number])
               ? (persisted.tab as TraceViewStore["tab"])
-              : "transcript";
+              : "trajectory";
 
           const t = persisted.targets as Partial<Targets> | undefined;
           const targets: Targets =

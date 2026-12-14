@@ -235,8 +235,11 @@ export const MessageWrapper = ({
   hasMatches = false,
   headerAction,
   highlighted = false,
+  stickyRole = true,
 }: PropsWithChildren<{
   role?: string;
+  /** Pin the role header while the card spans the list's top. Off in virtualized lists, whose rows are transformed. */
+  stickyRole?: boolean;
   /** Right-aligned in the role header; revealed on hover via `group-hover/span-message`. */
   headerAction?: ReactNode;
   /** Briefly marks the message a link opened. */
@@ -250,7 +253,7 @@ export const MessageWrapper = ({
   return (
     // The tab sits outside the body's clip so, pinned, it can cover the body's side borders.
     <div ref={cardRef} className="group/span-message relative rounded-lg scroll-mt-16">
-      {role && <RoleTab role={role} action={headerAction} sticky />}
+      {role && <RoleTab role={role} action={headerAction} sticky={stickyRole} />}
       {/* overflow-clip (not hidden): clips to radius without creating a scroll container, so sticky still pins. */}
       <ElevatedSurface
         offset={1}

@@ -5,7 +5,7 @@
 //! ClickHouse functions that can reach the filesystem / network / other
 //! tenants, rejects `project_id` access and unknown table-qualified columns,
 //! and rewrites allowed table references to their project-scoped view
-//! functions (`_v0`, or `_v1` for the views that also take an access policy).
+//! functions (`_v0`, or `_v1` for `spans` and `traces`).
 
 use std::any::TypeId;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -24,9 +24,9 @@ use sqlparser::tokenizer::{Span, Token, TokenWithSpan, Tokenizer, Whitespace};
 use uuid::Uuid;
 
 const VIEW_VERSION: &str = "v0";
-/// Views that take the role-derived `policy` JSON argument (migration 64,
-/// docs/internal/rbac.md). Parameterized views have no default arguments, so a
-/// table moves here only together with its `_v1` view.
+/// `spans` and `traces` moved to `_v1` views when they gained the `policy`
+/// argument (migration 64, docs/internal/rbac.md): parameterized views have no
+/// default arguments. Views created with `policy` keep `_v0`.
 const POLICY_VIEW_VERSION: &str = "v1";
 const SPANS_TABLE: &str = "spans";
 
@@ -39,13 +39,13 @@ fn source_table(table_name: &str) -> &str {
     }
 }
 
-/// Whether `table_name` resolves to a `_v1` view that takes `policy`.
+/// Whether `table_name` resolves to a view that takes `policy`.
 fn takes_policy(table_name: &str) -> bool {
     table_name == SPANS_TABLE || table_name == TRACES_TABLE || table_name == TRAJECTORIES_TABLE
 }
 
 fn view_version(table_name: &str) -> &'static str {
-    if takes_policy(table_name) {
+    if table_name == SPANS_TABLE || table_name == TRACES_TABLE {
         POLICY_VIEW_VERSION
     } else {
         VIEW_VERSION
@@ -64,7 +64,7 @@ fn view_name(table_name: &str) -> String {
 /// see [`START_TIME_PADDING`]); when the query has no time filter on traces, the
 /// broad epoch defaults below are used so every trace is visible.
 const TRACES_TABLE: &str = "traces";
-/// One row per trace with its LLM messages (`trajectories_v1`, ClickHouse
+/// One row per trace with its LLM messages (`trajectories_v0`, ClickHouse
 /// migration 95). Takes `policy` and the same start_time bounds as `traces`.
 const TRAJECTORIES_TABLE: &str = "trajectories";
 /// Takes the same start_time bounds plus `eval_ids`, whose empty-array sentinel
@@ -87,7 +87,7 @@ const EVENT_CLUSTERS_ALL_TABLE: &str = "event_clusters_all";
 /// directly.
 const CLUSTERS_TABLE: &str = "clusters";
 /// 1970-01-01 UTC — the lower default when the query has no lower time bound.
-/// `trajectories_v1` reads this pair of defaults as "no bound" (migration 95).
+/// `trajectories_v0` reads this pair of defaults as "no bound" (migration 95).
 const DEFAULT_MIN_START_TIME: &str = "1970-01-01 00:00:00";
 /// 2099-12-31 UTC — the upper default when the query has no upper time bound.
 const DEFAULT_MAX_START_TIME: &str = "2099-12-31 00:00:00";
@@ -1192,7 +1192,7 @@ impl QueryValidator {
     /// Validates and secures a SQL query using virtual views. Returns the
     /// rewritten query and the tables it reads, or an error message describing
     /// why it was rejected. `policy` is the JSON `AccessPolicy` literal passed
-    /// to every `_v1` view (`{}` = unrestricted).
+    /// to every view that takes one (`{}` = unrestricted).
     pub fn validate_and_secure_query(
         &self,
         sql_query: &str,
@@ -1953,7 +1953,7 @@ impl Visitor for PostRewriteChecker<'_> {
 struct ViewRewriter<'a> {
     registry: &'a TableRegistry,
     project_id: &'a str,
-    /// JSON `AccessPolicy` literal for the `_v1` views.
+    /// JSON `AccessPolicy` literal for the views that take one.
     policy: &'a str,
     cte_names: HashSet<String>,
     array_join_operands: &'a HashSet<Span>,
@@ -2380,7 +2380,7 @@ fn merge(a: Option<String>, b: Option<String>, is_and: bool, lower: bool) -> Opt
 }
 
 /// Build the `min_start_time` / `max_start_time` argument expressions for a
-/// `traces_v1(...)` or `trajectories_v1(...)` call from the enclosing WHERE clause. Derived bounds are
+/// `traces_v1(...)` or `trajectories_v0(...)` call from the enclosing WHERE clause. Derived bounds are
 /// padded ±[`START_TIME_PADDING`]; missing bounds fall back to the broad epoch
 /// defaults so every trace stays visible.
 fn traces_time_bound_args(where_clause: Option<&Expr>, alias: &str) -> (Expr, Expr) {

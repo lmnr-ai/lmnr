@@ -226,7 +226,7 @@ fn test_validate_trajectories_select() {
         contains_ws(
             &result,
             &format!(
-                "FROM trajectories_v1(project_id = '{SAMPLE_PROJECT_ID}', policy = '{{}}', min_start_time = toDateTime64('1970-01-01 00:00:00', 9), max_start_time = toDateTime64('2099-12-31 00:00:00', 9)) AS trajectories"
+                "FROM trajectories_v0(project_id = '{SAMPLE_PROJECT_ID}', policy = '{{}}', min_start_time = toDateTime64('1970-01-01 00:00:00', 9), max_start_time = toDateTime64('2099-12-31 00:00:00', 9)) AS trajectories"
             )
         ),
         "got: {result}"
@@ -242,7 +242,7 @@ fn test_trajectories_time_range_query() {
         contains_ws(
             &result,
             &format!(
-                "trajectories_v1(project_id = '{SAMPLE_PROJECT_ID}', policy = '{{}}', min_start_time = toDateTime64('2024-01-01', 9) - INTERVAL 3 HOUR, max_start_time = toDateTime64('2024-01-02', 9) + INTERVAL 3 HOUR) AS trajectories"
+                "trajectories_v0(project_id = '{SAMPLE_PROJECT_ID}', policy = '{{}}', min_start_time = toDateTime64('2024-01-01', 9) - INTERVAL 3 HOUR, max_start_time = toDateTime64('2024-01-02', 9) + INTERVAL 3 HOUR) AS trajectories"
             )
         ),
         "got: {result}"
@@ -2539,7 +2539,7 @@ fn test_policy_reaches_trajectories() {
         contains_ws(
             &result,
             &format!(
-                "trajectories_v1(project_id = '{SAMPLE_PROJECT_ID}', policy = '{{\"maskPii\":true}}', min_start_time = toDateTime64('1970-01-01 00:00:00', 9), max_start_time = toDateTime64('2099-12-31 00:00:00', 9)) AS j"
+                "trajectories_v0(project_id = '{SAMPLE_PROJECT_ID}', policy = '{{\"maskPii\":true}}', min_start_time = toDateTime64('1970-01-01 00:00:00', 9), max_start_time = toDateTime64('2099-12-31 00:00:00', 9)) AS j"
             )
         ),
         "got: {result}"

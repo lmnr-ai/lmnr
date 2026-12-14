@@ -1,26 +1,33 @@
 import { List } from "lucide-react";
+import { shallow } from "zustand/shallow";
 
+import { useTraceViewBaseStore } from "@/components/traces/trace-view/store/base";
+import { useTrajectory } from "@/components/traces/trace-view/trajectory/use-trajectory";
 import { useTraceViewTab } from "@/components/traces/trace-view/use-trace-view-tab";
 import { Button } from "@/components/ui/button";
 import { track } from "@/lib/posthog";
 
-/** The trajectory shows LLM messages only; tool spans, timings and costs live in the transcript. */
-export default function SwitchToTranscript({ message }: { message: string }) {
+/** Offered only when the trajectory failed to load or looks incomplete next to the trace's LLM calls. */
+export default function SwitchToTranscript() {
   const [, setTab] = useTraceViewTab();
+  const { trace, spans, isSpansLoading } = useTraceViewBaseStore(
+    (state) => ({ trace: state.trace, spans: state.spans, isSpansLoading: state.isSpansLoading }),
+    shallow
+  );
+  const { incomplete } = useTrajectory(trace?.id, spans, isSpansLoading);
+  if (!incomplete) return null;
+
   return (
-    <div className="flex items-center gap-2 border-b px-3 py-1.5 text-xs text-muted-foreground">
-      <span className="min-w-0 flex-1 truncate">{message}</span>
-      <Button
-        variant="ghost"
-        className="h-6 shrink-0 px-1.5 text-xs"
-        onClick={() => {
-          track("traces", "view_switched", { from: "trajectory", to: "transcript" });
-          setTab("transcript");
-        }}
-      >
-        <List data-icon="inline-start" size={12} className="mr-1" />
-        Switch to transcript
-      </Button>
-    </div>
+    <Button
+      variant="ghost"
+      className="flex h-6 shrink-0 items-center bg-emphasis-1 px-1.5 hover:overlay-hover active:overlay-selected"
+      onClick={() => {
+        track("traces", "view_switched", { from: "trajectory", to: "transcript" });
+        setTab("transcript");
+      }}
+    >
+      <List data-icon="inline-start" size={14} className="flex-shrink-0" />
+      <span className="ml-1">Show transcript</span>
+    </Button>
   );
 }

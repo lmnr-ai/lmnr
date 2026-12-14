@@ -20,6 +20,7 @@ import CondensedTimeline from "./condensed-timeline";
 import CustomView from "./custom-view";
 import Header from "./header";
 import Trajectory from "./trajectory";
+import SwitchToTranscript from "./trajectory/switch-to-transcript";
 import Transcript from "./transcript";
 import Tree from "./tree";
 
@@ -143,6 +144,7 @@ function TracePanel({ traceId, handleClose, handleSpanSelect, fetchSpans, isLoad
                 <div className="flex items-center justify-between gap-2 w-full min-w-0">
                   <div className="flex items-center gap-2 min-w-0 overflow-hidden">
                     <ViewDropdown />
+                    {tab === "trajectory" && <SwitchToTranscript />}
                     {trace && (
                       <TraceStatsShields
                         className="min-w-0 overflow-hidden"

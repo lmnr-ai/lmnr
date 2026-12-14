@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 
 import {
   buildTrajectoryRows,
+  isTrajectoryIncomplete,
   parseTrajectory,
   type TrajectoryElement,
   type TrajectoryRow,
@@ -18,9 +19,7 @@ const el = (
 ): TrajectoryElement => ({ span_id: span, is_output: isOutput, position, role, message });
 
 const kinds = (rows: TrajectoryRow[]) =>
-  rows.map((r) =>
-    r.kind === "message" ? `${r.kind}:${r.role}` : r.kind === "history" ? `history:${r.count}` : r.kind
-  );
+  rows.map((r) => (r.kind === "message" ? `${r.kind}:${r.role}` : `history:${r.count}`));
 
 describe("trajectoryRunStart", () => {
   it("starts a single-turn trace at its system prompt", () => {
@@ -54,15 +53,14 @@ describe("buildTrajectoryRows", () => {
     el("a", "assistant", { role: "assistant", content: "a2" }, true),
   ]);
 
-  it("folds replayed history but keeps the system prompt and tools", () => {
+  it("folds replayed history but keeps the system prompt, and drops tool definitions", () => {
     const rows = buildTrajectoryRows(chat, new Map(), false);
-    assert.deepEqual(kinds(rows), ["tools", "message:system", "history:2", "message:user", "message:assistant"]);
+    assert.deepEqual(kinds(rows), ["message:system", "history:2", "message:user", "message:assistant"]);
   });
 
   it("shows the history when expanded, after its toggle", () => {
     const rows = buildTrajectoryRows(chat, new Map(), true);
     assert.deepEqual(kinds(rows), [
-      "tools",
       "message:system",
       "history:2",
       "message:user",
@@ -114,5 +112,29 @@ describe("buildTrajectoryRows", () => {
         [null, false],
       ]
     );
+  });
+});
+
+describe("isTrajectoryIncomplete", () => {
+  const calls = (n: number) =>
+    parseTrajectory(
+      Array.from({ length: n }, (_, i) => el(`s${i}`, "assistant", { role: "assistant", content: `a${i}` }, true))
+    );
+
+  it("is complete when most calls contributed a message", () => {
+    assert.equal(isTrajectoryIncomplete(calls(8), 10), false);
+  });
+
+  it("is incomplete when empty or unreadable", () => {
+    assert.equal(isTrajectoryIncomplete([], 3), true);
+    assert.equal(isTrajectoryIncomplete(parseTrajectory([el("a", "user", null)]), 1), true);
+  });
+
+  it("is incomplete when far fewer calls than the trace made show up", () => {
+    assert.equal(isTrajectoryIncomplete(calls(4), 10), true);
+  });
+
+  it("never flags a trace without LLM calls", () => {
+    assert.equal(isTrajectoryIncomplete([], 0), false);
   });
 });

@@ -6,15 +6,12 @@ import { shallow } from "zustand/shallow";
 import { buildToolNameMap } from "@/components/traces/span-view/messages";
 import { type TraceViewSpan, useTraceViewBaseStore } from "@/components/traces/trace-view/store/base";
 import { computeSubagentGroups } from "@/components/traces/trace-view/store/utils";
-import SwitchToTranscript from "@/components/traces/trace-view/trajectory/switch-to-transcript";
 import TrajectoryRowView from "@/components/traces/trace-view/trajectory/trajectory-row";
 import { useTrajectory } from "@/components/traces/trace-view/trajectory/use-trajectory";
 import { Skeleton } from "@/components/ui/skeleton";
 import { track } from "@/lib/posthog";
 import { buildTrajectoryRows, type TrajectorySpanGroup } from "@/lib/traces/trajectory";
 import { cn } from "@/lib/utils";
-
-const NOTICE = "Every LLM message once, in the order the model first saw it, as your instrumentation sent it.";
 
 interface TrajectoryProps {
   onSpanSelect: (span?: TraceViewSpan) => void;
@@ -98,18 +95,14 @@ const Trajectory = ({ onSpanSelect }: TrajectoryProps) => {
 
   if (error || rows.length === 0) {
     return (
-      <div className="flex flex-1 flex-col">
-        <SwitchToTranscript message={NOTICE} />
-        <div className="flex flex-1 items-center justify-center p-8 text-center text-base text-secondary-foreground">
-          {error ? `Failed to load the trajectory: ${error.message}` : "This trace has no LLM messages."}
-        </div>
+      <div className="flex flex-1 items-center justify-center p-8 text-center text-base text-secondary-foreground">
+        {error ? `Failed to load the trajectory: ${error.message}` : "No messages stored for this trace."}
       </div>
     );
   }
 
   return (
     <div className="flex h-full w-full flex-1 flex-col overflow-hidden">
-      <SwitchToTranscript message={NOTICE} />
       <div
         ref={scrollRef}
         className="styled-scrollbar relative grow overflow-x-hidden"

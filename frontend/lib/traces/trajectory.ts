@@ -25,14 +25,28 @@ export interface TrajectoryMessage {
   message: unknown;
 }
 
+/** Tool definitions are left out: the trajectory shows the conversation only. */
 export const parseTrajectory = (elements: TrajectoryElement[]): TrajectoryMessage[] =>
-  elements.map((e) => ({
-    spanId: e.span_id,
-    isOutput: e.is_output,
-    position: e.position,
-    role: e.role,
-    message: e.message,
-  }));
+  elements
+    .filter((e) => e.role !== "tool_definitions")
+    .map((e) => ({
+      spanId: e.span_id,
+      isOutput: e.is_output,
+      position: e.position,
+      role: e.role,
+      message: e.message,
+    }));
+
+/**
+ * Whether the trajectory misses much of what the trace's LLM calls exchanged, so the transcript is worth offering:
+ * nothing readable (content no longer stored), or messages from fewer than half of the calls. Every call adds at
+ * least its output unless it repeats an earlier one, so a healthy trajectory references most calls.
+ */
+export const isTrajectoryIncomplete = (messages: TrajectoryMessage[], llmCalls: number): boolean => {
+  if (llmCalls === 0) return false;
+  const spans = new Set(messages.filter((m) => m.message !== null).map((m) => m.spanId));
+  return spans.size === 0 || spans.size * 2 < llmCalls;
+};
 
 /** Subagent a span ran in, from `computeSubagentGroups`. */
 export interface TrajectorySpanGroup {
@@ -51,7 +65,6 @@ interface RowPlacement {
 
 export type TrajectoryRow =
   | { kind: "history"; key: string; count: number; expanded: boolean }
-  | (RowPlacement & { kind: "tools"; key: string; definitions: unknown })
   | (RowPlacement & {
       kind: "message";
       key: string;
@@ -60,8 +73,6 @@ export type TrajectoryRow =
       segment: ProcessedMessages;
       localIndex: number;
     });
-
-const isContext = (role: TrajectoryRole) => role === "system" || role === "tool_definitions";
 
 /**
  * Index of the first message of this trace's own run: the last user message before the first output, with the user
@@ -73,13 +84,13 @@ export const trajectoryRunStart = (messages: TrajectoryMessage[]): number => {
   if (firstOutput <= 0) return 0;
   let start = findLastIndex(messages, (m) => m.role === "user", firstOutput - 1);
   if (start <= 0) return 0;
-  while (start > 0 && (messages[start - 1].role === "user" || isContext(messages[start - 1].role))) start--;
+  while (start > 0 && (messages[start - 1].role === "user" || messages[start - 1].role === "system")) start--;
   return start;
 };
 
-/** History rows the fold hides: system prompts and tool definitions stay visible. */
+/** History rows the fold hides: system prompts stay visible. */
 export const isFoldedHistory = (message: TrajectoryMessage, index: number, runStart: number) =>
-  index < runStart && !isContext(message.role);
+  index < runStart && message.role !== "system";
 
 /**
  * Rows to render. Consecutive messages of one span side are parsed together: input and output formats differ, and
@@ -119,12 +130,6 @@ export const buildTrajectoryRows = (
       }
     }
 
-    if (m.role === "tool_definitions") {
-      rows.push({ kind: "tools", key: `tools-${i}`, definitions: normalizeSpanPayload(m.message), ...place(m) });
-      i++;
-      continue;
-    }
-
     // A segment never crosses the history boundary, so folding hides whole segments.
     const folded = isFoldedHistory(m, i, runStart);
     let end = i + 1;
@@ -132,7 +137,6 @@ export const buildTrajectoryRows = (
       end < messages.length &&
       messages[end].spanId === m.spanId &&
       messages[end].isOutput === m.isOutput &&
-      messages[end].role !== "tool_definitions" &&
       isFoldedHistory(messages[end], end, runStart) === folded
     ) {
       end++;

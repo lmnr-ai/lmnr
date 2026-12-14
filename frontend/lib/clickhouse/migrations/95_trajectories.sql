@@ -1,4 +1,4 @@
--- `trajectories_v1(project_id, policy, min_start_time, max_start_time)`
+-- `trajectories_v0(project_id, policy, min_start_time, max_start_time)`
 -- (LAM-2703): one row per trace, `trajectory` a JSON array of every message
 -- the trace's LLM / CACHED calls sent or produced, once each, in the order the
 -- model first saw them. Each element is
@@ -34,7 +34,7 @@
 -- so that selection scans the `start_time` of every span in the project.
 -- Not joined into `traces_v1`: ClickHouse keeps an unused JOIN in the plan,
 -- so every traces query would pay for it.
-CREATE VIEW IF NOT EXISTS trajectories_v1 SQL SECURITY INVOKER AS
+CREATE VIEW IF NOT EXISTS trajectories_v0 SQL SECURITY INVOKER AS
 SELECT
     trace_id,
     start_time,

@@ -3,8 +3,6 @@ import { memo, type ReactNode } from "react";
 
 import { MessageWrapper } from "@/components/traces/span-view/common";
 import { renderMessageContent } from "@/components/traces/span-view/messages";
-import ContentRenderer from "@/components/ui/content-renderer/index";
-import { spanViewTheme } from "@/components/ui/content-renderer/utils";
 import { type TrajectoryRow } from "@/lib/traces/trajectory";
 
 const PRESET_KEY = "trajectory";
@@ -69,27 +67,9 @@ const TrajectoryRowView = ({
 
   const link = <SpanLink name={spanName} isOutput={row.isOutput} onClick={() => onOpenSpan(row.spanId)} />;
 
-  if (row.kind === "tools") {
-    return (
-      <GroupRail row={row}>
-        <MessageWrapper role="tools" headerAction={link} maxHeight={120}>
-          <ContentRenderer
-            readOnly
-            defaultMode="json"
-            modes={["JSON"]}
-            value={JSON.stringify(row.definitions, null, 2)}
-            presetKey={`editor-${PRESET_KEY}-tools`}
-            className="border-0"
-            customTheme={spanViewTheme}
-          />
-        </MessageWrapper>
-      </GroupRail>
-    );
-  }
-
   return (
     <GroupRail row={row}>
-      <MessageWrapper role={row.role} headerAction={link}>
+      <MessageWrapper role={row.role} headerAction={link} stickyRole={false}>
         {renderMessageContent(row.segment, row.localIndex, index, PRESET_KEY, toolNameMap)}
       </MessageWrapper>
     </GroupRail>
