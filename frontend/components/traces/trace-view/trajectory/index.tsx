@@ -34,7 +34,6 @@ const rowGap = (row: TrajectoryRow, prev: TrajectoryRow | undefined) => {
       return prev ? "pt-2" : undefined;
     case "group":
       return cn("pt-1", !row.expanded && "pb-1");
-    case "user":
     case "step":
       if (row.group) return row.groupEnd ? "pb-1" : undefined;
       return prev && prev.kind !== "input" ? "pt-4" : undefined;
@@ -50,7 +49,6 @@ const estimateRowSize = (row: TrajectoryRow | undefined) => {
     case "group":
       return row.expanded ? 44 : 120;
     case "input":
-    case "user":
       return 90;
     case "step":
       return 40 + (row.text || row.reasoning ? 75 : 0) + 22 * row.toolCalls.length;
@@ -183,7 +181,7 @@ const Trajectory = ({ onSpanSelect }: TrajectoryProps) => {
     for (const item of filterToViewport(items, scrollOffset, viewportHeight)) {
       const row = rows[item.index];
       const times =
-        row?.kind === "step" || row?.kind === "user"
+        row?.kind === "step"
           ? spansById.get(row.spanId)
           : row?.kind === "group"
             ? transcriptGroups.get(row.group.groupId)

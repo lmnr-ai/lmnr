@@ -96,7 +96,6 @@ export type TrajectoryRow =
       input: string | null;
       output: string | null;
     }
-  | (GroupPlacement & { kind: "user"; key: string; spanId: string; text: string })
   | (GroupPlacement & {
       kind: "step";
       key: string;
@@ -109,16 +108,16 @@ export type TrajectoryRow =
     });
 
 type GroupRow = Extract<TrajectoryRow, { kind: "group" }>;
-type ChildRow = Extract<TrajectoryRow, { kind: "user" | "step" }>;
+type StepRow = Extract<TrajectoryRow, { kind: "step" }>;
 
 /** The trajectory as rows, before the history fold and the subagent cards are applied. */
 export interface TrajectoryOutline {
   history: Extract<TrajectoryRow, { kind: "history-message" }>[];
   input: string | null;
-  /** The main agent's rows, with one card row per subagent at the position of its first row. */
-  rows: (ChildRow | Omit<GroupRow, "expanded">)[];
-  /** Each subagent's rows, in order. */
-  groups: Map<string, ChildRow[]>;
+  /** The main agent's steps, with one card row per subagent after the step that spawned it. */
+  rows: (StepRow | Omit<GroupRow, "expanded">)[];
+  /** Each subagent's steps, in order. */
+  groups: Map<string, StepRow[]>;
 }
 
 export interface TrajectoryContext {
@@ -170,6 +169,8 @@ const argsPreview = (args: unknown): string => {
 };
 
 // Claude Code wraps the context it injects into user turns (reminders, background-task notifications) in this tag.
+// Other harnesses inject differently, so this only cleans up the history fold and the subagent card's input; the
+// steps never show user messages.
 const SYSTEM_REMINDER = /<system-reminder>[\s\S]*?<\/system-reminder>/g;
 
 const withoutReminders = (text: string) => text.replace(SYSTEM_REMINDER, "").trim();
@@ -229,9 +230,10 @@ const toolSpanMatcher = (toolSpans: TrajectoryToolSpan[]) => {
 };
 
 /**
- * Splits the trajectory into the agent input, one step per LLM call (its output text, or its thinking when it has no
- * text, and its tool calls), and the user messages that arrived between steps. A subagent's rows are collected under one card, placed where its first row
- * would be, so parallel subagents whose calls interleave still get one card each.
+ * Splits the trajectory into the agent input and one step per LLM call: its output text, or its thinking when it has
+ * no text, and its tool calls. Like the transcript, it shows no user message of this trace's run: what an agent
+ * injects into user turns cannot be told apart from what a person wrote. A subagent's steps are collected under one
+ * card, so parallel subagents whose calls interleave still get one card each.
  */
 export const buildTrajectoryOutline = (
   messages: TrajectoryMessage[],
@@ -241,26 +243,12 @@ export const buildTrajectoryOutline = (
   const runStart = trajectoryRunStart(messages);
   const matchToolSpan = toolSpanMatcher(context.toolSpans);
 
-  // Claude Code moves `cache_control` to the newest message on every call, so a user message it resends hashes
-  // differently and comes back as a new message. Each agent shows a text once, counting the copies the view hides
-  // (folded history, the opening task).
-  const seenUserTexts = new Set<string>();
-  const markSeen = (group: TrajectorySpanGroup | undefined, text: string): boolean => {
-    const key = `${group?.groupId ?? ""}\u0000${text}`;
-    if (seenUserTexts.has(key)) return false;
-    seenUserTexts.add(key);
-    return true;
-  };
-
   const history: TrajectoryOutline["history"] = [];
-  const historyRuns = runsOf(messages.slice(0, runStart));
-  for (const run of historyRuns) {
-    const group = spanGroups.get(run[0].spanId);
+  for (const run of runsOf(messages.slice(0, runStart))) {
     parseRun(run).forEach((m, index) => {
       if (m.role !== "user" && m.role !== "assistant") return;
       const text = m.role === "user" ? userText(m.parts, m.raw) : m.parts ? joinText(m.parts) : fallbackText(m.raw);
       if (!text) return;
-      if (m.role === "user") markSeen(group, text);
       history.push({
         kind: "history-message",
         key: `history-${run[0].spanId}-${run[0].position + index}`,
@@ -270,31 +258,21 @@ export const buildTrajectoryOutline = (
     });
   }
 
-  // The task: the user messages that open the main agent's run. The input row shows the trace's agent input instead:
-  // the first call is not always the agent's (Claude Code names the conversation first).
-  const firstMainOutput = messages.findIndex((m, i) => i >= runStart && m.isOutput && !spanGroups.has(m.spanId));
-  const taskEnd = firstMainOutput < 0 ? messages.length : firstMainOutput;
-  const isTask = (m: TrajectoryMessage, index: number) =>
-    index >= runStart && index < taskEnd && !spanGroups.has(m.spanId);
-
   const rows: TrajectoryOutline["rows"] = [];
-  const groups = new Map<string, ChildRow[]>();
+  const groups = new Map<string, StepRow[]>();
+  // The subagent's task: its first user message.
+  const groupInputs = new Map<string, string>();
 
-  const push = (row: ChildRow, group: TrajectorySpanGroup | undefined) => {
-    if (!group) {
-      rows.push(row);
-      return;
-    }
+  const bucketOf = (group: TrajectorySpanGroup): StepRow[] => {
     let bucket = groups.get(group.groupId);
     if (!bucket) {
       bucket = [];
       groups.set(group.groupId, bucket);
       rows.push({ kind: "group", key: group.groupId, group, input: null, output: null });
     }
-    bucket.push({ ...row, group });
+    return bucket;
   };
 
-  let index = runStart;
   for (const run of runsOf(messages.slice(runStart))) {
     const { spanId, isOutput } = run[0];
     const group = spanGroups.get(spanId);
@@ -309,27 +287,30 @@ export const buildTrajectoryOutline = (
       const toolCalls = parts.flatMap((p) =>
         p.kind === "tool-call" ? [{ name: p.name, args: argsPreview(p.args), spanId: matchToolSpan(p, after) }] : []
       );
-      push(
-        { kind: "step", key: `step-${spanId}-${run[0].position}`, spanId, text, reasoning, toolCalls, groupEnd: false },
-        group
-      );
-    } else {
-      parsed.forEach((m, offset) => {
-        if (m.role !== "user") return;
-        const text = userText(m.parts, m.raw);
-        if (!text || !markSeen(group, text) || isTask(run[0], index)) return;
-        push({ kind: "user", key: `user-${spanId}-${run[0].position + offset}`, spanId, text, groupEnd: false }, group);
-      });
+      const step: StepRow = {
+        kind: "step",
+        key: `step-${spanId}-${run[0].position}`,
+        spanId,
+        text,
+        reasoning,
+        toolCalls,
+        groupEnd: false,
+      };
+      if (group) bucketOf(group).push({ ...step, group });
+      else rows.push(step);
+    } else if (group && !groups.has(group.groupId)) {
+      // A subagent's first input carries its task; the card shows up with it, before the first step ends.
+      bucketOf(group);
+      const task = parsed.flatMap((m) => (m.role === "user" ? [userText(m.parts, m.raw)] : [])).find(Boolean);
+      if (task) groupInputs.set(group.groupId, task);
     }
-    index += run.length;
   }
 
   for (const row of rows) {
     if (row.kind !== "group") continue;
-    const bucket = groups.get(row.group.groupId) ?? [];
-    const firstInput = bucket.find((r) => r.kind === "user");
-    const lastStep = bucket.findLast((r) => r.kind === "step");
-    row.input = firstInput ? clip(firstInput.text, PREVIEW_LENGTH) : null;
+    const lastStep = groups.get(row.group.groupId)?.at(-1);
+    const input = groupInputs.get(row.group.groupId);
+    row.input = input ? clip(input, PREVIEW_LENGTH) : null;
     row.output = lastStep ? clip(stepSummary(lastStep), PREVIEW_LENGTH) : null;
   }
 
@@ -362,7 +343,7 @@ const afterSpawningSteps = (rows: TrajectoryOutline["rows"]): TrajectoryOutline[
   return placed;
 };
 
-const stepSummary = (step: Extract<TrajectoryRow, { kind: "step" }>) =>
+const stepSummary = (step: StepRow) =>
   step.text ?? (step.toolCalls.map((c) => `${c.name}(${c.args})`).join(", ") || step.reasoning || "");
 
 /** Consecutive messages of one span side. */

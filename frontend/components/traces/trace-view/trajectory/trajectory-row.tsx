@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronRight } from "lucide-react";
-import { memo, type ReactNode } from "react";
+import { memo } from "react";
 
 import { type TraceViewSpan } from "@/components/traces/trace-view/store/base";
 import { type TranscriptListGroup } from "@/components/traces/trace-view/store/types";
@@ -101,42 +101,37 @@ const TrajectoryRowView = ({
       );
   }
 
-  let content: ReactNode;
-  if (row.kind === "user") {
-    content = <InputItem text={row.text} isLoading={false} inGroup={!!row.group} />;
-  } else {
-    const span = spansById.get(row.spanId);
-    const toolCalls = row.toolCalls.length > 0 && (
-      <ToolCalls
-        calls={row.toolCalls}
-        spansById={spansById}
-        selectedSpanId={selectedSpanId}
-        onSelectSpan={onSelectSpan}
-      />
-    );
-    // Thinking stands in for the output of a step that only called tools, set apart from output text.
-    const reasoning = row.reasoning && (
-      <div className="pl-7">
-        <CollapsedTextWithMore text={row.reasoning} lineHeight={17} maxLines={3} className="opacity-70" />
-      </div>
-    );
-    content = span ? (
-      <SpanItem
-        span={span}
-        output={row.text ?? ""}
-        onSpanSelect={(s) => onSelectSpan(s.spanId)}
-        isSelected={selectedSpanId === row.spanId}
-      >
-        {reasoning}
-        {toolCalls}
-      </SpanItem>
-    ) : (
-      <>
-        <OutputItem text={row.text ?? row.reasoning} isLoading={false} />
-        {toolCalls}
-      </>
-    );
-  }
+  const span = spansById.get(row.spanId);
+  const toolCalls = row.toolCalls.length > 0 && (
+    <ToolCalls
+      calls={row.toolCalls}
+      spansById={spansById}
+      selectedSpanId={selectedSpanId}
+      onSelectSpan={onSelectSpan}
+    />
+  );
+  // Thinking stands in for the output of a step that only called tools, set apart from output text.
+  const reasoning = row.reasoning && (
+    <div className="pl-7">
+      <CollapsedTextWithMore text={row.reasoning} lineHeight={17} maxLines={3} className="opacity-70" />
+    </div>
+  );
+  const content = span ? (
+    <SpanItem
+      span={span}
+      output={row.text ?? ""}
+      onSpanSelect={(s) => onSelectSpan(s.spanId)}
+      isSelected={selectedSpanId === row.spanId}
+    >
+      {reasoning}
+      {toolCalls}
+    </SpanItem>
+  ) : (
+    <>
+      <OutputItem text={row.text ?? row.reasoning} isLoading={false} />
+      {toolCalls}
+    </>
+  );
   return row.group ? <GroupChildWrapper isLast={row.groupEnd}>{content}</GroupChildWrapper> : content;
 };
 

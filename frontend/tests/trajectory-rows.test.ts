@@ -45,8 +45,6 @@ const describeRow = (r: TrajectoryRow) => {
       return `input:${r.text}`;
     case "group":
       return `group:${r.group.name}`;
-    case "user":
-      return `user:${r.text}`;
     case "step":
       return `step:${r.spanId}:${r.text ?? (r.reasoning ? `(${r.reasoning})` : "")}${r.toolCalls.map((c) => ` ${c.name}(${c.args})`).join("")}`;
   }
@@ -137,7 +135,7 @@ describe("buildTrajectoryOutline", () => {
     assert.deepEqual(describeRows(rows), ["step:a:looking search(cats)", "step:b:found cats"]);
   });
 
-  it("skips Anthropic tool results but keeps a new user message", () => {
+  it("shows no user message of the run, nor tool results", () => {
     const rows = rowsOf([
       el("a", "user", { role: "user", content: "go" }),
       el(
@@ -160,90 +158,34 @@ describe("buildTrajectoryOutline", () => {
       el("c", "user", { role: "user", content: "now delete it" }, false, 4),
       el("c", "assistant", { role: "assistant", content: [{ type: "text", text: "deleted" }] }, true),
     ]);
-    assert.deepEqual(describeRows(rows), [
-      "step:a: ls(path: src/, all: true)",
-      "step:b:one file",
-      "user:now delete it",
-      "step:c:deleted",
-    ]);
+    assert.deepEqual(describeRows(rows), ["step:a: ls(path: src/, all: true)", "step:b:one file", "step:c:deleted"]);
   });
 
-  it("shows a user message Claude Code resent with its cache marker moved only once", () => {
-    const notice = { type: "text", text: "also check A" };
-    const rows = rowsOf([
-      el("a", "user", { role: "user", content: "go" }),
-      el("a", "assistant", { role: "assistant", content: [{ type: "text", text: "started" }] }, true),
-      el("b", "user", { role: "user", content: [{ ...notice, cache_control: { type: "ephemeral" } }] }, false, 2),
-      el("b", "assistant", { role: "assistant", content: [{ type: "text", text: "A is done" }] }, true),
-      el("c", "user", { role: "user", content: [notice] }, false, 2),
-      el("c", "user", { role: "user", content: [{ type: "text", text: "and B" }] }, false, 4),
-      el("c", "assistant", { role: "assistant", content: [{ type: "text", text: "B is done" }] }, true),
-    ]);
-    assert.deepEqual(describeRows(rows), [
-      "step:a:started",
-      "user:also check A",
-      "step:b:A is done",
-      "user:and B",
-      "step:c:B is done",
-    ]);
-  });
-
-  it("does not show what Claude Code injects into user turns", () => {
-    const reminder = (text: string) => ({ type: "text", text: `<system-reminder>\n${text}\n</system-reminder>\n` });
-    const rows = rowsOf([
-      el("a", "user", { role: "user", content: "go" }),
-      el("a", "assistant", { role: "assistant", content: [{ type: "text", text: "started" }] }, true),
-      el(
-        "b",
-        "user",
-        {
-          role: "user",
-          content: [
-            reminder("<tools-used-before-summary>Bash</tools-used-before-summary>"),
-            {
-              ...reminder("[SYSTEM NOTIFICATION - NOT USER INPUT]\n<task-notification>A done</task-notification>"),
-              cache_control: { type: "ephemeral" },
-            },
-          ],
-        },
-        false,
-        2
-      ),
-      el("b", "assistant", { role: "assistant", content: [{ type: "text", text: "A is done" }] }, true),
-      el(
-        "c",
-        "user",
-        {
-          role: "user",
-          content: [{ type: "text", text: "<system-reminder>\ntodo list is empty\n</system-reminder>\nnow B" }],
-        },
-        false,
-        4
-      ),
-      el("c", "assistant", { role: "assistant", content: [{ type: "text", text: "B is done" }] }, true),
-    ]);
-    assert.deepEqual(describeRows(rows), ["step:a:started", "step:b:A is done", "user:now B", "step:c:B is done"]);
-  });
-
-  it("does not show a resent copy of the opening task or of folded history", () => {
-    const cached = (text: string) => ({
-      role: "user",
-      content: [{ type: "text", text, cache_control: { type: "ephemeral" } }],
-    });
-    const plain = (text: string) => ({ role: "user", content: [{ type: "text", text }] });
+  it("leaves what Claude Code injects into user turns out of the folded history", () => {
+    const reminder = (text: string) => `<system-reminder>\n${text}\n</system-reminder>\n`;
     const rows = rowsOf(
       [
-        el("a", "user", cached("earlier question")),
-        el("a", "assistant", { role: "assistant", content: [{ type: "text", text: "earlier answer" }] }, false, 1),
-        el("a", "user", cached("the task"), false, 2),
-        el("a", "assistant", { role: "assistant", content: [{ type: "text", text: "working" }] }, true),
-        el("b", "user", plain("earlier question")),
-        el("b", "user", plain("the task"), false, 2),
-        el("b", "assistant", { role: "assistant", content: [{ type: "text", text: "done" }] }, true),
+        el("a", "user", { role: "user", content: [{ type: "text", text: reminder("[SYSTEM NOTIFICATION] A done") }] }),
+        el(
+          "a",
+          "user",
+          { role: "user", content: [{ type: "text", text: `${reminder("todo list is empty")}earlier question` }] },
+          false,
+          1
+        ),
+        el("a", "assistant", { role: "assistant", content: "earlier answer" }, false, 2),
+        el("a", "user", { role: "user", content: "the task" }, false, 3),
+        el("a", "assistant", { role: "assistant", content: "working" }, true),
       ],
-      { agentInput: "the task" }
+      {},
+      true
     );
-    assert.deepEqual(describeRows(rows), ["history:2", "input:the task", "step:a:working", "step:b:done"]);
+    assert.deepEqual(describeRows(rows), [
+      "history:2",
+      "user:earlier question",
+      "assistant:earlier answer",
+      "step:a:working",
+    ]);
   });
 
   it("shows the thinking of a step that only called tools", () => {
@@ -280,7 +222,6 @@ describe("buildTrajectoryOutline", () => {
     ]);
     assert.deepEqual(describeRows(rows), [
       "step:a:(The login button is element 3.) click(index: 3)",
-      "user:next",
       "step:b:Logged in.",
     ]);
   });
@@ -352,15 +293,31 @@ describe("buildTrajectoryOutline", () => {
         "step:main:spawn",
         "group:research",
         "group:review",
-        "user:check",
         "step:r1:checked 1",
         "step:r2:checked 2",
         "step:main2:done",
       ]);
       assert.deepEqual(
-        rows.map((r) => (r.kind === "user" || r.kind === "step" ? [r.group?.name ?? null, r.groupEnd] : null)),
-        [[null, false], null, null, ["review", false], ["review", false], ["review", true], [null, false]]
+        rows.map((r) => (r.kind === "step" ? [r.group?.name ?? null, r.groupEnd] : null)),
+        [[null, false], null, null, ["review", false], ["review", true], [null, false]]
       );
+    });
+
+    it("shows a subagent's card with its task before its first step ends", () => {
+      const rows = rowsOf(
+        [
+          el("main", "user", { role: "user", content: "go" }),
+          el("main", "assistant", { role: "assistant", content: "spawn" }, true),
+          el("s1", "user", {
+            role: "user",
+            content: [{ type: "text", text: "<system-reminder>\ntodo list is empty\n</system-reminder>\nfind" }],
+          }),
+        ],
+        { spanGroups: groups }
+      );
+      assert.deepEqual(describeRows(rows), ["step:main:spawn", "group:research"]);
+      const card = rows.find((r) => r.kind === "group");
+      assert.deepEqual(card?.kind === "group" && [card.input, card.output], ["find", null]);
     });
 
     it("places a subagent's card after the step that spawned it, even when the subagent started first", () => {
