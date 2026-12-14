@@ -13,6 +13,8 @@ import {
   SpanItem,
 } from "@/components/traces/trace-view/transcript/item";
 import { type PreviewMap } from "@/components/traces/trace-view/transcript/item/collapsed-preview-block";
+import StepDetails from "@/components/traces/trace-view/transcript/item/step-details";
+import { type TrajectoryStepDetails } from "@/lib/traces/trajectory";
 
 export type TranscriptRowData =
   | { type: "user-input" }
@@ -24,6 +26,8 @@ export type TranscriptRowData =
 export interface TranscriptRowProps {
   row: TranscriptRowData;
   previews: PreviewMap;
+  /** LLM rows' thinking and the tool calls no TOOL span ran, from the trajectory. */
+  stepDetails: Record<string, TrajectoryStepDetails>;
   inputPreviews: PreviewMap;
   agentNames: Record<string, string | null | undefined>;
   userInput: string | null;
@@ -37,6 +41,7 @@ export interface TranscriptRowProps {
 function TranscriptRowInner({
   row,
   previews,
+  stepDetails,
   inputPreviews,
   agentNames,
   userInput,
@@ -76,26 +81,20 @@ function TranscriptRowInner({
     }
 
     case "group-span":
-      return (
-        <GroupChildWrapper isLast={row.isLast}>
-          <SpanItem
-            span={row.span}
-            output={previews[row.span.spanId]}
-            onSpanSelect={onSpanSelect}
-            isSelected={selectedSpanId === row.span.spanId}
-          />
-        </GroupChildWrapper>
-      );
-
-    case "span":
-      return (
+    case "span": {
+      const details = stepDetails[row.span.spanId];
+      const item = (
         <SpanItem
           span={row.span}
           output={previews[row.span.spanId]}
           onSpanSelect={onSpanSelect}
           isSelected={selectedSpanId === row.span.spanId}
-        />
+        >
+          {details && <StepDetails details={details} />}
+        </SpanItem>
       );
+      return row.type === "group-span" ? <GroupChildWrapper isLast={row.isLast}>{item}</GroupChildWrapper> : item;
+    }
   }
 }
 
@@ -114,7 +113,11 @@ function areTranscriptRowPropsEqual(prev: TranscriptRowProps, next: TranscriptRo
     case "span":
     case "group-span": {
       const id = row.span.spanId;
-      return prev.previews[id] === next.previews[id] && (prev.selectedSpanId === id) === (next.selectedSpanId === id);
+      return (
+        prev.previews[id] === next.previews[id] &&
+        prev.stepDetails[id] === next.stepDetails[id] &&
+        (prev.selectedSpanId === id) === (next.selectedSpanId === id)
+      );
     }
 
     case "group-input": {

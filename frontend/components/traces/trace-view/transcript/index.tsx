@@ -12,6 +12,7 @@ import {
 } from "@/components/traces/trace-view/store/base";
 import { TranscriptRow, type TranscriptRowData } from "@/components/traces/trace-view/transcript/item/transcript-row";
 import { useBatchedSpanPreviews } from "@/components/traces/trace-view/transcript/use-batched-span-previews";
+import { useTranscriptTrajectory } from "@/components/traces/trace-view/transcript/use-transcript-trajectory";
 import {
   filterToViewport,
   useReportVisibleTimeRange,
@@ -28,6 +29,11 @@ interface TranscriptProps {
 }
 
 type FlatRow = TranscriptRowData;
+
+const NO_STEP_DETAILS = {};
+
+/** Rows whose preview the trajectory may supply. */
+const TRAJECTORY_SPAN_TYPES = new Set(["LLM", "CACHED", "TOOL"]);
 
 const isGroupChildType = (type: FlatRow["type"]): boolean => type === "group-span" || type === "group-input";
 
@@ -84,6 +90,13 @@ const Transcript = ({ onSpanSelect, isShared = false }: TranscriptProps) => {
     shallow
   );
   const [, setTab] = useTraceViewTab();
+  // LLM outputs and tool call arguments come from the trajectory; spans it does not cover keep the span previews.
+  const { trajectory, isPending: isTrajectoryPending } = useTranscriptTrajectory(
+    trace?.id,
+    spans,
+    isSpansLoading,
+    isShared
+  );
 
   const spansById = useMemo(() => {
     const map = new Map<string, TraceViewSpan>();
@@ -292,9 +305,14 @@ const Transcript = ({ onSpanSelect, isShared = false }: TranscriptProps) => {
       items.flatMap((item) => {
         const row = flatRows[item.index];
         if (!row) return [];
-        return getSpanIdsForRow(row, transcriptExpandedGroups).filter((id) => !spansById.get(id)?.pending);
+        return getSpanIdsForRow(row, transcriptExpandedGroups).filter((id) => {
+          const span = spansById.get(id);
+          if (span?.pending || trajectory?.previews[id] !== undefined) return false;
+          // Until the trajectory settles, which LLM and TOOL rows it covers is unknown.
+          return !(isTrajectoryPending && span && TRAJECTORY_SPAN_TYPES.has(span.spanType));
+        });
       }),
-    [items, flatRows, transcriptExpandedGroups, spansById]
+    [items, flatRows, transcriptExpandedGroups, spansById, trajectory, isTrajectoryPending]
   );
 
   const scrollOffset = virtualizer.scrollOffset ?? 0;
@@ -344,7 +362,11 @@ const Transcript = ({ onSpanSelect, isShared = false }: TranscriptProps) => {
 
   useReportVisibleTimeRange({ start: visibleStartTime, end: visibleEndTime, setTimeRange: setScrollTimeRange });
 
-  const { previews, inputPreviews, agentNames } = useBatchedSpanPreviews(
+  const {
+    previews: spanPreviews,
+    inputPreviews,
+    agentNames,
+  } = useBatchedSpanPreviews(
     projectId,
     allVisibleSpanIds,
     {
@@ -357,6 +379,12 @@ const Transcript = ({ onSpanSelect, isShared = false }: TranscriptProps) => {
     inputSpanIds,
     promptHashes
   );
+
+  const previews = useMemo(
+    () => (trajectory ? { ...spanPreviews, ...trajectory.previews } : spanPreviews),
+    [spanPreviews, trajectory]
+  );
+  const stepDetails = trajectory?.details ?? NO_STEP_DETAILS;
 
   const handleSpanSelect = useCallback(
     (listSpan: TraceViewListSpan) => {
@@ -477,6 +505,7 @@ const Transcript = ({ onSpanSelect, isShared = false }: TranscriptProps) => {
                 <TranscriptRow
                   row={row}
                   previews={previews}
+                  stepDetails={stepDetails}
                   inputPreviews={inputPreviews}
                   agentNames={agentNames}
                   userInput={userInput}
