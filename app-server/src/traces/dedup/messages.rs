@@ -50,6 +50,8 @@ pub struct MessageDedup {
 /// input, others don't.
 const TURN_END_KEYS: [&str; 2] = ["finish_reason", "stop_reason"];
 
+const CACHE_CONTROL_KEY: &str = "cache_control";
+
 /// [`build_message_dedup`] for an LLM span's input, after [`normalize_turn`]
 /// on each message. When that changed a message, the stored input no longer
 /// hashes to the debugger replay key the SDK computes from the input as sent,
@@ -97,6 +99,9 @@ pub async fn build_output_dedup(span: &mut Span, cache: &Cache) -> Option<Messag
 /// - an empty `content` (`""` / `null`) next to non-empty `tool_calls`;
 /// - `caller: {"type": "direct"}` on Anthropic `tool_use` parts, the default
 ///   a programmatic (code-execution) caller is distinguished from;
+/// - `cache_control` on the message or its content parts: Anthropic prompt-cache
+///   breakpoints move to the newest blocks each turn and differ by ttl between
+///   agents, so one turn carries different markers in different requests;
 /// - AI SDK assistant parts take the shape the SDK re-sends them in
 ///   ([`ai_sdk_turn`]).
 ///
@@ -120,9 +125,11 @@ fn normalize_turn(item: &mut Value) -> Vec<Value> {
     if empty_content_next_to_tool_calls(message) {
         message.shift_remove("content");
     }
+    message.shift_remove(CACHE_CONTROL_KEY);
     let ai_sdk = ai_sdk_turn::is_ai_sdk_assistant(message);
     if let Some(Value::Array(parts)) = message.get_mut("content") {
         for part in parts.iter_mut().filter_map(Value::as_object_mut) {
+            part.shift_remove(CACHE_CONTROL_KEY);
             if is_direct_tool_use(part) {
                 part.shift_remove("caller");
             }
@@ -145,11 +152,12 @@ fn needs_normalizing(item: &Value) -> bool {
         .map(Vec::as_slice)
         .unwrap_or_default();
     TURN_END_KEYS.iter().any(|key| message.contains_key(*key))
+        || message.contains_key(CACHE_CONTROL_KEY)
         || empty_content_next_to_tool_calls(message)
         || parts
             .iter()
             .filter_map(Value::as_object)
-            .any(is_direct_tool_use)
+            .any(|part| part.contains_key(CACHE_CONTROL_KEY) || is_direct_tool_use(part))
         || (ai_sdk_turn::is_ai_sdk_assistant(message) && ai_sdk_turn::needs_normalizing(parts))
 }
 
@@ -717,6 +725,36 @@ mod tests {
         let mut span = llm_output_span(json!([msg.clone()]));
         let out = build_output_dedup(&mut span, &make_cache()).await.unwrap();
         assert_eq!(out.hashes[0], content_hash(&msg));
+    }
+
+    /// Claude Code moves the breakpoint to the newest blocks each turn and uses
+    /// a different ttl for subagents, so the same turn arrives with different
+    /// `cache_control` markers.
+    #[tokio::test]
+    async fn cache_control_markers_do_not_change_the_hash() {
+        let plain = json!({"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "t", "content": "ok"},
+            {"type": "text", "text": "hi"},
+        ]});
+        let marked = json!({"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "t", "content": "ok",
+             "cache_control": {"type": "ephemeral"}},
+            {"type": "text", "text": "hi", "cache_control": {"type": "ephemeral", "ttl": "1h"}},
+        ]});
+        let mut span = llm_span(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            json!([plain.clone(), marked.clone()]),
+        );
+        let dedup = build_input_dedup(&mut span, &make_cache()).await.unwrap();
+        assert_eq!(dedup.hashes[0], dedup.hashes[1]);
+        assert_eq!(dedup.hashes[0], content_hash(&plain));
+        assert!(
+            !dedup
+                .contents
+                .iter()
+                .any(|(_, c)| c.contains("cache_control"))
+        );
     }
 
     #[tokio::test]
