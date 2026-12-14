@@ -42,7 +42,8 @@ export default function SessionHeader({ projectId }: { projectId: string }) {
     >
       {stats && (
         // `contents`: each pill is its own item in the header row, so they wrap one at a time.
-        <div className="contents [&>*]:ml-2 [&>*]:shrink-0">
+        // The max-width leaves room for the margin, so a truncated model pill on its own row stays inside.
+        <div className="contents [&>*]:ml-2 [&>*]:shrink-0 [&>*]:max-w-[calc(100%-0.5rem)]!">
           <StatsShields stats={stats} />
           <ModelPills models={models} />
           <UsersPill projectId={projectId} userIds={users} />

@@ -11,7 +11,7 @@ const COLLAPSE_AT = 4;
 
 const label = (text: string) => (
   <>
-    <MessageCircle size={12} className="min-w-3" />
+    <MessageCircle size={12} className="min-w-3 shrink-0" />
     <span className="truncate">{text}</span>
   </>
 );
@@ -20,7 +20,7 @@ const label = (text: string) => (
 export default function ModelPills({ models }: { models: ModelTokens[] }) {
   if (models.length < COLLAPSE_AT) {
     return models.map(({ model }) => (
-      <span key={model} className={MODEL_PILL_CLS}>
+      <span key={model} className={MODEL_PILL_CLS} title={model}>
         {label(model)}
       </span>
     ));

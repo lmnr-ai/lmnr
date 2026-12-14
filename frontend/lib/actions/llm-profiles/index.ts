@@ -1,15 +1,17 @@
 import * as Sentry from "@sentry/nextjs";
-import { asc, eq, inArray, sql } from "drizzle-orm";
+import { asc, count, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod/v4";
 
 import { checkUserWorkspaceRole } from "@/lib/actions/workspace/utils";
 import { callAppServer } from "@/lib/api/backend";
 import { db } from "@/lib/db/drizzle";
-import { llmProfileModels, llmProfiles, projects } from "@/lib/db/migrations/schema";
+import { llmFeatureRoutes, llmProfileModels, llmProfiles, projects, signals } from "@/lib/db/migrations/schema";
 import { type WorkspaceRole } from "@/lib/workspaces/types";
 
 import {
+  type ListedLlmProfile,
   LLM_PROFILE_PROVIDERS,
+  type LlmModelUsage,
   type LlmProfile,
   type LlmProfileConfig,
   LlmProfileConfigSchema,
@@ -86,7 +88,41 @@ async function loadModels(profileIds: string[]): Promise<Map<string, string[]>> 
   return models;
 }
 
-export async function listLlmProfiles(input: z.infer<typeof ListLlmProfilesSchema>): Promise<LlmProfile[]> {
+/**
+ * Signals and feature routes per profile model, so the editor can block removing a pinned
+ * model before save. Counts every referencing row, as the RESTRICT FKs do.
+ */
+async function loadModelUsage(profileIds: string[]): Promise<Map<string, Record<string, LlmModelUsage>>> {
+  const usage = new Map<string, Record<string, LlmModelUsage>>();
+  if (profileIds.length === 0) return usage;
+  const [signalRows, routeRows] = await Promise.all([
+    db
+      .select({ profileId: signals.llmProfileId, model: signals.llmModel, count: count() })
+      .from(signals)
+      .where(inArray(signals.llmProfileId, profileIds))
+      .groupBy(signals.llmProfileId, signals.llmModel),
+    db
+      .select({ profileId: llmFeatureRoutes.llmProfileId, model: llmFeatureRoutes.modelName, count: count() })
+      .from(llmFeatureRoutes)
+      .where(inArray(llmFeatureRoutes.llmProfileId, profileIds))
+      .groupBy(llmFeatureRoutes.llmProfileId, llmFeatureRoutes.modelName),
+  ]);
+  const entry = (profileId: string, model: string): LlmModelUsage => {
+    // Null prototype: model names are user input, and "__proto__" must stay a plain key.
+    const models: Record<string, LlmModelUsage> = usage.get(profileId) ?? Object.create(null);
+    usage.set(profileId, models);
+    return (models[model] ??= { signals: 0, featureRoutes: 0 });
+  };
+  for (const row of signalRows) {
+    if (row.profileId && row.model) entry(row.profileId, row.model).signals = row.count;
+  }
+  for (const row of routeRows) {
+    entry(row.profileId, row.model).featureRoutes = row.count;
+  }
+  return usage;
+}
+
+export async function listLlmProfiles(input: z.infer<typeof ListLlmProfilesSchema>): Promise<ListedLlmProfile[]> {
   const { workspaceId } = ListLlmProfilesSchema.parse(input);
   await checkUserWorkspaceRole({ workspaceId, roles: MEMBER_ROLES });
 
@@ -96,9 +132,12 @@ export async function listLlmProfiles(input: z.infer<typeof ListLlmProfilesSchem
     .where(eq(llmProfiles.workspaceId, workspaceId))
     .orderBy(sql`lower(${llmProfiles.name})`, llmProfiles.name);
 
-  const models = await loadModels(rows.map((r) => r.id));
+  const ids = rows.map((r) => r.id);
+  const [models, usage] = await Promise.all([loadModels(ids), loadModelUsage(ids)]);
   const profiles = await Promise.all(rows.map((row) => toListedLlmProfile(row, models.get(row.id) ?? [])));
-  return profiles.filter((profile) => profile !== null);
+  return profiles
+    .filter((profile) => profile !== null)
+    .map((profile) => ({ ...profile, modelUsage: usage.get(profile.id) ?? {} }));
 }
 
 export type LlmProfileOption = {

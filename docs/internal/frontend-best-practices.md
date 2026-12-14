@@ -33,6 +33,14 @@ No CSS rule matches `[data-icon]` and `buttonVariants` has no `gap`, so an icon+
 
 An `<h1>` styled `text-2xl font-semibold` also gets `tracking-tight`; at that size the default letter spacing reads loose. Settings-style pages should reuse `SettingsSectionHeader` (`components/settings/settings-section.tsx`), which already applies it (Signal settings tabs in `lmnr-private` render through it too).
 
+### `truncate` needs a width that cannot grow to fit the text
+
+A `truncate` child only cuts off when every ancestor up to a fixed width can shrink. Three places silently grow instead, so a long unbroken string (fine-tuned / gateway model ids) widens the whole panel:
+
+- **Radix `ScrollArea`** wraps children in `display: table; min-width: 100%`. Pass `viewportClassName="[&>div]:block!"` (see `manage-profile-sheet.tsx`, `groups-list/index.tsx`).
+- **Auto-layout `<table>` cells** size to content. Put `w-full max-w-0` on the `<td>` that should take the leftover width (LLM profiles table).
+- **Flex items** keep `min-width: auto`. Add `min-w-0` (and `max-w-full` inside `flex-wrap`) on the item, keep icons `shrink-0`, and put the text in a `truncate` span with a `title`. Radix `SelectItem` wraps text in `ItemText`, so give the item `[&>span]:min-w-0` and the text `block truncate`. Cap `SelectContent` / `DropdownMenuSubContent` with `max-w-md`.
+
 ### One component per file
 
 Related components should be in a folder named by the parent component (`my-list/`) and the parent component should follow the index.tsx pattern (`my-list/index.tsx`) and all related components should be in the folder (`my-list/my-list-item.tsx`).
