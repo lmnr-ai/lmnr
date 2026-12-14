@@ -54,6 +54,16 @@ Migrations run from the frontend's `instrumentation.ts` `register()` hook on boo
 
 On success `pnpm dev` keeps running, so anything automating a migration run must poll the log for `✓ Postgres migrations applied successfully` and `✓ ClickHouse schema applied successfully` rather than waiting on an exit code. `.github/workflows/migrations-integrity-check.yml` (manual dispatch) does exactly that, applying the dispatched ref's migrations both to empty databases and on top of `main`, and is the gate to run before merging `dev` into `main` and cutting a release.
 
+## App-server schema gate (LAM-2706)
+
+Only the frontend applies migrations, so on a self-hosted rollout a new app-server can start against a schema the frontend hasn't migrated yet (e.g. `0140` adds `project_api_keys.last_used_at`, which ingestion auth reads). `app-server/src/schema_gate.rs` holds the app-server back until the migrators' own trackers reach the versions its build expects:
+
+- Expectations are `SCHEMA_GATE_POSTGRES_MIGRATION` (the journal's last `when`, compared with `max(created_at)` of `__drizzle_migrations`, the same comparison drizzle uses to decide what to run) and `SCHEMA_GATE_CLICKHOUSE_MIGRATION` (highest file prefix, compared with `max(version)` of `_migrations`). `>=`, so a newer frontend passes. A missing tracker table counts as "not yet". The Postgres tracker is looked up where the frontend puts it: `drizzle` for `public`, else `POSTGRES_SCHEMA` (see the `migrationsSchema` guard below).
+- **Fail-open by design: 0, unset, or empty skips that database's check.** Only the self-hosted EE image release build bakes the values in, as Dockerfile `ARG`→`ENV`; this repo's Dockerfile and `build-push.yml` set nothing. OSS images, Cloud (which migrates by hand, `ENVIRONMENT=PRODUCTION`) and local `cargo r` never gate. An operator can disable a baked-in gate by setting the vars to `""` (Helm `extraEnv`).
+- While closed: `/ready` returns 503 (`Waiting for database migrations`) on both the producer and consumer ports, and the consumer spawns no queue/stream workers and no reports/agent-versioning/auto-resolve jobs. `/health` stays 200, and the consumer's probe server is started BEFORE waiting on the gate. Do not move the wait in front of `/health`: the Helm chart's frontend init containers wait on app-server and consumer `/health`, so a fresh install would deadlock.
+- The gate polls every 5 s and logs a `Schema gate: …` warning about once a minute with the reason (tracker missing, or applied < expected). An app-server newer than every running frontend waits indefinitely, which in k8s stalls the rollout with the old pods still serving.
+- It covers DDL only. The boot-time ClickHouse scripts (`frontend/lib/clickhouse/scripts/*`) run after migrations and are not awaited. Old app-server pods also keep running against the new schema during a rollout, so migrations must still work with the previous release's code.
+
 **Env precedence gotcha:** an already-exported `DATABASE_URL` / `CLICKHOUSE_URL` wins over `frontend/.env.local` — Next.js and `dotenv` (`config()` in `lib/db/drizzle.ts`) both skip vars already present in `process.env`. A shell that exports these silently points migrations at a different database than the `.env.local` you just edited, with no warning in the log.
 
 ## Configurable Postgres schema (`POSTGRES_SCHEMA`)
