@@ -28,8 +28,9 @@ const errorMessage = async (res: Response): Promise<string> => {
 };
 
 /**
- * JSON call to app-server's REST API. A 4xx is the caller's mistake and passes through as an
- * `ApiError`; a 5xx stays a plain error so `apiHandler` reports it.
+ * JSON call to app-server's REST API. A 4xx is the caller's mistake and a 503 is ClickHouse (or a
+ * dependency) out of capacity: both pass through as an `ApiError` with their status. Any other 5xx
+ * stays a plain error so `apiHandler` reports it.
  */
 export const callAppServer = async <T = any>(path: string, init: { method: string; body?: unknown }): Promise<T> =>
   (await callAppServerWithResponseHeaders<T>(path, init)).data;
@@ -47,7 +48,7 @@ export const callAppServerWithResponseHeaders = async <T = any>(
   });
   if (!res.ok) {
     const message = await errorMessage(res);
-    throw res.status < 500 ? new ApiError(message, res.status) : new Error(message);
+    throw res.status < 500 || res.status === 503 ? new ApiError(message, res.status) : new Error(message);
   }
   return { data: (await res.json()) as T, headers: res.headers };
 };

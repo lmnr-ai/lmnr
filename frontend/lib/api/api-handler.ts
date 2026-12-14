@@ -3,6 +3,8 @@ import { unstable_rethrow } from "next/navigation";
 import { type NextRequest } from "next/server";
 import { prettifyError, ZodError } from "zod/v4";
 
+import { isClickHouseOverload } from "@/lib/clickhouse/errors";
+
 import { ApiError } from "./errors";
 
 type RouteContext<P extends Record<string, string> = Record<string, string>> = {
@@ -31,7 +33,7 @@ const isAbortError = (error: unknown): boolean => {
 /**
  * Wraps an `app/api/**` route handler and turns what it throws into the `{ error }` JSON every
  * caller (the UI's `fetchApi`, app-server's `next_api.rs`) reads: `ApiError` → its status,
- * `ZodError` → 400, anything else → 500 and Sentry.
+ * `ZodError` → 400, ClickHouse out of capacity → 503, anything else → 500 and Sentry.
  */
 export const apiHandler =
   <P extends Record<string, string> = Record<string, string>>(handler: RouteHandler<P>): RouteHandler<P> =>
@@ -55,6 +57,12 @@ export const apiHandler =
 
       if (error instanceof ZodError) {
         return Response.json({ error: prettifyError(error) }, { status: 400 });
+      }
+
+      // A capacity signal, not a bug: logged like app-server does, kept out of Sentry.
+      if (isClickHouseOverload(error)) {
+        console.warn("ClickHouse is out of capacity", error);
+        return Response.json({ error: "ClickHouse is busy, try again shortly" }, { status: 503 });
       }
 
       Sentry.captureException(error, { tags: { source: "apiHandler" } });

@@ -699,6 +699,103 @@ fn test_signal_ids_widen_to_sentinel_when_unsafe() {
     }
 }
 
+/// The `cluster_ids` argument the rewriter passed to `signal_events_v0`.
+fn cluster_ids_of(query: &str) -> String {
+    let n = norm(&validate_ok(query));
+    let start =
+        n.find("cluster_ids = ").expect("no cluster_ids in output") + "cluster_ids = ".len();
+    let end = n[start..].find(") AS").expect("unterminated view call");
+    n[start..start + end].to_string()
+}
+
+const CLUSTER_A: &str = "0195b6e0-0000-7000-8000-00000000000a";
+const CLUSTER_B: &str = "0195b6e0-0000-7000-8000-00000000000b";
+
+#[test]
+fn test_cluster_ids_picked_up_from_where() {
+    let a = format!("toUUID('{CLUSTER_A}')");
+    let b = format!("toUUID('{CLUSTER_B}')");
+    for (q, expected) in [
+        (
+            format!("SELECT id FROM signal_events WHERE has(leaf_clusters, '{CLUSTER_A}')"),
+            format!("[{a}]"),
+        ),
+        (
+            format!(
+                "SELECT id FROM signal_events e \
+                 WHERE e.signal_id = {{signalId: UUID}} AND has(e.clusters, '{CLUSTER_A}')"
+            ),
+            format!("[{a}]"),
+        ),
+        (
+            format!(
+                "SELECT id FROM signal_events WHERE hasAny(clusters, ['{CLUSTER_A}', '{CLUSTER_B}'])"
+            ),
+            format!("[{a}, {b}]"),
+        ),
+        (
+            format!(
+                "SELECT id FROM signal_events \
+                 WHERE has(clusters, '{CLUSTER_A}') OR has(leaf_clusters, '{CLUSTER_B}')"
+            ),
+            format!("[{a}, {b}]"),
+        ),
+        // The Events table's and the cluster histogram's own shapes.
+        (
+            "SELECT id FROM signal_events WHERE hasAny(clusters, {clusterIds:Array(UUID)})"
+                .to_string(),
+            "{clusterIds: Array(UUID)}".to_string(),
+        ),
+        (
+            "SELECT id FROM signal_events WHERE has(leaf_clusters, {clusterId: UUID})".to_string(),
+            "[toUUID({clusterId: UUID})]".to_string(),
+        ),
+    ] {
+        assert_eq!(cluster_ids_of(&q), expected, "query: {q}");
+    }
+}
+
+#[test]
+fn test_cluster_ids_widen_to_sentinel_when_unsafe() {
+    for q in [
+        "SELECT id FROM signal_events WHERE signal_id = {signalId: UUID}".to_string(),
+        // Events outside the cluster are exactly what these select.
+        format!("SELECT id FROM signal_events WHERE NOT has(clusters, '{CLUSTER_A}')"),
+        format!("SELECT id FROM signal_events WHERE has(clusters, '{CLUSTER_A}') = 0"),
+        format!("SELECT id FROM signal_events WHERE has(clusters, '{CLUSTER_A}') OR severity > 1"),
+        // `outsideShownClustersCondition`: a subquery is never hoisted.
+        "SELECT id FROM signal_events WHERE NOT hasAny(leaf_clusters, (SELECT groupArray(id) FROM clusters))"
+            .to_string(),
+        "SELECT id FROM signal_events WHERE hasAny(clusters, (SELECT groupArray(id) FROM clusters))"
+            .to_string(),
+        // Another relation's column, a per-row value, or a non-cluster array.
+        format!(
+            "SELECT e.id FROM signal_events e JOIN signal_events o ON o.trace_id = e.trace_id \
+             WHERE has(o.clusters, '{CLUSTER_A}')"
+        ),
+        "SELECT id FROM signal_events WHERE has(clusters, trace_id)".to_string(),
+        format!("SELECT id FROM signal_events WHERE has(cluster_details, '{CLUSTER_A}')"),
+        format!("SELECT id FROM signal_events WHERE hasAll(clusters, ['{CLUSTER_A}'])"),
+        "SELECT id FROM signal_events WHERE hasAny(clusters, [])".to_string(),
+    ] {
+        assert_eq!(cluster_ids_of(&q), "[]", "should have widened, query: {q}");
+    }
+}
+
+#[test]
+fn test_cluster_ids_only_on_signal_events() {
+    let result = validate_ok(&format!(
+        "SELECT id FROM signal_events_all WHERE has(clusters, '{CLUSTER_A}')"
+    ));
+    assert!(!result.contains("cluster_ids"), "got: {result}");
+    assert!(result.contains("signal_events_all_v0("), "got: {result}");
+    validate(
+        "SELECT id FROM signal_events_v0(project_id = '00000000-0000-0000-0000-000000000000', \
+         signal_ids = [], cluster_ids = [])",
+    )
+    .expect_err("_v0 view functions must not be callable directly");
+}
+
 #[test]
 fn test_signal_ids_cannot_be_passed_by_user() {
     // The rewriter is the only thing that may set signal_ids.
@@ -1117,7 +1214,9 @@ fn test_multiple_tables_in_join() {
     assert!(
         contains_ws(
             &result,
-            &format!("signal_events_v0(project_id = '{SAMPLE_PROJECT_ID}', signal_ids = []) AS se")
+            &format!(
+                "signal_events_v0(project_id = '{SAMPLE_PROJECT_ID}', signal_ids = [], cluster_ids = []) AS se"
+            )
         ),
         "got: {result}"
     );
@@ -1553,7 +1652,7 @@ fn test_array_join_column_not_rewritten() {
             &result,
             &format!(
                 "FROM signal_events_v0(project_id = '{SAMPLE_PROJECT_ID}', \
-                 signal_ids = [toUUID({{signalId: UUID}})]) AS signal_events"
+                 signal_ids = [toUUID({{signalId: UUID}})], cluster_ids = []) AS signal_events"
             )
         ),
         "got: {result}"
@@ -1678,7 +1777,7 @@ fn test_full_clusters_emerging_query() {
             &result,
             &format!(
                 "FROM signal_events_v0(project_id = '{SAMPLE_PROJECT_ID}', \
-                 signal_ids = [toUUID({{signalId: UUID}})]) AS signal_events"
+                 signal_ids = [toUUID({{signalId: UUID}})], cluster_ids = []) AS signal_events"
             )
         ),
         "got: {result}"
@@ -2642,7 +2741,9 @@ fn test_policy_is_not_passed_to_v0_views() {
     assert!(
         contains_ws(
             &result,
-            &format!("signal_events_v0(project_id = '{SAMPLE_PROJECT_ID}', signal_ids = []) AS se")
+            &format!(
+                "signal_events_v0(project_id = '{SAMPLE_PROJECT_ID}', signal_ids = [], cluster_ids = []) AS se"
+            )
         ),
         "got: {result}"
     );

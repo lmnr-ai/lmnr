@@ -420,6 +420,9 @@ export async function register() {
       // The signal_events copy (migration 83) gates the clusters backfill, which
       // INNER JOINs signal_events and would drop memberships of uncopied events.
       //
+      // The summaries' event timestamps (migration 96) are read from signal_events,
+      // so they wait for its copy, and after the clusters backfill writes summaries.
+      //
       // The clusters rebuild (migration 69 table swap) goes last: the backfill
       // above reads signal_event_clusters, and the swap must not race it.
       void (async () => {
@@ -427,9 +430,12 @@ export async function register() {
         const { startSignalEventsCopy } = await import("@/lib/clickhouse/scripts/copy-signal-events.ts");
         const { startSignalClustersBackfill } = await import("@/lib/clickhouse/scripts/backfill-signal-clusters.ts");
         const { startSignalClustersRebuild } = await import("@/lib/clickhouse/scripts/rebuild-signal-clusters.ts");
+        const { startSummaryEventTimestampsBackfill } =
+          await import("@/lib/clickhouse/scripts/backfill-summary-event-timestamps.ts");
         const tracesAggComplete = await startTracesAggBackfill();
         const signalEventsCopied = await startSignalEventsCopy();
         if (signalEventsCopied) await startSignalClustersBackfill(tracesAggComplete);
+        if (signalEventsCopied) await startSummaryEventTimestampsBackfill();
         await startSignalClustersRebuild();
       })().catch((error) => console.error("Failed to run ClickHouse backfills:", error));
 

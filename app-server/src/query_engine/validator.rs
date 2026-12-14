@@ -2127,6 +2127,12 @@ impl VisitorMut for ViewRewriter<'_> {
                     "signal_ids",
                     scalar_ids_arg(where_clause, &alias_ident.value, "signal_id", "toUUID"),
                 ));
+                if source == SIGNAL_EVENTS_TABLE {
+                    view_args.push(named_arg(
+                        "cluster_ids",
+                        cluster_ids_arg(where_clause, &alias_ident.value),
+                    ));
+                }
             }
             *args = Some(TableFunctionArgs {
                 args: view_args,
@@ -2464,52 +2470,62 @@ fn is_named_scalar_column(expr: &Expr, alias: &str, column: &str) -> bool {
 
 /// Same boolean semantics as [`extract_bounds`]: under `AND` either branch's
 /// restriction holds, under `OR` only if *both* supply it — which is what stops
-/// `evaluation_id = X OR index > 5` from dropping the `index > 5` rows.
-fn extract_scalar_ids(expr: &Expr, alias: &str, column: &str) -> ScalarIds {
+/// `evaluation_id = X OR index > 5` from dropping the `index > 5` rows. `leaf`
+/// answers for every other node.
+fn fold_ids(expr: &Expr, leaf: &dyn Fn(&Expr) -> ScalarIds) -> ScalarIds {
     match deparen(expr) {
-        Expr::BinaryOp { left, op, right } => match op {
-            BinaryOperator::And => {
-                match (
-                    extract_scalar_ids(left, alias, column),
-                    extract_scalar_ids(right, alias, column),
-                ) {
-                    // Narrower side, not a true intersection: comparing value
-                    // expressions is unreliable and a superset only costs scan work.
-                    (Some(a), Some(b)) => Some(if a.len() <= b.len() { a } else { b }),
-                    (Some(a), None) | (None, Some(a)) => Some(a),
-                    (None, None) => None,
-                }
-            }
-            BinaryOperator::Or => {
-                let (a, b) = (
-                    extract_scalar_ids(left, alias, column),
-                    extract_scalar_ids(right, alias, column),
-                );
-                match (a, b) {
-                    (Some(mut a), Some(b)) => {
-                        a.extend(b);
-                        Some(a)
-                    }
-                    _ => None,
-                }
-            }
-            BinaryOperator::Eq => {
-                let value = if is_named_scalar_column(left, alias, column) {
-                    deparen(right)
-                } else if is_named_scalar_column(right, alias, column) {
-                    deparen(left)
-                } else {
-                    return None;
-                };
-                // View args are scalars evaluated once at the call site, so a
-                // per-row column can't be hoisted into one.
-                if reads_row_data(value) {
-                    return None;
-                }
-                Some(vec![value.clone()])
+        Expr::BinaryOp {
+            left,
+            op: BinaryOperator::And,
+            right,
+        } => match (fold_ids(left, leaf), fold_ids(right, leaf)) {
+            // Narrower side, not a true intersection: comparing value
+            // expressions is unreliable and a superset only costs scan work.
+            (Some(a), Some(b)) => Some(if a.len() <= b.len() { a } else { b }),
+            (Some(a), None) | (None, Some(a)) => Some(a),
+            (None, None) => None,
+        },
+        Expr::BinaryOp {
+            left,
+            op: BinaryOperator::Or,
+            right,
+        } => match (fold_ids(left, leaf), fold_ids(right, leaf)) {
+            (Some(mut a), Some(b)) => {
+                a.extend(b);
+                Some(a)
             }
             _ => None,
         },
+        other => leaf(other),
+    }
+}
+
+fn extract_scalar_ids(expr: &Expr, alias: &str, column: &str) -> ScalarIds {
+    fold_ids(expr, &|e| scalar_ids_leaf(e, alias, column))
+}
+
+/// `column = value` or `column IN (...)`.
+fn scalar_ids_leaf(expr: &Expr, alias: &str, column: &str) -> ScalarIds {
+    match expr {
+        Expr::BinaryOp {
+            left,
+            op: BinaryOperator::Eq,
+            right,
+        } => {
+            let value = if is_named_scalar_column(left, alias, column) {
+                deparen(right)
+            } else if is_named_scalar_column(right, alias, column) {
+                deparen(left)
+            } else {
+                return None;
+            };
+            // View args are scalars evaluated once at the call site, so a
+            // per-row column can't be hoisted into one.
+            if reads_row_data(value) {
+                return None;
+            }
+            Some(vec![value.clone()])
+        }
         Expr::In {
             expr: col,
             target: InTarget::List(list),
@@ -2529,6 +2545,57 @@ fn extract_scalar_ids(expr: &Expr, alias: &str, column: &str) -> ScalarIds {
     }
 }
 
+/// `signal_events` array columns of cluster ids, each a membership plus its
+/// ancestors, so containing `x` means "the event is in `x` or below it".
+const CLUSTER_ARRAY_COLUMNS: [&str; 2] = ["clusters", "leaf_clusters"];
+
+/// `has(<cluster array>, x)` or `hasAny(<cluster array>, [x, ...])`. Anything
+/// else (`NOT`, `= 0`, `hasAll`, a subquery or per-row value) widens.
+fn cluster_ids_leaf(expr: &Expr, alias: &str) -> ScalarIds {
+    let Expr::Function(f) = expr else {
+        return None;
+    };
+    let FunctionArguments::List(list) = &f.args else {
+        return None;
+    };
+    let [
+        FunctionArg::Unnamed(FunctionArgExpr::Expr(col)),
+        FunctionArg::Unnamed(FunctionArgExpr::Expr(value)),
+    ] = list.args.as_slice()
+    else {
+        return None;
+    };
+    if !CLUSTER_ARRAY_COLUMNS
+        .iter()
+        .any(|c| is_named_scalar_column(col, alias, c))
+    {
+        return None;
+    }
+    let value = deparen(value);
+    match relation_table_name(&f.name).as_str() {
+        "has" if !reads_row_data(value) => Some(vec![value.clone()]),
+        "hasany" => match value {
+            Expr::Array(arr) if !arr.elem.is_empty() && !arr.elem.iter().any(reads_row_data) => {
+                Some(arr.elem.iter().map(deparen).cloned().collect())
+            }
+            v if is_array_placeholder(v) => Some(vec![v.clone()]),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// `signal_events_v0`'s `cluster_ids` (migration 96): the clusters the WHERE restricts
+/// `clusters` / `leaf_clusters` to, or the empty "no filter" sentinel.
+fn cluster_ids_arg(where_clause: Option<&Expr>, alias: &str) -> Expr {
+    ids_arg(
+        where_clause
+            .and_then(|w| fold_ids(w, &|e| cluster_ids_leaf(e, alias)))
+            .unwrap_or_default(),
+        "toUUID",
+    )
+}
+
 /// A `{name: Array(...)}` bind is already an array, so wrapping it in the cast
 /// would yield e.g. `toUUID(<array>)`, which ClickHouse rejects.
 fn is_array_placeholder(expr: &Expr) -> bool {
@@ -2545,9 +2612,16 @@ fn is_array_placeholder(expr: &Expr) -> bool {
 /// we cannot narrow safely degrades to the unoptimized scan. `cast` turns each
 /// value into the view parameter's element type (`toUUID`, `toString`).
 fn scalar_ids_arg(where_clause: Option<&Expr>, alias: &str, column: &str, cast: &str) -> Expr {
-    let ids = where_clause
-        .and_then(|w| extract_scalar_ids(w, alias, column))
-        .unwrap_or_default();
+    ids_arg(
+        where_clause
+            .and_then(|w| extract_scalar_ids(w, alias, column))
+            .unwrap_or_default(),
+        cast,
+    )
+}
+
+/// The array view argument for `ids`, each wrapped in `cast`; empty means "no filter".
+fn ids_arg(ids: Vec<Expr>, cast: &str) -> Expr {
     // A lone array bind *is* the view argument. Mixed array+scalar sets can't be
     // concatenated here, so widen.
     if ids.iter().any(is_array_placeholder) {
