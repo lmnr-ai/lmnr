@@ -226,10 +226,26 @@ export const buildTrajectoryOutline = (
   const runStart = trajectoryRunStart(messages);
   const matchToolSpan = toolSpanMatcher(context.toolSpans);
 
+  // Claude Code moves `cache_control` to the newest message on every call, so a user message it resends hashes
+  // differently and comes back as a new message. Each agent shows a text once, counting the copies the view hides
+  // (folded history, the opening task).
+  const seenUserTexts = new Set<string>();
+  const markSeen = (group: TrajectorySpanGroup | undefined, text: string): boolean => {
+    const key = `${group?.groupId ?? ""}\u0000${text}`;
+    if (seenUserTexts.has(key)) return false;
+    seenUserTexts.add(key);
+    return true;
+  };
+
   const history: TrajectoryOutline["history"] = [];
   const historyRuns = runsOf(messages.slice(0, runStart));
   for (const run of historyRuns) {
+    const group = spanGroups.get(run[0].spanId);
     parseRun(run).forEach((m, index) => {
+      if (m.role === "user") {
+        const seenText = userText(m.parts, m.raw);
+        if (seenText) markSeen(group, seenText);
+      }
       const text = m.parts ? joinText(m.parts) : fallbackText(m.raw);
       if (!text || (m.role !== "user" && m.role !== "assistant")) return;
       history.push({
@@ -248,9 +264,6 @@ export const buildTrajectoryOutline = (
   const isTask = (m: TrajectoryMessage, index: number) =>
     index >= runStart && index < taskEnd && !spanGroups.has(m.spanId);
 
-  // Claude Code moves `cache_control` to the newest message on every call, so a user message it resends hashes
-  // differently and comes back as a new message. Each agent shows a text once.
-  const seenUserTexts = new Set<string>();
   const rows: TrajectoryOutline["rows"] = [];
   const groups = new Map<string, ChildRow[]>();
 
@@ -291,10 +304,7 @@ export const buildTrajectoryOutline = (
       parsed.forEach((m, offset) => {
         if (m.role !== "user") return;
         const text = userText(m.parts, m.raw);
-        if (!text || isTask(run[0], index)) return;
-        const seenKey = `${group?.groupId ?? ""}\u0000${text}`;
-        if (seenUserTexts.has(seenKey)) return;
-        seenUserTexts.add(seenKey);
+        if (!text || !markSeen(group, text) || isTask(run[0], index)) return;
         push({ kind: "user", key: `user-${spanId}-${run[0].position + offset}`, spanId, text, groupEnd: false }, group);
       });
     }

@@ -194,6 +194,27 @@ describe("buildTrajectoryOutline", () => {
     ]);
   });
 
+  it("does not show a resent copy of the opening task or of folded history", () => {
+    const cached = (text: string) => ({
+      role: "user",
+      content: [{ type: "text", text, cache_control: { type: "ephemeral" } }],
+    });
+    const plain = (text: string) => ({ role: "user", content: [{ type: "text", text }] });
+    const rows = rowsOf(
+      [
+        el("a", "user", cached("earlier question")),
+        el("a", "assistant", { role: "assistant", content: [{ type: "text", text: "earlier answer" }] }, false, 1),
+        el("a", "user", cached("the task"), false, 2),
+        el("a", "assistant", { role: "assistant", content: [{ type: "text", text: "working" }] }, true),
+        el("b", "user", plain("earlier question")),
+        el("b", "user", plain("the task"), false, 2),
+        el("b", "assistant", { role: "assistant", content: [{ type: "text", text: "done" }] }, true),
+      ],
+      { agentInput: "the task" }
+    );
+    assert.deepEqual(describeRows(rows), ["history:2", "input:the task", "step:a:working", "step:b:done"]);
+  });
+
   it("shows the thinking of a step that only called tools", () => {
     const rows = rowsOf([
       el("a", "user", { role: "user", parts: [{ text: "log in" }] }),
