@@ -1,5 +1,5 @@
 import "server-only";
-import { and, eq, inArray, isNotNull, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod/v4";
 
@@ -271,7 +271,8 @@ const upsertClusterView = (
     .values({ userId, clusterId, projectId, signalId, lastViewedAt })
     .onConflictDoUpdate({
       target: [signalClusterViews.userId, signalClusterViews.clusterId],
-      set: { lastViewedAt },
+      // Never moves back: a view that read its clock before a reopen can commit after it.
+      set: { lastViewedAt: sql`greatest(${signalClusterViews.lastViewedAt}, excluded.last_viewed_at)` },
     });
 
 export async function markClusterViewed(input: z.infer<typeof ClusterScopeSchema>): Promise<void> {
@@ -324,7 +325,7 @@ export async function setClusterResolved(input: z.infer<typeof SetResolvedSchema
   }
   const now = new Date().toISOString();
   await db.transaction(async (tx) => {
-    await tx
+    const reopened = await tx
       .update(signalClusterResolutions)
       .set({ reopenedAt: now, reopenedBy: userId })
       .where(
@@ -333,8 +334,9 @@ export async function setClusterResolved(input: z.infer<typeof SetResolvedSchema
           eq(signalClusterResolutions.clusterId, clusterId),
           isNull(signalClusterResolutions.reopenedAt)
         )
-      );
-    await upsertClusterView(tx, userId, scope, now);
+      )
+      .returning({ id: signalClusterResolutions.id });
+    if (reopened.length > 0) await upsertClusterView(tx, userId, scope, now);
   });
 }
 
