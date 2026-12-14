@@ -48,7 +48,7 @@ const describeRow = (r: TrajectoryRow) => {
     case "user":
       return `user:${r.text}`;
     case "step":
-      return `step:${r.spanId}:${r.text ?? ""}${r.toolCalls.map((c) => ` ${c.name}(${c.args})`).join("")}`;
+      return `step:${r.spanId}:${r.text ?? (r.reasoning ? `(${r.reasoning})` : "")}${r.toolCalls.map((c) => ` ${c.name}(${c.args})`).join("")}`;
   }
 };
 const describeRows = (rows: TrajectoryRow[]) => rows.map(describeRow);
@@ -84,11 +84,7 @@ describe("buildTrajectoryOutline", () => {
     el("a", "assistant", { role: "assistant", content: "a2" }, true),
   ];
 
-  it("shows the task as the input and one step per call, without system prompt or tool definitions", () => {
-    assert.deepEqual(describeRows(rowsOf(chat)), ["history:2", "input:u2", "step:a:a2"]);
-  });
-
-  it("prefers the trace's agent input over the task message", () => {
+  it("shows the trace's agent input in place of the task, and one step per call", () => {
     assert.deepEqual(describeRows(rowsOf(chat, { agentInput: "the task" })), [
       "history:2",
       "input:the task",
@@ -96,14 +92,26 @@ describe("buildTrajectoryOutline", () => {
     ]);
   });
 
+  it("shows no input row without an agent input, and never the task message", () => {
+    assert.deepEqual(describeRows(rowsOf(chat)), ["history:2", "step:a:a2"]);
+  });
+
+  it("skips the opening user messages even when a helper call answers first", () => {
+    // Claude Code names the conversation before the agent's first call.
+    const rows = rowsOf(
+      [
+        el("title", "user", { role: "user", content: "name this conversation" }),
+        el("agent", "user", { role: "user", content: "do the task" }),
+        el("title", "assistant", { role: "assistant", content: '{"title":"Task"}' }, true),
+        el("agent", "assistant", { role: "assistant", content: "done" }, true),
+      ],
+      { agentInput: "do the task" }
+    );
+    assert.deepEqual(describeRows(rows), ["input:do the task", 'step:title:{"title":"Task"}', "step:agent:done"]);
+  });
+
   it("unfolds replayed history on demand", () => {
-    assert.deepEqual(describeRows(rowsOf(chat, {}, true)), [
-      "history:2",
-      "user:u1",
-      "assistant:a1",
-      "input:u2",
-      "step:a:a2",
-    ]);
+    assert.deepEqual(describeRows(rowsOf(chat, {}, true)), ["history:2", "user:u1", "assistant:a1", "step:a:a2"]);
   });
 
   it("reads an OpenAI choice output and its tool calls", () => {
@@ -126,7 +134,7 @@ describe("buildTrajectoryOutline", () => {
       el("b", "tool", { role: "tool", tool_call_id: "c1", content: "many cats" }, false, 2),
       el("b", "assistant", { role: "assistant", content: "found cats" }, true),
     ]);
-    assert.deepEqual(describeRows(rows), ["input:hi", "step:a:looking search(cats)", "step:b:found cats"]);
+    assert.deepEqual(describeRows(rows), ["step:a:looking search(cats)", "step:b:found cats"]);
   });
 
   it("skips Anthropic tool results but keeps a new user message", () => {
@@ -153,11 +161,75 @@ describe("buildTrajectoryOutline", () => {
       el("c", "assistant", { role: "assistant", content: [{ type: "text", text: "deleted" }] }, true),
     ]);
     assert.deepEqual(describeRows(rows), [
-      "input:go",
       "step:a: ls(path: src/, all: true)",
       "step:b:one file",
       "user:now delete it",
       "step:c:deleted",
+    ]);
+  });
+
+  it("shows a user message Claude Code resent with its cache marker moved only once", () => {
+    const notice = { type: "text", text: "[SYSTEM NOTIFICATION] task A finished" };
+    const rows = rowsOf([
+      el("a", "user", { role: "user", content: "go" }),
+      el("a", "assistant", { role: "assistant", content: [{ type: "text", text: "started" }] }, true),
+      el("b", "user", { role: "user", content: [{ ...notice, cache_control: { type: "ephemeral" } }] }, false, 2),
+      el("b", "assistant", { role: "assistant", content: [{ type: "text", text: "A is done" }] }, true),
+      el("c", "user", { role: "user", content: [notice] }, false, 2),
+      el(
+        "c",
+        "user",
+        { role: "user", content: [{ type: "text", text: "[SYSTEM NOTIFICATION] task B finished" }] },
+        false,
+        4
+      ),
+      el("c", "assistant", { role: "assistant", content: [{ type: "text", text: "B is done" }] }, true),
+    ]);
+    assert.deepEqual(describeRows(rows), [
+      "step:a:started",
+      "user:[SYSTEM NOTIFICATION] task A finished",
+      "step:b:A is done",
+      "user:[SYSTEM NOTIFICATION] task B finished",
+      "step:c:B is done",
+    ]);
+  });
+
+  it("shows the thinking of a step that only called tools", () => {
+    const rows = rowsOf([
+      el("a", "user", { role: "user", parts: [{ text: "log in" }] }),
+      el(
+        "a",
+        "assistant",
+        {
+          content: {
+            role: "model",
+            parts: [
+              { text: "The login button is element 3.", thought: true },
+              { function_call: { name: "click", args: { index: 3 } }, thought_signature: "sig" },
+            ],
+          },
+          finish_reason: "STOP",
+        },
+        true
+      ),
+      el("b", "user", { role: "user", content: "next" }, false, 2),
+      el(
+        "b",
+        "assistant",
+        {
+          role: "assistant",
+          content: [
+            { type: "thinking", thinking: "", signature: "sig" },
+            { type: "text", text: "Logged in." },
+          ],
+        },
+        true
+      ),
+    ]);
+    assert.deepEqual(describeRows(rows), [
+      "step:a:(The login button is element 3.) click(index: 3)",
+      "user:next",
+      "step:b:Logged in.",
     ]);
   });
 
@@ -209,13 +281,7 @@ describe("buildTrajectoryOutline", () => {
 
     it("gives each subagent one card, with its first input and last output", () => {
       const rows = rowsOf(run, { spanGroups: groups });
-      assert.deepEqual(describeRows(rows), [
-        "input:go",
-        "step:main:spawn",
-        "group:research",
-        "group:review",
-        "step:main2:done",
-      ]);
+      assert.deepEqual(describeRows(rows), ["step:main:spawn", "group:research", "group:review", "step:main2:done"]);
       const cards = rows.filter((r) => r.kind === "group");
       assert.deepEqual(
         cards.map((c) => c.kind === "group" && [c.input, c.output]),
@@ -229,7 +295,6 @@ describe("buildTrajectoryOutline", () => {
     it("lists an open subagent's rows under its card, closing the card on the last one", () => {
       const rows = rowsOf(run, { spanGroups: groups }, false, ["group-y"]);
       assert.deepEqual(describeRows(rows), [
-        "input:go",
         "step:main:spawn",
         "group:research",
         "group:review",
@@ -240,7 +305,7 @@ describe("buildTrajectoryOutline", () => {
       ]);
       assert.deepEqual(
         rows.map((r) => (r.kind === "user" || r.kind === "step" ? [r.group?.name ?? null, r.groupEnd] : null)),
-        [null, [null, false], null, null, ["review", false], ["review", false], ["review", true], [null, false]]
+        [[null, false], null, null, ["review", false], ["review", false], ["review", true], [null, false]]
       );
     });
   });

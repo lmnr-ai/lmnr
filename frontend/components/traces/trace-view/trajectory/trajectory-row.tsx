@@ -114,6 +114,12 @@ const TrajectoryRowView = ({
         onSelectSpan={onSelectSpan}
       />
     );
+    // Thinking stands in for the output of a step that only called tools, set apart from output text.
+    const reasoning = row.reasoning && (
+      <div className="pl-7">
+        <CollapsedTextWithMore text={row.reasoning} lineHeight={17} maxLines={3} className="italic opacity-70" />
+      </div>
+    );
     content = span ? (
       <SpanItem
         span={span}
@@ -121,11 +127,12 @@ const TrajectoryRowView = ({
         onSpanSelect={(s) => onSelectSpan(s.spanId)}
         isSelected={selectedSpanId === row.spanId}
       >
+        {reasoning}
         {toolCalls}
       </SpanItem>
     ) : (
       <>
-        <OutputItem text={row.text} isLoading={false} />
+        <OutputItem text={row.text ?? row.reasoning} isLoading={false} />
         {toolCalls}
       </>
     );

@@ -101,6 +101,8 @@ export type TrajectoryRow =
       spanId: string;
       /** The step's output text; null when it only called tools. */
       text: string | null;
+      /** The model's thinking, shown when the step has no text. */
+      reasoning: string | null;
       toolCalls: TrajectoryToolCall[];
     });
 
@@ -118,7 +120,7 @@ export interface TrajectoryOutline {
 }
 
 export interface TrajectoryContext {
-  /** The trace's agent input, extracted at ingestion; the run's first user message stands in without it. */
+  /** The trace's agent input, extracted at ingestion. */
   agentInput: string | null;
   spanGroups: Map<string, TrajectorySpanGroup>;
   /** By start time. */
@@ -136,8 +138,8 @@ const fallbackText = (message: unknown): string | null => {
   return text ? clip(text, TEXT_LENGTH) : null;
 };
 
-const joinText = (parts: TurnPart[]): string | null => {
-  const text = parts.flatMap((p) => (p.kind === "text" && p.text.trim() ? [p.text.trim()] : [])).join("\n\n");
+const joinText = (parts: TurnPart[], kind: "text" | "reasoning" = "text"): string | null => {
+  const text = parts.flatMap((p) => (p.kind === kind && p.text.trim() ? [p.text.trim()] : [])).join("\n\n");
   return text ? clip(text, TEXT_LENGTH) : null;
 };
 
@@ -212,8 +214,8 @@ const toolSpanMatcher = (toolSpans: TrajectoryToolSpan[]) => {
 };
 
 /**
- * Splits the trajectory into the agent input, one step per LLM call (its output text and tool calls), and the user
- * messages that arrived between steps. A subagent's rows are collected under one card, placed where its first row
+ * Splits the trajectory into the agent input, one step per LLM call (its output text, or its thinking when it has no
+ * text, and its tool calls), and the user messages that arrived between steps. A subagent's rows are collected under one card, placed where its first row
  * would be, so parallel subagents whose calls interleave still get one card each.
  */
 export const buildTrajectoryOutline = (
@@ -239,13 +241,16 @@ export const buildTrajectoryOutline = (
     });
   }
 
-  // The task: the user messages that open the main agent's run, which the agent input stands for.
+  // The task: the user messages that open the main agent's run. The input row shows the trace's agent input instead:
+  // the first call is not always the agent's (Claude Code names the conversation first).
   const firstMainOutput = messages.findIndex((m, i) => i >= runStart && m.isOutput && !spanGroups.has(m.spanId));
   const taskEnd = firstMainOutput < 0 ? messages.length : firstMainOutput;
   const isTask = (m: TrajectoryMessage, index: number) =>
     index >= runStart && index < taskEnd && !spanGroups.has(m.spanId);
 
-  let taskText: string | null = null;
+  // Claude Code moves `cache_control` to the newest message on every call, so a user message it resends hashes
+  // differently and comes back as a new message. Each agent shows a text once.
+  const seenUserTexts = new Set<string>();
   const rows: TrajectoryOutline["rows"] = [];
   const groups = new Map<string, ChildRow[]>();
 
@@ -273,20 +278,23 @@ export const buildTrajectoryOutline = (
       const parts = parsed.flatMap((m) => m.parts ?? []);
       const unparsed = parsed.filter((m) => !m.parts).map((m) => fallbackText(m.raw));
       const text = [joinText(parts), ...unparsed].filter(Boolean).join("\n\n") || null;
+      const reasoning = text ? null : joinText(parts, "reasoning");
       const after = context.spanStartTimes.get(spanId);
       const toolCalls = parts.flatMap((p) =>
         p.kind === "tool-call" ? [{ name: p.name, args: argsPreview(p.args), spanId: matchToolSpan(p, after) }] : []
       );
-      push({ kind: "step", key: `step-${spanId}-${run[0].position}`, spanId, text, toolCalls, groupEnd: false }, group);
+      push(
+        { kind: "step", key: `step-${spanId}-${run[0].position}`, spanId, text, reasoning, toolCalls, groupEnd: false },
+        group
+      );
     } else {
       parsed.forEach((m, offset) => {
         if (m.role !== "user") return;
         const text = userText(m.parts, m.raw);
-        if (!text) return;
-        if (isTask(run[0], index)) {
-          taskText = taskText ? `${taskText}\n\n${text}` : text;
-          return;
-        }
+        if (!text || isTask(run[0], index)) return;
+        const seenKey = `${group?.groupId ?? ""}\u0000${text}`;
+        if (seenUserTexts.has(seenKey)) return;
+        seenUserTexts.add(seenKey);
         push({ kind: "user", key: `user-${spanId}-${run[0].position + offset}`, spanId, text, groupEnd: false }, group);
       });
     }
@@ -302,11 +310,11 @@ export const buildTrajectoryOutline = (
     row.output = lastStep ? clip(stepSummary(lastStep), PREVIEW_LENGTH) : null;
   }
 
-  return { history, input: context.agentInput || taskText, rows, groups };
+  return { history, input: context.agentInput || null, rows, groups };
 };
 
 const stepSummary = (step: Extract<TrajectoryRow, { kind: "step" }>) =>
-  step.text ?? step.toolCalls.map((c) => `${c.name}(${c.args})`).join(", ");
+  step.text ?? (step.toolCalls.map((c) => `${c.name}(${c.args})`).join(", ") || step.reasoning || "");
 
 /** Consecutive messages of one span side. */
 const runsOf = (messages: TrajectoryMessage[]): TrajectoryMessage[][] => {

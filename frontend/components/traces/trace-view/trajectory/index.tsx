@@ -53,7 +53,7 @@ const estimateRowSize = (row: TrajectoryRow | undefined) => {
     case "user":
       return 90;
     case "step":
-      return 40 + (row.text ? 75 : 0) + 22 * row.toolCalls.length;
+      return 40 + (row.text || row.reasoning ? 75 : 0) + 22 * row.toolCalls.length;
     default:
       return 80;
   }
