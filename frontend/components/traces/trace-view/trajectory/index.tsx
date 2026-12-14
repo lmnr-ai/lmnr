@@ -187,8 +187,11 @@ const Trajectory = ({ onSpanSelect }: TrajectoryProps) => {
             ? transcriptGroups.get(row.group.groupId)
             : undefined;
       if (!times) continue;
-      min = Math.min(min, Date.parse(times.startTime));
-      max = Math.max(max, Date.parse(times.endTime));
+      // Comparisons skip an unparseable time (NaN); Math.min / Math.max would turn the whole range into NaN.
+      const start = Date.parse(times.startTime);
+      const end = Date.parse(times.endTime);
+      if (start < min) min = start;
+      if (end > max) max = end;
     }
     return Number.isFinite(min) && Number.isFinite(max)
       ? { visibleStart: min, visibleEnd: max }
