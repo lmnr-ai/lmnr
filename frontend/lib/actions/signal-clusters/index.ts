@@ -260,17 +260,24 @@ export async function getUnreadClusterCounts(input: { projectId: string }): Prom
   return counts;
 }
 
-export async function markClusterViewed(input: z.infer<typeof ClusterScopeSchema>): Promise<void> {
-  const userId = await requireUserId();
-  const { projectId, signalId, clusterId } = await resolveClusterScope(input);
-  const now = new Date().toISOString();
-  await db
+const upsertClusterView = (
+  tx: Pick<typeof db, "insert">,
+  userId: string,
+  { projectId, signalId, clusterId }: ClusterScopeInput,
+  lastViewedAt: string
+) =>
+  tx
     .insert(signalClusterViews)
-    .values({ userId, clusterId, projectId, signalId, lastViewedAt: now })
+    .values({ userId, clusterId, projectId, signalId, lastViewedAt })
     .onConflictDoUpdate({
       target: [signalClusterViews.userId, signalClusterViews.clusterId],
-      set: { lastViewedAt: now },
+      set: { lastViewedAt },
     });
+
+export async function markClusterViewed(input: z.infer<typeof ClusterScopeSchema>): Promise<void> {
+  const userId = await requireUserId();
+  const scope = await resolveClusterScope(input);
+  await upsertClusterView(db, userId, scope, new Date().toISOString());
 }
 
 const archiveOf = (row: { archivedAt: string; archivedBy: string | null } | undefined) =>
@@ -297,11 +304,15 @@ export async function setClusterArchived(input: z.infer<typeof SetArchivedSchema
 
 const SetResolvedSchema = ClusterScopeSchema.extend({ resolved: z.boolean() });
 
-/** Resolving opens a new resolution row; reopening closes the open one. Both are no-ops if already in that state. */
+/**
+ * Resolving opens a new resolution row; reopening closes the open one. Both are no-ops if already in that state.
+ * A reopen makes the cluster unread for everyone but the user who reopened it, which also counts as their view.
+ */
 export async function setClusterResolved(input: z.infer<typeof SetResolvedSchema>): Promise<void> {
   const { resolved } = SetResolvedSchema.parse(input);
   const userId = await requireUserId();
-  const { projectId, signalId, clusterId } = await resolveClusterScope(input);
+  const scope = await resolveClusterScope(input);
+  const { projectId, signalId, clusterId } = scope;
 
   if (resolved) {
     // The partial unique index allows one open resolution per cluster.
@@ -311,16 +322,20 @@ export async function setClusterResolved(input: z.infer<typeof SetResolvedSchema
       .onConflictDoNothing();
     return;
   }
-  await db
-    .update(signalClusterResolutions)
-    .set({ reopenedAt: new Date().toISOString(), reopenedBy: userId })
-    .where(
-      and(
-        eq(signalClusterResolutions.projectId, projectId),
-        eq(signalClusterResolutions.clusterId, clusterId),
-        isNull(signalClusterResolutions.reopenedAt)
-      )
-    );
+  const now = new Date().toISOString();
+  await db.transaction(async (tx) => {
+    await tx
+      .update(signalClusterResolutions)
+      .set({ reopenedAt: now, reopenedBy: userId })
+      .where(
+        and(
+          eq(signalClusterResolutions.projectId, projectId),
+          eq(signalClusterResolutions.clusterId, clusterId),
+          isNull(signalClusterResolutions.reopenedAt)
+        )
+      );
+    await upsertClusterView(tx, userId, scope, now);
+  });
 }
 
 /**
