@@ -298,8 +298,10 @@ export const buildTrajectoryOutline = (
       };
       if (group) bucketOf(group).push({ ...step, group });
       else rows.push(step);
-    } else if (group && !groups.has(group.groupId)) {
-      // A subagent's first input carries its task; the card shows up with it, before the first step ends.
+    } else if (group && !groupInputs.has(group.groupId) && !groups.get(group.groupId)?.length) {
+      // The task is in the subagent's first input, which can arrive in several runs when spans start at the same
+      // instant. Inputs after its first step are tool results and notifications, never the task. The card shows up
+      // with the task, before the first step ends.
       bucketOf(group);
       const task = parsed.flatMap((m) => (m.role === "user" ? [userText(m.parts, m.raw)] : [])).find(Boolean);
       if (task) groupInputs.set(group.groupId, task);

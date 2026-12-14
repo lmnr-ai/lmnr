@@ -320,6 +320,35 @@ describe("buildTrajectoryOutline", () => {
       assert.deepEqual(card?.kind === "group" && [card.input, card.output], ["find", null]);
     });
 
+    it("finds a subagent's task across interleaved input runs, but not after its first step", () => {
+      const reminderOnly = {
+        role: "user",
+        content: [{ type: "text", text: "<system-reminder>\nctx\n</system-reminder>" }],
+      };
+      const rows = rowsOf(
+        [
+          el("main", "user", { role: "user", content: "go" }),
+          el("main", "assistant", { role: "assistant", content: "spawn" }, true),
+          // Both subagents start at the same instant, so their first inputs interleave.
+          el("s1", "user", reminderOnly),
+          el("r1", "user", reminderOnly),
+          el("s1", "user", { role: "user", content: "find" }, false, 1),
+          el("r1", "assistant", { role: "assistant", content: "checked 1" }, true),
+          el("r2", "user", { role: "user", content: "task B finished" }, false, 2),
+          el("s1", "assistant", { role: "assistant", content: "found 1" }, true),
+        ],
+        { spanGroups: groups }
+      );
+      const cards = rows.filter((r) => r.kind === "group");
+      assert.deepEqual(
+        cards.map((c) => c.kind === "group" && [c.group.name, c.input]),
+        [
+          ["research", "find"],
+          ["review", null],
+        ]
+      );
+    });
+
     it("places a subagent's card after the step that spawned it, even when the subagent started first", () => {
       // Tool calls are parsed while the model streams, so both subagents run a call before the spawning step ends.
       const spawn = (id: string) => ({ type: "tool_use", id, name: "Agent", input: { description: id } });
