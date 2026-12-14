@@ -31,12 +31,16 @@ export function ModelChips({ models }: { models: string[] }) {
                 <TooltipContent
                   side="bottom"
                   align="start"
-                  className="flex max-w-md flex-col gap-1 break-all"
+                  className="max-h-80 max-w-md overflow-y-auto"
                   onClick={(e) => e.stopPropagation()}
                 >
-                  {hidden.map((model) => (
-                    <span key={model}>{model}</span>
-                  ))}
+                  <ul className="flex list-disc flex-col gap-1 pl-4 marker:text-muted-foreground">
+                    {hidden.map((model) => (
+                      <li key={model} className="break-all">
+                        {model}
+                      </li>
+                    ))}
+                  </ul>
                 </TooltipContent>
               </TooltipPortal>
             </Tooltip>
