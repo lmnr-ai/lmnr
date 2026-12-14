@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 
+import { ClickHouseError } from "@clickhouse/client";
 import { notFound, redirect } from "next/navigation";
 import { NextRequest } from "next/server";
 import { prettifyError, z } from "zod/v4";
@@ -44,6 +45,21 @@ describe("apiHandler", () => {
       const res = await throwing(error);
       assert.equal(res.status, status, message);
       assert.deepEqual(await res.json(), { error: message });
+    }
+  });
+
+  it("answers 503 when ClickHouse is out of capacity, but not for a per-query cap", async () => {
+    const chError = (code: string, message: string) => new ClickHouseError({ code, message });
+    const cases: [unknown, number][] = [
+      [chError("241", "Memory limit (total) exceeded: would use 11.30 GiB"), 503],
+      [chError("241", "Memory limit (for user) exceeded: would use 9.31 GiB"), 503],
+      [chError("202", "Too many simultaneous queries. Maximum: 100"), 503],
+      [chError("241", "Query memory limit exceeded: would use 2.10 GiB"), 500],
+      [chError("241", "Memory limit (for query) exceeded: would use 2.10 GiB"), 500],
+      [chError("62", "Syntax error"), 500],
+    ];
+    for (const [error, status] of cases) {
+      assert.equal((await throwing(error)).status, status, (error as Error).message);
     }
   });
 
@@ -142,7 +158,7 @@ describe("callAppServer", () => {
   });
 
   // Every error body app-server produces (routes/error.rs, sql/mod.rs, license/routes.rs).
-  // 4xx becomes an ApiError with the same status; 5xx a plain Error that apiHandler reports.
+  // 4xx and 503 become an ApiError with the same status; other 5xx a plain Error that apiHandler reports.
   it("unwraps the message from every app-server error format", async () => {
     const cases: [Response, string][] = [
       [Response.json({ error: "Signal not found" }, { status: 404 }), "Signal not found"],
@@ -161,7 +177,7 @@ describe("callAppServer", () => {
       await assert.rejects(callAppServer("/x", { method: "GET" }), (e: unknown) => {
         assert.ok(e instanceof Error);
         assert.equal(e.message, message);
-        assert.equal(e instanceof ApiError && e.status, status < 500 && status);
+        assert.equal(e instanceof ApiError && e.status, (status < 500 || status === 503) && status);
         return true;
       });
     }

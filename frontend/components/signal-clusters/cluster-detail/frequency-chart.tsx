@@ -15,7 +15,7 @@ import { type SeriesRow } from "@/components/chart-builder/charts/cartesian-char
 import TooltipBody from "@/components/chart-builder/charts/cartesian-chart/tooltip-body";
 import { barIndexOf, dayLabel } from "@/components/signal-clusters/cluster-detail/dates";
 import { type ClusterResolution, type ClusterVersionMarker } from "@/lib/actions/signal-clusters/types";
-import { swrFetcher } from "@/lib/api/fetch-api";
+import { HEAVY_READ_SWR_OPTIONS, swrFetcher } from "@/lib/api/fetch-api";
 import { fixedCountTicks } from "@/lib/charts/y-ticks";
 
 const RESOLVED_COLOR = "var(--color-success)";
@@ -74,7 +74,8 @@ export default function FrequencyChart({
 }: Props) {
   const { data: versionData } = useSWR<ClusterVersionMarker[]>(
     clusterId ? `/api/projects/${projectId}/signals/${signalId}/clusters/${clusterId}/versions` : null,
-    swrFetcher
+    swrFetcher,
+    HEAVY_READ_SWR_OPTIONS
   );
 
   // Bars are keyed by index: at a DST change two 24h bars can share a local date, and x values must be unique.

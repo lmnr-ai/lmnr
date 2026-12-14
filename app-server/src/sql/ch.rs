@@ -32,6 +32,22 @@ fn is_memory_limit_exception(exception: &str) -> bool {
     exception.trim_start().starts_with("Code: 241")
 }
 
+/// ClickHouse is out of capacity rather than the query being at fault: the server-wide or
+/// per-user memory limit (241), or too many simultaneous queries (202). The per-query cap we put
+/// on public traffic is the query's own doing and stays a client error. Only the exception's head
+/// is checked: it is ClickHouse's own wording, while later text can echo the user's query.
+fn is_overload_exception(exception: &str) -> bool {
+    let exception = exception.trim_start();
+    if exception.starts_with("Code: 202.") {
+        return true;
+    }
+    if !is_memory_limit_exception(exception) {
+        return false;
+    }
+    let head: String = exception.chars().take(80).collect();
+    !(head.contains("Query memory limit") || head.contains("(for query)"))
+}
+
 #[derive(Debug, PartialEq)]
 enum PgEntityFailure {
     /// No `pg` database or entity dicts: `CLICKHOUSE_POSTGRES_*` unset or refused.
@@ -167,6 +183,7 @@ pub async fn query(
                     "pg entities are temporarily unavailable: ClickHouse cannot reach Postgres."
                         .to_string(),
                 ),
+                None if is_overload_exception(&msg) => SqlQueryError::Overloaded(msg),
                 None => SqlQueryError::BadResponseError(msg),
             }
         }
@@ -190,7 +207,10 @@ mod tests {
     use uuid::Uuid;
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
 
-    use super::{PgEntityFailure, is_memory_limit_exception, postgres_entity_failure, query};
+    use super::{
+        PgEntityFailure, is_memory_limit_exception, is_overload_exception, postgres_entity_failure,
+        query,
+    };
     use crate::query_engine::validator::QueryValidator;
     use crate::sql::{ClickhouseReadonlyClient, SqlQuerySource};
 
@@ -250,6 +270,33 @@ mod tests {
              (attempt to allocate chunk of 0.00 B), maximum: 976.56 KiB: While executing \
              MergeTreeSelect(pool: PrefetchedReadPool, algorithm: Thread). \
              (MEMORY_LIMIT_EXCEEDED) (version 26.2.1.558 (official build))"
+        ));
+    }
+
+    #[test]
+    fn server_capacity_errors_are_overload_but_the_query_cap_is_not() {
+        assert!(is_overload_exception(
+            "Code: 241. DB::Exception: Memory limit (total) exceeded: would use 11.30 GiB \
+             (attempt to allocate chunk of 4.00 MiB), maximum: 10.80 GiB. (MEMORY_LIMIT_EXCEEDED)"
+        ));
+        assert!(is_overload_exception(
+            "Code: 241. DB::Exception: Memory limit (for user) exceeded: would use 9.31 GiB. \
+             (MEMORY_LIMIT_EXCEEDED)"
+        ));
+        assert!(is_overload_exception(
+            "Code: 202. DB::Exception: Too many simultaneous queries. Maximum: 100. \
+             (TOO_MANY_SIMULTANEOUS_QUERIES)"
+        ));
+        assert!(!is_overload_exception(
+            "Code: 241. DB::Exception: Query memory limit exceeded: would use 1.17 MiB \
+             (attempt to allocate chunk of 0.00 B), maximum: 976.56 KiB. (MEMORY_LIMIT_EXCEEDED)"
+        ));
+        assert!(!is_overload_exception(
+            "Code: 241. DB::Exception: Memory limit (for query) exceeded: would use 1.17 MiB. \
+             (MEMORY_LIMIT_EXCEEDED)"
+        ));
+        assert!(!is_overload_exception(
+            "Code: 62. DB::Exception: Syntax error: Code: 241. Memory limit (total). (SYNTAX_ERROR)"
         ));
     }
 

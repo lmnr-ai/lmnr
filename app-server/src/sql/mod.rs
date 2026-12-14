@@ -55,6 +55,9 @@ pub enum SqlQueryError {
     /// The deployment cannot serve this query (e.g. Postgres-backed tables not
     /// configured). Our own message, shown verbatim.
     Unavailable(String),
+    /// ClickHouse is out of capacity right now (server-wide memory, too many
+    /// queries), not the query's fault: a 503 the caller may retry later.
+    Overloaded(String),
 }
 
 const VERSION_REGEX_RAW: &str = r"\s*\(version\s+\d+(?:\.\d+){0,3}(?:\s+\([^)]*\))?\)$";
@@ -74,7 +77,7 @@ impl SqlQueryError {
         match self {
             Self::ValidationError(e) | Self::Unavailable(e) => e.to_string(),
             Self::InternalError(e) => remove_query_from_error_message(e),
-            Self::BadResponseError(e) => remove_query_from_error_message(e),
+            Self::BadResponseError(e) | Self::Overloaded(e) => remove_query_from_error_message(e),
         }
     }
 }
@@ -84,7 +87,9 @@ impl std::fmt::Display for SqlQueryError {
         let prefix = match self {
             Self::ValidationError(_) => "Query validation failed",
             Self::InternalError(_) => "Error executing query",
-            Self::BadResponseError(_) | Self::Unavailable(_) => "Error executing query",
+            Self::BadResponseError(_) | Self::Unavailable(_) | Self::Overloaded(_) => {
+                "Error executing query"
+            }
         };
         let error_message = format!("{prefix}: {}", self.sanitize_error());
         write!(f, "{}", json!({"error": error_message}))

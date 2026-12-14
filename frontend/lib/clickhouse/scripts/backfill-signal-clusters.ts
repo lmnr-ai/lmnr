@@ -86,10 +86,10 @@ const fillSummaries = async (projectId: string): Promise<{ inserted: number; sou
   const inserted = await exec(
     `
     INSERT INTO signal_event_summaries
-      (project_id, signal_id, cluster_id, event_id, summary, trace_id, trace_start_time, created_at)
+      (project_id, signal_id, cluster_id, event_id, summary, trace_id, trace_start_time, event_timestamp, created_at)
     SELECT
       ec.project_id, c.signal_id, ec.cluster_id, ec.event_id, ec.content, e.trace_id,
-      t.start_time, ec.created_at
+      t.start_time, e.timestamp, ec.created_at
     FROM events_to_clusters AS ec FINAL
     INNER JOIN signal_event_clusters AS c FINAL
       ON c.project_id = ec.project_id AND c.id = ec.cluster_id AND c.level <= 1
