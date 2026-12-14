@@ -46,6 +46,7 @@ pub mod posthog;
 pub mod private;
 pub mod quickwit;
 pub mod rate_limit;
+pub mod schema_gate;
 pub mod secrets;
 pub mod sentry_sampling;
 pub mod server;

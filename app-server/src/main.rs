@@ -49,6 +49,7 @@ use opentelemetry_proto::opentelemetry::proto::collector::trace::v1::trace_servi
 use query_engine::QueryEngine;
 use reports::{REPORT_TRIGGERS_EXCHANGE, REPORT_TRIGGERS_QUEUE, REPORT_TRIGGERS_ROUTING_KEY};
 use runtime::{create_general_purpose_runtime, wait_stop_signal};
+use schema_gate::SchemaGate;
 #[cfg(feature = "signals")]
 use signals::private::{
     SignalWorkerConfig,
@@ -162,6 +163,7 @@ mod realtime;
 mod reports;
 mod routes;
 mod runtime;
+mod schema_gate;
 mod search;
 mod signals;
 mod sql;
@@ -523,6 +525,14 @@ fn main() -> anyhow::Result<()> {
         }
     };
 
+    // == Schema gate ==
+    // Holds readiness and consumer work until the frontend has applied this
+    // build's migrations. Open unless the image was built with expectations.
+    let schema_gate = {
+        let _runtime = runtime_handle.enter();
+        SchemaGate::start(db.clone(), clickhouse.clone())
+    };
+
     // == Clickhouse Read-Only Client ==
     let clickhouse_readonly_client = if is_feature_enabled(Feature::ClickhouseReadOnly) {
         let clickhouse_ro_user =
@@ -787,14 +797,14 @@ fn main() -> anyhow::Result<()> {
             let db_for_scheduler = db.clone();
             let queue_for_scheduler = queue.clone();
             let cache_for_scheduler = cache.clone();
-            runtime_handle.spawn(async move {
+            runtime_handle.spawn(schema_gate.gated(async move {
                 reports::scheduler::run_reports_scheduler(
                     db_for_scheduler.pool.clone(),
                     queue_for_scheduler,
                     cache_for_scheduler,
                 )
                 .await;
-            });
+            }));
         } else {
             log::info!("Reports feature disabled - skipping reports scheduler");
         }
@@ -808,18 +818,18 @@ fn main() -> anyhow::Result<()> {
                 llm_client: llm_provider_client.clone(),
                 http_client: http_client.clone(),
             };
-            runtime_handle.spawn(job.run());
+            runtime_handle.spawn(schema_gate.gated(job.run()));
         }
 
         #[cfg(feature = "signals")]
         {
             // Does nothing until a signal turns auto-resolving on.
             log::info!("Starting cluster auto-resolve job");
-            runtime_handle.spawn(clustering::private::auto_resolve::run(
+            runtime_handle.spawn(schema_gate.gated(clustering::private::auto_resolve::run(
                 db.clone(),
                 clickhouse.clone(),
                 cache.clone(),
-            ));
+            )));
         }
 
         let worker_pool = Arc::new(WorkerPool::new(
@@ -881,6 +891,8 @@ fn main() -> anyhow::Result<()> {
 
         let queue_for_health = mq_for_http.clone();
         let cache_for_health = cache_for_http.clone();
+        let worker_pool_for_health = worker_pool.clone();
+        let schema_gate_for_consumer = schema_gate.clone();
         let runtime_handle_for_consumer = runtime_handle_for_http.clone();
         let db_for_consumer = db_for_http.clone();
         let cache_for_consumer = cache_for_http.clone();
@@ -902,6 +914,38 @@ fn main() -> anyhow::Result<()> {
             .name("consumer".to_string())
             .spawn(move || {
                 runtime_handle_for_consumer.block_on(async {
+                    // Probes serve before the schema gate opens: the frontend,
+                    // which applies the migrations, waits on this pod's /health.
+                    let schema_gate_for_health = schema_gate_for_consumer.clone();
+                    let server = tokio::spawn(
+                        HttpServer::new(move || {
+                            App::new()
+                                .wrap(NormalizePath::trim())
+                                .app_data(web::Data::new(queue_for_health.clone()))
+                                .app_data(web::Data::from(cache_for_health.clone()))
+                                .app_data(web::Data::new(schema_gate_for_health.clone()))
+                                .app_data(web::Data::new(worker_pool_for_health.clone()))
+                                .app_data(web::Data::new(sse_connections.clone()))
+                                .service(routes::probes::check_ready)
+                                .service(routes::probes::check_health)
+                                .service(
+                                    // auth on path projects/{project_id} is handled by middleware on Next.js
+                                    web::scope("/api/v1/projects/{project_id}")
+                                        .service(routes::realtime::sse_endpoint),
+                                )
+                        })
+                        .bind(("0.0.0.0", consumer_port))?
+                        .shutdown_signal(shutdown_for_consumer.clone().cancelled_owned())
+                        .run(),
+                    );
+
+                    tokio::select! {
+                        _ = schema_gate_for_consumer.wait() => {}
+                        _ = shutdown_for_consumer.cancelled() => {
+                            return server.await.map_err(io::Error::other)?;
+                        }
+                    }
+
                     // Spawn spans workers using batch worker pool
                     {
                         let size = env::batching::SPANS_SIZE.get();
@@ -1635,25 +1679,7 @@ fn main() -> anyhow::Result<()> {
                         );
                     }
 
-                    HttpServer::new(move || {
-                        App::new()
-                            .wrap(NormalizePath::trim())
-                            .app_data(web::Data::new(queue_for_health.clone()))
-                            .app_data(web::Data::from(cache_for_health.clone()))
-                            .app_data(web::Data::new(worker_pool_clone.clone()))
-                            .app_data(web::Data::new(sse_connections.clone()))
-                            .service(routes::probes::check_ready)
-                            .service(routes::probes::check_health)
-                            .service(
-                                // auth on path projects/{project_id} is handled by middleware on Next.js
-                                web::scope("/api/v1/projects/{project_id}")
-                                    .service(routes::realtime::sse_endpoint),
-                            )
-                    })
-                    .bind(("0.0.0.0", consumer_port))?
-                    .shutdown_signal(shutdown_for_consumer.cancelled_owned())
-                    .run()
-                    .await
+                    server.await.map_err(io::Error::other)?
                 })
             })
             .unwrap();
@@ -1756,6 +1782,7 @@ fn main() -> anyhow::Result<()> {
         let ingestion_rate_limiter_for_http = ingestion_rate_limiter.clone();
         let shutdown_for_http = shutdown.clone();
         let shutdown_for_grpc = shutdown.clone();
+        let schema_gate_for_http = schema_gate.clone();
 
         // == HTTP server and listener workers ==
         let http_server_handle = thread::Builder::new()
@@ -1862,6 +1889,7 @@ fn main() -> anyhow::Result<()> {
                             .app_data(web::Data::from(cache_for_http.clone()))
                             .app_data(web::Data::from(db_for_http.clone()))
                             .app_data(web::Data::new(mq_for_http.clone()))
+                            .app_data(web::Data::new(schema_gate_for_http.clone()))
                             .app_data(web::Data::new(spans_stream_publisher_for_http.clone()))
                             .app_data(web::Data::new(ingestion_rate_limiter_for_http.clone()))
                             .app_data(web::Data::new(clickhouse_for_http.clone()))
