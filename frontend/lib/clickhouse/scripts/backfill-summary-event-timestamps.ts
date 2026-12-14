@@ -37,12 +37,16 @@ const projectsWithUnstampedRows = async (): Promise<string[]> =>
     (r) => r.id
   );
 
+// FINAL, the same rows `stampProject` loads: without it a discarded event's tombstone (and its older live
+// version) still matches, joinGet finds nothing, and the project is re-stamped on every boot.
 const needsStamping = async (projectId: string): Promise<boolean> =>
   (
     await rows(
       `SELECT 1 FROM signal_event_summaries
        WHERE project_id = {projectId:UUID} AND ${UNSTAMPED}
-         AND (signal_id, event_id) IN (SELECT signal_id, id FROM signal_events WHERE project_id = {projectId:UUID})
+         AND (signal_id, event_id) IN (
+           SELECT signal_id, id FROM signal_events FINAL WHERE project_id = {projectId:UUID}
+         )
        LIMIT 1`,
       { projectId }
     )
