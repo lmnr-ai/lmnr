@@ -50,6 +50,7 @@ export default function ViewToggle({
   tabs = defaultViewTabs,
 }: ViewToggleProps) {
   const isValidTab = tabs.includes(tab);
+  // A tab this surface does not offer (e.g. the stored default `trajectory` on the shared page) renders as transcript.
   const displayTab: ViewTab = isValidTab ? tab : "transcript";
   const currentView = viewOptions[displayTab];
   const CurrentIcon = currentView.icon;
@@ -79,7 +80,7 @@ export default function ViewToggle({
               <DropdownMenuItem
                 key={option}
                 onClick={() => onTabChange(option)}
-                className={cn(tab === option && "overlay-selected focus:overlay-selected")}
+                className={cn(displayTab === option && "overlay-selected focus:overlay-selected")}
               >
                 <OptionIcon size={14} />
                 {view.label}

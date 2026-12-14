@@ -25,8 +25,10 @@ export default function ViewDropdown({ tabs = ["tree", "transcript", "trajectory
   const contentVisible = showTreeContent ?? true;
 
   const handleTabChange = (next: ViewTab) => {
-    if (next !== tab) {
-      track("traces", "view_switched", { from: tab, to: next });
+    // The shared page offers tree/transcript only and shows any other stored tab as transcript.
+    const shown = tabs.includes(tab) ? tab : "transcript";
+    if (next !== shown) {
+      track("traces", "view_switched", { from: shown, to: next });
     }
     setTab(next);
   };
