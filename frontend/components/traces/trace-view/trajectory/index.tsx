@@ -92,7 +92,9 @@ const Trajectory = ({ onSpanSelect }: TrajectoryProps) => {
     const groups = new Map<string, TrajectorySpanGroup>();
     for (const group of computeSubagentGroups(spans)) {
       const name = spansById.get(group.toolSpanId)?.name ?? "subagent";
-      for (const spanId of group.spanIds) groups.set(spanId, { groupId: group.groupId, name });
+      for (const spanId of group.spanIds) {
+        groups.set(spanId, { groupId: group.groupId, name, toolSpanId: group.toolSpanId });
+      }
     }
     return groups;
   }, [spans, spansById]);

@@ -44,6 +44,8 @@
 -- so that selection scans the `start_time` of every span in the project.
 -- Not joined into `traces_v1`: ClickHouse keeps an unused JOIN in the plan,
 -- so every traces query would pay for it.
+DROP VIEW IF EXISTS trajectories_v0;
+DROP VIEW IF EXISTS trajectory_messages_v0;
 CREATE VIEW IF NOT EXISTS trajectory_messages_v0 SQL SECURITY INVOKER AS
 SELECT
     trace_id,
@@ -333,3 +335,6 @@ FROM
     )
 )
 GROUP BY trace_id, start_time;
+
+-- Unused since it was added in migration 91.
+DROP VIEW IF EXISTS signal_trajectory_v0;

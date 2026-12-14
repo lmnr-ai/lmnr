@@ -117,7 +117,7 @@ const TrajectoryRowView = ({
     // Thinking stands in for the output of a step that only called tools, set apart from output text.
     const reasoning = row.reasoning && (
       <div className="pl-7">
-        <CollapsedTextWithMore text={row.reasoning} lineHeight={17} maxLines={3} className="italic opacity-70" />
+        <CollapsedTextWithMore text={row.reasoning} lineHeight={17} maxLines={3} className="opacity-70" />
       </div>
     );
     content = span ? (

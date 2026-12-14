@@ -169,29 +169,60 @@ describe("buildTrajectoryOutline", () => {
   });
 
   it("shows a user message Claude Code resent with its cache marker moved only once", () => {
-    const notice = { type: "text", text: "[SYSTEM NOTIFICATION] task A finished" };
+    const notice = { type: "text", text: "also check A" };
     const rows = rowsOf([
       el("a", "user", { role: "user", content: "go" }),
       el("a", "assistant", { role: "assistant", content: [{ type: "text", text: "started" }] }, true),
       el("b", "user", { role: "user", content: [{ ...notice, cache_control: { type: "ephemeral" } }] }, false, 2),
       el("b", "assistant", { role: "assistant", content: [{ type: "text", text: "A is done" }] }, true),
       el("c", "user", { role: "user", content: [notice] }, false, 2),
+      el("c", "user", { role: "user", content: [{ type: "text", text: "and B" }] }, false, 4),
+      el("c", "assistant", { role: "assistant", content: [{ type: "text", text: "B is done" }] }, true),
+    ]);
+    assert.deepEqual(describeRows(rows), [
+      "step:a:started",
+      "user:also check A",
+      "step:b:A is done",
+      "user:and B",
+      "step:c:B is done",
+    ]);
+  });
+
+  it("does not show what Claude Code injects into user turns", () => {
+    const reminder = (text: string) => ({ type: "text", text: `<system-reminder>\n${text}\n</system-reminder>\n` });
+    const rows = rowsOf([
+      el("a", "user", { role: "user", content: "go" }),
+      el("a", "assistant", { role: "assistant", content: [{ type: "text", text: "started" }] }, true),
+      el(
+        "b",
+        "user",
+        {
+          role: "user",
+          content: [
+            reminder("<tools-used-before-summary>Bash</tools-used-before-summary>"),
+            {
+              ...reminder("[SYSTEM NOTIFICATION - NOT USER INPUT]\n<task-notification>A done</task-notification>"),
+              cache_control: { type: "ephemeral" },
+            },
+          ],
+        },
+        false,
+        2
+      ),
+      el("b", "assistant", { role: "assistant", content: [{ type: "text", text: "A is done" }] }, true),
       el(
         "c",
         "user",
-        { role: "user", content: [{ type: "text", text: "[SYSTEM NOTIFICATION] task B finished" }] },
+        {
+          role: "user",
+          content: [{ type: "text", text: "<system-reminder>\ntodo list is empty\n</system-reminder>\nnow B" }],
+        },
         false,
         4
       ),
       el("c", "assistant", { role: "assistant", content: [{ type: "text", text: "B is done" }] }, true),
     ]);
-    assert.deepEqual(describeRows(rows), [
-      "step:a:started",
-      "user:[SYSTEM NOTIFICATION] task A finished",
-      "step:b:A is done",
-      "user:[SYSTEM NOTIFICATION] task B finished",
-      "step:c:B is done",
-    ]);
+    assert.deepEqual(describeRows(rows), ["step:a:started", "step:b:A is done", "user:now B", "step:c:B is done"]);
   });
 
   it("does not show a resent copy of the opening task or of folded history", () => {
@@ -281,11 +312,13 @@ describe("buildTrajectoryOutline", () => {
   });
 
   describe("subagents", () => {
+    const research = { groupId: "group-x", name: "research", toolSpanId: "t-research" };
+    const review = { groupId: "group-y", name: "review", toolSpanId: "t-review" };
     const groups = new Map([
-      ["s1", { groupId: "group-x", name: "research" }],
-      ["s2", { groupId: "group-x", name: "research" }],
-      ["r1", { groupId: "group-y", name: "review" }],
-      ["r2", { groupId: "group-y", name: "review" }],
+      ["s1", research],
+      ["s2", research],
+      ["r1", review],
+      ["r2", review],
     ]);
     // Two subagents running in parallel: their calls interleave.
     const run = [
@@ -328,6 +361,36 @@ describe("buildTrajectoryOutline", () => {
         rows.map((r) => (r.kind === "user" || r.kind === "step" ? [r.group?.name ?? null, r.groupEnd] : null)),
         [[null, false], null, null, ["review", false], ["review", false], ["review", true], [null, false]]
       );
+    });
+
+    it("places a subagent's card after the step that spawned it, even when the subagent started first", () => {
+      // Tool calls are parsed while the model streams, so both subagents run a call before the spawning step ends.
+      const spawn = (id: string) => ({ type: "tool_use", id, name: "Agent", input: { description: id } });
+      const rows = rowsOf(
+        [
+          el("main", "user", { role: "user", content: "go" }),
+          el("s1", "user", { role: "user", content: "find" }),
+          el("r1", "user", { role: "user", content: "check" }),
+          el("s1", "assistant", { role: "assistant", content: "found 1" }, true),
+          el("main", "assistant", { role: "assistant", content: [spawn("research"), spawn("review")] }, true),
+          el("r1", "assistant", { role: "assistant", content: "checked 1" }, true),
+          el("main2", "assistant", { role: "assistant", content: "done" }, true),
+        ],
+        {
+          spanGroups: groups,
+          spanStartTimes: new Map([["main", 100]]),
+          toolSpans: [
+            { spanId: "t-research", name: "Agent", callId: "research", startTime: 110 },
+            { spanId: "t-review", name: "Agent", callId: "review", startTime: 120 },
+          ],
+        }
+      );
+      assert.deepEqual(describeRows(rows), [
+        "step:main: Agent(research) Agent(review)",
+        "group:research",
+        "group:review",
+        "step:main2:done",
+      ]);
     });
   });
 });

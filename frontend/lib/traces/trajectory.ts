@@ -56,6 +56,8 @@ export const isTrajectoryIncomplete = (messages: TrajectoryMessage[], llmCalls: 
 export interface TrajectorySpanGroup {
   groupId: string;
   name: string;
+  /** The TOOL span that ran the subagent, called by a step of the parent agent. */
+  toolSpanId: string;
 }
 
 /** A TOOL span of the trace, for linking the calls a step made to the spans that ran them. */
@@ -167,11 +169,24 @@ const argsPreview = (args: unknown): string => {
   return tryHeuristicPreview(args) ?? preview(args);
 };
 
-/** A user message as the view shows it: its text, or null when it carries tool results (they answer the step's calls). */
+// Claude Code wraps the context it injects into user turns (reminders, background-task notifications) in this tag.
+const SYSTEM_REMINDER = /<system-reminder>[\s\S]*?<\/system-reminder>/g;
+
+const withoutReminders = (text: string) => text.replace(SYSTEM_REMINDER, "").trim();
+
+/**
+ * A user message as the view shows it: what the user wrote, without injected reminders. Null when nothing is left, or
+ * when it carries tool results (they answer the step's calls).
+ */
 const userText = (parts: TurnPart[] | null, raw: unknown): string | null => {
-  if (!parts) return fallbackText(raw);
-  if (parts.some((p) => p.kind === "tool-result")) return null;
-  return joinText(parts);
+  if (parts?.some((p) => p.kind === "tool-result")) return null;
+  const text = parts
+    ? parts
+        .flatMap((p) => (p.kind === "text" ? [withoutReminders(p.text)] : []))
+        .filter(Boolean)
+        .join("\n\n")
+    : withoutReminders(tryHeuristicPreview(raw) ?? "");
+  return text ? clip(text, TEXT_LENGTH) : null;
 };
 
 /**
@@ -242,12 +257,10 @@ export const buildTrajectoryOutline = (
   for (const run of historyRuns) {
     const group = spanGroups.get(run[0].spanId);
     parseRun(run).forEach((m, index) => {
-      if (m.role === "user") {
-        const seenText = userText(m.parts, m.raw);
-        if (seenText) markSeen(group, seenText);
-      }
-      const text = m.parts ? joinText(m.parts) : fallbackText(m.raw);
-      if (!text || (m.role !== "user" && m.role !== "assistant")) return;
+      if (m.role !== "user" && m.role !== "assistant") return;
+      const text = m.role === "user" ? userText(m.parts, m.raw) : m.parts ? joinText(m.parts) : fallbackText(m.raw);
+      if (!text) return;
+      if (m.role === "user") markSeen(group, text);
       history.push({
         kind: "history-message",
         key: `history-${run[0].spanId}-${run[0].position + index}`,
@@ -320,7 +333,33 @@ export const buildTrajectoryOutline = (
     row.output = lastStep ? clip(stepSummary(lastStep), PREVIEW_LENGTH) : null;
   }
 
-  return { history, input: context.agentInput || null, rows, groups };
+  return { history, input: context.agentInput || null, rows: afterSpawningSteps(rows), groups };
+};
+
+/**
+ * Moves each subagent card right after the step whose tool call ran it. Instrumentations parse tool calls while the
+ * model still streams, so a subagent can start, and even finish a call, before the step that spawned it ends. A card
+ * whose spawning call is not linked to its TOOL span stays where its first row is.
+ */
+const afterSpawningSteps = (rows: TrajectoryOutline["rows"]): TrajectoryOutline["rows"] => {
+  const stepByToolSpan = new Map<string, string>();
+  for (const row of rows) {
+    if (row.kind !== "step") continue;
+    for (const call of row.toolCalls) if (call.spanId) stepByToolSpan.set(call.spanId, row.key);
+  }
+  const cardsAfter = new Map<string, Omit<GroupRow, "expanded">[]>();
+  for (const row of rows) {
+    const stepKey = row.kind === "group" ? stepByToolSpan.get(row.group.toolSpanId) : undefined;
+    if (row.kind === "group" && stepKey) cardsAfter.set(stepKey, [...(cardsAfter.get(stepKey) ?? []), row]);
+  }
+  if (cardsAfter.size === 0) return rows;
+  const placed: TrajectoryOutline["rows"] = [];
+  for (const row of rows) {
+    if (row.kind === "group" && stepByToolSpan.has(row.group.toolSpanId)) continue;
+    placed.push(row);
+    if (row.kind === "step") placed.push(...(cardsAfter.get(row.key) ?? []));
+  }
+  return placed;
 };
 
 const stepSummary = (step: Extract<TrajectoryRow, { kind: "step" }>) =>

@@ -760,10 +760,8 @@ fn test_reject_unknown_table() {
 #[test]
 fn test_reject_trajectory_tables() {
     for query in [
-        "SELECT * FROM signal_trajectory_v0",
-        "SELECT * FROM signal_trajectory_v0(project_id = '00000000-0000-0000-0000-000000000000', trace_id = '00000000-0000-0000-0000-000000000000')",
-        "SELECT * FROM default.signal_trajectory_v0",
         "SELECT * FROM trajectory_content",
+        "SELECT * FROM default.trajectory_content",
     ] {
         let err = validate(query).expect_err(query);
         assert!(err.contains("not allowed"), "{query}: {err}");
