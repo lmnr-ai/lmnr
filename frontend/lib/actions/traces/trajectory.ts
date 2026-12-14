@@ -1,7 +1,7 @@
 import { z } from "zod/v4";
 
-import { resolvePreviews } from "@/lib/actions/spans/previews/resolve";
-import { executeQuery } from "@/lib/actions/sql";
+import { type ResolveOptions, resolvePreviews } from "@/lib/actions/spans/previews/resolve";
+import { executeQuery, type SqlActor } from "@/lib/actions/sql";
 import {
   assembleTranscriptTrajectory,
   linkToolCalls,
@@ -35,14 +35,14 @@ const OUTPUTS_QUERY = `
  * by the same pipeline as span previews. Spans it does not cover keep the span previews.
  */
 export const getTranscriptTrajectory = async (
-  input: z.infer<typeof GetTranscriptTrajectorySchema>
+  input: z.infer<typeof GetTranscriptTrajectorySchema>,
+  options: ResolveOptions & { actor?: SqlActor } = {}
 ): Promise<TranscriptTrajectory> => {
   const { projectId, traceId, llmSpans, toolSpans } = GetTranscriptTrajectorySchema.parse(input);
-  const rows = await executeQuery<{ span_id: string; position: number; message: string }>({
-    query: OUTPUTS_QUERY,
-    parameters: { traceId },
-    projectId,
-  });
+  const rows = await executeQuery<{ span_id: string; position: number; message: string }>(
+    { query: OUTPUTS_QUERY, parameters: { traceId }, projectId },
+    { actor: options.actor }
+  );
 
   const steps = linkToolCalls(
     parseTrajectorySteps(rows.map((r) => ({ spanId: r.span_id, position: Number(r.position), message: r.message }))),
@@ -56,7 +56,8 @@ export const getTranscriptTrajectory = async (
           rawSpans,
           rawSpans.map((s) => s.spanId),
           spanTypes,
-          projectId
+          projectId,
+          { skipGeneration: options.skipGeneration }
         )
       : {};
   return assembleTranscriptTrajectory(steps, rendered);

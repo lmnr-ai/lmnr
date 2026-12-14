@@ -8,13 +8,13 @@ import { Button } from "@/components/ui/button";
 import { track } from "@/lib/posthog";
 
 /** Offered only when the trace made LLM calls but the trajectory holds none of their outputs. */
-export default function SwitchToTree() {
+export default function SwitchToTree({ isShared = false }: { isShared?: boolean }) {
   const [, setTab] = useTraceViewTab();
   const { trace, spans, isSpansLoading } = useTraceViewBaseStore(
     (state) => ({ trace: state.trace, spans: state.spans, isSpansLoading: state.isSpansLoading }),
     shallow
   );
-  const { isEmpty } = useTranscriptTrajectory(trace?.id, spans, isSpansLoading);
+  const { isEmpty } = useTranscriptTrajectory(trace?.id, spans, isSpansLoading, isShared);
   if (!isEmpty) return null;
 
   return (

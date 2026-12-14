@@ -91,12 +91,11 @@ const Transcript = ({ onSpanSelect, isShared = false }: TranscriptProps) => {
   );
   const [, setTab] = useTraceViewTab();
   // LLM outputs and tool call arguments come from the trajectory; spans it does not cover keep the span previews.
-  // The shared page has no trajectory route.
   const { trajectory, isPending: isTrajectoryPending } = useTranscriptTrajectory(
     trace?.id,
     spans,
     isSpansLoading,
-    !isShared
+    isShared
   );
 
   const spansById = useMemo(() => {

@@ -23,7 +23,7 @@ export const useTranscriptTrajectory = (
   traceId: string | undefined,
   spans: TraceViewSpan[],
   isSpansLoading: boolean,
-  enabled = true
+  isShared = false
 ) => {
   const { projectId } = useParams<{ projectId: string }>();
   const body = useMemo(() => {
@@ -38,11 +38,15 @@ export const useTranscriptTrajectory = (
     return { llmSpans, toolSpans };
   }, [spans]);
 
-  const active = enabled && !!traceId && !!projectId && !isSpansLoading && body.llmSpans.length > 0;
+  // The shared page has no project in its URL; its route finds the project from the share.
+  const url = isShared
+    ? `/api/shared/traces/${traceId}/trajectory`
+    : `/api/projects/${projectId}/traces/${traceId}/trajectory`;
+  const active = !!traceId && (isShared || !!projectId) && !isSpansLoading && body.llmSpans.length > 0;
   const { data, error, isValidating } = useSWR(
-    active ? ["transcript-trajectory", projectId, traceId, body.llmSpans.length, body.toolSpans.length] : null,
-    async ([, forProject, forTrace]) => {
-      const result = await fetchApi<TranscriptTrajectory>(`/api/projects/${forProject}/traces/${forTrace}/trajectory`, {
+    active ? ["transcript-trajectory", url, traceId, body.llmSpans.length, body.toolSpans.length] : null,
+    async ([, forUrl, forTrace]) => {
+      const result = await fetchApi<TranscriptTrajectory>(forUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
