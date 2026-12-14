@@ -221,7 +221,7 @@ export function createBaseTraceViewSlice<T extends BaseTraceViewStore>(
     browserSession: options?.initialTrace?.hasBrowserSession || false,
     sessionTime: undefined,
     sessionStartTime: undefined,
-    tab: "trajectory",
+    tab: "transcript",
     langGraph: false,
     hasBrowserSession: options?.initialTrace?.hasBrowserSession || false,
     showTreeContent: true,

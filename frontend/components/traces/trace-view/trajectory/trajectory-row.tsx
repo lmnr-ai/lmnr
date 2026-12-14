@@ -1,8 +1,10 @@
 import { ChevronDown, ChevronRight, SquareArrowOutUpRight } from "lucide-react";
-import { memo, type ReactNode } from "react";
+import { memo } from "react";
 
 import { MessageWrapper } from "@/components/traces/span-view/common";
 import { renderMessageContent } from "@/components/traces/span-view/messages";
+import { type TranscriptListGroup } from "@/components/traces/trace-view/store/types";
+import { AgentGroupHeader, GroupChildWrapper } from "@/components/traces/trace-view/transcript/item/agent-group-header";
 import { type TrajectoryRow } from "@/lib/traces/trajectory";
 
 const PRESET_KEY = "trajectory";
@@ -12,7 +14,10 @@ interface TrajectoryRowViewProps {
   index: number;
   toolNameMap: Map<string, string>;
   spanName?: string;
+  /** The transcript's card for a group row, for its stats. */
+  transcriptGroup?: TranscriptListGroup;
   onToggleHistory: () => void;
+  onToggleGroup: (groupId: string) => void;
   onOpenSpan: (spanId: string) => void;
 }
 
@@ -29,16 +34,43 @@ const SpanLink = ({ name, isOutput, onClick }: { name?: string; isOutput: boolea
   </button>
 );
 
-/** Messages of a subagent sit on an indented rail; its first row carries the subagent's name. */
-const GroupRail = ({ row, children }: { row: Exclude<TrajectoryRow, { kind: "history" }>; children: ReactNode }) => {
-  if (!row.group) return <>{children}</>;
+const NO_AGENT_NAMES = {};
+
+/** A subagent's card, as in the transcript: name, stats and, while collapsed, its first input and last output. */
+const GroupCard = ({
+  row,
+  transcriptGroup,
+  onToggle,
+}: {
+  row: Extract<TrajectoryRow, { kind: "group" }>;
+  transcriptGroup?: TranscriptListGroup;
+  onToggle: () => void;
+}) => {
+  if (!transcriptGroup?.firstLlmSpanId) {
+    const Icon = row.expanded ? ChevronDown : ChevronRight;
+    return (
+      <button
+        type="button"
+        onClick={onToggle}
+        className="flex w-full items-center gap-1.5 rounded-lg border px-3 py-2 text-[13px] font-medium hover:overlay-hover"
+      >
+        <Icon size={14} />
+        {row.group.name}
+      </button>
+    );
+  }
+  const inputSpanId = transcriptGroup.firstLlmSpanId;
+  const outputSpanId = transcriptGroup.lastLlmSpanId ?? inputSpanId;
   return (
-    <div className="ml-1 border-l-2 border-primary/30 pl-3">
-      {row.groupStart && (
-        <div className="pb-2 text-xs font-medium text-muted-foreground">Subagent · {row.group.name}</div>
-      )}
-      {children}
-    </div>
+    <AgentGroupHeader
+      group={transcriptGroup}
+      collapsed={!row.expanded}
+      inputPreviews={{ [inputSpanId]: row.input }}
+      previews={{ [outputSpanId]: row.output }}
+      agentNames={NO_AGENT_NAMES}
+      onToggle={onToggle}
+      className="mx-0"
+    />
   );
 };
 
@@ -47,7 +79,9 @@ const TrajectoryRowView = ({
   index,
   toolNameMap,
   spanName,
+  transcriptGroup,
   onToggleHistory,
+  onToggleGroup,
   onOpenSpan,
 }: TrajectoryRowViewProps) => {
   if (row.kind === "history") {
@@ -60,19 +94,26 @@ const TrajectoryRowView = ({
       >
         <Icon size={14} />
         {row.expanded ? "Hide" : "Show"} {row.count} earlier {row.count === 1 ? "message" : "messages"}
-        <span className="text-muted-foreground">from history this trace replayed</span>
       </button>
     );
   }
 
+  if (row.kind === "group") {
+    return <GroupCard row={row} transcriptGroup={transcriptGroup} onToggle={() => onToggleGroup(row.group.groupId)} />;
+  }
+
   const link = <SpanLink name={spanName} isOutput={row.isOutput} onClick={() => onOpenSpan(row.spanId)} />;
 
+  const message = (
+    <MessageWrapper role={row.role} headerAction={link} stickyRole={false}>
+      {renderMessageContent(row.segment, row.localIndex, index, PRESET_KEY, toolNameMap)}
+    </MessageWrapper>
+  );
+  if (!row.group) return message;
   return (
-    <GroupRail row={row}>
-      <MessageWrapper role={row.role} headerAction={link} stickyRole={false}>
-        {renderMessageContent(row.segment, row.localIndex, index, PRESET_KEY, toolNameMap)}
-      </MessageWrapper>
-    </GroupRail>
+    <GroupChildWrapper isLast={row.groupEnd} className="mx-0 px-2 pt-2">
+      <div className={row.groupEnd ? "pb-2" : undefined}>{message}</div>
+    </GroupChildWrapper>
   );
 };
 

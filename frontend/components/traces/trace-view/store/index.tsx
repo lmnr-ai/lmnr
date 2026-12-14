@@ -102,7 +102,7 @@ const createTraceViewStore = (options?: {
       },
       {
         name: options?.storeKey ?? "trace-view-state",
-        version: 3,
+        version: 2,
         migrate: (persistedState, version) => {
           if (!persistedState || typeof persistedState !== "object") return persistedState as TraceViewStore;
           const s = persistedState as Record<string, unknown>;
@@ -119,9 +119,6 @@ const createTraceViewStore = (options?: {
             delete s.spanPanelWidth;
             delete s.chatPanelWidth;
           }
-
-          // Trajectory became the default view; tree and custom stay a deliberate pick.
-          if (version < 3 && (s.tab === undefined || s.tab === "transcript")) s.tab = "trajectory";
 
           return persistedState as TraceViewStore;
         },
@@ -142,7 +139,7 @@ const createTraceViewStore = (options?: {
           const tab =
             persisted.tab && validTabs.includes(persisted.tab as (typeof validTabs)[number])
               ? (persisted.tab as TraceViewStore["tab"])
-              : "trajectory";
+              : "transcript";
 
           const t = persisted.targets as Partial<Targets> | undefined;
           const targets: Targets =

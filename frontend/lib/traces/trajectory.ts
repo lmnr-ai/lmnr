@@ -1,5 +1,6 @@
 import { findLastIndex } from "lodash";
 
+import { tryHeuristicPreview } from "@/lib/actions/spans/previews/heuristic";
 import { type ProcessedMessages, processMessages } from "@/lib/spans/process-messages";
 import { canonicalRole, normalizeSpanPayload, segmentMessageRole } from "@/lib/spans/turn";
 
@@ -59,12 +60,21 @@ interface RowPlacement {
   isOutput: boolean;
   /** Set when the message's span ran inside a subagent. */
   group?: TrajectorySpanGroup;
-  /** First row of a run of rows in the same subagent. */
-  groupStart: boolean;
+  /** Last row of a run of rows in the same subagent, where its card closes. */
+  groupEnd: boolean;
 }
 
 export type TrajectoryRow =
   | { kind: "history"; key: string; count: number; expanded: boolean }
+  | {
+      kind: "group";
+      key: string;
+      group: TrajectorySpanGroup;
+      expanded: boolean;
+      /** Preview of the subagent's first user message and of its last output. */
+      input: string | null;
+      output: string | null;
+    }
   | (RowPlacement & {
       kind: "message";
       key: string;
@@ -73,6 +83,27 @@ export type TrajectoryRow =
       segment: ProcessedMessages;
       localIndex: number;
     });
+
+const PREVIEW_LENGTH = 300;
+
+const previewText = (message: unknown): string | null => {
+  const text = tryHeuristicPreview(message);
+  return text === null ? null : text.slice(0, PREVIEW_LENGTH);
+};
+
+/** Each subagent's first user message and last output, for its collapsed card. */
+const groupPreviews = (messages: TrajectoryMessage[], spanGroups: Map<string, TrajectorySpanGroup>) => {
+  const previews = new Map<string, { input?: unknown; output?: unknown }>();
+  for (const m of messages) {
+    const group = spanGroups.get(m.spanId);
+    if (!group) continue;
+    const entry = previews.get(group.groupId) ?? {};
+    if (m.isOutput) entry.output = m.message;
+    else if (m.role === "user" && entry.input === undefined) entry.input = m.message;
+    previews.set(group.groupId, entry);
+  }
+  return previews;
+};
 
 /**
  * Index of the first message of this trace's own run: the last user message before the first output, with the user
@@ -99,21 +130,16 @@ export const isFoldedHistory = (message: TrajectoryMessage, index: number, runSt
 export const buildTrajectoryRows = (
   messages: TrajectoryMessage[],
   spanGroups: Map<string, TrajectorySpanGroup>,
-  showHistory: boolean
+  showHistory: boolean,
+  expandedGroups: ReadonlySet<string>
 ): TrajectoryRow[] => {
   const runStart = trajectoryRunStart(messages);
   const historyCount = messages.filter((m, i) => isFoldedHistory(m, i, runStart)).length;
+  const previews = groupPreviews(messages, spanGroups);
 
   const rows: TrajectoryRow[] = [];
   let historyRowAdded = false;
   let previousGroupId: string | undefined;
-
-  const place = (m: TrajectoryMessage): RowPlacement => {
-    const group = spanGroups.get(m.spanId);
-    const groupStart = !!group && group.groupId !== previousGroupId;
-    previousGroupId = group?.groupId;
-    return { spanId: m.spanId, isOutput: m.isOutput, group, groupStart };
-  };
 
   let i = 0;
   while (i < messages.length) {
@@ -141,11 +167,31 @@ export const buildTrajectoryRows = (
     ) {
       end++;
     }
+
+    const group = spanGroups.get(m.spanId);
+    const expanded = !!group && expandedGroups.has(group.groupId);
+    // Each run of a subagent's messages opens with its card; the messages follow only while it is expanded.
+    if (group && group.groupId !== previousGroupId) {
+      const preview = previews.get(group.groupId);
+      rows.push({
+        kind: "group",
+        key: `group-${i}`,
+        group,
+        expanded,
+        input: previewText(preview?.input),
+        output: previewText(preview?.output),
+      });
+    }
+    previousGroupId = group?.groupId;
+    if (group && !expanded) {
+      i = end;
+      continue;
+    }
+
     const slice = messages.slice(i, end);
     const segment = processMessages(slice.map((s) => normalizeSpanPayload(s.message)));
     // Formats can merge or split items, so the view's roles only line up when the counts do.
     const aligned = segment.messages.length === slice.length;
-    const placement = place(m);
     segment.messages.forEach((_, localIndex) => {
       rows.push({
         kind: "message",
@@ -156,11 +202,19 @@ export const buildTrajectoryRows = (
             : canonicalRole(segmentMessageRole(segment, localIndex)),
         segment,
         localIndex,
-        ...placement,
-        groupStart: placement.groupStart && localIndex === 0,
+        spanId: m.spanId,
+        isOutput: m.isOutput,
+        group,
+        groupEnd: false,
       });
     });
     i = end;
   }
+
+  rows.forEach((row, index) => {
+    if (row.kind !== "message" || !row.group) return;
+    const next = rows[index + 1];
+    row.groupEnd = next?.kind !== "message" || next.group?.groupId !== row.group.groupId;
+  });
   return rows;
 };
