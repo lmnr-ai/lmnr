@@ -1,38 +1,27 @@
-import { ChevronDown, ChevronRight, SquareArrowOutUpRight } from "lucide-react";
-import { memo } from "react";
+import { ChevronDown, ChevronRight } from "lucide-react";
+import { memo, type ReactNode } from "react";
 
-import { MessageWrapper } from "@/components/traces/span-view/common";
-import { renderMessageContent } from "@/components/traces/span-view/messages";
+import { type TraceViewSpan } from "@/components/traces/trace-view/store/base";
 import { type TranscriptListGroup } from "@/components/traces/trace-view/store/types";
+import ToolCalls from "@/components/traces/trace-view/trajectory/tool-calls";
+import { CollapsedTextWithMore } from "@/components/traces/trace-view/transcript/collapsed-text-with-more";
 import { AgentGroupHeader, GroupChildWrapper } from "@/components/traces/trace-view/transcript/item/agent-group-header";
+import { InputItem } from "@/components/traces/trace-view/transcript/item/input-item";
+import { OutputItem } from "@/components/traces/trace-view/transcript/item/output-item";
+import SpanItem from "@/components/traces/trace-view/transcript/item/span-item";
 import { type TrajectoryRow } from "@/lib/traces/trajectory";
-
-const PRESET_KEY = "trajectory";
 
 interface TrajectoryRowViewProps {
   row: TrajectoryRow;
-  index: number;
-  toolNameMap: Map<string, string>;
-  spanName?: string;
+  spansById: Map<string, TraceViewSpan>;
+  selectedSpanId?: string;
+  traceStartTime?: string;
   /** The transcript's card for a group row, for its stats. */
   transcriptGroup?: TranscriptListGroup;
   onToggleHistory: () => void;
   onToggleGroup: (groupId: string) => void;
-  onOpenSpan: (spanId: string) => void;
+  onSelectSpan: (spanId: string) => void;
 }
-
-const SpanLink = ({ name, isOutput, onClick }: { name?: string; isOutput: boolean; onClick: () => void }) => (
-  <button
-    type="button"
-    onClick={onClick}
-    className="ml-auto flex min-w-0 items-center gap-1 text-xs text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover/span-message:opacity-100"
-  >
-    <span className="truncate">
-      {name ?? "span"} · {isOutput ? "output" : "input"}
-    </span>
-    <SquareArrowOutUpRight size={12} className="shrink-0" />
-  </button>
-);
 
 const NO_AGENT_NAMES = {};
 
@@ -52,7 +41,7 @@ const GroupCard = ({
       <button
         type="button"
         onClick={onToggle}
-        className="flex w-full items-center gap-1.5 rounded-lg border px-3 py-2 text-[13px] font-medium hover:overlay-hover"
+        className="mx-2 flex w-[calc(100%-1rem)] items-center gap-1.5 rounded-lg border px-3 py-2 text-[13px] font-medium hover:overlay-hover"
       >
         <Icon size={14} />
         {row.group.name}
@@ -69,52 +58,79 @@ const GroupCard = ({
       previews={{ [outputSpanId]: row.output }}
       agentNames={NO_AGENT_NAMES}
       onToggle={onToggle}
-      className="mx-0"
     />
   );
 };
 
 const TrajectoryRowView = ({
   row,
-  index,
-  toolNameMap,
-  spanName,
+  spansById,
+  selectedSpanId,
+  traceStartTime,
   transcriptGroup,
   onToggleHistory,
   onToggleGroup,
-  onOpenSpan,
+  onSelectSpan,
 }: TrajectoryRowViewProps) => {
-  if (row.kind === "history") {
-    const Icon = row.expanded ? ChevronDown : ChevronRight;
-    return (
-      <button
-        type="button"
-        onClick={onToggleHistory}
-        className="flex w-full items-center gap-1.5 rounded-md border border-dashed px-3 py-2 text-sm text-secondary-foreground hover:bg-emphasis-1"
+  switch (row.kind) {
+    case "history": {
+      const Icon = row.expanded ? ChevronDown : ChevronRight;
+      return (
+        <button
+          type="button"
+          onClick={onToggleHistory}
+          className="mx-2 flex w-[calc(100%-1rem)] items-center gap-1.5 rounded-md border border-dashed px-3 py-1.5 text-[13px] text-secondary-foreground hover:bg-emphasis-1"
+        >
+          <Icon size={14} />
+          {row.expanded ? "Hide" : "Show"} {row.count} earlier {row.count === 1 ? "message" : "messages"}
+        </button>
+      );
+    }
+    case "history-message":
+      return (
+        <div className="flex flex-col gap-0.5 px-3 py-1 opacity-80">
+          <span className="text-xs font-medium capitalize text-muted-foreground">{row.role}</span>
+          <CollapsedTextWithMore text={row.text} lineHeight={17} maxLines={2} />
+        </div>
+      );
+    case "input":
+      return <InputItem text={row.text} isLoading={false} startTime={traceStartTime} />;
+    case "group":
+      return (
+        <GroupCard row={row} transcriptGroup={transcriptGroup} onToggle={() => onToggleGroup(row.group.groupId)} />
+      );
+  }
+
+  let content: ReactNode;
+  if (row.kind === "user") {
+    content = <InputItem text={row.text} isLoading={false} inGroup={!!row.group} />;
+  } else {
+    const span = spansById.get(row.spanId);
+    const toolCalls = row.toolCalls.length > 0 && (
+      <ToolCalls
+        calls={row.toolCalls}
+        spansById={spansById}
+        selectedSpanId={selectedSpanId}
+        onSelectSpan={onSelectSpan}
+      />
+    );
+    content = span ? (
+      <SpanItem
+        span={span}
+        output={row.text ?? ""}
+        onSpanSelect={(s) => onSelectSpan(s.spanId)}
+        isSelected={selectedSpanId === row.spanId}
       >
-        <Icon size={14} />
-        {row.expanded ? "Hide" : "Show"} {row.count} earlier {row.count === 1 ? "message" : "messages"}
-      </button>
+        {toolCalls}
+      </SpanItem>
+    ) : (
+      <>
+        <OutputItem text={row.text} isLoading={false} />
+        {toolCalls}
+      </>
     );
   }
-
-  if (row.kind === "group") {
-    return <GroupCard row={row} transcriptGroup={transcriptGroup} onToggle={() => onToggleGroup(row.group.groupId)} />;
-  }
-
-  const link = <SpanLink name={spanName} isOutput={row.isOutput} onClick={() => onOpenSpan(row.spanId)} />;
-
-  const message = (
-    <MessageWrapper role={row.role} headerAction={link} stickyRole={false}>
-      {renderMessageContent(row.segment, row.localIndex, index, PRESET_KEY, toolNameMap)}
-    </MessageWrapper>
-  );
-  if (!row.group) return message;
-  return (
-    <GroupChildWrapper isLast={row.groupEnd} className="mx-0 px-2 pt-2">
-      <div className={row.groupEnd ? "pb-2" : undefined}>{message}</div>
-    </GroupChildWrapper>
-  );
+  return row.group ? <GroupChildWrapper isLast={row.groupEnd}>{content}</GroupChildWrapper> : content;
 };
 
 export default memo(TrajectoryRowView);

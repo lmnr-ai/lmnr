@@ -3,31 +3,64 @@ import { times } from "lodash";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { shallow } from "zustand/shallow";
 
-import { buildToolNameMap } from "@/components/traces/span-view/messages";
 import { type TraceViewSpan, useTraceViewBaseStore } from "@/components/traces/trace-view/store/base";
 import { type TranscriptListGroup } from "@/components/traces/trace-view/store/types";
 import { buildTranscriptListEntries, computeSubagentGroups } from "@/components/traces/trace-view/store/utils";
 import TrajectoryRowView from "@/components/traces/trace-view/trajectory/trajectory-row";
 import { useTrajectory } from "@/components/traces/trace-view/trajectory/use-trajectory";
+import {
+  filterToViewport,
+  useReportVisibleTimeRange,
+} from "@/components/traces/trace-view/use-report-visible-time-range";
 import { Skeleton } from "@/components/ui/skeleton";
 import { track } from "@/lib/posthog";
-import { buildTrajectoryRows, type TrajectoryRow, type TrajectorySpanGroup } from "@/lib/traces/trajectory";
+import {
+  buildTrajectoryOutline,
+  flattenTrajectory,
+  type TrajectoryRow,
+  type TrajectorySpanGroup,
+  type TrajectoryToolSpan,
+} from "@/lib/traces/trajectory";
 import { cn } from "@/lib/utils";
 
 const NO_SELECTION = new Set<string>();
 
-// Rows sit flush inside an open subagent card, so the card reads as one block.
-const rowGap = (row: TrajectoryRow) => {
-  if (row.kind === "history") return "pb-3";
-  if (row.kind === "group") return row.expanded ? "pb-0" : "pb-4";
-  return row.group && !row.groupEnd ? "pb-0" : "pb-4";
+// Spaced like the transcript: steps apart, rows of an open subagent card flush.
+const rowGap = (row: TrajectoryRow, prev: TrajectoryRow | undefined) => {
+  switch (row.kind) {
+    case "history":
+      return "pt-2 pb-1";
+    case "input":
+      return prev ? "pt-2" : undefined;
+    case "group":
+      return cn("pt-1", !row.expanded && "pb-1");
+    case "user":
+    case "step":
+      if (row.group) return row.groupEnd ? "pb-1" : undefined;
+      return prev && prev.kind !== "input" ? "pt-4" : undefined;
+  }
 };
 
 const estimateRowSize = (row: TrajectoryRow | undefined) => {
-  if (row?.kind === "history") return 48;
-  if (row?.kind === "group") return row.expanded ? 40 : 110;
-  return 160;
+  switch (row?.kind) {
+    case "history":
+      return 40;
+    case "history-message":
+      return 60;
+    case "group":
+      return row.expanded ? 44 : 120;
+    case "input":
+    case "user":
+      return 90;
+    case "step":
+      return 40 + (row.text ? 75 : 0) + 22 * row.toolCalls.length;
+    default:
+      return 80;
+  }
 };
+
+const toolCallId = (span: TraceViewSpan): string | undefined =>
+  span.attributes?.["gen_ai.tool.call.id"] ?? span.attributes?.["ai.toolCall.id"] ?? undefined;
 
 interface TrajectoryProps {
   onSpanSelect: (span?: TraceViewSpan) => void;
@@ -36,17 +69,20 @@ interface TrajectoryProps {
 const Trajectory = ({ onSpanSelect }: TrajectoryProps) => {
   const scrollRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const { trace, spans, isSpansLoading, expandedGroups, toggleGroup } = useTraceViewBaseStore(
-    (state) => ({
-      trace: state.trace,
-      spans: state.spans,
-      isSpansLoading: state.isSpansLoading,
-      // Shared with the transcript, so a subagent opened in one view is open in the other.
-      expandedGroups: state.transcriptExpandedGroups,
-      toggleGroup: state.toggleTranscriptGroup,
-    }),
-    shallow
-  );
+  const { trace, spans, isSpansLoading, selectedSpanId, expandedGroups, toggleGroup, setScrollTimeRange } =
+    useTraceViewBaseStore(
+      (state) => ({
+        trace: state.trace,
+        spans: state.spans,
+        isSpansLoading: state.isSpansLoading,
+        selectedSpanId: state.selectedSpan?.spanId,
+        // Shared with the transcript, so a subagent opened in one view is open in the other.
+        expandedGroups: state.transcriptExpandedGroups,
+        toggleGroup: state.toggleTranscriptGroup,
+        setScrollTimeRange: state.setScrollTimeRange,
+      }),
+      shallow
+    );
   const { messages, error, isLoading } = useTrajectory(trace?.id, spans, isSpansLoading);
   const [showHistory, setShowHistory] = useState(false);
 
@@ -70,29 +106,27 @@ const Trajectory = ({ onSpanSelect }: TrajectoryProps) => {
     return groups;
   }, [spans]);
 
-  const rows = useMemo(
-    () => buildTrajectoryRows(messages, spanGroups, showHistory, expandedGroups),
-    [messages, spanGroups, showHistory, expandedGroups]
-  );
+  const agentInput = trace?.agentInput ?? null;
+  const outline = useMemo(() => {
+    const toolSpans: TrajectoryToolSpan[] = spans
+      .filter((s) => s.spanType === "TOOL")
+      .map((s) => ({ spanId: s.spanId, name: s.name, callId: toolCallId(s), startTime: Date.parse(s.startTime) }))
+      .sort((a, b) => a.startTime - b.startTime);
+    const spanStartTimes = new Map(spans.map((s) => [s.spanId, Date.parse(s.startTime)]));
+    return buildTrajectoryOutline(messages, { agentInput, spanGroups, toolSpans, spanStartTimes });
+  }, [messages, agentInput, spanGroups, spans]);
 
-  // Tool results name their tool from a call made in an earlier segment, often an earlier span.
-  const toolNameMap = useMemo(() => {
-    const map = new Map<string, string>();
-    const seen = new Set<unknown>();
-    for (const row of rows) {
-      if (row.kind !== "message" || seen.has(row.segment)) continue;
-      seen.add(row.segment);
-      for (const [id, name] of buildToolNameMap(row.segment)) map.set(id, name);
-    }
-    return map;
-  }, [rows]);
+  const rows = useMemo(
+    () => flattenTrajectory(outline, showHistory, expandedGroups),
+    [outline, showHistory, expandedGroups]
+  );
 
   const trackedTraceIdRef = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (!trace?.id || messages.length === 0 || trackedTraceIdRef.current === trace.id) return;
     trackedTraceIdRef.current = trace.id;
-    track("traces", "trajectory_viewed", { message_count: messages.length });
-  }, [trace?.id, messages.length]);
+    track("traces", "trajectory_viewed", { message_count: messages.length, subagent_count: outline.groups.size });
+  }, [trace?.id, messages.length, outline.groups.size]);
 
   const estimateSize = useCallback((index: number) => estimateRowSize(rows[index]), [rows]);
   // Stable: a new function identity makes the virtualizer recompute every measurement.
@@ -105,7 +139,6 @@ const Trajectory = ({ onSpanSelect }: TrajectoryProps) => {
     estimateSize,
     getItemKey,
     overscan: 10,
-    paddingStart: 12,
     paddingEnd: 64,
     scrollToFn: (offset, options, instance) => {
       if (containerRef.current) containerRef.current.style.height = `${instance.getTotalSize()}px`;
@@ -122,10 +155,51 @@ const Trajectory = ({ onSpanSelect }: TrajectoryProps) => {
     [virtualizer]
   );
 
-  const handleOpenSpan = useCallback(
+  // The row showing the selected span: its step, the tool call it ran, or its subagent's card.
+  const selectedRowIndex = useMemo(() => {
+    if (!selectedSpanId) return -1;
+    const index = rows.findIndex(
+      (row) =>
+        row.kind === "step" &&
+        (row.spanId === selectedSpanId || row.toolCalls.some((call) => call.spanId === selectedSpanId))
+    );
+    if (index >= 0) return index;
+    const groupId = spanGroups.get(selectedSpanId)?.groupId;
+    return groupId ? rows.findIndex((row) => row.kind === "group" && row.group.groupId === groupId) : -1;
+  }, [rows, selectedSpanId, spanGroups]);
+
+  useEffect(() => {
+    if (selectedRowIndex >= 0) virtualizer.scrollToIndex(selectedRowIndex, { align: "auto" });
+  }, [selectedRowIndex, virtualizer]);
+
+  const items = virtualizer.getVirtualItems();
+  const scrollOffset = virtualizer.scrollOffset ?? 0;
+  const viewportHeight = virtualizer.scrollRect?.height ?? 0;
+  const { visibleStart, visibleEnd } = useMemo(() => {
+    let min = Infinity;
+    let max = -Infinity;
+    for (const item of filterToViewport(items, scrollOffset, viewportHeight)) {
+      const row = rows[item.index];
+      const times =
+        row?.kind === "step" || row?.kind === "user"
+          ? spansById.get(row.spanId)
+          : row?.kind === "group"
+            ? transcriptGroups.get(row.group.groupId)
+            : undefined;
+      if (!times) continue;
+      min = Math.min(min, Date.parse(times.startTime));
+      max = Math.max(max, Date.parse(times.endTime));
+    }
+    return Number.isFinite(min) && Number.isFinite(max)
+      ? { visibleStart: min, visibleEnd: max }
+      : { visibleStart: undefined, visibleEnd: undefined };
+  }, [items, rows, spansById, transcriptGroups, scrollOffset, viewportHeight]);
+  useReportVisibleTimeRange({ start: visibleStart, end: visibleEnd, setTimeRange: setScrollTimeRange });
+
+  const handleSelectSpan = useCallback(
     (spanId: string) => {
       const span = spansById.get(spanId);
-      if (span) onSpanSelect(span);
+      if (span && !span.pending) onSpanSelect(span);
     },
     [spansById, onSpanSelect]
   );
@@ -167,24 +241,24 @@ const Trajectory = ({ onSpanSelect }: TrajectoryProps) => {
         style={{ overflowY: "auto", contain: "strict", overflowAnchor: "none" }}
       >
         <div ref={setContainer} className="relative w-full">
-          {virtualizer.getVirtualItems().map((item) => {
+          {items.map((item) => {
             const row = rows[item.index];
             return (
               <div
                 key={item.key}
                 data-index={item.index}
                 ref={virtualizer.measureElement}
-                className={cn("absolute top-0 left-0 w-full px-3", rowGap(row))}
+                className={cn("absolute top-0 left-0 w-full", rowGap(row, rows[item.index - 1]))}
               >
                 <TrajectoryRowView
                   row={row}
-                  index={item.index}
-                  toolNameMap={toolNameMap}
-                  spanName={row.kind === "message" ? spansById.get(row.spanId)?.name : undefined}
+                  spansById={spansById}
+                  selectedSpanId={selectedSpanId}
+                  traceStartTime={trace?.startTime}
                   transcriptGroup={row.kind === "group" ? transcriptGroups.get(row.group.groupId) : undefined}
                   onToggleHistory={toggleHistory}
                   onToggleGroup={handleToggleGroup}
-                  onOpenSpan={handleOpenSpan}
+                  onSelectSpan={handleSelectSpan}
                 />
               </div>
             );

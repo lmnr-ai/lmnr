@@ -115,6 +115,9 @@ const TRACE_VIEW_ATTRIBUTE_KEYS = [
   "lmnr.association.properties.tags",
   "lmnr.association.properties.langgraph.nodes",
   "lmnr.association.properties.langgraph.edges",
+  // Links the trajectory's tool calls to their TOOL spans.
+  "gen_ai.tool.call.id",
+  "ai.toolCall.id",
   // Fallback for spans ingested before the dedicated columns existed.
   "gen_ai.usage.cache_read_input_tokens",
   "gen_ai.usage.reasoning_tokens",

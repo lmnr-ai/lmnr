@@ -1,8 +1,9 @@
-import { findLastIndex } from "lodash";
+import { findLastIndex, isPlainObject } from "lodash";
 
 import { tryHeuristicPreview } from "@/lib/actions/spans/previews/heuristic";
-import { type ProcessedMessages, processMessages } from "@/lib/spans/process-messages";
+import { processMessages } from "@/lib/spans/process-messages";
 import { canonicalRole, normalizeSpanPayload, segmentMessageRole } from "@/lib/spans/turn";
+import { normalizeMessage, preview, type TurnPart } from "@/lib/spans/turn-parts";
 
 export type TrajectoryRole = "system" | "user" | "assistant" | "tool" | "tool_definitions" | "other";
 
@@ -26,10 +27,12 @@ export interface TrajectoryMessage {
   message: unknown;
 }
 
-/** Tool definitions are left out: the trajectory shows the conversation only. */
+/** Roles the view never shows. The API query already drops them; tool results answer calls the steps show. */
+const HIDDEN_ROLES = new Set<TrajectoryRole>(["system", "tool_definitions", "tool"]);
+
 export const parseTrajectory = (elements: TrajectoryElement[]): TrajectoryMessage[] =>
   elements
-    .filter((e) => e.role !== "tool_definitions")
+    .filter((e) => !HIDDEN_ROLES.has(e.role))
     .map((e) => ({
       spanId: e.span_id,
       isOutput: e.is_output,
@@ -55,166 +58,290 @@ export interface TrajectorySpanGroup {
   name: string;
 }
 
-interface RowPlacement {
+/** A TOOL span of the trace, for linking the calls a step made to the spans that ran them. */
+export interface TrajectoryToolSpan {
   spanId: string;
-  isOutput: boolean;
-  /** Set when the message's span ran inside a subagent. */
+  name: string;
+  callId?: string;
+  startTime: number;
+}
+
+export interface TrajectoryToolCall {
+  name: string;
+  /** One-line summary of the arguments. */
+  args: string;
+  /** The TOOL span that ran the call, when one matches. */
+  spanId?: string;
+}
+
+interface GroupPlacement {
+  /** Set when the row's span ran inside a subagent. */
   group?: TrajectorySpanGroup;
-  /** Last row of a run of rows in the same subagent, where its card closes. */
+  /** Last row of an open subagent card, where the card closes. */
   groupEnd: boolean;
 }
 
 export type TrajectoryRow =
+  | { kind: "input"; key: string; text: string }
   | { kind: "history"; key: string; count: number; expanded: boolean }
+  | { kind: "history-message"; key: string; role: string; text: string }
   | {
       kind: "group";
       key: string;
       group: TrajectorySpanGroup;
       expanded: boolean;
-      /** Preview of the subagent's first user message and of its last output. */
+      /** Previews of the subagent's first user message and of its last output. */
       input: string | null;
       output: string | null;
     }
-  | (RowPlacement & {
-      kind: "message";
+  | (GroupPlacement & { kind: "user"; key: string; spanId: string; text: string })
+  | (GroupPlacement & {
+      kind: "step";
       key: string;
-      role?: string;
-      /** The run of messages this one was parsed with, so provider detection sees a whole payload. */
-      segment: ProcessedMessages;
-      localIndex: number;
+      spanId: string;
+      /** The step's output text; null when it only called tools. */
+      text: string | null;
+      toolCalls: TrajectoryToolCall[];
     });
 
+type GroupRow = Extract<TrajectoryRow, { kind: "group" }>;
+type ChildRow = Extract<TrajectoryRow, { kind: "user" | "step" }>;
+
+/** The trajectory as rows, before the history fold and the subagent cards are applied. */
+export interface TrajectoryOutline {
+  history: Extract<TrajectoryRow, { kind: "history-message" }>[];
+  input: string | null;
+  /** The main agent's rows, with one card row per subagent at the position of its first row. */
+  rows: (ChildRow | Omit<GroupRow, "expanded">)[];
+  /** Each subagent's rows, in order. */
+  groups: Map<string, ChildRow[]>;
+}
+
+export interface TrajectoryContext {
+  /** The trace's agent input, extracted at ingestion; the run's first user message stands in without it. */
+  agentInput: string | null;
+  spanGroups: Map<string, TrajectorySpanGroup>;
+  /** By start time. */
+  toolSpans: TrajectoryToolSpan[];
+  spanStartTimes: Map<string, number>;
+}
+
+const TEXT_LENGTH = 2000;
 const PREVIEW_LENGTH = 300;
 
-const previewText = (message: unknown): string | null => {
+const clip = (text: string, length: number) => (text.length > length ? `${text.slice(0, length)}…` : text);
+
+const fallbackText = (message: unknown): string | null => {
   const text = tryHeuristicPreview(message);
-  return text === null ? null : text.slice(0, PREVIEW_LENGTH);
+  return text ? clip(text, TEXT_LENGTH) : null;
 };
 
-/** Each subagent's first user message and last output, for its collapsed card. */
-const groupPreviews = (messages: TrajectoryMessage[], spanGroups: Map<string, TrajectorySpanGroup>) => {
-  const previews = new Map<string, { input?: unknown; output?: unknown }>();
-  for (const m of messages) {
-    const group = spanGroups.get(m.spanId);
-    if (!group) continue;
-    const entry = previews.get(group.groupId) ?? {};
-    if (m.isOutput) entry.output = m.message;
-    else if (m.role === "user" && entry.input === undefined) entry.input = m.message;
-    previews.set(group.groupId, entry);
+const joinText = (parts: TurnPart[]): string | null => {
+  const text = parts.flatMap((p) => (p.kind === "text" && p.text.trim() ? [p.text.trim()] : [])).join("\n\n");
+  return text ? clip(text, TEXT_LENGTH) : null;
+};
+
+/** Messages of one span side parsed together: detection needs the whole payload (an OpenAI choice only parses as part of an output). */
+const parseRun = (run: TrajectoryMessage[]) => {
+  const segment = processMessages(run.map((m) => normalizeSpanPayload(m.message)));
+  // Formats can merge or split items, so the view's roles only line up when the counts do.
+  const aligned = segment.messages.length === run.length;
+  return segment.messages.map((raw, index) => ({
+    role: aligned && run[index].role !== "other" ? run[index].role : canonicalRole(segmentMessageRole(segment, index)),
+    parts: normalizeMessage(segment, index)?.parts ?? null,
+    raw,
+  }));
+};
+
+/** A lone argument reads as its value, flat arguments as `key: value` pairs; anything nested gets the heuristic. */
+const argsPreview = (args: unknown): string => {
+  if (isPlainObject(args)) {
+    const entries = Object.entries(args as Record<string, unknown>);
+    if (entries.length === 1 && typeof entries[0][1] === "string") return preview(entries[0][1]);
+    if (entries.length > 0 && entries.every(([, v]) => v === null || typeof v !== "object")) {
+      return preview(entries.map(([k, v]) => `${k}: ${v}`).join(", "));
+    }
   }
-  return previews;
+  return tryHeuristicPreview(args) ?? preview(args);
+};
+
+/** A user message as the view shows it: its text, or null when it carries tool results (they answer the step's calls). */
+const userText = (parts: TurnPart[] | null, raw: unknown): string | null => {
+  if (!parts) return fallbackText(raw);
+  if (parts.some((p) => p.kind === "tool-result")) return null;
+  return joinText(parts);
 };
 
 /**
  * Index of the first message of this trace's own run: the last user message before the first output, with the user
- * and system messages right before it. Anything earlier is conversation history the first call replayed (earlier
- * traces of a session, or history the app resent).
+ * messages right before it. Anything earlier is conversation history the first call replayed (earlier traces of a
+ * session, or history the app resent).
  */
 export const trajectoryRunStart = (messages: TrajectoryMessage[]): number => {
   const firstOutput = messages.findIndex((m) => m.isOutput);
   if (firstOutput <= 0) return 0;
   let start = findLastIndex(messages, (m) => m.role === "user", firstOutput - 1);
   if (start <= 0) return 0;
-  while (start > 0 && (messages[start - 1].role === "user" || messages[start - 1].role === "system")) start--;
+  while (start > 0 && messages[start - 1].role === "user") start--;
   return start;
 };
 
-/** History rows the fold hides: system prompts stay visible. */
-export const isFoldedHistory = (message: TrajectoryMessage, index: number, runStart: number) =>
-  index < runStart && message.role !== "system";
+/** Links each call to the TOOL span that ran it: by call id, else the next unused span with its name. */
+const toolSpanMatcher = (toolSpans: TrajectoryToolSpan[]) => {
+  const used = new Set<string>();
+  const byCallId = new Map(toolSpans.flatMap((s) => (s.callId ? [[s.callId, s] as const] : [])));
+  const namedLike = (span: TrajectoryToolSpan, name: string) =>
+    span.name === name || span.name.endsWith(` ${name}`) || span.name.endsWith(`.${name}`);
+
+  return (call: { id?: string; name: string }, after: number | undefined): string | undefined => {
+    const byId = call.id ? byCallId.get(call.id) : undefined;
+    const span =
+      byId && !used.has(byId.spanId)
+        ? byId
+        : toolSpans.find(
+            (s) =>
+              !used.has(s.spanId) &&
+              !s.callId &&
+              namedLike(s, call.name) &&
+              (after === undefined || s.startTime >= after)
+          );
+    if (!span) return undefined;
+    used.add(span.spanId);
+    return span.spanId;
+  };
+};
 
 /**
- * Rows to render. Consecutive messages of one span side are parsed together: input and output formats differ, and
- * detection needs the whole payload (an OpenAI choice only parses as part of an output).
+ * Splits the trajectory into the agent input, one step per LLM call (its output text and tool calls), and the user
+ * messages that arrived between steps. A subagent's rows are collected under one card, placed where its first row
+ * would be, so parallel subagents whose calls interleave still get one card each.
  */
-export const buildTrajectoryRows = (
+export const buildTrajectoryOutline = (
   messages: TrajectoryMessage[],
-  spanGroups: Map<string, TrajectorySpanGroup>,
+  context: TrajectoryContext
+): TrajectoryOutline => {
+  const { spanGroups } = context;
+  const runStart = trajectoryRunStart(messages);
+  const matchToolSpan = toolSpanMatcher(context.toolSpans);
+
+  const history: TrajectoryOutline["history"] = [];
+  const historyRuns = runsOf(messages.slice(0, runStart));
+  for (const run of historyRuns) {
+    parseRun(run).forEach((m, index) => {
+      const text = m.parts ? joinText(m.parts) : fallbackText(m.raw);
+      if (!text || (m.role !== "user" && m.role !== "assistant")) return;
+      history.push({
+        kind: "history-message",
+        key: `history-${run[0].spanId}-${run[0].position + index}`,
+        role: m.role,
+        text,
+      });
+    });
+  }
+
+  // The task: the user messages that open the main agent's run, which the agent input stands for.
+  const firstMainOutput = messages.findIndex((m, i) => i >= runStart && m.isOutput && !spanGroups.has(m.spanId));
+  const taskEnd = firstMainOutput < 0 ? messages.length : firstMainOutput;
+  const isTask = (m: TrajectoryMessage, index: number) =>
+    index >= runStart && index < taskEnd && !spanGroups.has(m.spanId);
+
+  let taskText: string | null = null;
+  const rows: TrajectoryOutline["rows"] = [];
+  const groups = new Map<string, ChildRow[]>();
+
+  const push = (row: ChildRow, group: TrajectorySpanGroup | undefined) => {
+    if (!group) {
+      rows.push(row);
+      return;
+    }
+    let bucket = groups.get(group.groupId);
+    if (!bucket) {
+      bucket = [];
+      groups.set(group.groupId, bucket);
+      rows.push({ kind: "group", key: group.groupId, group, input: null, output: null });
+    }
+    bucket.push({ ...row, group });
+  };
+
+  let index = runStart;
+  for (const run of runsOf(messages.slice(runStart))) {
+    const { spanId, isOutput } = run[0];
+    const group = spanGroups.get(spanId);
+    const parsed = parseRun(run);
+
+    if (isOutput) {
+      const parts = parsed.flatMap((m) => m.parts ?? []);
+      const unparsed = parsed.filter((m) => !m.parts).map((m) => fallbackText(m.raw));
+      const text = [joinText(parts), ...unparsed].filter(Boolean).join("\n\n") || null;
+      const after = context.spanStartTimes.get(spanId);
+      const toolCalls = parts.flatMap((p) =>
+        p.kind === "tool-call" ? [{ name: p.name, args: argsPreview(p.args), spanId: matchToolSpan(p, after) }] : []
+      );
+      push({ kind: "step", key: `step-${spanId}-${run[0].position}`, spanId, text, toolCalls, groupEnd: false }, group);
+    } else {
+      parsed.forEach((m, offset) => {
+        if (m.role !== "user") return;
+        const text = userText(m.parts, m.raw);
+        if (!text) return;
+        if (isTask(run[0], index)) {
+          taskText = taskText ? `${taskText}\n\n${text}` : text;
+          return;
+        }
+        push({ kind: "user", key: `user-${spanId}-${run[0].position + offset}`, spanId, text, groupEnd: false }, group);
+      });
+    }
+    index += run.length;
+  }
+
+  for (const row of rows) {
+    if (row.kind !== "group") continue;
+    const bucket = groups.get(row.group.groupId) ?? [];
+    const firstInput = bucket.find((r) => r.kind === "user");
+    const lastStep = bucket.findLast((r) => r.kind === "step");
+    row.input = firstInput ? clip(firstInput.text, PREVIEW_LENGTH) : null;
+    row.output = lastStep ? clip(stepSummary(lastStep), PREVIEW_LENGTH) : null;
+  }
+
+  return { history, input: context.agentInput || taskText, rows, groups };
+};
+
+const stepSummary = (step: Extract<TrajectoryRow, { kind: "step" }>) =>
+  step.text ?? step.toolCalls.map((c) => `${c.name}(${c.args})`).join(", ");
+
+/** Consecutive messages of one span side. */
+const runsOf = (messages: TrajectoryMessage[]): TrajectoryMessage[][] => {
+  const runs: TrajectoryMessage[][] = [];
+  for (const m of messages) {
+    const last = runs.at(-1);
+    if (last && last[0].spanId === m.spanId && last[0].isOutput === m.isOutput) last.push(m);
+    else runs.push([m]);
+  }
+  return runs;
+};
+
+/** Rows to render: the history fold, the input, then the steps, with each open subagent's rows under its card. */
+export const flattenTrajectory = (
+  outline: TrajectoryOutline,
   showHistory: boolean,
   expandedGroups: ReadonlySet<string>
 ): TrajectoryRow[] => {
-  const runStart = trajectoryRunStart(messages);
-  const historyCount = messages.filter((m, i) => isFoldedHistory(m, i, runStart)).length;
-  const previews = groupPreviews(messages, spanGroups);
-
   const rows: TrajectoryRow[] = [];
-  let historyRowAdded = false;
-  let previousGroupId: string | undefined;
+  if (outline.history.length > 0) {
+    rows.push({ kind: "history", key: "history", count: outline.history.length, expanded: showHistory });
+    if (showHistory) rows.push(...outline.history);
+  }
+  if (outline.input) rows.push({ kind: "input", key: "input", text: outline.input });
 
-  let i = 0;
-  while (i < messages.length) {
-    const m = messages[i];
-    if (isFoldedHistory(m, i, runStart)) {
-      if (!historyRowAdded) {
-        rows.push({ kind: "history", key: "history", count: historyCount, expanded: showHistory });
-        historyRowAdded = true;
-        previousGroupId = undefined;
-      }
-      if (!showHistory) {
-        i++;
-        continue;
-      }
-    }
-
-    // A segment never crosses the history boundary, so folding hides whole segments.
-    const folded = isFoldedHistory(m, i, runStart);
-    let end = i + 1;
-    while (
-      end < messages.length &&
-      messages[end].spanId === m.spanId &&
-      messages[end].isOutput === m.isOutput &&
-      isFoldedHistory(messages[end], end, runStart) === folded
-    ) {
-      end++;
-    }
-
-    const group = spanGroups.get(m.spanId);
-    const expanded = !!group && expandedGroups.has(group.groupId);
-    // Each run of a subagent's messages opens with its card; the messages follow only while it is expanded.
-    if (group && group.groupId !== previousGroupId) {
-      const preview = previews.get(group.groupId);
-      rows.push({
-        kind: "group",
-        key: `group-${i}`,
-        group,
-        expanded,
-        input: previewText(preview?.input),
-        output: previewText(preview?.output),
-      });
-    }
-    previousGroupId = group?.groupId;
-    if (group && !expanded) {
-      i = end;
+  for (const row of outline.rows) {
+    if (row.kind !== "group") {
+      rows.push(row);
       continue;
     }
-
-    const slice = messages.slice(i, end);
-    const segment = processMessages(slice.map((s) => normalizeSpanPayload(s.message)));
-    // Formats can merge or split items, so the view's roles only line up when the counts do.
-    const aligned = segment.messages.length === slice.length;
-    segment.messages.forEach((_, localIndex) => {
-      rows.push({
-        kind: "message",
-        key: `${i}-${localIndex}`,
-        role:
-          aligned && slice[localIndex].role !== "other"
-            ? slice[localIndex].role
-            : canonicalRole(segmentMessageRole(segment, localIndex)),
-        segment,
-        localIndex,
-        spanId: m.spanId,
-        isOutput: m.isOutput,
-        group,
-        groupEnd: false,
-      });
-    });
-    i = end;
+    const expanded = expandedGroups.has(row.group.groupId);
+    rows.push({ ...row, expanded });
+    if (!expanded) continue;
+    const bucket = outline.groups.get(row.group.groupId) ?? [];
+    bucket.forEach((child, i) => rows.push({ ...child, groupEnd: i === bucket.length - 1 }));
   }
-
-  rows.forEach((row, index) => {
-    if (row.kind !== "message" || !row.group) return;
-    const next = rows[index + 1];
-    row.groupEnd = next?.kind !== "message" || next.group?.groupId !== row.group.groupId;
-  });
   return rows;
 };

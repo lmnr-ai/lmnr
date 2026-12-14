@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
-  buildTrajectoryRows,
+  buildTrajectoryOutline,
+  flattenTrajectory,
   isTrajectoryIncomplete,
   parseTrajectory,
+  type TrajectoryContext,
   type TrajectoryElement,
   type TrajectoryRow,
   trajectoryRunStart,
@@ -18,13 +20,41 @@ const el = (
   position = 0
 ): TrajectoryElement => ({ span_id: span, is_output: isOutput, position, role, message });
 
-const kinds = (rows: TrajectoryRow[]) =>
-  rows.map((r) =>
-    r.kind === "message" ? `${r.kind}:${r.role}` : r.kind === "group" ? `group:${r.group.name}` : `history:${r.count}`
-  );
+const context = (overrides: Partial<TrajectoryContext> = {}): TrajectoryContext => ({
+  agentInput: null,
+  spanGroups: new Map(),
+  toolSpans: [],
+  spanStartTimes: new Map(),
+  ...overrides,
+});
+
+const rowsOf = (
+  elements: TrajectoryElement[],
+  ctx: Partial<TrajectoryContext> = {},
+  showHistory = false,
+  expanded: string[] = []
+) => flattenTrajectory(buildTrajectoryOutline(parseTrajectory(elements), context(ctx)), showHistory, new Set(expanded));
+
+const describeRow = (r: TrajectoryRow) => {
+  switch (r.kind) {
+    case "history":
+      return `history:${r.count}`;
+    case "history-message":
+      return `${r.role}:${r.text}`;
+    case "input":
+      return `input:${r.text}`;
+    case "group":
+      return `group:${r.group.name}`;
+    case "user":
+      return `user:${r.text}`;
+    case "step":
+      return `step:${r.spanId}:${r.text ?? ""}${r.toolCalls.map((c) => ` ${c.name}(${c.args})`).join("")}`;
+  }
+};
+const describeRows = (rows: TrajectoryRow[]) => rows.map(describeRow);
 
 describe("trajectoryRunStart", () => {
-  it("starts a single-turn trace at its system prompt", () => {
+  it("starts a single-turn trace at its first message", () => {
     const messages = parseTrajectory([
       el("a", "system", { role: "system", content: "s" }),
       el("a", "user", { role: "user", content: "u" }, false, 1),
@@ -35,94 +65,182 @@ describe("trajectoryRunStart", () => {
 
   it("starts a later chat turn at its new user message", () => {
     const messages = parseTrajectory([
-      el("a", "system", { role: "system", content: "s" }),
       el("a", "user", { role: "user", content: "u1" }, false, 1),
       el("a", "assistant", { role: "assistant", content: "a1" }, false, 2),
       el("a", "user", { role: "user", content: "u2" }, false, 3),
       el("a", "assistant", { role: "assistant", content: "a2" }, true),
     ]);
-    assert.equal(trajectoryRunStart(messages), 3);
+    assert.equal(trajectoryRunStart(messages), 2);
   });
 });
 
-describe("buildTrajectoryRows", () => {
-  const chat = parseTrajectory([
+describe("buildTrajectoryOutline", () => {
+  const chat = [
     el("a", "tool_definitions", [{ name: "search" }]),
     el("a", "system", { role: "system", content: "s" }),
     el("a", "user", { role: "user", content: "u1" }, false, 1),
     el("a", "assistant", { role: "assistant", content: "a1" }, false, 2),
     el("a", "user", { role: "user", content: "u2" }, false, 3),
     el("a", "assistant", { role: "assistant", content: "a2" }, true),
-  ]);
+  ];
 
-  it("folds replayed history but keeps the system prompt, and drops tool definitions", () => {
-    const rows = buildTrajectoryRows(chat, new Map(), false, new Set());
-    assert.deepEqual(kinds(rows), ["message:system", "history:2", "message:user", "message:assistant"]);
+  it("shows the task as the input and one step per call, without system prompt or tool definitions", () => {
+    assert.deepEqual(describeRows(rowsOf(chat)), ["history:2", "input:u2", "step:a:a2"]);
   });
 
-  it("shows the history when expanded, after its toggle", () => {
-    const rows = buildTrajectoryRows(chat, new Map(), true, new Set());
-    assert.deepEqual(kinds(rows), [
-      "message:system",
+  it("prefers the trace's agent input over the task message", () => {
+    assert.deepEqual(describeRows(rowsOf(chat, { agentInput: "the task" })), [
       "history:2",
-      "message:user",
-      "message:assistant",
-      "message:user",
-      "message:assistant",
+      "input:the task",
+      "step:a:a2",
     ]);
   });
 
-  it("parses an OpenAI choice output with its span side", () => {
-    const rows = buildTrajectoryRows(
-      parseTrajectory([
-        el("a", "user", { role: "user", content: "hi" }),
+  it("unfolds replayed history on demand", () => {
+    assert.deepEqual(describeRows(rowsOf(chat, {}, true)), [
+      "history:2",
+      "user:u1",
+      "assistant:a1",
+      "input:u2",
+      "step:a:a2",
+    ]);
+  });
+
+  it("reads an OpenAI choice output and its tool calls", () => {
+    const rows = rowsOf([
+      el("a", "user", { role: "user", content: "hi" }),
+      el(
+        "a",
+        "assistant",
+        {
+          index: 0,
+          message: {
+            role: "assistant",
+            content: "looking",
+            tool_calls: [{ id: "c1", type: "function", function: { name: "search", arguments: '{"query":"cats"}' } }],
+          },
+          finish_reason: "tool_calls",
+        },
+        true
+      ),
+      el("b", "tool", { role: "tool", tool_call_id: "c1", content: "many cats" }, false, 2),
+      el("b", "assistant", { role: "assistant", content: "found cats" }, true),
+    ]);
+    assert.deepEqual(describeRows(rows), ["input:hi", "step:a:looking search(cats)", "step:b:found cats"]);
+  });
+
+  it("skips Anthropic tool results but keeps a new user message", () => {
+    const rows = rowsOf([
+      el("a", "user", { role: "user", content: "go" }),
+      el(
+        "a",
+        "assistant",
+        {
+          role: "assistant",
+          content: [{ type: "tool_use", id: "t1", name: "ls", input: { path: "src/", all: true } }],
+        },
+        true
+      ),
+      el(
+        "b",
+        "user",
+        { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "a.txt" }] },
+        false,
+        2
+      ),
+      el("b", "assistant", { role: "assistant", content: [{ type: "text", text: "one file" }] }, true),
+      el("c", "user", { role: "user", content: "now delete it" }, false, 4),
+      el("c", "assistant", { role: "assistant", content: [{ type: "text", text: "deleted" }] }, true),
+    ]);
+    assert.deepEqual(describeRows(rows), [
+      "input:go",
+      "step:a: ls(path: src/, all: true)",
+      "step:b:one file",
+      "user:now delete it",
+      "step:c:deleted",
+    ]);
+  });
+
+  it("links tool calls to their TOOL spans by call id, else by name in order", () => {
+    const call = (id: string, name: string) => ({ id, type: "function", function: { name, arguments: "{}" } });
+    const rows = rowsOf(
+      [
+        el("a", "user", { role: "user", content: "go" }),
         el(
           "a",
           "assistant",
-          { index: 0, message: { role: "assistant", content: "hello" }, finish_reason: "stop" },
+          { role: "assistant", content: null, tool_calls: [call("c1", "read"), call("c2", "read"), call("c3", "ls")] },
           true
         ),
-      ]),
-      new Map(),
-      false,
-      new Set()
+      ],
+      {
+        spanStartTimes: new Map([["a", 100]]),
+        toolSpans: [
+          { spanId: "old-read", name: "read", startTime: 50 },
+          { spanId: "t-ls", name: "execute_tool ls", startTime: 210 },
+          { spanId: "t-read-1", name: "read", startTime: 200 },
+          { spanId: "t-read-2", name: "read", callId: "c2", startTime: 220 },
+        ].sort((x, y) => x.startTime - y.startTime),
+      }
     );
-    const output = rows[1];
-    assert.equal(output.kind, "message");
-    assert.equal(output.kind === "message" && output.segment.type, "openai");
+    const step = rows.find((r) => r.kind === "step");
+    assert.deepEqual(step?.kind === "step" && step.toolCalls.map((c) => c.spanId), ["t-read-1", "t-read-2", "t-ls"]);
   });
 
   describe("subagents", () => {
-    const groups = new Map([["sub", { groupId: "group-tool", name: "research" }]]);
-    const run = parseTrajectory([
+    const groups = new Map([
+      ["s1", { groupId: "group-x", name: "research" }],
+      ["s2", { groupId: "group-x", name: "research" }],
+      ["r1", { groupId: "group-y", name: "review" }],
+      ["r2", { groupId: "group-y", name: "review" }],
+    ]);
+    // Two subagents running in parallel: their calls interleave.
+    const run = [
       el("main", "user", { role: "user", content: "go" }),
       el("main", "assistant", { role: "assistant", content: "spawn" }, true),
-      el("sub", "user", { role: "user", content: "find" }),
-      el("sub", "assistant", { role: "assistant", content: "found" }, true),
+      el("s1", "user", { role: "user", content: "find" }),
+      el("r1", "user", { role: "user", content: "check" }),
+      el("s1", "assistant", { role: "assistant", content: "found 1" }, true),
+      el("r1", "assistant", { role: "assistant", content: "checked 1" }, true),
+      el("s2", "assistant", { role: "assistant", content: "found 2" }, true),
+      el("r2", "assistant", { role: "assistant", content: "checked 2" }, true),
       el("main2", "assistant", { role: "assistant", content: "done" }, true),
-    ]);
+    ];
 
-    it("folds a subagent into its card, with its first input and last output", () => {
-      const rows = buildTrajectoryRows(run, groups, false, new Set());
-      assert.deepEqual(kinds(rows), ["message:user", "message:assistant", "group:research", "message:assistant"]);
-      const card = rows[2];
-      assert.equal(card.kind === "group" && card.input, "find");
-      assert.equal(card.kind === "group" && card.output, "found");
+    it("gives each subagent one card, with its first input and last output", () => {
+      const rows = rowsOf(run, { spanGroups: groups });
+      assert.deepEqual(describeRows(rows), [
+        "input:go",
+        "step:main:spawn",
+        "group:research",
+        "group:review",
+        "step:main2:done",
+      ]);
+      const cards = rows.filter((r) => r.kind === "group");
+      assert.deepEqual(
+        cards.map((c) => c.kind === "group" && [c.input, c.output]),
+        [
+          ["find", "found 2"],
+          ["check", "checked 2"],
+        ]
+      );
     });
 
-    it("shows its messages under the card when expanded, closing the card on the last one", () => {
-      const rows = buildTrajectoryRows(run, groups, false, new Set(["group-tool"]));
-      assert.deepEqual(kinds(rows), [
-        "message:user",
-        "message:assistant",
+    it("lists an open subagent's rows under its card, closing the card on the last one", () => {
+      const rows = rowsOf(run, { spanGroups: groups }, false, ["group-y"]);
+      assert.deepEqual(describeRows(rows), [
+        "input:go",
+        "step:main:spawn",
         "group:research",
-        "message:user",
-        "message:assistant",
-        "message:assistant",
+        "group:review",
+        "user:check",
+        "step:r1:checked 1",
+        "step:r2:checked 2",
+        "step:main2:done",
       ]);
       assert.deepEqual(
-        rows.map((r) => (r.kind === "message" ? [r.group?.name ?? null, r.groupEnd] : null)),
-        [[null, false], [null, false], null, ["research", false], ["research", true], [null, false]]
+        rows.map((r) => (r.kind === "user" || r.kind === "step" ? [r.group?.name ?? null, r.groupEnd] : null)),
+        [null, [null, false], null, null, ["review", false], ["review", false], ["review", true], [null, false]]
       );
     });
   });
