@@ -38,6 +38,10 @@
 - Rows pass `stickyRole={false}` to `MessageWrapper`: virtualizer rows are positioned with `transform`, and a sticky role header pinned to the list top stayed put while the content scrolled under it.
 - `useTrajectory` keys SWR on the count of finished LLM spans, so a live trace refetches per completed call. It waits until spans have loaded: the store starts with no spans and `isSpansLoading = false`, so keying earlier fetched twice per open. The payload is tagged with its trace id, so `keepPreviousData` never shows one trace's messages under another.
 
+## Signal event span links
+
+- Signal event payloads link spans as markdown (`[label](…/traces/<id>?spanId=<uuid>&chat=true)`), rendered as chips by `MarkdownSpanBadge`. Events from the trajectory-based evaluator label the link with the citation id (`d1914a/5/message`: agent, step, part) instead of a span name. `trajectoryRefLabel` (`lib/traces/trajectory-ref.ts`) turns that into the span's name plus the cited part when the span is in the open trace (`useReactiveSpanName`), else `Step N · part`; `<agent>/system` is "System prompt". Any other label is shown as written.
+
 ## Max-width centered content in scrollable panels
 
 - When capping content width inside a panel that also owns the scrollbar (e.g. the chat session view's thread, `frontend/components/traces/chat-session-view/thread/`), apply `max-w-*` + `mx-auto` to the INNER virtualizer/content element — NOT to a wrapper around the scroll container. Wrapping the `overflow-y-auto` element makes the scrollbar render at the content edge instead of the panel edge, which looks wrong on wide viewports. Keep the scroll element full-width (`w-full`) and center a narrower inner `<div>` inside it.
