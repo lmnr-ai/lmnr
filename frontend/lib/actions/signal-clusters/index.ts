@@ -1,9 +1,8 @@
 import "server-only";
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod/v4";
 
-import { getShownClusterIds } from "@/lib/actions/clusters";
 import { SHOWN_CLUSTER_CONDITION, shownClusterIdsQuery } from "@/lib/actions/clusters/visibility";
 import { executeQuery } from "@/lib/actions/sql";
 import { ApiError, AuthorizationError } from "@/lib/api/errors";
@@ -51,44 +50,20 @@ function windowDays(now = new Date()): string[] {
   );
 }
 
-/** Unread when the cluster has an event newer than the user's last view, or no view at all. */
-const isUnread = (lastSeen: string, lastViewedAt: string | undefined) =>
-  !lastViewedAt || new Date(lastSeen) > new Date(lastViewedAt);
+/** When a cluster last became new: its creation or its latest reopening. */
+const becameNewAt = (createdAt: string, reopenedAts: (string | null)[]): string =>
+  reopenedAts.reduce<string>(
+    (latest, at) => (at && new Date(at) > new Date(latest) ? new Date(at).toISOString() : latest),
+    createdAt
+  );
 
 /**
- * When each L1 cluster last got an event, by ingest time rather than trace time, so late or backfilled events still
- * count as new. Only the last `CLUSTER_WINDOW_DAYS` of ingest are read: a cluster quiet for longer has nothing unread.
- * Reads memberships straight from `signal_event_summaries` (an L0 member counts toward its L1 parent) instead of
- * `signal_events_v0`, which would `FINAL` the whole project. `is_deleted = 0` without `FINAL` is enough for a max.
- * Raw ClickHouse: the SQL engine doesn't expose `signal_events.created_at`.
+ * Unread when the cluster was created or reopened after the user's last view, or never viewed. Only the last
+ * `CLUSTER_WINDOW_DAYS` count, so clusters from before view tracking existed don't all show up as unread.
  */
-async function lastIngestedByCluster(projectId: string, signalIds: string[] = []) {
-  const result = await clickhouseClient.query({
-    query: `
-      SELECT s.signal_id AS signalId, toString(c) AS clusterId,
-        formatDateTime(max(e.ingested_at), '%Y-%m-%d %H:%i:%S.%f') AS lastIngested
-      FROM signal_event_summaries AS s
-      ARRAY JOIN arrayFilter(
-        x -> dictGetOrDefault('clusters_dict', 'level', (s.project_id, x), toUInt8(0)) = 1,
-        arrayPushFront(dictGetOrDefault('clusters_dict', 'path', (s.project_id, s.cluster_id), []), s.cluster_id)
-      ) AS c
-      INNER JOIN (
-        SELECT id, max(created_at) AS ingested_at FROM signal_events
-        PREWHERE project_id = {projectId: UUID}
-          AND (empty({signalIds: Array(UUID)}) OR signal_id IN {signalIds: Array(UUID)})
-        WHERE is_deleted = 0 AND created_at >= now() - INTERVAL {days: UInt32} DAY
-        GROUP BY id
-      ) AS e ON e.id = s.event_id
-      PREWHERE s.project_id = {projectId: UUID}
-        AND (empty({signalIds: Array(UUID)}) OR s.signal_id IN {signalIds: Array(UUID)})
-      GROUP BY signalId, clusterId
-    `,
-    format: "JSONEachRow",
-    query_params: { projectId, signalIds, days: CLUSTER_WINDOW_DAYS },
-  });
-  const rows = await result.json<{ signalId: string; clusterId: string; lastIngested: string }>();
-  return rows.map((r) => ({ ...r, lastIngested: chToIso(r.lastIngested) }));
-}
+const isUnread = (newAt: string, lastViewedAt: string | undefined, now = Date.now()) =>
+  now - new Date(newAt).getTime() <= CLUSTER_WINDOW_DAYS * 86_400_000 &&
+  (!lastViewedAt || new Date(newAt) > new Date(lastViewedAt));
 
 /** The row `clusterStats` files a signal's unclustered events under. */
 const UNCLUSTERED_KEY = "00000000-0000-0000-0000-000000000000";
@@ -144,7 +119,7 @@ export async function getSignalClusters(input: z.infer<typeof SignalScopeSchema>
   const userId = await requireUserId();
   const days = windowDays();
 
-  const [clusters, stats, resolutions, views, archives, ingested] = await Promise.all([
+  const [clusters, stats, resolutions, views, archives] = await Promise.all([
     executeQuery<{ id: string; name: string; createdAt: string }>({
       query: `SELECT id, name, formatDateTime(created_at, '%Y-%m-%d %H:%i:%S.%f') AS createdAt FROM clusters WHERE signal_id = {signalId: UUID} AND ${SHOWN_CLUSTER_CONDITION}`,
       parameters: { signalId },
@@ -179,7 +154,6 @@ export async function getSignalClusters(input: z.infer<typeof SignalScopeSchema>
       .from(signalClusterArchives)
       .leftJoin(archiver, eq(archiver.id, signalClusterArchives.archivedBy))
       .where(and(eq(signalClusterArchives.projectId, projectId), eq(signalClusterArchives.signalId, signalId))),
-    lastIngestedByCluster(projectId, [signalId]),
   ]);
 
   const statsById = new Map(stats.map((s) => [s.clusterId, s]));
@@ -195,13 +169,11 @@ export async function getSignalClusters(input: z.infer<typeof SignalScopeSchema>
   const resolutionsById = Map.groupBy(resolutions, (r) => r.clusterId);
   const viewedAt = new Map(views.map((v) => [v.clusterId, v.lastViewedAt]));
   const archiveById = new Map(archives.map((a) => [a.clusterId, a]));
-  const ingestedById = new Map(ingested.map((r) => [r.clusterId, r.lastIngested]));
 
   const items = clusters.flatMap((cluster): SignalCluster[] => {
     const s = statsById.get(cluster.id);
     if (!s) return [];
     const lastSeen = chToIso(s.lastSeen);
-    const ingested = ingestedById.get(cluster.id);
     const history: ClusterResolution[] = (resolutionsById.get(cluster.id) ?? []).map((r) => ({
       resolvedAt: new Date(r.resolvedAt).toISOString(),
       resolvedBy: r.resolvedBy,
@@ -225,8 +197,14 @@ export async function getSignalClusters(input: z.infer<typeof SignalScopeSchema>
         status: history.some((r) => r.reopenedAt === null) ? "resolved" : "open",
         resolutions: history,
         archived: archiveOf(archiveById.get(cluster.id)),
-        // Same rule as the sidebar badge: only events ingested within the window can be unread.
-        unread: ingested !== undefined && isUnread(ingested, viewedAt.get(cluster.id)),
+        // Same rule as the sidebar badge.
+        unread: isUnread(
+          becameNewAt(
+            chToIso(cluster.createdAt),
+            history.map((r) => r.reopenedAt)
+          ),
+          viewedAt.get(cluster.id)
+        ),
       },
     ];
   });
@@ -247,48 +225,59 @@ export async function getUnreadClusterCounts(input: { projectId: string }): Prom
   const { projectId } = z.object({ projectId: z.guid() }).parse(input);
   const userId = await requireUserId();
 
-  const [ingested, views, archives] = await Promise.all([
-    lastIngestedByCluster(projectId),
+  const [clusters, reopenings, views, archives] = await Promise.all([
+    executeQuery<{ id: string; signalId: string; createdAt: string }>({
+      query: `SELECT id, signal_id AS signalId, formatDateTime(created_at, '%Y-%m-%d %H:%i:%S.%f') AS createdAt FROM clusters WHERE ${SHOWN_CLUSTER_CONDITION}`,
+      parameters: {},
+      projectId,
+    }),
+    db
+      .select({ clusterId: signalClusterResolutions.clusterId, reopenedAt: signalClusterResolutions.reopenedAt })
+      .from(signalClusterResolutions)
+      .where(and(eq(signalClusterResolutions.projectId, projectId), isNotNull(signalClusterResolutions.reopenedAt))),
     db
       .select({ clusterId: signalClusterViews.clusterId, lastViewedAt: signalClusterViews.lastViewedAt })
       .from(signalClusterViews)
       .where(and(eq(signalClusterViews.userId, userId), eq(signalClusterViews.projectId, projectId))),
-    // Archiving silences a cluster, so its new events don't count.
+    // Archiving silences a cluster, so it never counts as unread.
     db
       .select({ clusterId: signalClusterArchives.clusterId })
       .from(signalClusterArchives)
       .where(eq(signalClusterArchives.projectId, projectId)),
   ]);
 
+  const reopenedById = Map.groupBy(reopenings, (r) => r.clusterId);
   const viewedAt = new Map(views.map((v) => [v.clusterId, v.lastViewedAt]));
   const archived = new Set(archives.map((a) => a.clusterId));
-  const unread = ingested.filter(
-    (row) => !archived.has(row.clusterId) && isUnread(row.lastIngested, viewedAt.get(row.clusterId))
-  );
-  // Visibility reads the clusters' events, so only for the few that would count.
-  const shown = await getShownClusterIds({
-    projectId,
-    signalIds: [...new Set(unread.map((row) => row.signalId))],
-    clusterIds: unread.map((row) => row.clusterId),
-  });
   const counts: Record<string, number> = {};
-  for (const row of unread.filter((r) => shown.has(r.clusterId))) {
-    counts[row.signalId] = (counts[row.signalId] ?? 0) + 1;
+  for (const cluster of clusters) {
+    const reopenedAts = (reopenedById.get(cluster.id) ?? []).map((r) => r.reopenedAt);
+    const newAt = becameNewAt(chToIso(cluster.createdAt), reopenedAts);
+    if (!archived.has(cluster.id) && isUnread(newAt, viewedAt.get(cluster.id))) {
+      counts[cluster.signalId] = (counts[cluster.signalId] ?? 0) + 1;
+    }
   }
   return counts;
 }
 
-export async function markClusterViewed(input: z.infer<typeof ClusterScopeSchema>): Promise<void> {
-  const userId = await requireUserId();
-  const { projectId, signalId, clusterId } = await resolveClusterScope(input);
-  const now = new Date().toISOString();
-  await db
+const upsertClusterView = (
+  tx: Pick<typeof db, "insert">,
+  userId: string,
+  { projectId, signalId, clusterId }: ClusterScopeInput,
+  lastViewedAt: string
+) =>
+  tx
     .insert(signalClusterViews)
-    .values({ userId, clusterId, projectId, signalId, lastViewedAt: now })
+    .values({ userId, clusterId, projectId, signalId, lastViewedAt })
     .onConflictDoUpdate({
       target: [signalClusterViews.userId, signalClusterViews.clusterId],
-      set: { lastViewedAt: now },
+      set: { lastViewedAt },
     });
+
+export async function markClusterViewed(input: z.infer<typeof ClusterScopeSchema>): Promise<void> {
+  const userId = await requireUserId();
+  const scope = await resolveClusterScope(input);
+  await upsertClusterView(db, userId, scope, new Date().toISOString());
 }
 
 const archiveOf = (row: { archivedAt: string; archivedBy: string | null } | undefined) =>
@@ -315,11 +304,15 @@ export async function setClusterArchived(input: z.infer<typeof SetArchivedSchema
 
 const SetResolvedSchema = ClusterScopeSchema.extend({ resolved: z.boolean() });
 
-/** Resolving opens a new resolution row; reopening closes the open one. Both are no-ops if already in that state. */
+/**
+ * Resolving opens a new resolution row; reopening closes the open one. Both are no-ops if already in that state.
+ * A reopen makes the cluster unread for everyone but the user who reopened it, which also counts as their view.
+ */
 export async function setClusterResolved(input: z.infer<typeof SetResolvedSchema>): Promise<void> {
   const { resolved } = SetResolvedSchema.parse(input);
   const userId = await requireUserId();
-  const { projectId, signalId, clusterId } = await resolveClusterScope(input);
+  const scope = await resolveClusterScope(input);
+  const { projectId, signalId, clusterId } = scope;
 
   if (resolved) {
     // The partial unique index allows one open resolution per cluster.
@@ -329,16 +322,20 @@ export async function setClusterResolved(input: z.infer<typeof SetResolvedSchema
       .onConflictDoNothing();
     return;
   }
-  await db
-    .update(signalClusterResolutions)
-    .set({ reopenedAt: new Date().toISOString(), reopenedBy: userId })
-    .where(
-      and(
-        eq(signalClusterResolutions.projectId, projectId),
-        eq(signalClusterResolutions.clusterId, clusterId),
-        isNull(signalClusterResolutions.reopenedAt)
-      )
-    );
+  const now = new Date().toISOString();
+  await db.transaction(async (tx) => {
+    await tx
+      .update(signalClusterResolutions)
+      .set({ reopenedAt: now, reopenedBy: userId })
+      .where(
+        and(
+          eq(signalClusterResolutions.projectId, projectId),
+          eq(signalClusterResolutions.clusterId, clusterId),
+          isNull(signalClusterResolutions.reopenedAt)
+        )
+      );
+    await upsertClusterView(tx, userId, scope, now);
+  });
 }
 
 /**
