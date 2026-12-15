@@ -22,6 +22,12 @@ use crate::{
 /// Stalled traces re-published per pass; the rest wait for the next one.
 const PASS_LIMIT: i64 = 2_000;
 
+#[derive(PartialEq, Eq, Hash)]
+struct ImportKey {
+    project_id: Uuid,
+    import_id: Uuid,
+}
+
 #[derive(Clone)]
 pub struct SweepContext {
     pub db: Arc<DB>,
@@ -69,14 +75,24 @@ async fn republish_stalled(ctx: &SweepContext, before: DateTime<Utc>) -> Result<
         publish(&ctx.queue, &message).await?;
     }
 
-    let mut by_import: HashMap<(Uuid, Uuid), Vec<String>> = HashMap::new();
+    let mut by_import: HashMap<ImportKey, Vec<String>> = HashMap::new();
     for item in imports_db::claim_stalled_pending(&ctx.db.pool, before, PASS_LIMIT).await? {
         by_import
-            .entry((item.project_id, item.import_id))
+            .entry(ImportKey {
+                project_id: item.project_id,
+                import_id: item.import_id,
+            })
             .or_default()
             .push(item.source_trace_id);
     }
-    for ((project_id, import_id), source_trace_ids) in by_import {
+    for (
+        ImportKey {
+            project_id,
+            import_id,
+        },
+        source_trace_ids,
+    ) in by_import
+    {
         log::warn!(
             "Trace import {import_id}: re-publishing {} pending trace(s)",
             source_trace_ids.len()
