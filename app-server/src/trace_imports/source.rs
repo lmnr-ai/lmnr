@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::{langsmith, trace::ImportedTrace};
+use super::{braintrust, langsmith, trace::ImportedTrace};
 
 #[derive(thiserror::Error, Debug)]
 pub enum SourceError {
@@ -54,6 +54,21 @@ pub trait TraceSource: Send + Sync {
         since: DateTime<Utc>,
     ) -> Result<ImportedTrace, SourceError>;
 
+    /// [`TraceSource::fetch_trace`] for each id, in the same order. Sources
+    /// whose API reads several traces per request override it: some allow
+    /// only a few requests a minute.
+    async fn fetch_traces(
+        &self,
+        source_trace_ids: &[String],
+        since: DateTime<Utc>,
+    ) -> Vec<Result<ImportedTrace, SourceError>> {
+        let mut traces = Vec::with_capacity(source_trace_ids.len());
+        for source_trace_id in source_trace_ids {
+            traces.push(self.fetch_trace(source_trace_id, since).await);
+        }
+        traces
+    }
+
     /// The Laminar trace id a source trace is stored under. Deterministic, so
     /// re-importing a trace finds the earlier copy.
     fn trace_id(&self, source_trace_id: &str) -> Result<Uuid, SourceError>;
@@ -67,6 +82,7 @@ pub fn build_source(
 ) -> Result<Box<dyn TraceSource>, SourceError> {
     match kind {
         langsmith::SOURCE_KIND => Ok(Box::new(langsmith::build(credentials, config)?)),
+        braintrust::SOURCE_KIND => Ok(Box::new(braintrust::build(credentials, config)?)),
         _ => Err(SourceError::InvalidRequest(format!(
             "Unsupported import source: {kind}"
         ))),

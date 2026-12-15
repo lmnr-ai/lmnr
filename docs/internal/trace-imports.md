@@ -19,6 +19,7 @@ Copies a project's existing traces out of another observability tool into Lamina
   - `count_traces`.
   - `list_traces`: newest-first pages of root trace ids.
   - `fetch_trace(id, since)`: the trace converted to `trace::ImportedTrace`.
+  - `fetch_traces(ids, since)`: a copy batch, in order. Defaults to `fetch_trace` per id; a source whose API reads several traces per request overrides it (Braintrust allows 20 queries a minute). The worker claims a batch's items first, then fetches them together.
   - `trace_id`: a deterministic Laminar trace id.
 - Everything after conversion is source-agnostic and shared by every connector. It is also meant for other trace files, such as uploaded coding-agent sessions.
   - `ImportedTrace` carries spans with the attributes an SDK would send (`lmnr.span.*`, `gen_ai.*`, `lmnr.association.properties.*`).
@@ -96,7 +97,7 @@ Both claims touch `updated_at`, so one replica re-publishes each per timeout. Bo
 - Runs translate exactly as the Python SDK's LangSmith bridge records them (`lmnr-python`, `bridges/langsmith/translate.py`). So an imported trace and the same trace recorded live are indistinguishable, ids included:
   - span id = FNV-1a of the run id;
   - trace id = the LangSmith trace UUID.
-- Files: `translate.rs` and `runs.rs`. `messages.rs` (`normalize_messages`) and `attributes.rs` port the bridges' `shared/` helpers and are for every connector.
+- Files: `translate.rs` and `runs.rs`. `messages.rs` (`normalize_messages`), `attributes.rs` and `ids.rs` (`fnv1a_64`) port the bridges' `shared/` helpers and are for every connector.
 - The same rules apply as in the bridge:
   - glue runs (nested `RunnableSequence` / `RunnableLambda`, `langsmith:hidden`) are skipped and their children re-parented;
   - chain-like LangChain runs keep only small state;
@@ -113,3 +114,22 @@ Both claims touch `updated_at`, so one replica re-publishes each per timeout. Bo
   - `imports_match_the_python_bridge` compares the two attribute by attribute.
   - When the bridge's translation changes, port the change and regenerate the fixture.
   - A fixture scenario can hold several traces (`wrap_anthropic_tools` does).
+
+## Braintrust (`trace_imports/braintrust/`)
+
+- `credentials {apiKey}` (bearer) and `config {projectName | projectId, orgName?, baseUrl?}` (US API by default; `https://api-eu.braintrust.dev` or a self-hosted data plane otherwise). `orgName` disambiguates a project name the key's user has in several orgs.
+- Endpoints:
+  - `GET /v1/project?project_name=` resolves the project; more than one exact match asks for `orgName` or `projectId`.
+  - `POST /btql` with SQL (`{"query": "<sql>", "fmt": "json"}`) for everything else: `count(*) ... WHERE is_root AND created >= '<UTC>'`; root ids `ORDER BY _pagination_key DESC LIMIT 1000`; a batch's rows `WHERE root_span_id IN (...) ORDER BY _pagination_key ASC LIMIT 200`.
+  - Pages: `OFFSET '<cursor>'`. The cursor comes in `x-bt-cursor`, in `x-amz-meta-bt_cursor` when a large result redirected to object storage, or in the body's `cursor`; the client reads all three. An empty page ends a listing even with a cursor.
+- **Ids are inlined into SQL**, so only plain ids (`[A-Za-z0-9_.:-]`) are listed, fetched or accepted as trace ids; others are skipped at listing. Strings are quoted by doubling `'`, as Braintrust's own CLI does.
+- `/btql` allows 20 requests a minute per org. 429s wait out `Retry-After` (capped at 60 s), 8 retries. `fetch_traces` reads a whole copy batch in one query, unless the batch passes one trace's `TRACE_IMPORT_MAX_SPANS_PER_TRACE`; then each trace is fetched alone, so the cap stays per trace.
+- Called through the redirect-following egress `HTTP_CLIENT` (redirects re-checked), not `NO_REDIRECT_HTTP_CLIENT`: large results redirect, and the key travels in `Authorization`, which reqwest drops on a cross-host hop.
+- A local E2E against an `http://127.0.0.1` mock needs a temporary bypass in `braintrust::build`.
+
+### Translation
+
+- Rows translate exactly as the Python SDK's Braintrust bridge records them (`bridges/braintrust/translate.py`, tree rules from `spans.py`): span id = the `span_id` when 16 hex digits, else FNV-1a; trace id = the `root_span_id` (32 hex, a UUID, else FNV-1a); parent = the first `span_parents` entry; a root's non-LLM metadata becomes trace metadata.
+- Beyond the bridge: spans Braintrust's backend adds (`span_attributes.purpose = "scorer"`; types `automation`, `facet`, `classifier`, `preprocessor`) are dropped with their descendants, since the SDK never sent them. An unfinished span ends at its start, with `braintrust.span.incomplete`. Attachments stay as Braintrust's reference objects, as in the bridge.
+- **Parity test.** `braintrust/testdata/bridge_parity.json` comes from `testdata/generate.py` (run in `lmnr-python` with `uv run`). It merges the bridge's recorded `/logs3` uploads (Python and JS SDK) per span into `/btql`-shaped rows, and stores the spans the bridge builds from the same uploads. `imports_match_the_python_bridge` compares them attribute by attribute. Times are compared to within 1 µs: serde_json's float parsing can differ from Python's by an ulp.
+- Not yet read: the project's configured `user_id_fields` / `session_id_fields`; only the conventional metadata keys set session and user.

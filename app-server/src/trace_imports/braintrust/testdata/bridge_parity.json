@@ -1,0 +1,3690 @@
+{
+ "js/feedback": {
+  "rows": [
+   {
+    "_audit_metadata": {
+     "by": "me"
+    },
+    "_audit_source": "external",
+    "context": {
+     "caller_filename": "/repos/lmnr-ts/packages/lmnr/test/braintrust-bridge/fixtures/record.ts",
+     "caller_functionname": "<anonymous>",
+     "caller_lineno": 402,
+     "span_origin": {
+      "instrumentation": {
+       "name": "braintrust-js-logger"
+      },
+      "name": "braintrust.sdk.javascript",
+      "version": "4.0.0"
+     }
+    },
+    "created": "2026-12-02T12:01:39.431Z",
+    "id": "cb12f5ae9f39f3a2",
+    "input": "q",
+    "is_root": true,
+    "log_id": "g",
+    "metrics": {
+     "end": 1796212899.431,
+     "start": 1796212899.431
+    },
+    "output": "a",
+    "project_id": "11111111-1111-1111-1111-111111111111",
+    "root_span_id": "f5eacde11de495d55876ad1b6f5350a5",
+    "scores": {
+     "correct": 1
+    },
+    "span_attributes": {
+     "exec_counter": 17,
+     "name": "answer",
+     "type": "task"
+    },
+    "span_id": "775d48223d68932a"
+   }
+  ],
+  "spans": [
+   {
+    "attributes": {
+     "braintrust.row.id": "cb12f5ae9f39f3a2",
+     "braintrust.scores": "{\"correct\":1}",
+     "braintrust.span.id": "775d48223d68932a",
+     "braintrust.span.type": "task",
+     "lmnr.span.bridge.name": "braintrust",
+     "lmnr.span.input": "\"q\"",
+     "lmnr.span.output": "\"a\"",
+     "lmnr.span.type": "DEFAULT"
+    },
+    "end_time_unix_nano": 1796212899431000064,
+    "events": [],
+    "name": "answer",
+    "parent_span_id": null,
+    "span_id": "775d48223d68932a",
+    "start_time_unix_nano": 1796212899431000064,
+    "trace_id": "f5eacde11de495d55876ad1b6f5350a5"
+   }
+  ]
+ },
+ "js/logger_log": {
+  "rows": [
+   {
+    "context": {
+     "caller_filename": "/repos/lmnr-ts/packages/lmnr/test/braintrust-bridge/fixtures/record.ts",
+     "caller_functionname": "<anonymous>",
+     "caller_lineno": 209,
+     "span_origin": {
+      "instrumentation": {
+       "name": "braintrust-js-logger"
+      },
+      "name": "braintrust.sdk.javascript",
+      "version": "4.0.0"
+     }
+    },
+    "created": "2026-12-02T12:01:39.352Z",
+    "id": "55a071fed14ccd3a",
+    "input": {
+     "q": "x"
+    },
+    "is_root": true,
+    "log_id": "g",
+    "metadata": {
+     "user_id": "u-2"
+    },
+    "metrics": {
+     "end": 1796212899.353,
+     "start": 1796212899.345
+    },
+    "output": "y",
+    "project_id": "11111111-1111-1111-1111-111111111111",
+    "root_span_id": "576d35ae79a98b5339bfe65a7eeae41a",
+    "span_attributes": {
+     "exec_counter": 0,
+     "name": "root",
+     "type": "task"
+    },
+    "span_id": "68cb37889d4ab7ab",
+    "tags": [
+     "direct"
+    ]
+   }
+  ],
+  "spans": [
+   {
+    "attributes": {
+     "braintrust.row.id": "55a071fed14ccd3a",
+     "braintrust.span.id": "68cb37889d4ab7ab",
+     "braintrust.span.type": "task",
+     "lmnr.association.properties.tags": [
+      "direct"
+     ],
+     "lmnr.association.properties.user_id": "u-2",
+     "lmnr.span.bridge.name": "braintrust",
+     "lmnr.span.input": "{\"q\":\"x\"}",
+     "lmnr.span.output": "\"y\"",
+     "lmnr.span.type": "DEFAULT"
+    },
+    "end_time_unix_nano": 1796212899352999936,
+    "events": [],
+    "name": "root",
+    "parent_span_id": null,
+    "span_id": "68cb37889d4ab7ab",
+    "start_time_unix_nano": 1796212899344999936,
+    "trace_id": "576d35ae79a98b5339bfe65a7eeae41a"
+   }
+  ]
+ },
+ "js/split_flush": {
+  "rows": [
+   {
+    "context": {
+     "caller_filename": "/repos/lmnr-ts/packages/lmnr/test/braintrust-bridge/fixtures/record.ts",
+     "caller_functionname": "<anonymous>",
+     "caller_lineno": 392,
+     "span_origin": {
+      "instrumentation": {
+       "name": "braintrust-js-logger"
+      },
+      "name": "braintrust.sdk.javascript",
+      "version": "4.0.0"
+     }
+    },
+    "created": "2026-12-02T12:01:39.428Z",
+    "id": "8093b70b356f56e5",
+    "input": "question",
+    "is_root": true,
+    "log_id": "g",
+    "metadata": {
+     "step": 2
+    },
+    "metrics": {
+     "end": 1796212899.429,
+     "start": 1796212899.428
+    },
+    "output": "answer",
+    "project_id": "11111111-1111-1111-1111-111111111111",
+    "root_span_id": "38edd28a63a3354ea04d5ef1341289a9",
+    "span_attributes": {
+     "exec_counter": 16,
+     "name": "long",
+     "type": "task"
+    },
+    "span_id": "21cd5da2fb1510e8"
+   }
+  ],
+  "spans": [
+   {
+    "attributes": {
+     "braintrust.row.id": "8093b70b356f56e5",
+     "braintrust.span.id": "21cd5da2fb1510e8",
+     "braintrust.span.type": "task",
+     "lmnr.association.properties.metadata.step": 2,
+     "lmnr.span.bridge.name": "braintrust",
+     "lmnr.span.input": "\"question\"",
+     "lmnr.span.output": "\"answer\"",
+     "lmnr.span.type": "DEFAULT"
+    },
+    "end_time_unix_nano": 1796212899428999936,
+    "events": [],
+    "name": "long",
+    "parent_span_id": null,
+    "span_id": "21cd5da2fb1510e8",
+    "start_time_unix_nano": 1796212899428000000,
+    "trace_id": "38edd28a63a3354ea04d5ef1341289a9"
+   }
+  ]
+ },
+ "js/traced": {
+  "rows": [
+   {
+    "context": {
+     "caller_filename": "/repos/lmnr-ts/packages/lmnr/test/braintrust-bridge/fixtures/record.ts",
+     "caller_functionname": "name",
+     "caller_lineno": 231,
+     "span_origin": {
+      "instrumentation": {
+       "name": "braintrust-js-logger"
+      },
+      "name": "braintrust.sdk.javascript",
+      "version": "4.0.0"
+     }
+    },
+    "created": "2026-12-02T12:01:39.386Z",
+    "id": "8124697761b6c5c1",
+    "input": [
+     {
+      "content": "be brief",
+      "role": "system"
+     },
+     {
+      "content": "hello",
+      "role": "user"
+     }
+    ],
+    "is_root": false,
+    "log_id": "g",
+    "metadata": {
+     "model": "gpt-4o",
+     "provider": "openai"
+    },
+    "metrics": {
+     "completion_tokens": 2,
+     "end": 1796212899.386,
+     "prompt_tokens": 3,
+     "start": 1796212899.386,
+     "tokens": 5
+    },
+    "output": [
+     {
+      "content": "hi",
+      "role": "assistant"
+     }
+    ],
+    "project_id": "11111111-1111-1111-1111-111111111111",
+    "root_span_id": "c57d8223b3cf264321310b2cf30ff0d2",
+    "span_attributes": {
+     "exec_counter": 3,
+     "name": "llm-call",
+     "type": "llm"
+    },
+    "span_id": "3683572eb51f44a7",
+    "span_parents": [
+     "08e098dd1c19934b"
+    ]
+   },
+   {
+    "context": {
+     "caller_filename": "/repos/lmnr-ts/packages/lmnr/test/braintrust-bridge/fixtures/record.ts",
+     "caller_functionname": "name",
+     "caller_lineno": 225,
+     "span_origin": {
+      "instrumentation": {
+       "name": "braintrust-js-logger"
+      },
+      "name": "braintrust.sdk.javascript",
+      "version": "4.0.0"
+     }
+    },
+    "created": "2026-12-02T12:01:39.385Z",
+    "id": "1e4e19797270a942",
+    "input": {
+     "query": "hello"
+    },
+    "is_root": false,
+    "log_id": "g",
+    "metrics": {
+     "end": 1796212899.386,
+     "start": 1796212899.385
+    },
+    "output": [
+     "a",
+     "b"
+    ],
+    "project_id": "11111111-1111-1111-1111-111111111111",
+    "root_span_id": "c57d8223b3cf264321310b2cf30ff0d2",
+    "span_attributes": {
+     "exec_counter": 2,
+     "name": "search",
+     "type": "tool"
+    },
+    "span_id": "54e3f5119f641033",
+    "span_parents": [
+     "08e098dd1c19934b"
+    ]
+   },
+   {
+    "context": {
+     "caller_filename": "/repos/lmnr-ts/packages/lmnr/test/braintrust-bridge/fixtures/record.ts",
+     "caller_functionname": "<anonymous>",
+     "caller_lineno": 218,
+     "span_origin": {
+      "instrumentation": {
+       "name": "braintrust-js-logger"
+      },
+      "name": "braintrust.sdk.javascript",
+      "version": "4.0.0"
+     }
+    },
+    "created": "2026-12-02T12:01:39.385Z",
+    "id": "13ae24eb1b5886fe",
+    "input": {
+     "q": "hello"
+    },
+    "is_root": true,
+    "log_id": "g",
+    "metadata": {
+     "env": "test",
+     "session_id": "s-1",
+     "user_id": "u-1"
+    },
+    "metrics": {
+     "end": 1796212899.386,
+     "start": 1796212899.385
+    },
+    "output": "hi",
+    "project_id": "11111111-1111-1111-1111-111111111111",
+    "root_span_id": "c57d8223b3cf264321310b2cf30ff0d2",
+    "span_attributes": {
+     "exec_counter": 1,
+     "name": "agent",
+     "type": "task"
+    },
+    "span_id": "08e098dd1c19934b",
+    "tags": [
+     "t1"
+    ]
+   }
+  ],
+  "spans": [
+   {
+    "attributes": {
+     "braintrust.row.id": "13ae24eb1b5886fe",
+     "braintrust.span.id": "08e098dd1c19934b",
+     "braintrust.span.type": "task",
+     "lmnr.association.properties.metadata.env": "test",
+     "lmnr.association.properties.session_id": "s-1",
+     "lmnr.association.properties.tags": [
+      "t1"
+     ],
+     "lmnr.association.properties.user_id": "u-1",
+     "lmnr.span.bridge.name": "braintrust",
+     "lmnr.span.input": "{\"q\":\"hello\"}",
+     "lmnr.span.output": "\"hi\"",
+     "lmnr.span.type": "DEFAULT"
+    },
+    "end_time_unix_nano": 1796212899385999872,
+    "events": [],
+    "name": "agent",
+    "parent_span_id": null,
+    "span_id": "08e098dd1c19934b",
+    "start_time_unix_nano": 1796212899384999936,
+    "trace_id": "c57d8223b3cf264321310b2cf30ff0d2"
+   },
+   {
+    "attributes": {
+     "braintrust.row.id": "1e4e19797270a942",
+     "braintrust.span.id": "54e3f5119f641033",
+     "braintrust.span.type": "tool",
+     "gen_ai.operation.name": "execute_tool",
+     "gen_ai.tool.name": "search",
+     "gen_ai.tool.type": "function",
+     "lmnr.span.bridge.name": "braintrust",
+     "lmnr.span.input": "{\"query\":\"hello\"}",
+     "lmnr.span.output": "[\"a\",\"b\"]",
+     "lmnr.span.type": "TOOL"
+    },
+    "end_time_unix_nano": 1796212899385999872,
+    "events": [],
+    "name": "search",
+    "parent_span_id": "08e098dd1c19934b",
+    "span_id": "54e3f5119f641033",
+    "start_time_unix_nano": 1796212899384999936,
+    "trace_id": "c57d8223b3cf264321310b2cf30ff0d2"
+   },
+   {
+    "attributes": {
+     "braintrust.row.id": "8124697761b6c5c1",
+     "braintrust.span.id": "3683572eb51f44a7",
+     "braintrust.span.type": "llm",
+     "gen_ai.input.messages": "[{\"role\":\"system\",\"content\":\"be brief\"},{\"role\":\"user\",\"content\":\"hello\"}]",
+     "gen_ai.output.messages": "[{\"role\":\"assistant\",\"content\":\"hi\"}]",
+     "gen_ai.request.model": "gpt-4o",
+     "gen_ai.system": "openai",
+     "gen_ai.usage.input_tokens": 3,
+     "gen_ai.usage.output_tokens": 2,
+     "llm.usage.total_tokens": 5,
+     "lmnr.span.bridge.name": "braintrust",
+     "lmnr.span.type": "LLM"
+    },
+    "end_time_unix_nano": 1796212899385999872,
+    "events": [],
+    "name": "llm-call",
+    "parent_span_id": "08e098dd1c19934b",
+    "span_id": "3683572eb51f44a7",
+    "start_time_unix_nano": 1796212899385999872,
+    "trace_id": "c57d8223b3cf264321310b2cf30ff0d2"
+   }
+  ]
+ },
+ "js/traced_error": {
+  "rows": [
+   {
+    "context": {
+     "caller_filename": "/repos/lmnr-ts/packages/lmnr/test/braintrust-bridge/fixtures/record.ts",
+     "caller_functionname": "<anonymous>",
+     "caller_lineno": 252,
+     "span_origin": {
+      "instrumentation": {
+       "name": "braintrust-js-logger"
+      },
+      "name": "braintrust.sdk.javascript",
+      "version": "4.0.0"
+     }
+    },
+    "created": "2026-12-02T12:01:39.388Z",
+    "error": "bad input\n\nError: bad input\n    at name (/repos/lmnr-ts/packages/lmnr/test/braintrust-bridge/fixtures/record.ts:255:15)\n    at <anonymous> (/repos/lmnr-ts/node_modules/.pnpm/braintrust@4.0.0_@aws-sdk+credential-provider-web-identity@3.972.87_zod@4.6.7/node_modules/braintrust/dist/node/logger/core.js:3250:86)\n    at AsyncLocalStorage.run (node:internal/async_local_storage/async_context_frame:65:14)\n    at BraintrustContextManager.runInContext (/repos/lmnr-ts/node_modules/.pnpm/braintrust@4.0.0_@aws-sdk+credential-provider-web-identity@3.972.87_zod@4.6.7/node_modules/braintrust/dist/node/logger/core.js:84:28)\n    at withCurrent (/repos/lmnr-ts/node_modules/.pnpm/braintrust@4.0.0_@aws-sdk+credential-provider-web-identity@3.972.87_zod@4.6.7/node_modules/braintrust/dist/node/logger/core.js:3250:61)\n    at <anonymous> (/repos/lmnr-ts/node_modules/.pnpm/braintrust@4.0.0_@aws-sdk+credential-provider-web-identity@3.972.87_zod@4.6.7/node_modules/braintrust/dist/node/logger/core.js:3014:34)\n    at runCatchFinally (/repos/lmnr-ts/node_modules/.pnpm/braintrust@4.0.0_@aws-sdk+credential-provider-web-identity@3.972.87_zod@4.6.7/node_modules/braintrust/dist/node/util.js:20:15)\n    at traced (/repos/lmnr-ts/node_modules/.pnpm/braintrust@4.0.0_@aws-sdk+credential-provider-web-identity@3.972.87_zod@4.6.7/node_modules/braintrust/dist/node/logger/core.js:3013:9)\n    at <anonymous> (/repos/lmnr-ts/packages/lmnr/test/braintrust-bridge/fixtures/record.ts:252:11)\n    at scenario (/repos/lmnr-ts/packages/lmnr/test/braintrust-bridge/fixtures/record.ts:200:13)",
+    "id": "a79ab07c548b65d5",
+    "input": {
+     "x": 1
+    },
+    "is_root": true,
+    "log_id": "g",
+    "metrics": {
+     "end": 1796212899.389,
+     "start": 1796212899.388
+    },
+    "project_id": "11111111-1111-1111-1111-111111111111",
+    "root_span_id": "44f3b9651d1cd8756b1e9a4b194f6a78",
+    "span_attributes": {
+     "exec_counter": 4,
+     "name": "boom",
+     "type": "task"
+    },
+    "span_id": "53579abc77e4714a"
+   }
+  ],
+  "spans": [
+   {
+    "attributes": {
+     "braintrust.row.id": "a79ab07c548b65d5",
+     "braintrust.span.id": "53579abc77e4714a",
+     "braintrust.span.type": "task",
+     "lmnr.span.bridge.name": "braintrust",
+     "lmnr.span.input": "{\"x\":1}",
+     "lmnr.span.type": "DEFAULT"
+    },
+    "end_time_unix_nano": 1796212899388999936,
+    "events": [
+     {
+      "attributes": {
+       "exception.message": "bad input",
+       "exception.stacktrace": "bad input\n\nError: bad input\n    at name (/repos/lmnr-ts/packages/lmnr/test/braintrust-bridge/fixtures/record.ts:255:15)\n    at <anonymous> (/repos/lmnr-ts/node_modules/.pnpm/braintrust@4.0.0_@aws-sdk+credential-provider-web-identity@3.972.87_zod@4.6.7/node_modules/braintrust/dist/node/logger/core.js:3250:86)\n    at AsyncLocalStorage.run (node:internal/async_local_storage/async_context_frame:65:14)\n    at BraintrustContextManager.runInContext (/repos/lmnr-ts/node_modules/.pnpm/braintrust@4.0.0_@aws-sdk+credential-provider-web-identity@3.972.87_zod@4.6.7/node_modules/braintrust/dist/node/logger/core.js:84:28)\n    at withCurrent (/repos/lmnr-ts/node_modules/.pnpm/braintrust@4.0.0_@aws-sdk+credential-provider-web-identity@3.972.87_zod@4.6.7/node_modules/braintrust/dist/node/logger/core.js:3250:61)\n    at <anonymous> (/repos/lmnr-ts/node_modules/.pnpm/braintrust@4.0.0_@aws-sdk+credential-provider-web-identity@3.972.87_zod@4.6.7/node_modules/braintrust/dist/node/logger/core.js:3014:34)\n    at runCatchFinally (/repos/lmnr-ts/node_modules/.pnpm/braintrust@4.0.0_@aws-sdk+credential-provider-web-identity@3.972.87_zod@4.6.7/node_modules/braintrust/dist/node/util.js:20:15)\n    at traced (/repos/lmnr-ts/node_modules/.pnpm/braintrust@4.0.0_@aws-sdk+credential-provider-web-identity@3.972.87_zod@4.6.7/node_modules/braintrust/dist/node/logger/core.js:3013:9)\n    at <anonymous> (/repos/lmnr-ts/packages/lmnr/test/braintrust-bridge/fixtures/record.ts:252:11)\n    at scenario (/repos/lmnr-ts/packages/lmnr/test/braintrust-bridge/fixtures/record.ts:200:13)",
+       "exception.type": "Error"
+      },
+      "name": "exception"
+     }
+    ],
+    "name": "boom",
+    "parent_span_id": null,
+    "span_id": "53579abc77e4714a",
+    "start_time_unix_nano": 1796212899388000000,
+    "trace_id": "44f3b9651d1cd8756b1e9a4b194f6a78"
+   }
+  ]
+ },
+ "js/wrap_anthropic_tools": {
+  "rows": [
+   {
+    "context": {
+     "span_origin": {
+      "instrumentation": {
+       "name": "anthropic"
+      },
+      "name": "braintrust.sdk.javascript",
+      "version": "4.0.0"
+     }
+    },
+    "created": "2026-12-02T12:01:39.426Z",
+    "id": "152f67c8e87714d1",
+    "input": [
+     {
+      "content": "Weather in Paris?",
+      "role": "user"
+     },
+     {
+      "content": [
+       {
+        "text": "Let me check.",
+        "type": "text"
+       },
+       {
+        "id": "toolu_1",
+        "input": {
+         "city": "Paris"
+        },
+        "name": "get_weather",
+        "type": "tool_use"
+       }
+      ],
+      "role": "assistant"
+     },
+     {
+      "content": [
+       {
+        "content": "sunny",
+        "tool_use_id": "toolu_1",
+        "type": "tool_result"
+       }
+      ],
+      "role": "user"
+     }
+    ],
+    "is_root": true,
+    "log_id": "g",
+    "metadata": {
+     "max_tokens": 100,
+     "model": "claude-sonnet-4-5",
+     "provider": "anthropic",
+     "stop_reason": "end_turn",
+     "tools": [
+      {
+       "description": "Weather",
+       "input_schema": {
+        "properties": {
+         "city": {
+          "type": "string"
+         }
+        },
+        "type": "object"
+       },
+       "name": "get_weather"
+      }
+     ]
+    },
+    "metrics": {
+     "completion_tokens": 10,
+     "end": 1796212899.426,
+     "prompt_cache_creation_tokens": 2,
+     "prompt_cached_tokens": 5,
+     "prompt_tokens": 37,
+     "start": 1796212899.426,
+     "time_to_first_token": 0,
+     "tokens": 47
+    },
+    "output": {
+     "content": [
+      {
+       "text": "Sunny.",
+       "type": "text"
+      }
+     ],
+     "role": "assistant"
+    },
+    "project_id": "11111111-1111-1111-1111-111111111111",
+    "root_span_id": "07fa815ca5c27e506ae4f1225238235b",
+    "span_attributes": {
+     "exec_counter": 15,
+     "name": "anthropic.messages.create",
+     "type": "llm"
+    },
+    "span_id": "ecd334340658bd62"
+   },
+   {
+    "context": {
+     "span_origin": {
+      "instrumentation": {
+       "name": "anthropic"
+      },
+      "name": "braintrust.sdk.javascript",
+      "version": "4.0.0"
+     }
+    },
+    "created": "2026-12-02T12:01:39.422Z",
+    "id": "bb4978a918c553e8",
+    "input": [
+     {
+      "content": "Be brief",
+      "role": "system"
+     },
+     {
+      "content": "Weather in Paris?",
+      "role": "user"
+     }
+    ],
+    "is_root": true,
+    "log_id": "g",
+    "metadata": {
+     "max_tokens": 100,
+     "model": "claude-sonnet-4-5",
+     "provider": "anthropic",
+     "stop_reason": "tool_use",
+     "tools": [
+      {
+       "description": "Weather",
+       "input_schema": {
+        "properties": {
+         "city": {
+          "type": "string"
+         }
+        },
+        "type": "object"
+       },
+       "name": "get_weather"
+      }
+     ]
+    },
+    "metrics": {
+     "completion_tokens": 10,
+     "end": 1796212899.425,
+     "prompt_cache_creation_tokens": 2,
+     "prompt_cached_tokens": 5,
+     "prompt_tokens": 37,
+     "start": 1796212899.422,
+     "time_to_first_token": 0.003000020980834961,
+     "tokens": 47
+    },
+    "output": {
+     "content": [
+      {
+       "text": "Let me check.",
+       "type": "text"
+      },
+      {
+       "id": "toolu_1",
+       "input": {
+        "city": "Paris"
+       },
+       "name": "get_weather",
+       "type": "tool_use"
+      }
+     ],
+     "role": "assistant"
+    },
+    "project_id": "11111111-1111-1111-1111-111111111111",
+    "root_span_id": "5ee5cd8a9404f052ac9c0780428f9093",
+    "span_attributes": {
+     "exec_counter": 14,
+     "name": "anthropic.messages.create",
+     "type": "llm"
+    },
+    "span_id": "44f9b3e4a094dab2"
+   }
+  ],
+  "spans": [
+   {
+    "attributes": {
+     "braintrust.metadata": "{\"stop_reason\":\"tool_use\"}",
+     "braintrust.metrics": "{\"time_to_first_token\":0.003000020980834961}",
+     "braintrust.row.id": "bb4978a918c553e8",
+     "braintrust.span.id": "44f9b3e4a094dab2",
+     "braintrust.span.type": "llm",
+     "gen_ai.input.messages": "[{\"role\":\"system\",\"content\":\"Be brief\"},{\"role\":\"user\",\"content\":\"Weather in Paris?\"}]",
+     "gen_ai.output.messages": "[{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Let me check.\"},{\"type\":\"tool_call\",\"id\":\"toolu_1\",\"name\":\"get_weather\",\"arguments\":{\"city\":\"Paris\"}}]}]",
+     "gen_ai.request.max_tokens": 100,
+     "gen_ai.request.model": "claude-sonnet-4-5",
+     "gen_ai.system": "anthropic",
+     "gen_ai.tool.definitions": "[{\"name\":\"get_weather\",\"description\":\"Weather\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}}}}]",
+     "gen_ai.usage.cache_read.input_tokens": 5,
+     "gen_ai.usage.cache_write.input_tokens": 2,
+     "gen_ai.usage.input_tokens": 37,
+     "gen_ai.usage.output_tokens": 10,
+     "llm.usage.total_tokens": 47,
+     "lmnr.span.bridge.name": "braintrust",
+     "lmnr.span.type": "LLM"
+    },
+    "end_time_unix_nano": 1796212899424999936,
+    "events": [],
+    "name": "anthropic.messages.create",
+    "parent_span_id": null,
+    "span_id": "44f9b3e4a094dab2",
+    "start_time_unix_nano": 1796212899421999872,
+    "trace_id": "5ee5cd8a9404f052ac9c0780428f9093"
+   },
+   {
+    "attributes": {
+     "braintrust.metadata": "{\"stop_reason\":\"end_turn\"}",
+     "braintrust.metrics": "{\"time_to_first_token\":0}",
+     "braintrust.row.id": "152f67c8e87714d1",
+     "braintrust.span.id": "ecd334340658bd62",
+     "braintrust.span.type": "llm",
+     "gen_ai.input.messages": "[{\"role\":\"user\",\"content\":\"Weather in Paris?\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Let me check.\"},{\"type\":\"tool_call\",\"id\":\"toolu_1\",\"name\":\"get_weather\",\"arguments\":{\"city\":\"Paris\"}}]},{\"role\":\"tool\",\"content\":\"sunny\",\"tool_call_id\":\"toolu_1\"}]",
+     "gen_ai.output.messages": "[{\"role\":\"assistant\",\"content\":\"Sunny.\"}]",
+     "gen_ai.request.max_tokens": 100,
+     "gen_ai.request.model": "claude-sonnet-4-5",
+     "gen_ai.system": "anthropic",
+     "gen_ai.tool.definitions": "[{\"name\":\"get_weather\",\"description\":\"Weather\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}}}}]",
+     "gen_ai.usage.cache_read.input_tokens": 5,
+     "gen_ai.usage.cache_write.input_tokens": 2,
+     "gen_ai.usage.input_tokens": 37,
+     "gen_ai.usage.output_tokens": 10,
+     "llm.usage.total_tokens": 47,
+     "lmnr.span.bridge.name": "braintrust",
+     "lmnr.span.type": "LLM"
+    },
+    "end_time_unix_nano": 1796212899426000128,
+    "events": [],
+    "name": "anthropic.messages.create",
+    "parent_span_id": null,
+    "span_id": "ecd334340658bd62",
+    "start_time_unix_nano": 1796212899426000128,
+    "trace_id": "07fa815ca5c27e506ae4f1225238235b"
+   }
+  ]
+ },
+ "js/wrap_openai_responses": {
+  "rows": [
+   {
+    "context": {
+     "span_origin": {
+      "instrumentation": {
+       "name": "openai"
+      },
+      "name": "braintrust.sdk.javascript",
+      "version": "4.0.0"
+     }
+    },
+    "created": "2026-12-02T12:01:39.411Z",
+    "id": "10bf09a5f2b276f3",
+    "input": "Hi",
+    "is_root": true,
+    "log_id": "g",
+    "metadata": {
+     "created_at": 1,
+     "id": "resp_1",
+     "instructions": "Be nice",
+     "model": "gpt-4.1-mini",
+     "object": "response",
+     "output_text": "Hi!",
+     "parallel_tool_calls": true,
+     "provider": "openai",
+     "status": "completed",
+     "tool_choice": "auto",
+     "tools": []
+    },
+    "metrics": {
+     "completion_reasoning_tokens": 0,
+     "completion_tokens": 3,
+     "end": 1796212899.413,
+     "prompt_cached_tokens": 0,
+     "prompt_tokens": 10,
+     "start": 1796212899.411,
+     "time_to_first_token": 0.0009999275207519531,
+     "tokens": 13
+    },
+    "output": [
+     {
+      "content": [
+       {
+        "annotations": [],
+        "text": "Hi!",
+        "type": "output_text"
+       }
+      ],
+      "id": "msg_1",
+      "role": "assistant",
+      "status": "completed",
+      "type": "message"
+     }
+    ],
+    "project_id": "11111111-1111-1111-1111-111111111111",
+    "root_span_id": "dfca902ee120a7b1e3a208d0acc2386f",
+    "span_attributes": {
+     "exec_counter": 9,
+     "name": "openai.responses.create",
+     "type": "llm"
+    },
+    "span_id": "fa4f3cb4a7eaae6f"
+   }
+  ],
+  "spans": [
+   {
+    "attributes": {
+     "braintrust.metadata": "{\"instructions\":\"Be nice\",\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1,\"status\":\"completed\",\"parallel_tool_calls\":true,\"tool_choice\":\"auto\",\"output_text\":\"Hi!\"}",
+     "braintrust.metrics": "{\"time_to_first_token\":0.0009999275207519531}",
+     "braintrust.row.id": "10bf09a5f2b276f3",
+     "braintrust.span.id": "fa4f3cb4a7eaae6f",
+     "braintrust.span.type": "llm",
+     "gen_ai.input.messages": "[{\"role\":\"system\",\"content\":\"Be nice\"},{\"role\":\"user\",\"content\":\"Hi\"}]",
+     "gen_ai.output.messages": "[{\"role\":\"assistant\",\"content\":\"Hi!\"}]",
+     "gen_ai.request.model": "gpt-4.1-mini",
+     "gen_ai.system": "openai",
+     "gen_ai.usage.cache_read.input_tokens": 0,
+     "gen_ai.usage.input_tokens": 10,
+     "gen_ai.usage.output_tokens": 3,
+     "gen_ai.usage.reasoning.output_tokens": 0,
+     "llm.usage.total_tokens": 13,
+     "lmnr.span.bridge.name": "braintrust",
+     "lmnr.span.type": "LLM"
+    },
+    "end_time_unix_nano": 1796212899413000192,
+    "events": [],
+    "name": "openai.responses.create",
+    "parent_span_id": null,
+    "span_id": "fa4f3cb4a7eaae6f",
+    "start_time_unix_nano": 1796212899411000064,
+    "trace_id": "dfca902ee120a7b1e3a208d0acc2386f"
+   }
+  ]
+ },
+ "js/wrap_openai_responses_tools": {
+  "rows": [
+   {
+    "context": {
+     "span_origin": {
+      "instrumentation": {
+       "name": "openai"
+      },
+      "name": "braintrust.sdk.javascript",
+      "version": "4.0.0"
+     }
+    },
+    "created": "2026-12-02T12:01:39.416Z",
+    "id": "e28d7c5903a6c4f2",
+    "input": [
+     {
+      "content": "Weather in Paris?",
+      "role": "user"
+     },
+     {
+      "arguments": "{\"city\": \"Paris\"}",
+      "call_id": "call_1",
+      "id": "fc_1",
+      "name": "get_weather",
+      "status": "completed",
+      "type": "function_call"
+     },
+     {
+      "call_id": "call_1",
+      "output": "sunny",
+      "type": "function_call_output"
+     }
+    ],
+    "is_root": false,
+    "log_id": "g",
+    "metadata": {
+     "created_at": 1,
+     "id": "resp_1",
+     "model": "gpt-4.1-mini",
+     "object": "response",
+     "output_text": "It is sunny in Paris.",
+     "parallel_tool_calls": true,
+     "provider": "openai",
+     "status": "completed",
+     "tool_choice": "auto",
+     "tools": [
+      {
+       "description": "Weather in a city",
+       "name": "get_weather",
+       "parameters": {
+        "properties": {
+         "city": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "city"
+        ],
+        "type": "object"
+       },
+       "strict": false,
+       "type": "function"
+      }
+     ]
+    },
+    "metrics": {
+     "completion_reasoning_tokens": 0,
+     "completion_tokens": 3,
+     "end": 1796212899.418,
+     "prompt_cached_tokens": 0,
+     "prompt_tokens": 10,
+     "start": 1796212899.416,
+     "time_to_first_token": 0.002000093460083008,
+     "tokens": 13
+    },
+    "output": [
+     {
+      "content": [
+       {
+        "annotations": [],
+        "text": "It is sunny in Paris.",
+        "type": "output_text"
+       }
+      ],
+      "id": "msg_1",
+      "role": "assistant",
+      "status": "completed",
+      "type": "message"
+     }
+    ],
+    "project_id": "11111111-1111-1111-1111-111111111111",
+    "root_span_id": "0657d0f7d00c6709fba97d0072210112",
+    "span_attributes": {
+     "exec_counter": 13,
+     "name": "openai.responses.create",
+     "type": "llm"
+    },
+    "span_id": "fcef9422806c5ce3",
+    "span_parents": [
+     "67991eb0716af7d1"
+    ]
+   },
+   {
+    "context": {
+     "caller_filename": "/repos/lmnr-ts/packages/lmnr/test/braintrust-bridge/fixtures/record.ts",
+     "caller_functionname": "name",
+     "caller_lineno": 340,
+     "span_origin": {
+      "instrumentation": {
+       "name": "braintrust-js-logger"
+      },
+      "name": "braintrust.sdk.javascript",
+      "version": "4.0.0"
+     }
+    },
+    "created": "2026-12-02T12:01:39.416Z",
+    "id": "f35d91d35701ea99",
+    "input": {
+     "city": "Paris"
+    },
+    "is_root": false,
+    "log_id": "g",
+    "metrics": {
+     "end": 1796212899.416,
+     "start": 1796212899.416
+    },
+    "output": "sunny",
+    "project_id": "11111111-1111-1111-1111-111111111111",
+    "root_span_id": "0657d0f7d00c6709fba97d0072210112",
+    "span_attributes": {
+     "exec_counter": 12,
+     "name": "get_weather",
+     "type": "tool"
+    },
+    "span_id": "9369867e5397ffc4",
+    "span_parents": [
+     "67991eb0716af7d1"
+    ]
+   },
+   {
+    "context": {
+     "span_origin": {
+      "instrumentation": {
+       "name": "openai"
+      },
+      "name": "braintrust.sdk.javascript",
+      "version": "4.0.0"
+     }
+    },
+    "created": "2026-12-02T12:01:39.415Z",
+    "id": "1b2ecf76fbea0e70",
+    "input": [
+     {
+      "content": "Weather in Paris?",
+      "role": "user"
+     }
+    ],
+    "is_root": false,
+    "log_id": "g",
+    "metadata": {
+     "created_at": 1,
+     "id": "resp_1",
+     "model": "gpt-4.1-mini",
+     "object": "response",
+     "output_text": "",
+     "parallel_tool_calls": true,
+     "provider": "openai",
+     "status": "completed",
+     "tool_choice": "auto",
+     "tools": [
+      {
+       "description": "Weather in a city",
+       "name": "get_weather",
+       "parameters": {
+        "properties": {
+         "city": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "city"
+        ],
+        "type": "object"
+       },
+       "strict": false,
+       "type": "function"
+      }
+     ]
+    },
+    "metrics": {
+     "completion_reasoning_tokens": 0,
+     "completion_tokens": 3,
+     "end": 1796212899.416,
+     "prompt_cached_tokens": 0,
+     "prompt_tokens": 10,
+     "start": 1796212899.415,
+     "time_to_first_token": 0.0009999275207519531,
+     "tokens": 13
+    },
+    "output": [
+     {
+      "arguments": "{\"city\": \"Paris\"}",
+      "call_id": "call_1",
+      "id": "fc_1",
+      "name": "get_weather",
+      "status": "completed",
+      "type": "function_call"
+     }
+    ],
+    "project_id": "11111111-1111-1111-1111-111111111111",
+    "root_span_id": "0657d0f7d00c6709fba97d0072210112",
+    "span_attributes": {
+     "exec_counter": 11,
+     "name": "openai.responses.create",
+     "type": "llm"
+    },
+    "span_id": "76b88f8442cb39ac",
+    "span_parents": [
+     "67991eb0716af7d1"
+    ]
+   },
+   {
+    "context": {
+     "caller_filename": "/repos/lmnr-ts/packages/lmnr/test/braintrust-bridge/fixtures/record.ts",
+     "caller_functionname": "<anonymous>",
+     "caller_lineno": 331,
+     "span_origin": {
+      "instrumentation": {
+       "name": "braintrust-js-logger"
+      },
+      "name": "braintrust.sdk.javascript",
+      "version": "4.0.0"
+     }
+    },
+    "created": "2026-12-02T12:01:39.414Z",
+    "id": "0f9b47d128c55f82",
+    "is_root": true,
+    "log_id": "g",
+    "metrics": {
+     "end": 1796212899.418,
+     "start": 1796212899.414
+    },
+    "project_id": "11111111-1111-1111-1111-111111111111",
+    "root_span_id": "0657d0f7d00c6709fba97d0072210112",
+    "span_attributes": {
+     "exec_counter": 10,
+     "name": "responses_tool_loop",
+     "type": "task"
+    },
+    "span_id": "67991eb0716af7d1"
+   }
+  ],
+  "spans": [
+   {
+    "attributes": {
+     "braintrust.row.id": "0f9b47d128c55f82",
+     "braintrust.span.id": "67991eb0716af7d1",
+     "braintrust.span.type": "task",
+     "lmnr.span.bridge.name": "braintrust",
+     "lmnr.span.type": "DEFAULT"
+    },
+    "end_time_unix_nano": 1796212899417999872,
+    "events": [],
+    "name": "responses_tool_loop",
+    "parent_span_id": null,
+    "span_id": "67991eb0716af7d1",
+    "start_time_unix_nano": 1796212899414000128,
+    "trace_id": "0657d0f7d00c6709fba97d0072210112"
+   },
+   {
+    "attributes": {
+     "braintrust.metadata": "{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1,\"status\":\"completed\",\"parallel_tool_calls\":true,\"tool_choice\":\"auto\",\"output_text\":\"\"}",
+     "braintrust.metrics": "{\"time_to_first_token\":0.0009999275207519531}",
+     "braintrust.row.id": "1b2ecf76fbea0e70",
+     "braintrust.span.id": "76b88f8442cb39ac",
+     "braintrust.span.type": "llm",
+     "gen_ai.input.messages": "[{\"role\":\"user\",\"content\":\"Weather in Paris?\"}]",
+     "gen_ai.output.messages": "[{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_call\",\"id\":\"call_1\",\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\": \\\"Paris\\\"}\"}]}]",
+     "gen_ai.request.model": "gpt-4.1-mini",
+     "gen_ai.system": "openai",
+     "gen_ai.tool.definitions": "[{\"type\":\"function\",\"name\":\"get_weather\",\"description\":\"Weather in a city\",\"parameters\":{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"]},\"strict\":false}]",
+     "gen_ai.usage.cache_read.input_tokens": 0,
+     "gen_ai.usage.input_tokens": 10,
+     "gen_ai.usage.output_tokens": 3,
+     "gen_ai.usage.reasoning.output_tokens": 0,
+     "llm.usage.total_tokens": 13,
+     "lmnr.span.bridge.name": "braintrust",
+     "lmnr.span.type": "LLM"
+    },
+    "end_time_unix_nano": 1796212899416000000,
+    "events": [],
+    "name": "openai.responses.create",
+    "parent_span_id": "67991eb0716af7d1",
+    "span_id": "76b88f8442cb39ac",
+    "start_time_unix_nano": 1796212899415000064,
+    "trace_id": "0657d0f7d00c6709fba97d0072210112"
+   },
+   {
+    "attributes": {
+     "braintrust.row.id": "f35d91d35701ea99",
+     "braintrust.span.id": "9369867e5397ffc4",
+     "braintrust.span.type": "tool",
+     "gen_ai.operation.name": "execute_tool",
+     "gen_ai.tool.name": "get_weather",
+     "gen_ai.tool.type": "function",
+     "lmnr.span.bridge.name": "braintrust",
+     "lmnr.span.input": "{\"city\":\"Paris\"}",
+     "lmnr.span.output": "\"sunny\"",
+     "lmnr.span.type": "TOOL"
+    },
+    "end_time_unix_nano": 1796212899416000000,
+    "events": [],
+    "name": "get_weather",
+    "parent_span_id": "67991eb0716af7d1",
+    "span_id": "9369867e5397ffc4",
+    "start_time_unix_nano": 1796212899416000000,
+    "trace_id": "0657d0f7d00c6709fba97d0072210112"
+   },
+   {
+    "attributes": {
+     "braintrust.metadata": "{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1,\"status\":\"completed\",\"parallel_tool_calls\":true,\"tool_choice\":\"auto\",\"output_text\":\"It is sunny in Paris.\"}",
+     "braintrust.metrics": "{\"time_to_first_token\":0.002000093460083008}",
+     "braintrust.row.id": "e28d7c5903a6c4f2",
+     "braintrust.span.id": "fcef9422806c5ce3",
+     "braintrust.span.type": "llm",
+     "gen_ai.input.messages": "[{\"role\":\"user\",\"content\":\"Weather in Paris?\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_call\",\"id\":\"call_1\",\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\": \\\"Paris\\\"}\"}]},{\"role\":\"tool\",\"content\":\"sunny\",\"tool_call_id\":\"call_1\"}]",
+     "gen_ai.output.messages": "[{\"role\":\"assistant\",\"content\":\"It is sunny in Paris.\"}]",
+     "gen_ai.request.model": "gpt-4.1-mini",
+     "gen_ai.system": "openai",
+     "gen_ai.tool.definitions": "[{\"type\":\"function\",\"name\":\"get_weather\",\"description\":\"Weather in a city\",\"parameters\":{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"]},\"strict\":false}]",
+     "gen_ai.usage.cache_read.input_tokens": 0,
+     "gen_ai.usage.input_tokens": 10,
+     "gen_ai.usage.output_tokens": 3,
+     "gen_ai.usage.reasoning.output_tokens": 0,
+     "llm.usage.total_tokens": 13,
+     "lmnr.span.bridge.name": "braintrust",
+     "lmnr.span.type": "LLM"
+    },
+    "end_time_unix_nano": 1796212899417999872,
+    "events": [],
+    "name": "openai.responses.create",
+    "parent_span_id": "67991eb0716af7d1",
+    "span_id": "fcef9422806c5ce3",
+    "start_time_unix_nano": 1796212899416000000,
+    "trace_id": "0657d0f7d00c6709fba97d0072210112"
+   }
+  ]
+ },
+ "js/wrap_openai_stream": {
+  "rows": [
+   {
+    "context": {
+     "span_origin": {
+      "instrumentation": {
+       "name": "openai"
+      },
+      "name": "braintrust.sdk.javascript",
+      "version": "4.0.0"
+     }
+    },
+    "created": "2026-12-02T12:01:39.404Z",
+    "id": "b94dc229fb9e8361",
+    "input": [
+     {
+      "content": "Say hello",
+      "role": "user"
+     }
+    ],
+    "is_root": true,
+    "log_id": "g",
+    "metadata": {
+     "model": "gpt-4o-mini",
+     "provider": "openai",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     }
+    },
+    "metrics": {
+     "completion_tokens": 2,
+     "end": 1796212899.409,
+     "prompt_tokens": 7,
+     "start": 1796212899.404,
+     "time_to_first_token": 0.0019998550415039062,
+     "tokens": 9
+    },
+    "output": [
+     {
+      "finish_reason": "stop",
+      "index": 0,
+      "logprobs": null,
+      "message": {
+       "content": "Hello",
+       "role": "assistant"
+      }
+     }
+    ],
+    "project_id": "11111111-1111-1111-1111-111111111111",
+    "root_span_id": "5c62258e70b2e65c51ca4fa6cd103c35",
+    "span_attributes": {
+     "exec_counter": 8,
+     "name": "Chat Completion",
+     "type": "llm"
+    },
+    "span_id": "ac2447fc61828579"
+   }
+  ],
+  "spans": [
+   {
+    "attributes": {
+     "braintrust.metadata": "{\"stream\":true,\"stream_options\":{\"include_usage\":true}}",
+     "braintrust.metrics": "{\"time_to_first_token\":0.0019998550415039062}",
+     "braintrust.row.id": "b94dc229fb9e8361",
+     "braintrust.span.id": "ac2447fc61828579",
+     "braintrust.span.type": "llm",
+     "gen_ai.input.messages": "[{\"role\":\"user\",\"content\":\"Say hello\"}]",
+     "gen_ai.output.messages": "[{\"role\":\"assistant\",\"content\":\"Hello\"}]",
+     "gen_ai.request.model": "gpt-4o-mini",
+     "gen_ai.system": "openai",
+     "gen_ai.usage.input_tokens": 7,
+     "gen_ai.usage.output_tokens": 2,
+     "llm.usage.total_tokens": 9,
+     "lmnr.span.bridge.name": "braintrust",
+     "lmnr.span.type": "LLM"
+    },
+    "end_time_unix_nano": 1796212899408999936,
+    "events": [],
+    "name": "Chat Completion",
+    "parent_span_id": null,
+    "span_id": "ac2447fc61828579",
+    "start_time_unix_nano": 1796212899404000000,
+    "trace_id": "5c62258e70b2e65c51ca4fa6cd103c35"
+   }
+  ]
+ },
+ "js/wrap_openai_tools": {
+  "rows": [
+   {
+    "context": {
+     "span_origin": {
+      "instrumentation": {
+       "name": "openai"
+      },
+      "name": "braintrust.sdk.javascript",
+      "version": "4.0.0"
+     }
+    },
+    "created": "2026-12-02T12:01:39.401Z",
+    "id": "153cb84a34574bb5",
+    "input": [
+     {
+      "content": "Weather in Paris?",
+      "role": "user"
+     },
+     {
+      "content": null,
+      "role": "assistant",
+      "tool_calls": [
+       {
+        "function": {
+         "arguments": "{\"city\": \"Paris\"}",
+         "name": "get_weather"
+        },
+        "id": "call_1",
+        "type": "function"
+       }
+      ]
+     },
+     {
+      "content": "sunny",
+      "role": "tool",
+      "tool_call_id": "call_1"
+     }
+    ],
+    "is_root": false,
+    "log_id": "g",
+    "metadata": {
+     "model": "gpt-4o-mini",
+     "provider": "openai",
+     "tools": [
+      {
+       "function": {
+        "description": "Weather in a city",
+        "name": "get_weather",
+        "parameters": {
+         "properties": {
+          "city": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "city"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "metrics": {
+     "completion_reasoning_tokens": 2,
+     "completion_tokens": 5,
+     "end": 1796212899.402,
+     "prompt_cached_tokens": 4,
+     "prompt_tokens": 20,
+     "start": 1796212899.401,
+     "time_to_first_token": 0.0009999275207519531,
+     "tokens": 25
+    },
+    "output": [
+     {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+       "content": "It is sunny in Paris.",
+       "role": "assistant"
+      }
+     }
+    ],
+    "project_id": "11111111-1111-1111-1111-111111111111",
+    "root_span_id": "652e3c8d78cf35320509fd8f01c258bc",
+    "span_attributes": {
+     "exec_counter": 7,
+     "name": "Chat Completion",
+     "type": "llm"
+    },
+    "span_id": "23d1e235c6ec1093",
+    "span_parents": [
+     "e2b00c5c12178ebb"
+    ]
+   },
+   {
+    "context": {
+     "span_origin": {
+      "instrumentation": {
+       "name": "openai"
+      },
+      "name": "braintrust.sdk.javascript",
+      "version": "4.0.0"
+     }
+    },
+    "created": "2026-12-02T12:01:39.396Z",
+    "id": "720d11ffa4a066c6",
+    "input": [
+     {
+      "content": "Weather in Paris?",
+      "role": "user"
+     }
+    ],
+    "is_root": false,
+    "log_id": "g",
+    "metadata": {
+     "model": "gpt-4o-mini",
+     "provider": "openai",
+     "temperature": 0.2,
+     "tools": [
+      {
+       "function": {
+        "description": "Weather in a city",
+        "name": "get_weather",
+        "parameters": {
+         "properties": {
+          "city": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "city"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "metrics": {
+     "completion_reasoning_tokens": 2,
+     "completion_tokens": 5,
+     "end": 1796212899.4,
+     "prompt_cached_tokens": 4,
+     "prompt_tokens": 20,
+     "start": 1796212899.396,
+     "time_to_first_token": 0.004000186920166016,
+     "tokens": 25
+    },
+    "output": [
+     {
+      "finish_reason": "tool_calls",
+      "index": 0,
+      "message": {
+       "content": null,
+       "role": "assistant",
+       "tool_calls": [
+        {
+         "function": {
+          "arguments": "{\"city\": \"Paris\"}",
+          "name": "get_weather"
+         },
+         "id": "call_1",
+         "type": "function"
+        }
+       ]
+      }
+     }
+    ],
+    "project_id": "11111111-1111-1111-1111-111111111111",
+    "root_span_id": "652e3c8d78cf35320509fd8f01c258bc",
+    "span_attributes": {
+     "exec_counter": 6,
+     "name": "Chat Completion",
+     "type": "llm"
+    },
+    "span_id": "ac1194b8d9d8e3a4",
+    "span_parents": [
+     "e2b00c5c12178ebb"
+    ]
+   },
+   {
+    "context": {
+     "caller_filename": "/repos/lmnr-ts/packages/lmnr/test/braintrust-bridge/fixtures/record.ts",
+     "caller_functionname": "<anonymous>",
+     "caller_lineno": 265,
+     "span_origin": {
+      "instrumentation": {
+       "name": "braintrust-js-logger"
+      },
+      "name": "braintrust.sdk.javascript",
+      "version": "4.0.0"
+     }
+    },
+    "created": "2026-12-02T12:01:39.393Z",
+    "id": "34b5b36352f2d79b",
+    "is_root": true,
+    "log_id": "g",
+    "metrics": {
+     "end": 1796212899.402,
+     "start": 1796212899.393
+    },
+    "project_id": "11111111-1111-1111-1111-111111111111",
+    "root_span_id": "652e3c8d78cf35320509fd8f01c258bc",
+    "span_attributes": {
+     "exec_counter": 5,
+     "name": "tool_loop",
+     "type": "task"
+    },
+    "span_id": "e2b00c5c12178ebb"
+   }
+  ],
+  "spans": [
+   {
+    "attributes": {
+     "braintrust.row.id": "34b5b36352f2d79b",
+     "braintrust.span.id": "e2b00c5c12178ebb",
+     "braintrust.span.type": "task",
+     "lmnr.span.bridge.name": "braintrust",
+     "lmnr.span.type": "DEFAULT"
+    },
+    "end_time_unix_nano": 1796212899401999872,
+    "events": [],
+    "name": "tool_loop",
+    "parent_span_id": null,
+    "span_id": "e2b00c5c12178ebb",
+    "start_time_unix_nano": 1796212899392999936,
+    "trace_id": "652e3c8d78cf35320509fd8f01c258bc"
+   },
+   {
+    "attributes": {
+     "braintrust.metrics": "{\"time_to_first_token\":0.004000186920166016}",
+     "braintrust.row.id": "720d11ffa4a066c6",
+     "braintrust.span.id": "ac1194b8d9d8e3a4",
+     "braintrust.span.type": "llm",
+     "gen_ai.input.messages": "[{\"role\":\"user\",\"content\":\"Weather in Paris?\"}]",
+     "gen_ai.output.messages": "[{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_call\",\"id\":\"call_1\",\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\": \\\"Paris\\\"}\"}]}]",
+     "gen_ai.request.model": "gpt-4o-mini",
+     "gen_ai.request.temperature": 0.2,
+     "gen_ai.system": "openai",
+     "gen_ai.tool.definitions": "[{\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"description\":\"Weather in a city\",\"parameters\":{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"]}}}]",
+     "gen_ai.usage.cache_read.input_tokens": 4,
+     "gen_ai.usage.input_tokens": 20,
+     "gen_ai.usage.output_tokens": 5,
+     "gen_ai.usage.reasoning.output_tokens": 2,
+     "llm.usage.total_tokens": 25,
+     "lmnr.span.bridge.name": "braintrust",
+     "lmnr.span.type": "LLM"
+    },
+    "end_time_unix_nano": 1796212899400000000,
+    "events": [],
+    "name": "Chat Completion",
+    "parent_span_id": "e2b00c5c12178ebb",
+    "span_id": "ac1194b8d9d8e3a4",
+    "start_time_unix_nano": 1796212899396000000,
+    "trace_id": "652e3c8d78cf35320509fd8f01c258bc"
+   },
+   {
+    "attributes": {
+     "braintrust.metrics": "{\"time_to_first_token\":0.0009999275207519531}",
+     "braintrust.row.id": "153cb84a34574bb5",
+     "braintrust.span.id": "23d1e235c6ec1093",
+     "braintrust.span.type": "llm",
+     "gen_ai.input.messages": "[{\"role\":\"user\",\"content\":\"Weather in Paris?\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_call\",\"id\":\"call_1\",\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\": \\\"Paris\\\"}\"}]},{\"role\":\"tool\",\"content\":\"sunny\",\"tool_call_id\":\"call_1\"}]",
+     "gen_ai.output.messages": "[{\"role\":\"assistant\",\"content\":\"It is sunny in Paris.\"}]",
+     "gen_ai.request.model": "gpt-4o-mini",
+     "gen_ai.system": "openai",
+     "gen_ai.tool.definitions": "[{\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"description\":\"Weather in a city\",\"parameters\":{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"]}}}]",
+     "gen_ai.usage.cache_read.input_tokens": 4,
+     "gen_ai.usage.input_tokens": 20,
+     "gen_ai.usage.output_tokens": 5,
+     "gen_ai.usage.reasoning.output_tokens": 2,
+     "llm.usage.total_tokens": 25,
+     "lmnr.span.bridge.name": "braintrust",
+     "lmnr.span.type": "LLM"
+    },
+    "end_time_unix_nano": 1796212899401999872,
+    "events": [],
+    "name": "Chat Completion",
+    "parent_span_id": "e2b00c5c12178ebb",
+    "span_id": "23d1e235c6ec1093",
+    "start_time_unix_nano": 1796212899400999936,
+    "trace_id": "652e3c8d78cf35320509fd8f01c258bc"
+   }
+  ]
+ },
+ "python/feedback": {
+  "rows": [
+   {
+    "_audit_metadata": {
+     "by": "me"
+    },
+    "_audit_source": "external",
+    "context": {
+     "caller_filename": "/repos/lmnr-python/tests/test_braintrust/fixtures/record.py",
+     "caller_functionname": "_",
+     "caller_lineno": 458,
+     "span_origin": {
+      "instrumentation": {
+       "name": "braintrust-python-logger"
+      },
+      "name": "braintrust.sdk.python",
+      "version": "0.54.0"
+     }
+    },
+    "created": "2026-12-02T11:59:53.645525+00:00",
+    "id": "151c1e53-6831-46c1-a7fb-28ed7a3f7d54",
+    "input": "q",
+    "is_root": true,
+    "log_id": "g",
+    "metrics": {
+     "end": 1796212793.6456482,
+     "start": 1796212793.6455204
+    },
+    "output": "a",
+    "project_id": "11111111-1111-1111-1111-111111111111",
+    "root_span_id": "25a6e4f9d5e31e7fd3d6bc5a094f33a0",
+    "scores": {
+     "correct": 1
+    },
+    "span_attributes": {
+     "exec_counter": 22,
+     "name": "answer",
+     "type": "task"
+    },
+    "span_id": "0a4c6b2b06394f0b",
+    "span_parents": null
+   }
+  ],
+  "spans": [
+   {
+    "attributes": {
+     "braintrust.row.id": "151c1e53-6831-46c1-a7fb-28ed7a3f7d54",
+     "braintrust.scores": "{\"correct\":1}",
+     "braintrust.span.id": "0a4c6b2b06394f0b",
+     "braintrust.span.type": "task",
+     "lmnr.span.bridge.name": "braintrust",
+     "lmnr.span.input": "\"q\"",
+     "lmnr.span.output": "\"a\"",
+     "lmnr.span.type": "DEFAULT"
+    },
+    "end_time_unix_nano": 1796212793645648128,
+    "events": [],
+    "name": "answer",
+    "parent_span_id": null,
+    "span_id": "0a4c6b2b06394f0b",
+    "start_time_unix_nano": 1796212793645520384,
+    "trace_id": "25a6e4f9d5e31e7fd3d6bc5a094f33a0"
+   }
+  ]
+ },
+ "python/langchain_openai_tools": {
+  "rows": [
+   {
+    "context": {
+     "caller_filename": "/repos/lmnr-python/.venv/lib/python3.12/site-packages/langchain_core/callbacks/manager.py",
+     "caller_functionname": "handle_event",
+     "caller_lineno": 312,
+     "span_origin": {
+      "instrumentation": {
+       "name": "langchain-auto"
+      },
+      "name": "braintrust.sdk.python",
+      "version": "0.54.0"
+     }
+    },
+    "created": "2026-12-02T11:59:53.639776+00:00",
+    "id": "bd9668c4-8bda-477c-b4a0-073c6c4ae5a8",
+    "input": [
+     [
+      {
+       "additional_kwargs": {},
+       "content": "Weather in Paris?",
+       "response_metadata": {},
+       "type": "human"
+      },
+      {
+       "additional_kwargs": {
+        "refusal": null
+       },
+       "content": "",
+       "id": "lc_run--01a236a0-2123-75a1-8624-4137e662b72a-0",
+       "invalid_tool_calls": [],
+       "response_metadata": {
+        "finish_reason": "tool_calls",
+        "id": "chatcmpl-1",
+        "logprobs": null,
+        "model_name": "gpt-4o-mini-2024-07-18",
+        "model_provider": "openai",
+        "system_fingerprint": null,
+        "token_usage": {
+         "completion_tokens": 5,
+         "completion_tokens_details": {
+          "accepted_prediction_tokens": null,
+          "audio_tokens": null,
+          "reasoning_tokens": 2,
+          "rejected_prediction_tokens": null,
+          "text_tokens": null
+         },
+         "prompt_tokens": 20,
+         "prompt_tokens_details": {
+          "audio_tokens": null,
+          "cache_write_tokens": null,
+          "cached_tokens": 4,
+          "image_tokens": null,
+          "text_tokens": null
+         },
+         "total_tokens": 25
+        }
+       },
+       "tool_calls": [
+        {
+         "args": {
+          "city": "Paris"
+         },
+         "id": "call_1",
+         "name": "get_weather",
+         "type": "tool_call"
+        }
+       ],
+       "type": "ai",
+       "usage_metadata": {
+        "input_token_details": {
+         "cache_read": 4
+        },
+        "input_tokens": 20,
+        "output_token_details": {
+         "reasoning": 2
+        },
+        "output_tokens": 5,
+        "total_tokens": 25
+       }
+      },
+      {
+       "additional_kwargs": {},
+       "content": "sunny",
+       "response_metadata": {},
+       "status": "success",
+       "tool_call_id": "call_1",
+       "type": "tool"
+      }
+     ]
+    ],
+    "is_root": true,
+    "log_id": "g",
+    "metadata": {
+     "braintrust": {
+      "integration_name": "langchain-py",
+      "language": "python",
+      "sdk_version": "0.54.0"
+     },
+     "invocation_params": {
+      "_type": "openai-chat",
+      "model": "gpt-4o-mini",
+      "model_name": "gpt-4o-mini",
+      "stop": null,
+      "stream": false,
+      "temperature": 0.1
+     },
+     "metadata": {
+      "lc_versions": {
+       "langchain": "1.4.4",
+       "langchain-core": "1.6.9",
+       "langchain-openai": "1.7.0"
+      },
+      "ls_integration": "langchain_chat_model",
+      "ls_model_name": "gpt-4o-mini",
+      "ls_model_type": "chat",
+      "ls_provider": "openai",
+      "ls_temperature": 0.1
+     },
+     "model": "gpt-4o-mini-2024-07-18",
+     "parent_run_id": null,
+     "provider": "openai",
+     "run_id": "01a236a0-2127-75aa-8f87-390fe54856aa",
+     "tags": [],
+     "tools": [
+      {
+       "function": {
+        "description": "Weather in a city",
+        "name": "get_weather",
+        "parameters": {
+         "properties": {
+          "city": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "city"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "metrics": {
+     "completion_tokens": 5,
+     "end": 1796212793.6427274,
+     "prompt_cached_tokens": 4,
+     "prompt_tokens": 20,
+     "start": 1796212793.6397748,
+     "tokens": 25,
+     "total_tokens": 25
+    },
+    "output": {
+     "generations": [
+      [
+       {
+        "generation_info": {
+         "finish_reason": "stop",
+         "logprobs": null
+        },
+        "message": {
+         "additional_kwargs": {
+          "refusal": null
+         },
+         "content": "It is sunny in Paris.",
+         "id": "lc_run--01a236a0-2127-75aa-8f87-390fe54856aa-0",
+         "response_metadata": {
+          "finish_reason": "stop",
+          "id": "chatcmpl-1",
+          "logprobs": null,
+          "model_name": "gpt-4o-mini-2024-07-18",
+          "model_provider": "openai",
+          "system_fingerprint": null,
+          "token_usage": {
+           "completion_tokens": 5,
+           "completion_tokens_details": {
+            "accepted_prediction_tokens": null,
+            "audio_tokens": null,
+            "reasoning_tokens": 2,
+            "rejected_prediction_tokens": null,
+            "text_tokens": null
+           },
+           "prompt_tokens": 20,
+           "prompt_tokens_details": {
+            "audio_tokens": null,
+            "cache_write_tokens": null,
+            "cached_tokens": 4,
+            "image_tokens": null,
+            "text_tokens": null
+           },
+           "total_tokens": 25
+          }
+         },
+         "type": "ai"
+        },
+        "text": "It is sunny in Paris.",
+        "type": "ChatGeneration"
+       }
+      ]
+     ],
+     "llm_output": {
+      "id": "chatcmpl-1",
+      "model_name": "gpt-4o-mini-2024-07-18",
+      "model_provider": "openai",
+      "system_fingerprint": null,
+      "token_usage": {
+       "completion_tokens": 5,
+       "completion_tokens_details": {
+        "accepted_prediction_tokens": null,
+        "audio_tokens": null,
+        "reasoning_tokens": 2,
+        "rejected_prediction_tokens": null,
+        "text_tokens": null
+       },
+       "prompt_tokens": 20,
+       "prompt_tokens_details": {
+        "audio_tokens": null,
+        "cache_write_tokens": null,
+        "cached_tokens": 4,
+        "image_tokens": null,
+        "text_tokens": null
+       },
+       "total_tokens": 25
+      }
+     },
+     "type": "LLMResult"
+    },
+    "project_id": "11111111-1111-1111-1111-111111111111",
+    "root_span_id": "0b53e18ceba25d206bce4b8a423e4681",
+    "span_attributes": {
+     "exec_counter": 21,
+     "name": "ChatOpenAI",
+     "type": "llm"
+    },
+    "span_id": "5b06d44418ebb5ed",
+    "span_parents": null
+   },
+   {
+    "context": {
+     "caller_filename": "/repos/lmnr-python/.venv/lib/python3.12/site-packages/langchain_core/callbacks/manager.py",
+     "caller_functionname": "handle_event",
+     "caller_lineno": 312,
+     "span_origin": {
+      "instrumentation": {
+       "name": "langchain-auto"
+      },
+      "name": "braintrust.sdk.python",
+      "version": "0.54.0"
+     }
+    },
+    "created": "2026-12-02T11:59:53.639229+00:00",
+    "id": "17c4189f-72ad-4e28-a602-4c14d2e8a242",
+    "input": {
+     "city": "Paris"
+    },
+    "is_root": true,
+    "log_id": "g",
+    "metadata": {
+     "braintrust": {
+      "integration_name": "langchain-py",
+      "language": "python",
+      "sdk_version": "0.54.0"
+     },
+     "metadata": {},
+     "parent_run_id": null,
+     "run_id": "01a236a0-2127-75aa-8f87-390e22bf1827",
+     "tags": []
+    },
+    "metrics": {
+     "end": 1796212793.6395667,
+     "start": 1796212793.6392264
+    },
+    "output": "sunny",
+    "project_id": "11111111-1111-1111-1111-111111111111",
+    "root_span_id": "e12e7811233b12bb3774049d21f2f5e5",
+    "span_attributes": {
+     "exec_counter": 20,
+     "name": "get_weather",
+     "type": "tool"
+    },
+    "span_id": "c54e316ec53da9dd",
+    "span_parents": null
+   },
+   {
+    "context": {
+     "caller_filename": "/repos/lmnr-python/.venv/lib/python3.12/site-packages/langchain_core/callbacks/manager.py",
+     "caller_functionname": "handle_event",
+     "caller_lineno": 312,
+     "span_origin": {
+      "instrumentation": {
+       "name": "langchain-auto"
+      },
+      "name": "braintrust.sdk.python",
+      "version": "0.54.0"
+     }
+    },
+    "created": "2026-12-02T11:59:53.636104+00:00",
+    "id": "b4133336-06bf-4f1e-a134-96bc4396e244",
+    "input": [
+     [
+      {
+       "additional_kwargs": {},
+       "content": "Weather in Paris?",
+       "response_metadata": {},
+       "type": "human"
+      }
+     ]
+    ],
+    "is_root": true,
+    "log_id": "g",
+    "metadata": {
+     "braintrust": {
+      "integration_name": "langchain-py",
+      "language": "python",
+      "sdk_version": "0.54.0"
+     },
+     "invocation_params": {
+      "_type": "openai-chat",
+      "model": "gpt-4o-mini",
+      "model_name": "gpt-4o-mini",
+      "stop": null,
+      "stream": false,
+      "temperature": 0.1
+     },
+     "metadata": {
+      "lc_versions": {
+       "langchain": "1.4.4",
+       "langchain-core": "1.6.9",
+       "langchain-openai": "1.7.0"
+      },
+      "ls_integration": "langchain_chat_model",
+      "ls_model_name": "gpt-4o-mini",
+      "ls_model_type": "chat",
+      "ls_provider": "openai",
+      "ls_temperature": 0.1
+     },
+     "model": "gpt-4o-mini-2024-07-18",
+     "parent_run_id": null,
+     "provider": "openai",
+     "run_id": "01a236a0-2123-75a1-8624-4137e662b72a",
+     "tags": [],
+     "tools": [
+      {
+       "function": {
+        "description": "Weather in a city",
+        "name": "get_weather",
+        "parameters": {
+         "properties": {
+          "city": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "city"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "metrics": {
+     "completion_tokens": 5,
+     "end": 1796212793.6389837,
+     "prompt_cached_tokens": 4,
+     "prompt_tokens": 20,
+     "start": 1796212793.6360993,
+     "tokens": 25,
+     "total_tokens": 25
+    },
+    "output": {
+     "generations": [
+      [
+       {
+        "generation_info": {
+         "finish_reason": "tool_calls",
+         "logprobs": null
+        },
+        "message": {
+         "additional_kwargs": {
+          "refusal": null
+         },
+         "content": "",
+         "id": "lc_run--01a236a0-2123-75a1-8624-4137e662b72a-0",
+         "response_metadata": {
+          "finish_reason": "tool_calls",
+          "id": "chatcmpl-1",
+          "logprobs": null,
+          "model_name": "gpt-4o-mini-2024-07-18",
+          "model_provider": "openai",
+          "system_fingerprint": null,
+          "token_usage": {
+           "completion_tokens": 5,
+           "completion_tokens_details": {
+            "accepted_prediction_tokens": null,
+            "audio_tokens": null,
+            "reasoning_tokens": 2,
+            "rejected_prediction_tokens": null,
+            "text_tokens": null
+           },
+           "prompt_tokens": 20,
+           "prompt_tokens_details": {
+            "audio_tokens": null,
+            "cache_write_tokens": null,
+            "cached_tokens": 4,
+            "image_tokens": null,
+            "text_tokens": null
+           },
+           "total_tokens": 25
+          }
+         },
+         "type": "ai"
+        },
+        "text": "",
+        "type": "ChatGeneration"
+       }
+      ]
+     ],
+     "llm_output": {
+      "id": "chatcmpl-1",
+      "model_name": "gpt-4o-mini-2024-07-18",
+      "model_provider": "openai",
+      "system_fingerprint": null,
+      "token_usage": {
+       "completion_tokens": 5,
+       "completion_tokens_details": {
+        "accepted_prediction_tokens": null,
+        "audio_tokens": null,
+        "reasoning_tokens": 2,
+        "rejected_prediction_tokens": null,
+        "text_tokens": null
+       },
+       "prompt_tokens": 20,
+       "prompt_tokens_details": {
+        "audio_tokens": null,
+        "cache_write_tokens": null,
+        "cached_tokens": 4,
+        "image_tokens": null,
+        "text_tokens": null
+       },
+       "total_tokens": 25
+      }
+     },
+     "type": "LLMResult"
+    },
+    "project_id": "11111111-1111-1111-1111-111111111111",
+    "root_span_id": "7c9cb78a685e9db5336fece8aaef4139",
+    "span_attributes": {
+     "exec_counter": 19,
+     "name": "ChatOpenAI",
+     "type": "llm"
+    },
+    "span_id": "f9a2619654ec1675",
+    "span_parents": null
+   }
+  ],
+  "spans": [
+   {
+    "attributes": {
+     "braintrust.row.id": "b4133336-06bf-4f1e-a134-96bc4396e244",
+     "braintrust.span.id": "f9a2619654ec1675",
+     "braintrust.span.type": "llm",
+     "gen_ai.input.messages": "[{\"role\":\"user\",\"content\":\"Weather in Paris?\"}]",
+     "gen_ai.output.messages": "[{\"role\":\"assistant\",\"content\":\"\"}]",
+     "gen_ai.request.model": "gpt-4o-mini",
+     "gen_ai.request.temperature": 0.1,
+     "gen_ai.response.model": "gpt-4o-mini-2024-07-18",
+     "gen_ai.system": "openai",
+     "gen_ai.tool.definitions": "[{\"function\":{\"description\":\"Weather in a city\",\"name\":\"get_weather\",\"parameters\":{\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"],\"type\":\"object\"}},\"type\":\"function\"}]",
+     "gen_ai.usage.cache_read.input_tokens": 4,
+     "gen_ai.usage.input_tokens": 20,
+     "gen_ai.usage.output_tokens": 5,
+     "llm.usage.total_tokens": 25,
+     "lmnr.span.bridge.name": "braintrust",
+     "lmnr.span.type": "LLM"
+    },
+    "end_time_unix_nano": 1796212793638983680,
+    "events": [],
+    "name": "ChatOpenAI",
+    "parent_span_id": null,
+    "span_id": "f9a2619654ec1675",
+    "start_time_unix_nano": 1796212793636099328,
+    "trace_id": "7c9cb78a685e9db5336fece8aaef4139"
+   },
+   {
+    "attributes": {
+     "braintrust.row.id": "17c4189f-72ad-4e28-a602-4c14d2e8a242",
+     "braintrust.span.id": "c54e316ec53da9dd",
+     "braintrust.span.type": "tool",
+     "gen_ai.operation.name": "execute_tool",
+     "gen_ai.tool.name": "get_weather",
+     "gen_ai.tool.type": "function",
+     "lmnr.span.bridge.name": "braintrust",
+     "lmnr.span.input": "{\"city\":\"Paris\"}",
+     "lmnr.span.output": "\"sunny\"",
+     "lmnr.span.type": "TOOL"
+    },
+    "end_time_unix_nano": 1796212793639566592,
+    "events": [],
+    "name": "get_weather",
+    "parent_span_id": null,
+    "span_id": "c54e316ec53da9dd",
+    "start_time_unix_nano": 1796212793639226368,
+    "trace_id": "e12e7811233b12bb3774049d21f2f5e5"
+   },
+   {
+    "attributes": {
+     "braintrust.row.id": "bd9668c4-8bda-477c-b4a0-073c6c4ae5a8",
+     "braintrust.span.id": "5b06d44418ebb5ed",
+     "braintrust.span.type": "llm",
+     "gen_ai.input.messages": "[{\"role\":\"user\",\"content\":\"Weather in Paris?\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_call\",\"id\":\"call_1\",\"name\":\"get_weather\",\"arguments\":{\"city\":\"Paris\"}}]},{\"role\":\"tool\",\"content\":\"sunny\",\"tool_call_id\":\"call_1\"}]",
+     "gen_ai.output.messages": "[{\"role\":\"assistant\",\"content\":\"It is sunny in Paris.\"}]",
+     "gen_ai.request.model": "gpt-4o-mini",
+     "gen_ai.request.temperature": 0.1,
+     "gen_ai.response.model": "gpt-4o-mini-2024-07-18",
+     "gen_ai.system": "openai",
+     "gen_ai.tool.definitions": "[{\"function\":{\"description\":\"Weather in a city\",\"name\":\"get_weather\",\"parameters\":{\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"],\"type\":\"object\"}},\"type\":\"function\"}]",
+     "gen_ai.usage.cache_read.input_tokens": 4,
+     "gen_ai.usage.input_tokens": 20,
+     "gen_ai.usage.output_tokens": 5,
+     "llm.usage.total_tokens": 25,
+     "lmnr.span.bridge.name": "braintrust",
+     "lmnr.span.type": "LLM"
+    },
+    "end_time_unix_nano": 1796212793642727424,
+    "events": [],
+    "name": "ChatOpenAI",
+    "parent_span_id": null,
+    "span_id": "5b06d44418ebb5ed",
+    "start_time_unix_nano": 1796212793639774720,
+    "trace_id": "0b53e18ceba25d206bce4b8a423e4681"
+   }
+  ]
+ },
+ "python/logger_log": {
+  "rows": [
+   {
+    "context": {
+     "caller_filename": "/repos/lmnr-python/tests/test_braintrust/fixtures/record.py",
+     "caller_functionname": "_",
+     "caller_lineno": 295,
+     "span_origin": {
+      "instrumentation": {
+       "name": "braintrust-python-logger"
+      },
+      "name": "braintrust.sdk.python",
+      "version": "0.54.0"
+     }
+    },
+    "created": "2026-12-02T11:59:51.320817+00:00",
+    "id": "0395c3d6-fdb6-4b5b-b65e-b6b7ab8cf8f0",
+    "input": {
+     "q": "x"
+    },
+    "is_root": true,
+    "log_id": "g",
+    "metadata": {
+     "user_id": "u-2"
+    },
+    "metrics": {
+     "end": 1796212791.3221781,
+     "start": 1796212791.3206983
+    },
+    "output": "y",
+    "project_id": "11111111-1111-1111-1111-111111111111",
+    "root_span_id": "34fcbb47d9f229786ad0871e011084e1",
+    "span_attributes": {
+     "exec_counter": 1,
+     "name": "root",
+     "type": "task"
+    },
+    "span_id": "858c21e7a5100b29",
+    "span_parents": null,
+    "tags": [
+     "direct"
+    ]
+   }
+  ],
+  "spans": [
+   {
+    "attributes": {
+     "braintrust.row.id": "0395c3d6-fdb6-4b5b-b65e-b6b7ab8cf8f0",
+     "braintrust.span.id": "858c21e7a5100b29",
+     "braintrust.span.type": "task",
+     "lmnr.association.properties.tags": [
+      "direct"
+     ],
+     "lmnr.association.properties.user_id": "u-2",
+     "lmnr.span.bridge.name": "braintrust",
+     "lmnr.span.input": "{\"q\":\"x\"}",
+     "lmnr.span.output": "\"y\"",
+     "lmnr.span.type": "DEFAULT"
+    },
+    "end_time_unix_nano": 1796212791322178048,
+    "events": [],
+    "name": "root",
+    "parent_span_id": null,
+    "span_id": "858c21e7a5100b29",
+    "start_time_unix_nano": 1796212791320698368,
+    "trace_id": "34fcbb47d9f229786ad0871e011084e1"
+   }
+  ]
+ },
+ "python/split_flush": {
+  "rows": [
+   {
+    "context": {
+     "caller_filename": "/repos/lmnr-python/tests/test_braintrust/fixtures/record.py",
+     "caller_functionname": "_",
+     "caller_lineno": 417,
+     "span_origin": {
+      "instrumentation": {
+       "name": "braintrust-python-logger"
+      },
+      "name": "braintrust.sdk.python",
+      "version": "0.54.0"
+     }
+    },
+    "created": "2026-12-02T11:59:53.064496+00:00",
+    "id": "9923e860-214b-479d-8f2b-cecb43990abf",
+    "input": "question",
+    "is_root": true,
+    "log_id": "g",
+    "metadata": {
+     "step": 2
+    },
+    "metrics": {
+     "end": 1796212793.0669398,
+     "start": 1796212793.064494
+    },
+    "output": "answer",
+    "project_id": "11111111-1111-1111-1111-111111111111",
+    "root_span_id": "636e43ae4cc9758df9a3363b22942982",
+    "span_attributes": {
+     "exec_counter": 18,
+     "name": "long",
+     "type": "task"
+    },
+    "span_id": "f5789fd2a6866795",
+    "span_parents": null
+   }
+  ],
+  "spans": [
+   {
+    "attributes": {
+     "braintrust.row.id": "9923e860-214b-479d-8f2b-cecb43990abf",
+     "braintrust.span.id": "f5789fd2a6866795",
+     "braintrust.span.type": "task",
+     "lmnr.association.properties.metadata.step": 2,
+     "lmnr.span.bridge.name": "braintrust",
+     "lmnr.span.input": "\"question\"",
+     "lmnr.span.output": "\"answer\"",
+     "lmnr.span.type": "DEFAULT"
+    },
+    "end_time_unix_nano": 1796212793066939904,
+    "events": [],
+    "name": "long",
+    "parent_span_id": null,
+    "span_id": "f5789fd2a6866795",
+    "start_time_unix_nano": 1796212793064493824,
+    "trace_id": "636e43ae4cc9758df9a3363b22942982"
+   }
+  ]
+ },
+ "python/traced": {
+  "rows": [
+   {
+    "context": {
+     "caller_filename": "/repos/lmnr-python/tests/test_braintrust/fixtures/record.py",
+     "caller_functionname": "agent",
+     "caller_lineno": 310,
+     "span_origin": {
+      "instrumentation": {
+       "name": "braintrust-python-logger"
+      },
+      "name": "braintrust.sdk.python",
+      "version": "0.54.0"
+     }
+    },
+    "created": "2026-12-02T11:59:51.337635+00:00",
+    "id": "a0a86d6f-3f6a-43fe-8f01-7cb54343c6a9",
+    "input": [
+     {
+      "content": "be brief",
+      "role": "system"
+     },
+     {
+      "content": "hello",
+      "role": "user"
+     }
+    ],
+    "is_root": false,
+    "log_id": "g",
+    "metadata": {
+     "model": "gpt-4o",
+     "provider": "openai"
+    },
+    "metrics": {
+     "completion_tokens": 2,
+     "end": 1796212791.3376894,
+     "prompt_tokens": 3,
+     "start": 1796212791.3376348,
+     "tokens": 5
+    },
+    "output": [
+     {
+      "content": "hi",
+      "role": "assistant"
+     }
+    ],
+    "project_id": "11111111-1111-1111-1111-111111111111",
+    "root_span_id": "bd9ce0c541dbf805da2de0c7f633ab4a",
+    "span_attributes": {
+     "exec_counter": 4,
+     "name": "llm-call",
+     "type": "llm"
+    },
+    "span_id": "eef6868c773251e4",
+    "span_parents": [
+     "0d1112c0d248c9fc"
+    ]
+   },
+   {
+    "context": {
+     "caller_filename": "/repos/lmnr-python/tests/test_braintrust/fixtures/record.py",
+     "caller_functionname": "agent",
+     "caller_lineno": 309,
+     "span_origin": {
+      "instrumentation": {
+       "name": "braintrust-python-logger"
+      },
+      "name": "braintrust.sdk.python",
+      "version": "0.54.0"
+     }
+    },
+    "created": "2026-12-02T11:59:51.337540+00:00",
+    "id": "77f3bf53-d5d1-40de-894b-f3e1cef4972a",
+    "input": {
+     "query": "hello"
+    },
+    "is_root": false,
+    "log_id": "g",
+    "metrics": {
+     "end": 1796212791.3376107,
+     "start": 1796212791.337539
+    },
+    "output": [
+     "a",
+     "b"
+    ],
+    "project_id": "11111111-1111-1111-1111-111111111111",
+    "root_span_id": "bd9ce0c541dbf805da2de0c7f633ab4a",
+    "span_attributes": {
+     "exec_counter": 3,
+     "name": "search",
+     "type": "tool"
+    },
+    "span_id": "8aa522763ed69678",
+    "span_parents": [
+     "0d1112c0d248c9fc"
+    ]
+   },
+   {
+    "context": {
+     "caller_filename": "/repos/lmnr-python/tests/test_braintrust/fixtures/record.py",
+     "caller_functionname": "_",
+     "caller_lineno": 319,
+     "span_origin": {
+      "instrumentation": {
+       "name": "braintrust-python-logger"
+      },
+      "name": "braintrust.sdk.python",
+      "version": "0.54.0"
+     }
+    },
+    "created": "2026-12-02T11:59:51.337373+00:00",
+    "id": "b4d349c0-865e-4747-9db5-ab16d48e74c4",
+    "input": {
+     "q": "hello"
+    },
+    "is_root": true,
+    "log_id": "g",
+    "metadata": {
+     "env": "test",
+     "session_id": "s-1",
+     "user_id": "u-1"
+    },
+    "metrics": {
+     "end": 1796212791.3377125,
+     "start": 1796212791.3373694
+    },
+    "output": "hi",
+    "project_id": "11111111-1111-1111-1111-111111111111",
+    "root_span_id": "bd9ce0c541dbf805da2de0c7f633ab4a",
+    "span_attributes": {
+     "exec_counter": 2,
+     "name": "agent",
+     "type": "function"
+    },
+    "span_id": "0d1112c0d248c9fc",
+    "span_parents": null,
+    "tags": [
+     "t1"
+    ]
+   }
+  ],
+  "spans": [
+   {
+    "attributes": {
+     "braintrust.row.id": "b4d349c0-865e-4747-9db5-ab16d48e74c4",
+     "braintrust.span.id": "0d1112c0d248c9fc",
+     "braintrust.span.type": "function",
+     "lmnr.association.properties.metadata.env": "test",
+     "lmnr.association.properties.session_id": "s-1",
+     "lmnr.association.properties.tags": [
+      "t1"
+     ],
+     "lmnr.association.properties.user_id": "u-1",
+     "lmnr.span.bridge.name": "braintrust",
+     "lmnr.span.input": "{\"q\":\"hello\"}",
+     "lmnr.span.output": "\"hi\"",
+     "lmnr.span.type": "DEFAULT"
+    },
+    "end_time_unix_nano": 1796212791337712640,
+    "events": [],
+    "name": "agent",
+    "parent_span_id": null,
+    "span_id": "0d1112c0d248c9fc",
+    "start_time_unix_nano": 1796212791337369344,
+    "trace_id": "bd9ce0c541dbf805da2de0c7f633ab4a"
+   },
+   {
+    "attributes": {
+     "braintrust.row.id": "77f3bf53-d5d1-40de-894b-f3e1cef4972a",
+     "braintrust.span.id": "8aa522763ed69678",
+     "braintrust.span.type": "tool",
+     "gen_ai.operation.name": "execute_tool",
+     "gen_ai.tool.name": "search",
+     "gen_ai.tool.type": "function",
+     "lmnr.span.bridge.name": "braintrust",
+     "lmnr.span.input": "{\"query\":\"hello\"}",
+     "lmnr.span.output": "[\"a\",\"b\"]",
+     "lmnr.span.type": "TOOL"
+    },
+    "end_time_unix_nano": 1796212791337610752,
+    "events": [],
+    "name": "search",
+    "parent_span_id": "0d1112c0d248c9fc",
+    "span_id": "8aa522763ed69678",
+    "start_time_unix_nano": 1796212791337539072,
+    "trace_id": "bd9ce0c541dbf805da2de0c7f633ab4a"
+   },
+   {
+    "attributes": {
+     "braintrust.row.id": "a0a86d6f-3f6a-43fe-8f01-7cb54343c6a9",
+     "braintrust.span.id": "eef6868c773251e4",
+     "braintrust.span.type": "llm",
+     "gen_ai.input.messages": "[{\"role\":\"system\",\"content\":\"be brief\"},{\"role\":\"user\",\"content\":\"hello\"}]",
+     "gen_ai.output.messages": "[{\"role\":\"assistant\",\"content\":\"hi\"}]",
+     "gen_ai.request.model": "gpt-4o",
+     "gen_ai.system": "openai",
+     "gen_ai.usage.input_tokens": 3,
+     "gen_ai.usage.output_tokens": 2,
+     "llm.usage.total_tokens": 5,
+     "lmnr.span.bridge.name": "braintrust",
+     "lmnr.span.type": "LLM"
+    },
+    "end_time_unix_nano": 1796212791337689344,
+    "events": [],
+    "name": "llm-call",
+    "parent_span_id": "0d1112c0d248c9fc",
+    "span_id": "eef6868c773251e4",
+    "start_time_unix_nano": 1796212791337634816,
+    "trace_id": "bd9ce0c541dbf805da2de0c7f633ab4a"
+   }
+  ]
+ },
+ "python/traced_error": {
+  "rows": [
+   {
+    "context": {
+     "caller_filename": "/repos/lmnr-python/tests/test_braintrust/fixtures/record.py",
+     "caller_functionname": "_",
+     "caller_lineno": 328,
+     "span_origin": {
+      "instrumentation": {
+       "name": "braintrust-python-logger"
+      },
+      "name": "braintrust.sdk.python",
+      "version": "0.54.0"
+     }
+    },
+    "created": "2026-12-02T11:59:51.340136+00:00",
+    "error": "Traceback (most recent call last):\n  File \"/repos/lmnr-python/.venv/lib/python3.12/site-packages/braintrust/logger.py\", line 3191, in wrapper_sync\n    ret = f(*f_args, **f_kwargs)\n          ^^^^^^^^^^^^^^^^^^^^^^\n  File \"/repos/lmnr-python/tests/test_braintrust/fixtures/record.py\", line 326, in boom\n    raise ValueError(\"bad input\")\nValueError: bad input\n",
+    "id": "c9f80708-9f58-46c7-8e7b-d5dd7a304b32",
+    "input": {
+     "x": 1
+    },
+    "is_root": true,
+    "log_id": "g",
+    "metrics": {
+     "end": 1796212791.3417459,
+     "start": 1796212791.3401334
+    },
+    "project_id": "11111111-1111-1111-1111-111111111111",
+    "root_span_id": "ee5a78c06306538f4c182514b06496a4",
+    "span_attributes": {
+     "exec_counter": 5,
+     "name": "boom",
+     "type": "function"
+    },
+    "span_id": "90d6556f081bef7f",
+    "span_parents": null
+   }
+  ],
+  "spans": [
+   {
+    "attributes": {
+     "braintrust.row.id": "c9f80708-9f58-46c7-8e7b-d5dd7a304b32",
+     "braintrust.span.id": "90d6556f081bef7f",
+     "braintrust.span.type": "function",
+     "lmnr.span.bridge.name": "braintrust",
+     "lmnr.span.input": "{\"x\":1}",
+     "lmnr.span.type": "DEFAULT"
+    },
+    "end_time_unix_nano": 1796212791341745920,
+    "events": [
+     {
+      "attributes": {
+       "exception.message": "bad input",
+       "exception.stacktrace": "Traceback (most recent call last):\n  File \"/repos/lmnr-python/.venv/lib/python3.12/site-packages/braintrust/logger.py\", line 3191, in wrapper_sync\n    ret = f(*f_args, **f_kwargs)\n          ^^^^^^^^^^^^^^^^^^^^^^\n  File \"/repos/lmnr-python/tests/test_braintrust/fixtures/record.py\", line 326, in boom\n    raise ValueError(\"bad input\")\nValueError: bad input",
+       "exception.type": "ValueError"
+      },
+      "name": "exception"
+     }
+    ],
+    "name": "boom",
+    "parent_span_id": null,
+    "span_id": "90d6556f081bef7f",
+    "start_time_unix_nano": 1796212791340133376,
+    "trace_id": "ee5a78c06306538f4c182514b06496a4"
+   }
+  ]
+ },
+ "python/wrap_anthropic_tools": {
+  "rows": [
+   {
+    "context": {
+     "caller_filename": "/repos/lmnr-python/tests/test_braintrust/fixtures/record.py",
+     "caller_functionname": "_",
+     "caller_lineno": 410,
+     "span_origin": {
+      "instrumentation": {
+       "name": "anthropic-auto"
+      },
+      "name": "braintrust.sdk.python",
+      "version": "0.54.0"
+     }
+    },
+    "created": "2026-12-02T11:59:53.061323+00:00",
+    "id": "a9a0d072-a2b5-4cf0-853e-c921511abf98",
+    "input": [
+     {
+      "content": "Weather in Paris?",
+      "role": "user"
+     },
+     {
+      "content": [
+       {
+        "citations": null,
+        "text": "Let me check.",
+        "type": "text"
+       },
+       {
+        "caller": null,
+        "id": "toolu_1",
+        "input": {
+         "city": "Paris"
+        },
+        "name": "get_weather",
+        "toolset_name": null,
+        "type": "tool_use"
+       }
+      ],
+      "role": "assistant"
+     },
+     {
+      "content": [
+       {
+        "content": "sunny",
+        "tool_use_id": "toolu_1",
+        "type": "tool_result"
+       }
+      ],
+      "role": "user"
+     }
+    ],
+    "is_root": true,
+    "log_id": "g",
+    "metadata": {
+     "max_tokens": 100,
+     "model": "claude-sonnet-4-5",
+     "provider": "anthropic",
+     "tools": [
+      {
+       "description": "Weather",
+       "input_schema": {
+        "properties": {
+         "city": {
+          "type": "string"
+         }
+        },
+        "type": "object"
+       },
+       "name": "get_weather"
+      }
+     ]
+    },
+    "metrics": {
+     "completion_tokens": 10.0,
+     "end": 1796212793.0622087,
+     "prompt_cache_creation_tokens": 2.0,
+     "prompt_cached_tokens": 5.0,
+     "prompt_tokens": 37.0,
+     "start": 1796212793.061319,
+     "time_to_first_token": 0.0007081031799316406,
+     "tokens": 47.0
+    },
+    "output": {
+     "content": [
+      {
+       "text": "Sunny.",
+       "type": "text"
+      }
+     ],
+     "model": "claude-sonnet-4-5",
+     "role": "assistant",
+     "stop_reason": "end_turn"
+    },
+    "project_id": "11111111-1111-1111-1111-111111111111",
+    "root_span_id": "e91cd6a335908ac8722abfcc4d9463fd",
+    "span_attributes": {
+     "exec_counter": 17,
+     "name": "anthropic.messages.create",
+     "type": "llm"
+    },
+    "span_id": "f13836b6d67638e1",
+    "span_parents": null
+   },
+   {
+    "context": {
+     "caller_filename": "/repos/lmnr-python/tests/test_braintrust/fixtures/record.py",
+     "caller_functionname": "_",
+     "caller_lineno": 400,
+     "span_origin": {
+      "instrumentation": {
+       "name": "anthropic-auto"
+      },
+      "name": "braintrust.sdk.python",
+      "version": "0.54.0"
+     }
+    },
+    "created": "2026-12-02T11:59:53.050156+00:00",
+    "id": "03363417-4da2-428e-a824-816da4014189",
+    "input": [
+     {
+      "content": "Weather in Paris?",
+      "role": "user"
+     },
+     {
+      "content": "Be brief",
+      "role": "system"
+     }
+    ],
+    "is_root": true,
+    "log_id": "g",
+    "metadata": {
+     "max_tokens": 100,
+     "model": "claude-sonnet-4-5",
+     "provider": "anthropic",
+     "tools": [
+      {
+       "description": "Weather",
+       "input_schema": {
+        "properties": {
+         "city": {
+          "type": "string"
+         }
+        },
+        "type": "object"
+       },
+       "name": "get_weather"
+      }
+     ]
+    },
+    "metrics": {
+     "completion_tokens": 10.0,
+     "end": 1796212793.0612383,
+     "prompt_cache_creation_tokens": 2.0,
+     "prompt_cached_tokens": 5.0,
+     "prompt_tokens": 37.0,
+     "start": 1796212793.050148,
+     "time_to_first_token": 0.009771108627319336,
+     "tokens": 47.0
+    },
+    "output": {
+     "content": [
+      {
+       "text": "Let me check.",
+       "type": "text"
+      },
+      {
+       "id": "toolu_1",
+       "input": {
+        "city": "Paris"
+       },
+       "name": "get_weather",
+       "type": "tool_use"
+      }
+     ],
+     "model": "claude-sonnet-4-5",
+     "role": "assistant",
+     "stop_reason": "tool_use"
+    },
+    "project_id": "11111111-1111-1111-1111-111111111111",
+    "root_span_id": "fdc691c53196367d509171586e485ac3",
+    "span_attributes": {
+     "exec_counter": 16,
+     "name": "anthropic.messages.create",
+     "type": "llm"
+    },
+    "span_id": "e06ae52a002cbf41",
+    "span_parents": null
+   }
+  ],
+  "spans": [
+   {
+    "attributes": {
+     "braintrust.metrics": "{\"time_to_first_token\":0.009771108627319336}",
+     "braintrust.row.id": "03363417-4da2-428e-a824-816da4014189",
+     "braintrust.span.id": "e06ae52a002cbf41",
+     "braintrust.span.type": "llm",
+     "gen_ai.input.messages": "[{\"role\":\"system\",\"content\":\"Be brief\"},{\"role\":\"user\",\"content\":\"Weather in Paris?\"}]",
+     "gen_ai.output.messages": "[{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Let me check.\"},{\"type\":\"tool_call\",\"id\":\"toolu_1\",\"name\":\"get_weather\",\"arguments\":{\"city\":\"Paris\"}}]}]",
+     "gen_ai.request.max_tokens": 100,
+     "gen_ai.request.model": "claude-sonnet-4-5",
+     "gen_ai.response.model": "claude-sonnet-4-5",
+     "gen_ai.system": "anthropic",
+     "gen_ai.tool.definitions": "[{\"description\":\"Weather\",\"input_schema\":{\"properties\":{\"city\":{\"type\":\"string\"}},\"type\":\"object\"},\"name\":\"get_weather\"}]",
+     "gen_ai.usage.cache_read.input_tokens": 5,
+     "gen_ai.usage.cache_write.input_tokens": 2,
+     "gen_ai.usage.input_tokens": 37,
+     "gen_ai.usage.output_tokens": 10,
+     "llm.usage.total_tokens": 47,
+     "lmnr.span.bridge.name": "braintrust",
+     "lmnr.span.type": "LLM"
+    },
+    "end_time_unix_nano": 1796212793061238272,
+    "events": [],
+    "name": "anthropic.messages.create",
+    "parent_span_id": null,
+    "span_id": "e06ae52a002cbf41",
+    "start_time_unix_nano": 1796212793050148096,
+    "trace_id": "fdc691c53196367d509171586e485ac3"
+   },
+   {
+    "attributes": {
+     "braintrust.metrics": "{\"time_to_first_token\":0.0007081031799316406}",
+     "braintrust.row.id": "a9a0d072-a2b5-4cf0-853e-c921511abf98",
+     "braintrust.span.id": "f13836b6d67638e1",
+     "braintrust.span.type": "llm",
+     "gen_ai.input.messages": "[{\"role\":\"user\",\"content\":\"Weather in Paris?\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Let me check.\"},{\"type\":\"tool_call\",\"id\":\"toolu_1\",\"name\":\"get_weather\",\"arguments\":{\"city\":\"Paris\"}}]},{\"role\":\"tool\",\"content\":\"sunny\",\"tool_call_id\":\"toolu_1\"}]",
+     "gen_ai.output.messages": "[{\"role\":\"assistant\",\"content\":\"Sunny.\"}]",
+     "gen_ai.request.max_tokens": 100,
+     "gen_ai.request.model": "claude-sonnet-4-5",
+     "gen_ai.response.model": "claude-sonnet-4-5",
+     "gen_ai.system": "anthropic",
+     "gen_ai.tool.definitions": "[{\"description\":\"Weather\",\"input_schema\":{\"properties\":{\"city\":{\"type\":\"string\"}},\"type\":\"object\"},\"name\":\"get_weather\"}]",
+     "gen_ai.usage.cache_read.input_tokens": 5,
+     "gen_ai.usage.cache_write.input_tokens": 2,
+     "gen_ai.usage.input_tokens": 37,
+     "gen_ai.usage.output_tokens": 10,
+     "llm.usage.total_tokens": 47,
+     "lmnr.span.bridge.name": "braintrust",
+     "lmnr.span.type": "LLM"
+    },
+    "end_time_unix_nano": 1796212793062208768,
+    "events": [],
+    "name": "anthropic.messages.create",
+    "parent_span_id": null,
+    "span_id": "f13836b6d67638e1",
+    "start_time_unix_nano": 1796212793061319168,
+    "trace_id": "e91cd6a335908ac8722abfcc4d9463fd"
+   }
+  ]
+ },
+ "python/wrap_openai_responses": {
+  "rows": [
+   {
+    "context": {
+     "caller_filename": "/repos/lmnr-python/tests/test_braintrust/fixtures/record.py",
+     "caller_functionname": "_",
+     "caller_lineno": 364,
+     "span_origin": {
+      "instrumentation": {
+       "name": "openai-auto"
+      },
+      "name": "braintrust.sdk.python",
+      "version": "0.54.0"
+     }
+    },
+    "created": "2026-12-02T11:59:52.099194+00:00",
+    "id": "c7c6b83e-ad11-4211-adcc-682794b5f2f7",
+    "input": [
+     {
+      "content": "Be nice",
+      "role": "system"
+     },
+     {
+      "content": "Hi",
+      "role": "user"
+     }
+    ],
+    "is_root": true,
+    "log_id": "g",
+    "metadata": {
+     "created_at": 1.0,
+     "id": "resp_1",
+     "instructions": "Be nice",
+     "model": "gpt-4.1-mini",
+     "object": "response",
+     "provider": "openai",
+     "status": "completed"
+    },
+    "metrics": {
+     "completion_reasoning_tokens": 0,
+     "completion_tokens": 3,
+     "end": 1796212792.1346493,
+     "prompt_cached_tokens": 0,
+     "prompt_tokens": 10,
+     "start": 1796212792.099191,
+     "time_to_first_token": 0.03449201583862305,
+     "tokens": 13
+    },
+    "output": [
+     {
+      "content": [
+       {
+        "annotations": [],
+        "text": "Hi!",
+        "type": "output_text"
+       }
+      ],
+      "id": "msg_1",
+      "role": "assistant",
+      "status": "completed",
+      "type": "message"
+     }
+    ],
+    "project_id": "11111111-1111-1111-1111-111111111111",
+    "root_span_id": "97a6fdb72aa43fb656e7ff33704f11b6",
+    "span_attributes": {
+     "exec_counter": 10,
+     "name": "openai.responses.create",
+     "type": "llm"
+    },
+    "span_id": "9588434dbf23d5f2",
+    "span_parents": null
+   }
+  ],
+  "spans": [
+   {
+    "attributes": {
+     "braintrust.metadata": "{\"created_at\":1.0,\"id\":\"resp_1\",\"instructions\":\"Be nice\",\"object\":\"response\",\"status\":\"completed\"}",
+     "braintrust.metrics": "{\"time_to_first_token\":0.03449201583862305}",
+     "braintrust.row.id": "c7c6b83e-ad11-4211-adcc-682794b5f2f7",
+     "braintrust.span.id": "9588434dbf23d5f2",
+     "braintrust.span.type": "llm",
+     "gen_ai.input.messages": "[{\"role\":\"system\",\"content\":\"Be nice\"},{\"role\":\"user\",\"content\":\"Hi\"}]",
+     "gen_ai.output.messages": "[{\"role\":\"assistant\",\"content\":\"Hi!\"}]",
+     "gen_ai.request.model": "gpt-4.1-mini",
+     "gen_ai.system": "openai",
+     "gen_ai.usage.cache_read.input_tokens": 0,
+     "gen_ai.usage.input_tokens": 10,
+     "gen_ai.usage.output_tokens": 3,
+     "gen_ai.usage.reasoning.output_tokens": 0,
+     "llm.usage.total_tokens": 13,
+     "lmnr.span.bridge.name": "braintrust",
+     "lmnr.span.type": "LLM"
+    },
+    "end_time_unix_nano": 1796212792134649344,
+    "events": [],
+    "name": "openai.responses.create",
+    "parent_span_id": null,
+    "span_id": "9588434dbf23d5f2",
+    "start_time_unix_nano": 1796212792099191040,
+    "trace_id": "97a6fdb72aa43fb656e7ff33704f11b6"
+   }
+  ]
+ },
+ "python/wrap_openai_responses_tools": {
+  "rows": [
+   {
+    "context": {
+     "caller_filename": "/repos/lmnr-python/tests/test_braintrust/fixtures/record.py",
+     "caller_functionname": "loop",
+     "caller_lineno": 384,
+     "span_origin": {
+      "instrumentation": {
+       "name": "openai-auto"
+      },
+      "name": "braintrust.sdk.python",
+      "version": "0.54.0"
+     }
+    },
+    "created": "2026-12-02T11:59:52.143738+00:00",
+    "id": "c494966c-40a1-49dc-9037-f6b520ccd1e9",
+    "input": [
+     {
+      "content": "Weather in Paris?",
+      "role": "user"
+     },
+     {
+      "arguments": "{\"city\": \"Paris\"}",
+      "call_id": "call_1",
+      "id": "fc_1",
+      "name": "get_weather",
+      "status": "completed",
+      "type": "function_call"
+     },
+     {
+      "call_id": "call_1",
+      "output": "sunny",
+      "type": "function_call_output"
+     }
+    ],
+    "is_root": false,
+    "log_id": "g",
+    "metadata": {
+     "created_at": 1.0,
+     "id": "resp_1",
+     "model": "gpt-4.1-mini",
+     "object": "response",
+     "provider": "openai",
+     "status": "completed",
+     "tools": [
+      {
+       "description": "Weather in a city",
+       "name": "get_weather",
+       "parameters": {
+        "properties": {
+         "city": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "city"
+        ],
+        "type": "object"
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "metrics": {
+     "completion_reasoning_tokens": 0,
+     "completion_tokens": 3,
+     "end": 1796212792.146114,
+     "prompt_cached_tokens": 0,
+     "prompt_tokens": 10,
+     "start": 1796212792.1437368,
+     "time_to_first_token": 0.0022439956665039062,
+     "tokens": 13
+    },
+    "output": [
+     {
+      "content": [
+       {
+        "annotations": [],
+        "text": "Hi!",
+        "type": "output_text"
+       }
+      ],
+      "id": "msg_1",
+      "role": "assistant",
+      "status": "completed",
+      "type": "message"
+     }
+    ],
+    "project_id": "11111111-1111-1111-1111-111111111111",
+    "root_span_id": "23459d74b2a9d2db6550b67023ae83a1",
+    "span_attributes": {
+     "exec_counter": 15,
+     "name": "openai.responses.create",
+     "type": "llm"
+    },
+    "span_id": "f91f53d9741016f0",
+    "span_parents": [
+     "75372f0feb4df519"
+    ]
+   },
+   {
+    "context": {
+     "caller_filename": "/repos/lmnr-python/tests/test_braintrust/fixtures/record.py",
+     "caller_functionname": "loop",
+     "caller_lineno": 382,
+     "span_origin": {
+      "instrumentation": {
+       "name": "braintrust-python-logger"
+      },
+      "name": "braintrust.sdk.python",
+      "version": "0.54.0"
+     }
+    },
+    "created": "2026-12-02T11:59:52.143546+00:00",
+    "id": "b416cf7f-4cd2-4948-93b6-1af592c6474c",
+    "input": {
+     "city": "Paris"
+    },
+    "is_root": false,
+    "log_id": "g",
+    "metrics": {
+     "end": 1796212792.1436841,
+     "start": 1796212792.143545
+    },
+    "output": "sunny",
+    "project_id": "11111111-1111-1111-1111-111111111111",
+    "root_span_id": "23459d74b2a9d2db6550b67023ae83a1",
+    "span_attributes": {
+     "exec_counter": 14,
+     "name": "get_weather",
+     "type": "tool"
+    },
+    "span_id": "00b3e2ab836266a4",
+    "span_parents": [
+     "75372f0feb4df519"
+    ]
+   },
+   {
+    "context": {
+     "caller_filename": "/repos/lmnr-python/tests/test_braintrust/fixtures/record.py",
+     "caller_functionname": "loop",
+     "caller_lineno": 379,
+     "span_origin": {
+      "instrumentation": {
+       "name": "openai-auto"
+      },
+      "name": "braintrust.sdk.python",
+      "version": "0.54.0"
+     }
+    },
+    "created": "2026-12-02T11:59:52.143429+00:00",
+    "id": "e95728bb-5833-415c-806a-d2a1d04560b8",
+    "input": {
+     "city": "Paris"
+    },
+    "is_root": false,
+    "log_id": "g",
+    "metadata": {
+     "call_id": "call_1",
+     "status": "completed",
+     "tool_id": "fc_1",
+     "tool_type": "function_call"
+    },
+    "metrics": {
+     "end": 1796212792.1434965,
+     "start": 1796212792.1434274
+    },
+    "project_id": "11111111-1111-1111-1111-111111111111",
+    "root_span_id": "23459d74b2a9d2db6550b67023ae83a1",
+    "span_attributes": {
+     "exec_counter": 13,
+     "name": "get_weather",
+     "type": "tool"
+    },
+    "span_id": "6775fc91c718a3ac",
+    "span_parents": [
+     "125f9a169a9dfc73"
+    ]
+   },
+   {
+    "context": {
+     "caller_filename": "/repos/lmnr-python/tests/test_braintrust/fixtures/record.py",
+     "caller_functionname": "loop",
+     "caller_lineno": 379,
+     "span_origin": {
+      "instrumentation": {
+       "name": "openai-auto"
+      },
+      "name": "braintrust.sdk.python",
+      "version": "0.54.0"
+     }
+    },
+    "created": "2026-12-02T11:59:52.137283+00:00",
+    "id": "0347a97d-9e44-4853-8ae9-edd43b557d5d",
+    "input": [
+     {
+      "content": "Weather in Paris?",
+      "role": "user"
+     }
+    ],
+    "is_root": false,
+    "log_id": "g",
+    "metadata": {
+     "created_at": 1.0,
+     "id": "resp_1",
+     "model": "gpt-4.1-mini",
+     "object": "response",
+     "provider": "openai",
+     "status": "completed",
+     "tools": [
+      {
+       "description": "Weather in a city",
+       "name": "get_weather",
+       "parameters": {
+        "properties": {
+         "city": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "city"
+        ],
+        "type": "object"
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "metrics": {
+     "completion_reasoning_tokens": 0,
+     "completion_tokens": 3,
+     "end": 1796212792.14351,
+     "prompt_cached_tokens": 0,
+     "prompt_tokens": 10,
+     "start": 1796212792.1372824,
+     "time_to_first_token": 0.005497455596923828,
+     "tokens": 13
+    },
+    "output": [
+     {
+      "arguments": "{\"city\": \"Paris\"}",
+      "call_id": "call_1",
+      "id": "fc_1",
+      "name": "get_weather",
+      "status": "completed",
+      "type": "function_call"
+     }
+    ],
+    "project_id": "11111111-1111-1111-1111-111111111111",
+    "root_span_id": "23459d74b2a9d2db6550b67023ae83a1",
+    "span_attributes": {
+     "exec_counter": 12,
+     "name": "openai.responses.create",
+     "type": "llm"
+    },
+    "span_id": "125f9a169a9dfc73",
+    "span_parents": [
+     "75372f0feb4df519"
+    ]
+   },
+   {
+    "context": {
+     "caller_filename": "/repos/lmnr-python/tests/test_braintrust/fixtures/record.py",
+     "caller_functionname": "_",
+     "caller_lineno": 386,
+     "span_origin": {
+      "instrumentation": {
+       "name": "braintrust-python-logger"
+      },
+      "name": "braintrust.sdk.python",
+      "version": "0.54.0"
+     }
+    },
+    "created": "2026-12-02T11:59:52.137125+00:00",
+    "id": "3bd7bcd4-3a80-464b-ba53-a90e46d5e81e",
+    "input": {},
+    "is_root": true,
+    "log_id": "g",
+    "metrics": {
+     "end": 1796212792.1461592,
+     "start": 1796212792.1371217
+    },
+    "project_id": "11111111-1111-1111-1111-111111111111",
+    "root_span_id": "23459d74b2a9d2db6550b67023ae83a1",
+    "span_attributes": {
+     "exec_counter": 11,
+     "name": "tool_loop",
+     "type": "function"
+    },
+    "span_id": "75372f0feb4df519",
+    "span_parents": null
+   }
+  ],
+  "spans": [
+   {
+    "attributes": {
+     "braintrust.row.id": "3bd7bcd4-3a80-464b-ba53-a90e46d5e81e",
+     "braintrust.span.id": "75372f0feb4df519",
+     "braintrust.span.type": "function",
+     "lmnr.span.bridge.name": "braintrust",
+     "lmnr.span.input": "{}",
+     "lmnr.span.type": "DEFAULT"
+    },
+    "end_time_unix_nano": 1796212792146159104,
+    "events": [],
+    "name": "tool_loop",
+    "parent_span_id": null,
+    "span_id": "75372f0feb4df519",
+    "start_time_unix_nano": 1796212792137121792,
+    "trace_id": "23459d74b2a9d2db6550b67023ae83a1"
+   },
+   {
+    "attributes": {
+     "braintrust.metadata": "{\"created_at\":1.0,\"id\":\"resp_1\",\"object\":\"response\",\"status\":\"completed\"}",
+     "braintrust.metrics": "{\"time_to_first_token\":0.005497455596923828}",
+     "braintrust.row.id": "0347a97d-9e44-4853-8ae9-edd43b557d5d",
+     "braintrust.span.id": "125f9a169a9dfc73",
+     "braintrust.span.type": "llm",
+     "gen_ai.input.messages": "[{\"role\":\"user\",\"content\":\"Weather in Paris?\"}]",
+     "gen_ai.output.messages": "[{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_call\",\"id\":\"call_1\",\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\": \\\"Paris\\\"}\"}]}]",
+     "gen_ai.request.model": "gpt-4.1-mini",
+     "gen_ai.system": "openai",
+     "gen_ai.tool.definitions": "[{\"description\":\"Weather in a city\",\"name\":\"get_weather\",\"parameters\":{\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"],\"type\":\"object\"},\"type\":\"function\"}]",
+     "gen_ai.usage.cache_read.input_tokens": 0,
+     "gen_ai.usage.input_tokens": 10,
+     "gen_ai.usage.output_tokens": 3,
+     "gen_ai.usage.reasoning.output_tokens": 0,
+     "llm.usage.total_tokens": 13,
+     "lmnr.span.bridge.name": "braintrust",
+     "lmnr.span.type": "LLM"
+    },
+    "end_time_unix_nano": 1796212792143510016,
+    "events": [],
+    "name": "openai.responses.create",
+    "parent_span_id": "75372f0feb4df519",
+    "span_id": "125f9a169a9dfc73",
+    "start_time_unix_nano": 1796212792137282304,
+    "trace_id": "23459d74b2a9d2db6550b67023ae83a1"
+   },
+   {
+    "attributes": {
+     "braintrust.row.id": "b416cf7f-4cd2-4948-93b6-1af592c6474c",
+     "braintrust.span.id": "00b3e2ab836266a4",
+     "braintrust.span.type": "tool",
+     "gen_ai.operation.name": "execute_tool",
+     "gen_ai.tool.name": "get_weather",
+     "gen_ai.tool.type": "function",
+     "lmnr.span.bridge.name": "braintrust",
+     "lmnr.span.input": "{\"city\":\"Paris\"}",
+     "lmnr.span.output": "\"sunny\"",
+     "lmnr.span.type": "TOOL"
+    },
+    "end_time_unix_nano": 1796212792143684096,
+    "events": [],
+    "name": "get_weather",
+    "parent_span_id": "75372f0feb4df519",
+    "span_id": "00b3e2ab836266a4",
+    "start_time_unix_nano": 1796212792143544832,
+    "trace_id": "23459d74b2a9d2db6550b67023ae83a1"
+   },
+   {
+    "attributes": {
+     "braintrust.metadata": "{\"created_at\":1.0,\"id\":\"resp_1\",\"object\":\"response\",\"status\":\"completed\"}",
+     "braintrust.metrics": "{\"time_to_first_token\":0.0022439956665039062}",
+     "braintrust.row.id": "c494966c-40a1-49dc-9037-f6b520ccd1e9",
+     "braintrust.span.id": "f91f53d9741016f0",
+     "braintrust.span.type": "llm",
+     "gen_ai.input.messages": "[{\"role\":\"user\",\"content\":\"Weather in Paris?\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_call\",\"id\":\"call_1\",\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\": \\\"Paris\\\"}\"}]},{\"role\":\"tool\",\"content\":\"sunny\",\"tool_call_id\":\"call_1\"}]",
+     "gen_ai.output.messages": "[{\"role\":\"assistant\",\"content\":\"Hi!\"}]",
+     "gen_ai.request.model": "gpt-4.1-mini",
+     "gen_ai.system": "openai",
+     "gen_ai.tool.definitions": "[{\"description\":\"Weather in a city\",\"name\":\"get_weather\",\"parameters\":{\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"],\"type\":\"object\"},\"type\":\"function\"}]",
+     "gen_ai.usage.cache_read.input_tokens": 0,
+     "gen_ai.usage.input_tokens": 10,
+     "gen_ai.usage.output_tokens": 3,
+     "gen_ai.usage.reasoning.output_tokens": 0,
+     "llm.usage.total_tokens": 13,
+     "lmnr.span.bridge.name": "braintrust",
+     "lmnr.span.type": "LLM"
+    },
+    "end_time_unix_nano": 1796212792146114048,
+    "events": [],
+    "name": "openai.responses.create",
+    "parent_span_id": "75372f0feb4df519",
+    "span_id": "f91f53d9741016f0",
+    "start_time_unix_nano": 1796212792143736832,
+    "trace_id": "23459d74b2a9d2db6550b67023ae83a1"
+   }
+  ]
+ },
+ "python/wrap_openai_stream": {
+  "rows": [
+   {
+    "context": {
+     "caller_filename": "/repos/lmnr-python/tests/test_braintrust/fixtures/record.py",
+     "caller_functionname": "_",
+     "caller_lineno": 351,
+     "span_origin": {
+      "instrumentation": {
+       "name": "openai-auto"
+      },
+      "name": "braintrust.sdk.python",
+      "version": "0.54.0"
+     }
+    },
+    "created": "2026-12-02T11:59:52.091840+00:00",
+    "id": "1b728ceb-199d-4567-b262-4650fd7d3a9c",
+    "input": [
+     {
+      "content": "Say hello",
+      "role": "user"
+     }
+    ],
+    "is_root": true,
+    "log_id": "g",
+    "metadata": {
+     "model": "gpt-4o-mini",
+     "provider": "openai",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     }
+    },
+    "metrics": {
+     "completion_tokens": 2,
+     "end": 1796212792.0963438,
+     "prompt_tokens": 7,
+     "start": 1796212792.0918367,
+     "time_to_first_token": 0.0038461685180664062,
+     "tokens": 9
+    },
+    "output": [
+     {
+      "finish_reason": "stop",
+      "index": 0,
+      "logprobs": null,
+      "message": {
+       "content": "Hello",
+       "role": "assistant",
+       "tool_calls": null
+      }
+     }
+    ],
+    "project_id": "11111111-1111-1111-1111-111111111111",
+    "root_span_id": "6d1d02b3a80a4fe0774b1d39381261ab",
+    "span_attributes": {
+     "exec_counter": 9,
+     "name": "Chat Completion",
+     "type": "llm"
+    },
+    "span_id": "c2dff0b3baf81e39",
+    "span_parents": null
+   }
+  ],
+  "spans": [
+   {
+    "attributes": {
+     "braintrust.metadata": "{\"stream\":true,\"stream_options\":{\"include_usage\":true}}",
+     "braintrust.metrics": "{\"time_to_first_token\":0.0038461685180664062}",
+     "braintrust.row.id": "1b728ceb-199d-4567-b262-4650fd7d3a9c",
+     "braintrust.span.id": "c2dff0b3baf81e39",
+     "braintrust.span.type": "llm",
+     "gen_ai.input.messages": "[{\"role\":\"user\",\"content\":\"Say hello\"}]",
+     "gen_ai.output.messages": "[{\"role\":\"assistant\",\"content\":\"Hello\"}]",
+     "gen_ai.request.model": "gpt-4o-mini",
+     "gen_ai.system": "openai",
+     "gen_ai.usage.input_tokens": 7,
+     "gen_ai.usage.output_tokens": 2,
+     "llm.usage.total_tokens": 9,
+     "lmnr.span.bridge.name": "braintrust",
+     "lmnr.span.type": "LLM"
+    },
+    "end_time_unix_nano": 1796212792096343808,
+    "events": [],
+    "name": "Chat Completion",
+    "parent_span_id": null,
+    "span_id": "c2dff0b3baf81e39",
+    "start_time_unix_nano": 1796212792091836672,
+    "trace_id": "6d1d02b3a80a4fe0774b1d39381261ab"
+   }
+  ]
+ },
+ "python/wrap_openai_tools": {
+  "rows": [
+   {
+    "context": {
+     "caller_filename": "/repos/lmnr-python/tests/test_braintrust/fixtures/record.py",
+     "caller_functionname": "loop",
+     "caller_lineno": 343,
+     "span_origin": {
+      "instrumentation": {
+       "name": "openai-auto"
+      },
+      "name": "braintrust.sdk.python",
+      "version": "0.54.0"
+     }
+    },
+    "created": "2026-12-02T11:59:52.086990+00:00",
+    "id": "bb5f8c66-0238-4e0d-a0ac-dfc8948e50d1",
+    "input": [
+     {
+      "content": "Weather in Paris?",
+      "role": "user"
+     },
+     {
+      "role": "assistant",
+      "tool_calls": [
+       {
+        "function": {
+         "arguments": "{\"city\": \"Paris\"}",
+         "name": "get_weather"
+        },
+        "id": "call_1",
+        "type": "function"
+       }
+      ]
+     },
+     {
+      "content": "sunny",
+      "role": "tool",
+      "tool_call_id": "call_1"
+     }
+    ],
+    "is_root": false,
+    "log_id": "g",
+    "metadata": {
+     "model": "gpt-4o-mini",
+     "provider": "openai",
+     "tools": [
+      {
+       "function": {
+        "description": "Weather in a city",
+        "name": "get_weather",
+        "parameters": {
+         "properties": {
+          "city": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "city"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "metrics": {
+     "completion_reasoning_tokens": 2,
+     "completion_tokens": 5,
+     "end": 1796212792.088408,
+     "prompt_cached_tokens": 4,
+     "prompt_tokens": 20,
+     "start": 1796212792.0869873,
+     "time_to_first_token": 0.0012998580932617188,
+     "tokens": 25
+    },
+    "output": [
+     {
+      "finish_reason": "stop",
+      "index": 0,
+      "logprobs": null,
+      "message": {
+       "annotations": null,
+       "audio": null,
+       "content": "It is sunny in Paris.",
+       "function_call": null,
+       "refusal": null,
+       "role": "assistant",
+       "tool_calls": null
+      }
+     }
+    ],
+    "project_id": "11111111-1111-1111-1111-111111111111",
+    "root_span_id": "87e362e405ba1ae10200d7e0c4494628",
+    "span_attributes": {
+     "exec_counter": 8,
+     "name": "Chat Completion",
+     "type": "llm"
+    },
+    "span_id": "31053a60396ea45a",
+    "span_parents": [
+     "1ca80131ecd4c1aa"
+    ]
+   },
+   {
+    "context": {
+     "caller_filename": "/repos/lmnr-python/tests/test_braintrust/fixtures/record.py",
+     "caller_functionname": "loop",
+     "caller_lineno": 338,
+     "span_origin": {
+      "instrumentation": {
+       "name": "openai-auto"
+      },
+      "name": "braintrust.sdk.python",
+      "version": "0.54.0"
+     }
+    },
+    "created": "2026-12-02T11:59:52.079984+00:00",
+    "id": "afe6082d-5ba4-4be1-84fc-1aaece448821",
+    "input": [
+     {
+      "content": "Weather in Paris?",
+      "role": "user"
+     }
+    ],
+    "is_root": false,
+    "log_id": "g",
+    "metadata": {
+     "model": "gpt-4o-mini",
+     "provider": "openai",
+     "temperature": 0.2,
+     "tools": [
+      {
+       "function": {
+        "description": "Weather in a city",
+        "name": "get_weather",
+        "parameters": {
+         "properties": {
+          "city": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "city"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "metrics": {
+     "completion_reasoning_tokens": 2,
+     "completion_tokens": 5,
+     "end": 1796212792.086887,
+     "prompt_cached_tokens": 4,
+     "prompt_tokens": 20,
+     "start": 1796212792.0799794,
+     "time_to_first_token": 0.0067098140716552734,
+     "tokens": 25
+    },
+    "output": [
+     {
+      "finish_reason": "tool_calls",
+      "index": 0,
+      "logprobs": null,
+      "message": {
+       "annotations": null,
+       "audio": null,
+       "content": null,
+       "function_call": null,
+       "refusal": null,
+       "role": "assistant",
+       "tool_calls": [
+        {
+         "function": {
+          "arguments": "{\"city\": \"Paris\"}",
+          "name": "get_weather"
+         },
+         "id": "call_1",
+         "type": "function"
+        }
+       ]
+      }
+     }
+    ],
+    "project_id": "11111111-1111-1111-1111-111111111111",
+    "root_span_id": "87e362e405ba1ae10200d7e0c4494628",
+    "span_attributes": {
+     "exec_counter": 7,
+     "name": "Chat Completion",
+     "type": "llm"
+    },
+    "span_id": "236c45754b039def",
+    "span_parents": [
+     "1ca80131ecd4c1aa"
+    ]
+   },
+   {
+    "context": {
+     "caller_filename": "/repos/lmnr-python/tests/test_braintrust/fixtures/record.py",
+     "caller_functionname": "_",
+     "caller_lineno": 345,
+     "span_origin": {
+      "instrumentation": {
+       "name": "braintrust-python-logger"
+      },
+      "name": "braintrust.sdk.python",
+      "version": "0.54.0"
+     }
+    },
+    "created": "2026-12-02T11:59:52.079072+00:00",
+    "id": "acbc29fe-f8e0-4063-b4f1-928bca7d146c",
+    "input": {},
+    "is_root": true,
+    "log_id": "g",
+    "metrics": {
+     "end": 1796212792.0884423,
+     "start": 1796212792.0790677
+    },
+    "project_id": "11111111-1111-1111-1111-111111111111",
+    "root_span_id": "87e362e405ba1ae10200d7e0c4494628",
+    "span_attributes": {
+     "exec_counter": 6,
+     "name": "tool_loop",
+     "type": "function"
+    },
+    "span_id": "1ca80131ecd4c1aa",
+    "span_parents": null
+   }
+  ],
+  "spans": [
+   {
+    "attributes": {
+     "braintrust.row.id": "acbc29fe-f8e0-4063-b4f1-928bca7d146c",
+     "braintrust.span.id": "1ca80131ecd4c1aa",
+     "braintrust.span.type": "function",
+     "lmnr.span.bridge.name": "braintrust",
+     "lmnr.span.input": "{}",
+     "lmnr.span.type": "DEFAULT"
+    },
+    "end_time_unix_nano": 1796212792088442368,
+    "events": [],
+    "name": "tool_loop",
+    "parent_span_id": null,
+    "span_id": "1ca80131ecd4c1aa",
+    "start_time_unix_nano": 1796212792079067648,
+    "trace_id": "87e362e405ba1ae10200d7e0c4494628"
+   },
+   {
+    "attributes": {
+     "braintrust.metrics": "{\"time_to_first_token\":0.0067098140716552734}",
+     "braintrust.row.id": "afe6082d-5ba4-4be1-84fc-1aaece448821",
+     "braintrust.span.id": "236c45754b039def",
+     "braintrust.span.type": "llm",
+     "gen_ai.input.messages": "[{\"role\":\"user\",\"content\":\"Weather in Paris?\"}]",
+     "gen_ai.output.messages": "[{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_call\",\"id\":\"call_1\",\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\": \\\"Paris\\\"}\"}]}]",
+     "gen_ai.request.model": "gpt-4o-mini",
+     "gen_ai.request.temperature": 0.2,
+     "gen_ai.system": "openai",
+     "gen_ai.tool.definitions": "[{\"function\":{\"description\":\"Weather in a city\",\"name\":\"get_weather\",\"parameters\":{\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"],\"type\":\"object\"}},\"type\":\"function\"}]",
+     "gen_ai.usage.cache_read.input_tokens": 4,
+     "gen_ai.usage.input_tokens": 20,
+     "gen_ai.usage.output_tokens": 5,
+     "gen_ai.usage.reasoning.output_tokens": 2,
+     "llm.usage.total_tokens": 25,
+     "lmnr.span.bridge.name": "braintrust",
+     "lmnr.span.type": "LLM"
+    },
+    "end_time_unix_nano": 1796212792086886912,
+    "events": [],
+    "name": "Chat Completion",
+    "parent_span_id": "1ca80131ecd4c1aa",
+    "span_id": "236c45754b039def",
+    "start_time_unix_nano": 1796212792079979520,
+    "trace_id": "87e362e405ba1ae10200d7e0c4494628"
+   },
+   {
+    "attributes": {
+     "braintrust.metrics": "{\"time_to_first_token\":0.0012998580932617188}",
+     "braintrust.row.id": "bb5f8c66-0238-4e0d-a0ac-dfc8948e50d1",
+     "braintrust.span.id": "31053a60396ea45a",
+     "braintrust.span.type": "llm",
+     "gen_ai.input.messages": "[{\"role\":\"user\",\"content\":\"Weather in Paris?\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_call\",\"id\":\"call_1\",\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\": \\\"Paris\\\"}\"}]},{\"role\":\"tool\",\"content\":\"sunny\",\"tool_call_id\":\"call_1\"}]",
+     "gen_ai.output.messages": "[{\"role\":\"assistant\",\"content\":\"It is sunny in Paris.\"}]",
+     "gen_ai.request.model": "gpt-4o-mini",
+     "gen_ai.system": "openai",
+     "gen_ai.tool.definitions": "[{\"function\":{\"description\":\"Weather in a city\",\"name\":\"get_weather\",\"parameters\":{\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"],\"type\":\"object\"}},\"type\":\"function\"}]",
+     "gen_ai.usage.cache_read.input_tokens": 4,
+     "gen_ai.usage.input_tokens": 20,
+     "gen_ai.usage.output_tokens": 5,
+     "gen_ai.usage.reasoning.output_tokens": 2,
+     "llm.usage.total_tokens": 25,
+     "lmnr.span.bridge.name": "braintrust",
+     "lmnr.span.type": "LLM"
+    },
+    "end_time_unix_nano": 1796212792088408064,
+    "events": [],
+    "name": "Chat Completion",
+    "parent_span_id": "1ca80131ecd4c1aa",
+    "span_id": "31053a60396ea45a",
+    "start_time_unix_nano": 1796212792086987264,
+    "trace_id": "87e362e405ba1ae10200d7e0c4494628"
+   }
+  ]
+ }
+}

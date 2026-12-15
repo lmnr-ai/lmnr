@@ -17,6 +17,7 @@ use super::translate::{
 };
 use crate::trace_imports::{
     attributes::{ASSOCIATION_SESSION_ID, SPAN_BRIDGE_NAME, SPAN_TYPE},
+    ids::fnv1a_64,
     trace::{ImportedEvent, ImportedSpan, ImportedTrace},
 };
 
@@ -88,18 +89,6 @@ impl Run {
         }
         Value::Object(merged)
     }
-}
-
-/// 64-bit FNV-1a of the text's lowercase UTF-8 bytes, never 0 (an invalid
-/// OTel id). Same values as the Python and TS SDKs' `fnv1a_64`, so a trace
-/// recorded live through the bridge and imported later gets the same ids.
-pub fn fnv1a_64(text: &str) -> u64 {
-    const OFFSET: u64 = 0xCBF2_9CE4_8422_2325;
-    const PRIME: u64 = 0x0000_0100_0000_01B3;
-    let hash = text.to_lowercase().bytes().fold(OFFSET, |hash, byte| {
-        (hash ^ byte as u64).wrapping_mul(PRIME)
-    });
-    hash.max(1)
 }
 
 /// The LangSmith trace UUID as the Laminar trace id.
@@ -394,14 +383,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn span_ids_match_the_sdks() {
-        // `fnv1a_64` in the Python and TS SDKs (`shared/ids.py`).
-        assert_eq!(fnv1a_64(""), 0xCBF2_9CE4_8422_2325);
-        assert_eq!(fnv1a_64("a"), 0xAF63_DC4C_8601_EC8C);
-        assert_eq!(fnv1a_64("ABC"), fnv1a_64("abc"));
     }
 
     #[test]

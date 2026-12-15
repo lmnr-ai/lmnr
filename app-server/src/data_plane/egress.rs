@@ -22,7 +22,9 @@ use url::Host;
 
 const MAX_REDIRECTS: usize = 5;
 
-pub(super) static HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+/// The egress client, following public redirects. Only for credentials in
+/// `Authorization`, which reqwest drops on a cross-host hop.
+pub(crate) static HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
         .https_only(true)
         .dns_resolver(Arc::new(PublicOnlyResolver))
