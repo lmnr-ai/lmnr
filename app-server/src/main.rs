@@ -169,6 +169,7 @@ mod signals;
 mod sql;
 mod storage;
 mod table_views;
+mod trace_imports;
 mod traces;
 mod utils;
 mod worker;
@@ -429,6 +430,11 @@ fn main() -> anyhow::Result<()> {
             // ==== 3.8c Signals Backfill message queue ====
             queue.register_queue(SIGNALS_BACKFILL_EXCHANGE, SIGNALS_BACKFILL_QUEUE);
         }
+        // ==== 3.10b Trace imports message queue ====
+        queue.register_queue(
+            trace_imports::TRACE_IMPORTS_EXCHANGE,
+            trace_imports::TRACE_IMPORTS_ROUTING_KEY,
+        );
         // ==== 3.11 Logs message queue ====
         queue.register_queue(LOGS_EXCHANGE, LOGS_QUEUE);
         // ==== 3.12 Reports message queue ====
@@ -1519,6 +1525,44 @@ fn main() -> anyhow::Result<()> {
                         log::warn!("LLM provider not available - skipping admission workers");
                     }
 
+                    {
+                        use trace_imports::{
+                            TRACE_IMPORTS_EXCHANGE, TRACE_IMPORTS_QUEUE,
+                            TRACE_IMPORTS_ROUTING_KEY,
+                            sink::IngestContext,
+                            sweep::{SweepContext, run_sweep},
+                            worker::TraceImportHandler,
+                        };
+                        let ingest = IngestContext {
+                            db: db_for_consumer.clone(),
+                            cache: cache_for_consumer.clone(),
+                            queue: mq_for_consumer.clone(),
+                            spans_stream_publisher: spans_stream_publisher_for_consumer.clone(),
+                        };
+                        let clickhouse = clickhouse_for_consumer.clone();
+                        worker_pool_clone.spawn(
+                            WorkerType::TraceImport,
+                            env::trace_imports::NUM_WORKERS.get(),
+                            move || TraceImportHandler {
+                                ingest: ingest.clone(),
+                                clickhouse: clickhouse.clone(),
+                            },
+                            QueueConfig::new(
+                                TRACE_IMPORTS_QUEUE,
+                                TRACE_IMPORTS_EXCHANGE,
+                                TRACE_IMPORTS_ROUTING_KEY,
+                            ),
+                        );
+                        // Tracked so shutdown waits out a pass in progress.
+                        worker_tasks_for_consumer.spawn(run_sweep(
+                            SweepContext {
+                                db: db_for_consumer.clone(),
+                                queue: mq_for_consumer.clone(),
+                            },
+                            shutdown_for_consumer.clone(),
+                        ));
+                    }
+
                     // Spawn input extraction workers (ingestion-time user-task regex)
                     if let Some(llm_client) = llm_provider_client.as_ref() {
                         let db = db_for_consumer.clone();
@@ -2142,7 +2186,12 @@ fn main() -> anyhow::Result<()> {
                                     .service(routes::spans::search_spans)
                                     .service(routes::signal_events::search_signal_events)
                                     .service(routes::rollouts::update_session_name)
-                                    .service(routes::static_sp::extract_system_prompt);
+                                    .service(routes::static_sp::extract_system_prompt)
+                                    .service(trace_imports::routes::estimate_trace_import)
+                                    .service(trace_imports::routes::create_trace_import)
+                                    .service(trace_imports::routes::list_trace_imports)
+                                    .service(trace_imports::routes::get_trace_import)
+                                    .service(trace_imports::routes::cancel_trace_import);
                                 #[cfg(feature = "signals")]
                                 let scope = scope
                                     .service(crate::signals::private::routes::submit_signal_job)

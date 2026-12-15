@@ -1,0 +1,270 @@
+//! Consumer of `trace_imports_queue`: discovery samples the source, each copy
+//! message copies a batch of the sampled traces into ingestion.
+
+use async_trait::async_trait;
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use super::{
+    ImportMessage,
+    db::{self as imports_db, ImportStatus, SampledTrace, TraceImport},
+    publish,
+    sampler::Reservoir,
+    service::credentials,
+    sink::{IngestContext, write_trace},
+    source::{TraceSource, build_source},
+};
+use crate::{
+    env::trace_imports::{COPY_BATCH_SIZE, MAX_SCANNED_TRACES},
+    features::{Feature, is_feature_enabled},
+    utils::limits::get_workspace_bytes_limit_exceeded,
+    worker::{HandlerError, MessageHandler},
+};
+
+pub struct TraceImportHandler {
+    pub ingest: IngestContext,
+    pub clickhouse: clickhouse::Client,
+}
+
+#[async_trait]
+impl MessageHandler for TraceImportHandler {
+    type Message = ImportMessage;
+
+    async fn handle(&self, message: ImportMessage) -> Result<(), HandlerError> {
+        match message {
+            ImportMessage::Discover {
+                project_id,
+                import_id,
+            } => self.discover(project_id, import_id).await,
+            ImportMessage::Copy {
+                project_id,
+                import_id,
+                source_trace_ids,
+            } => self.copy(project_id, import_id, &source_trace_ids).await,
+        }
+    }
+}
+
+impl TraceImportHandler {
+    async fn load(
+        &self,
+        project_id: Uuid,
+        import_id: Uuid,
+    ) -> Result<Option<TraceImport>, HandlerError> {
+        imports_db::get_import(&self.ingest.db.pool, project_id, import_id)
+            .await
+            .map_err(HandlerError::transient)
+    }
+
+    async fn fail(&self, import: &TraceImport, error: &str) -> Result<(), HandlerError> {
+        log::warn!("Trace import {} failed: {error}", import.id);
+        imports_db::end_import(
+            &self.ingest.db.pool,
+            import.project_id,
+            import.id,
+            ImportStatus::Failed,
+            error,
+        )
+        .await
+        .map_err(HandlerError::transient)?;
+        Ok(())
+    }
+
+    async fn discover(&self, project_id: Uuid, import_id: Uuid) -> Result<(), HandlerError> {
+        let Some(import) = self.load(project_id, import_id).await? else {
+            return Ok(());
+        };
+        if import.status != ImportStatus::Discovering {
+            return Ok(());
+        }
+        let source = match open_source(&import) {
+            Ok(source) => source,
+            Err(e) => return self.fail(&import, &e).await,
+        };
+        let sample = match sample_traces(&self.ingest.db.pool, source.as_ref(), &import).await {
+            Ok(sample) => sample,
+            Err(e) => return self.fail(&import, &e).await,
+        };
+
+        let Some(to_copy) =
+            imports_db::record_sample(&self.ingest.db.pool, project_id, import_id, &sample)
+                .await
+                .map_err(HandlerError::transient)?
+        else {
+            return Ok(());
+        };
+        log::info!(
+            "Trace import {import_id}: sampled {}, copying {}",
+            sample.len(),
+            to_copy.len()
+        );
+        for batch in to_copy.chunks(COPY_BATCH_SIZE.get().max(1)) {
+            let message = ImportMessage::Copy {
+                project_id,
+                import_id,
+                source_trace_ids: batch.to_vec(),
+            };
+            if let Err(e) = publish(&self.ingest.queue, &message).await {
+                log::error!("Trace import {import_id}: failed to publish a copy batch: {e:?}");
+                return self.fail(&import, "Failed to schedule copying").await;
+            }
+        }
+        Ok(())
+    }
+
+    async fn copy(
+        &self,
+        project_id: Uuid,
+        import_id: Uuid,
+        source_trace_ids: &[String],
+    ) -> Result<(), HandlerError> {
+        let Some(import) = self.load(project_id, import_id).await? else {
+            return Ok(());
+        };
+        if import.status != ImportStatus::Copying {
+            return Ok(());
+        }
+        if is_feature_enabled(Feature::UsageLimit) {
+            let exceeded = get_workspace_bytes_limit_exceeded(
+                self.ingest.db.clone(),
+                self.clickhouse.clone(),
+                self.ingest.cache.clone(),
+                self.ingest.queue.clone(),
+                project_id,
+            )
+            .await;
+            if exceeded.is_ok_and(|exceeded| exceeded) {
+                return self.fail(&import, "Workspace data limit exceeded").await;
+            }
+        }
+        let source = match open_source(&import) {
+            Ok(source) => source,
+            Err(e) => return self.fail(&import, &e).await,
+        };
+
+        for source_trace_id in source_trace_ids {
+            let Some(trace_id) =
+                imports_db::claim_item(&self.ingest.db.pool, import_id, source_trace_id)
+                    .await
+                    .map_err(HandlerError::transient)?
+            else {
+                continue;
+            };
+            match self
+                .copy_trace(source.as_ref(), &import, source_trace_id, trace_id)
+                .await
+            {
+                Ok(()) => {}
+                Err(error) => {
+                    log::warn!(
+                        "Trace import {import_id}: failed to copy trace {source_trace_id}: {error}"
+                    );
+                    imports_db::fail_items(
+                        &self.ingest.db.pool,
+                        import_id,
+                        std::slice::from_ref(source_trace_id),
+                        &error,
+                    )
+                    .await
+                    .map_err(HandlerError::transient)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Errors are the message stored on the failed trace.
+    async fn copy_trace(
+        &self,
+        source: &dyn TraceSource,
+        import: &TraceImport,
+        source_trace_id: &str,
+        trace_id: Uuid,
+    ) -> Result<(), String> {
+        let trace = source
+            .fetch_trace(source_trace_id, import.start_time)
+            .await
+            .map_err(|e| format!("Reading the trace failed: {e}"))?;
+        if trace.trace_id != trace_id {
+            return Err("The source returned a different trace".to_string());
+        }
+        let start_time = trace.start_time().ok_or("Trace has no spans")?;
+        let marked = imports_db::mark_item_publishing(
+            &self.ingest.db.pool,
+            import.id,
+            source_trace_id,
+            start_time,
+        )
+        .await
+        .map_err(|e| format!("Recording the copy failed: {e}"))?;
+        if !marked {
+            log::warn!(
+                "Trace import {}: trace {source_trace_id} timed out before publishing; not stored",
+                import.id
+            );
+            return Ok(());
+        }
+        let written = write_trace(&self.ingest, import.project_id, import.id, &trace)
+            .await
+            .map_err(|e| format!("Storing the trace failed: {e}"))?;
+        imports_db::mark_item_copied(
+            &self.ingest.db.pool,
+            import.id,
+            source_trace_id,
+            written.span_count as i32,
+            written.start_time,
+        )
+        .await
+        .map_err(|e| format!("Recording the copy failed: {e}"))
+    }
+}
+
+fn open_source(import: &TraceImport) -> Result<Box<dyn TraceSource>, String> {
+    let credentials = credentials(import).map_err(|e| e.to_string())?;
+    build_source(&import.source, &credentials, &import.config).map_err(|e| e.to_string())
+}
+
+/// A uniform sample of the root traces since the import's start time, up to
+/// its cap. Errors are the import's failure message. Each page touches the
+/// import, so the sweep can tell a long discovery from a lost one.
+async fn sample_traces(
+    pool: &PgPool,
+    source: &dyn TraceSource,
+    import: &TraceImport,
+) -> Result<Vec<SampledTrace>, String> {
+    let max_scanned = MAX_SCANNED_TRACES.get();
+    let mut reservoir = Reservoir::new(import.max_traces.max(0) as usize);
+    let mut cursor = None;
+    loop {
+        let page = source
+            .list_traces(import.start_time, cursor)
+            .await
+            .map_err(|e| format!("Listing traces failed: {e}"))?;
+        for trace_id in page.trace_ids {
+            reservoir.offer(trace_id);
+        }
+        if let Err(e) = imports_db::touch_import(pool, import.id).await {
+            log::warn!(
+                "Trace import {}: failed to record progress: {e:?}",
+                import.id
+            );
+        }
+        cursor = page.next_cursor;
+        if cursor.is_none() || reservoir.seen() >= max_scanned {
+            break;
+        }
+    }
+    reservoir
+        .into_items()
+        .into_iter()
+        .map(|source_trace_id| {
+            let trace_id = source
+                .trace_id(&source_trace_id)
+                .map_err(|e| format!("Unexpected trace id {source_trace_id}: {e}"))?;
+            Ok(SampledTrace {
+                source_trace_id,
+                trace_id,
+            })
+        })
+        .collect()
+}

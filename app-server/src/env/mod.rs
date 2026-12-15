@@ -54,6 +54,7 @@ pub mod sql;
 pub mod static_sp;
 pub mod storage;
 pub mod streams;
+pub mod trace_imports;
 pub mod usage_limits;
 pub mod user_task;
 pub mod user_template;

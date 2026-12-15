@@ -20,7 +20,7 @@ use crate::{
 };
 use prost::Message;
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, Default)]
 pub struct RabbitMqSpanMessage {
     pub span: Span,
     /// Producer-side preprocessing applied: `parse_and_enrich_attributes` +
