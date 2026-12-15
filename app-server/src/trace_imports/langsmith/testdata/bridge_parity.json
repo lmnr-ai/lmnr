@@ -1,0 +1,2354 @@
+{
+ "langchain_openai_tools": {
+  "runs": [
+   {
+    "dotted_order": "20261125T121323632207Z01a2129f-f930-72fb-b506-675a4cf2e102.20261125T121323638679Z01a2129f-f936-7034-8ba8-7508ca55943a",
+    "end_time": "2026-11-25T12:13:23.638951+00:00",
+    "error": null,
+    "extra": {
+     "runtime": {
+      "langchain_core_version": "1.6.9",
+      "langchain_version": "1.4.4",
+      "library": "langchain-core",
+      "library_version": "1.6.9",
+      "platform": "Linux-7.3.4-x86_64-with-glibc2.36",
+      "py_implementation": "CPython",
+      "runtime": "python",
+      "runtime_version": "3.12.10",
+      "sdk": "langsmith-py",
+      "sdk_version": "0.16.2"
+     }
+    },
+    "id": "01a2129f-f936-7034-8ba8-7508ca55943a",
+    "inputs": {
+     "input": "It is sunny in Paris."
+    },
+    "metadata": {
+     "LANGSMITH_ENDPOINT": "http://127.0.0.1:9",
+     "LANGSMITH_PROJECT": "bridge-fixtures",
+     "LANGSMITH_TRACING": "true",
+     "revision_id": "0.9.2-dirty",
+     "thread_id": "th-1"
+    },
+    "name": "RunnableLambda",
+    "outputs": {
+     "output": "IT IS SUNNY IN PARIS."
+    },
+    "parent_run_ids": [
+     "01a2129f-f930-72fb-b506-675a4cf2e102"
+    ],
+    "run_type": "CHAIN",
+    "start_time": "2026-11-25T12:13:23.638679+00:00",
+    "status": "SUCCESS",
+    "tags": [
+     "seq:step:2",
+     "lc-tag"
+    ],
+    "trace_id": "01a2129f-f930-72fb-b506-675a4cf2e102"
+   },
+   {
+    "dotted_order": "20261125T121323632207Z01a2129f-f930-72fb-b506-675a4cf2e102.20261125T121323632623Z01a2129f-f930-72fb-b506-675ba8d0e1e1.20261125T121323636504Z01a2129f-f934-7304-b946-b37d7b87102e",
+    "end_time": "2026-11-25T12:13:23.638303+00:00",
+    "error": null,
+    "extra": {
+     "batch_size": 1,
+     "invocation_params": {
+      "_type": "openai-chat",
+      "model": "gpt-4o-mini",
+      "model_name": "gpt-4o-mini",
+      "stop": null,
+      "stream": false,
+      "temperature": 0.1,
+      "tools": [
+       {
+        "function": {
+         "description": "Weather in a city",
+         "name": "get_weather",
+         "parameters": {
+          "properties": {
+           "city": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "city"
+          ],
+          "type": "object"
+         }
+        },
+        "type": "function"
+       }
+      ]
+     },
+     "options": {
+      "stop": null
+     },
+     "runtime": {
+      "langchain_core_version": "1.6.9",
+      "langchain_version": "1.4.4",
+      "library": "langchain-core",
+      "library_version": "1.6.9",
+      "platform": "Linux-7.3.4-x86_64-with-glibc2.36",
+      "py_implementation": "CPython",
+      "runtime": "python",
+      "runtime_version": "3.12.10",
+      "sdk": "langsmith-py",
+      "sdk_version": "0.16.2"
+     }
+    },
+    "id": "01a2129f-f934-7304-b946-b37d7b87102e",
+    "inputs": {
+     "messages": [
+      [
+       {
+        "id": [
+         "langchain",
+         "schema",
+         "messages",
+         "HumanMessage"
+        ],
+        "kwargs": {
+         "content": "Weather in Paris?",
+         "type": "human"
+        },
+        "lc": 1,
+        "type": "constructor"
+       },
+       {
+        "id": [
+         "langchain",
+         "schema",
+         "messages",
+         "AIMessage"
+        ],
+        "kwargs": {
+         "additional_kwargs": {
+          "refusal": null
+         },
+         "content": "",
+         "id": "lc_run--01a2129f-f931-73b9-8669-4839d52fa403-0",
+         "invalid_tool_calls": [],
+         "response_metadata": {
+          "finish_reason": "tool_calls",
+          "id": "chatcmpl-1",
+          "logprobs": null,
+          "model_name": "gpt-4o-mini-2024-07-18",
+          "model_provider": "openai",
+          "system_fingerprint": null,
+          "token_usage": {
+           "completion_tokens": 5,
+           "completion_tokens_details": {
+            "accepted_prediction_tokens": null,
+            "audio_tokens": null,
+            "reasoning_tokens": 2,
+            "rejected_prediction_tokens": null,
+            "text_tokens": null
+           },
+           "prompt_tokens": 20,
+           "prompt_tokens_details": {
+            "audio_tokens": null,
+            "cache_write_tokens": null,
+            "cached_tokens": 4,
+            "image_tokens": null,
+            "text_tokens": null
+           },
+           "total_tokens": 25
+          }
+         },
+         "tool_calls": [
+          {
+           "args": {
+            "city": "Paris"
+           },
+           "id": "call_1",
+           "name": "get_weather",
+           "type": "tool_call"
+          }
+         ],
+         "type": "ai",
+         "usage_metadata": {
+          "input_token_details": {
+           "cache_read": 4
+          },
+          "input_tokens": 20,
+          "output_token_details": {
+           "reasoning": 2
+          },
+          "output_tokens": 5,
+          "total_tokens": 25
+         }
+        },
+        "lc": 1,
+        "type": "constructor"
+       },
+       {
+        "id": [
+         "langchain",
+         "schema",
+         "messages",
+         "ToolMessage"
+        ],
+        "kwargs": {
+         "content": "sunny",
+         "status": "success",
+         "tool_call_id": "call_1",
+         "type": "tool"
+        },
+        "lc": 1,
+        "type": "constructor"
+       }
+      ]
+     ]
+    },
+    "metadata": {
+     "LANGSMITH_ENDPOINT": "http://127.0.0.1:9",
+     "LANGSMITH_PROJECT": "bridge-fixtures",
+     "LANGSMITH_TRACING": "true",
+     "_type": "openai-chat",
+     "lc_versions": {
+      "langchain": "1.4.4",
+      "langchain-core": "1.6.9",
+      "langchain-openai": "1.7.0"
+     },
+     "ls_integration": "langchain_chat_model",
+     "ls_model_name": "gpt-4o-mini",
+     "ls_model_type": "chat",
+     "ls_provider": "openai",
+     "ls_temperature": 0.1,
+     "model": "gpt-4o-mini",
+     "model_name": "gpt-4o-mini",
+     "revision_id": "0.9.2-dirty",
+     "stop": null,
+     "stream": false,
+     "temperature": 0.1,
+     "thread_id": "th-1",
+     "usage_metadata": {
+      "input_token_details": {
+       "cache_read": 4
+      },
+      "input_tokens": 20,
+      "output_token_details": {
+       "reasoning": 2
+      },
+      "output_tokens": 5,
+      "total_tokens": 25
+     }
+    },
+    "name": "ChatOpenAI",
+    "outputs": {
+     "generations": [
+      [
+       {
+        "generation_info": {
+         "finish_reason": "stop",
+         "logprobs": null
+        },
+        "message": {
+         "id": [
+          "langchain",
+          "schema",
+          "messages",
+          "AIMessage"
+         ],
+         "kwargs": {
+          "additional_kwargs": {
+           "refusal": null
+          },
+          "content": "It is sunny in Paris.",
+          "id": "lc_run--01a2129f-f934-7304-b946-b37d7b87102e-0",
+          "invalid_tool_calls": [],
+          "response_metadata": {
+           "finish_reason": "stop",
+           "id": "chatcmpl-1",
+           "logprobs": null,
+           "model_name": "gpt-4o-mini-2024-07-18",
+           "model_provider": "openai",
+           "system_fingerprint": null,
+           "token_usage": {
+            "completion_tokens": 5,
+            "completion_tokens_details": {
+             "accepted_prediction_tokens": null,
+             "audio_tokens": null,
+             "reasoning_tokens": 2,
+             "rejected_prediction_tokens": null,
+             "text_tokens": null
+            },
+            "prompt_tokens": 20,
+            "prompt_tokens_details": {
+             "audio_tokens": null,
+             "cache_write_tokens": null,
+             "cached_tokens": 4,
+             "image_tokens": null,
+             "text_tokens": null
+            },
+            "total_tokens": 25
+           }
+          },
+          "tool_calls": [],
+          "type": "ai",
+          "usage_metadata": {
+           "input_token_details": {
+            "cache_read": 4
+           },
+           "input_tokens": 20,
+           "output_token_details": {
+            "reasoning": 2
+           },
+           "output_tokens": 5,
+           "total_tokens": 25
+          }
+         },
+         "lc": 1,
+         "type": "constructor"
+        },
+        "text": "It is sunny in Paris.",
+        "type": "ChatGeneration"
+       }
+      ]
+     ],
+     "llm_output": {
+      "id": "chatcmpl-1",
+      "model_name": "gpt-4o-mini-2024-07-18",
+      "model_provider": "openai",
+      "system_fingerprint": null,
+      "token_usage": {
+       "completion_tokens": 5,
+       "completion_tokens_details": {
+        "accepted_prediction_tokens": null,
+        "audio_tokens": null,
+        "reasoning_tokens": 2,
+        "rejected_prediction_tokens": null,
+        "text_tokens": null
+       },
+       "prompt_tokens": 20,
+       "prompt_tokens_details": {
+        "audio_tokens": null,
+        "cache_write_tokens": null,
+        "cached_tokens": 4,
+        "image_tokens": null,
+        "text_tokens": null
+       },
+       "total_tokens": 25
+      }
+     },
+     "run": null,
+     "type": "LLMResult"
+    },
+    "parent_run_ids": [
+     "01a2129f-f930-72fb-b506-675a4cf2e102",
+     "01a2129f-f930-72fb-b506-675ba8d0e1e1"
+    ],
+    "run_type": "LLM",
+    "start_time": "2026-11-25T12:13:23.636504+00:00",
+    "status": "SUCCESS",
+    "tags": [
+     "lc-tag"
+    ],
+    "trace_id": "01a2129f-f930-72fb-b506-675a4cf2e102"
+   },
+   {
+    "dotted_order": "20261125T121323632207Z01a2129f-f930-72fb-b506-675a4cf2e102.20261125T121323632623Z01a2129f-f930-72fb-b506-675ba8d0e1e1.20261125T121323635871Z01a2129f-f933-776e-9402-f1f2000b8109",
+    "end_time": "2026-11-25T12:13:23.636250+00:00",
+    "error": null,
+    "extra": {
+     "color": "green",
+     "runtime": {
+      "langchain_core_version": "1.6.9",
+      "langchain_version": "1.4.4",
+      "library": "langchain-core",
+      "library_version": "1.6.9",
+      "platform": "Linux-7.3.4-x86_64-with-glibc2.36",
+      "py_implementation": "CPython",
+      "runtime": "python",
+      "runtime_version": "3.12.10",
+      "sdk": "langsmith-py",
+      "sdk_version": "0.16.2"
+     },
+     "tool_call_id": null
+    },
+    "id": "01a2129f-f933-776e-9402-f1f2000b8109",
+    "inputs": {
+     "city": "Paris"
+    },
+    "metadata": {
+     "LANGSMITH_ENDPOINT": "http://127.0.0.1:9",
+     "LANGSMITH_PROJECT": "bridge-fixtures",
+     "LANGSMITH_TRACING": "true",
+     "revision_id": "0.9.2-dirty",
+     "thread_id": "th-1"
+    },
+    "name": "get_weather",
+    "outputs": {
+     "output": "sunny"
+    },
+    "parent_run_ids": [
+     "01a2129f-f930-72fb-b506-675a4cf2e102",
+     "01a2129f-f930-72fb-b506-675ba8d0e1e1"
+    ],
+    "run_type": "TOOL",
+    "start_time": "2026-11-25T12:13:23.635871+00:00",
+    "status": "SUCCESS",
+    "tags": [
+     "lc-tag"
+    ],
+    "trace_id": "01a2129f-f930-72fb-b506-675a4cf2e102"
+   },
+   {
+    "dotted_order": "20261125T121323632207Z01a2129f-f930-72fb-b506-675a4cf2e102.20261125T121323632623Z01a2129f-f930-72fb-b506-675ba8d0e1e1.20261125T121323633293Z01a2129f-f931-73b9-8669-4839d52fa403",
+    "end_time": "2026-11-25T12:13:23.635468+00:00",
+    "error": null,
+    "extra": {
+     "batch_size": 1,
+     "invocation_params": {
+      "_type": "openai-chat",
+      "model": "gpt-4o-mini",
+      "model_name": "gpt-4o-mini",
+      "stop": null,
+      "stream": false,
+      "temperature": 0.1,
+      "tools": [
+       {
+        "function": {
+         "description": "Weather in a city",
+         "name": "get_weather",
+         "parameters": {
+          "properties": {
+           "city": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "city"
+          ],
+          "type": "object"
+         }
+        },
+        "type": "function"
+       }
+      ]
+     },
+     "options": {
+      "stop": null
+     },
+     "runtime": {
+      "langchain_core_version": "1.6.9",
+      "langchain_version": "1.4.4",
+      "library": "langchain-core",
+      "library_version": "1.6.9",
+      "platform": "Linux-7.3.4-x86_64-with-glibc2.36",
+      "py_implementation": "CPython",
+      "runtime": "python",
+      "runtime_version": "3.12.10",
+      "sdk": "langsmith-py",
+      "sdk_version": "0.16.2"
+     },
+     "tool_call_count": 1
+    },
+    "id": "01a2129f-f931-73b9-8669-4839d52fa403",
+    "inputs": {
+     "messages": [
+      [
+       {
+        "id": [
+         "langchain",
+         "schema",
+         "messages",
+         "HumanMessage"
+        ],
+        "kwargs": {
+         "content": "Weather in Paris?",
+         "type": "human"
+        },
+        "lc": 1,
+        "type": "constructor"
+       }
+      ]
+     ]
+    },
+    "metadata": {
+     "LANGSMITH_ENDPOINT": "http://127.0.0.1:9",
+     "LANGSMITH_PROJECT": "bridge-fixtures",
+     "LANGSMITH_TRACING": "true",
+     "_type": "openai-chat",
+     "lc_versions": {
+      "langchain": "1.4.4",
+      "langchain-core": "1.6.9",
+      "langchain-openai": "1.7.0"
+     },
+     "ls_integration": "langchain_chat_model",
+     "ls_model_name": "gpt-4o-mini",
+     "ls_model_type": "chat",
+     "ls_provider": "openai",
+     "ls_temperature": 0.1,
+     "model": "gpt-4o-mini",
+     "model_name": "gpt-4o-mini",
+     "revision_id": "0.9.2-dirty",
+     "stop": null,
+     "stream": false,
+     "temperature": 0.1,
+     "thread_id": "th-1",
+     "usage_metadata": {
+      "input_token_details": {
+       "cache_read": 4
+      },
+      "input_tokens": 20,
+      "output_token_details": {
+       "reasoning": 2
+      },
+      "output_tokens": 5,
+      "total_tokens": 25
+     }
+    },
+    "name": "ChatOpenAI",
+    "outputs": {
+     "generations": [
+      [
+       {
+        "generation_info": {
+         "finish_reason": "tool_calls",
+         "logprobs": null
+        },
+        "message": {
+         "id": [
+          "langchain",
+          "schema",
+          "messages",
+          "AIMessage"
+         ],
+         "kwargs": {
+          "additional_kwargs": {
+           "refusal": null
+          },
+          "content": "",
+          "id": "lc_run--01a2129f-f931-73b9-8669-4839d52fa403-0",
+          "invalid_tool_calls": [],
+          "response_metadata": {
+           "finish_reason": "tool_calls",
+           "id": "chatcmpl-1",
+           "logprobs": null,
+           "model_name": "gpt-4o-mini-2024-07-18",
+           "model_provider": "openai",
+           "system_fingerprint": null,
+           "token_usage": {
+            "completion_tokens": 5,
+            "completion_tokens_details": {
+             "accepted_prediction_tokens": null,
+             "audio_tokens": null,
+             "reasoning_tokens": 2,
+             "rejected_prediction_tokens": null,
+             "text_tokens": null
+            },
+            "prompt_tokens": 20,
+            "prompt_tokens_details": {
+             "audio_tokens": null,
+             "cache_write_tokens": null,
+             "cached_tokens": 4,
+             "image_tokens": null,
+             "text_tokens": null
+            },
+            "total_tokens": 25
+           }
+          },
+          "tool_calls": [
+           {
+            "args": {
+             "city": "Paris"
+            },
+            "id": "call_1",
+            "name": "get_weather",
+            "type": "tool_call"
+           }
+          ],
+          "type": "ai",
+          "usage_metadata": {
+           "input_token_details": {
+            "cache_read": 4
+           },
+           "input_tokens": 20,
+           "output_token_details": {
+            "reasoning": 2
+           },
+           "output_tokens": 5,
+           "total_tokens": 25
+          }
+         },
+         "lc": 1,
+         "type": "constructor"
+        },
+        "text": "",
+        "type": "ChatGeneration"
+       }
+      ]
+     ],
+     "llm_output": {
+      "id": "chatcmpl-1",
+      "model_name": "gpt-4o-mini-2024-07-18",
+      "model_provider": "openai",
+      "system_fingerprint": null,
+      "token_usage": {
+       "completion_tokens": 5,
+       "completion_tokens_details": {
+        "accepted_prediction_tokens": null,
+        "audio_tokens": null,
+        "reasoning_tokens": 2,
+        "rejected_prediction_tokens": null,
+        "text_tokens": null
+       },
+       "prompt_tokens": 20,
+       "prompt_tokens_details": {
+        "audio_tokens": null,
+        "cache_write_tokens": null,
+        "cached_tokens": 4,
+        "image_tokens": null,
+        "text_tokens": null
+       },
+       "total_tokens": 25
+      }
+     },
+     "run": null,
+     "type": "LLMResult"
+    },
+    "parent_run_ids": [
+     "01a2129f-f930-72fb-b506-675a4cf2e102",
+     "01a2129f-f930-72fb-b506-675ba8d0e1e1"
+    ],
+    "run_type": "LLM",
+    "start_time": "2026-11-25T12:13:23.633293+00:00",
+    "status": "SUCCESS",
+    "tags": [
+     "lc-tag"
+    ],
+    "trace_id": "01a2129f-f930-72fb-b506-675a4cf2e102"
+   },
+   {
+    "dotted_order": "20261125T121323632207Z01a2129f-f930-72fb-b506-675a4cf2e102.20261125T121323632623Z01a2129f-f930-72fb-b506-675ba8d0e1e1",
+    "end_time": "2026-11-25T12:13:23.638509+00:00",
+    "error": null,
+    "extra": {
+     "runtime": {
+      "langchain_core_version": "1.6.9",
+      "langchain_version": "1.4.4",
+      "library": "langchain-core",
+      "library_version": "1.6.9",
+      "platform": "Linux-7.3.4-x86_64-with-glibc2.36",
+      "py_implementation": "CPython",
+      "runtime": "python",
+      "runtime_version": "3.12.10",
+      "sdk": "langsmith-py",
+      "sdk_version": "0.16.2"
+     }
+    },
+    "id": "01a2129f-f930-72fb-b506-675ba8d0e1e1",
+    "inputs": {
+     "input": "Weather in Paris?"
+    },
+    "metadata": {
+     "LANGSMITH_ENDPOINT": "http://127.0.0.1:9",
+     "LANGSMITH_PROJECT": "bridge-fixtures",
+     "LANGSMITH_TRACING": "true",
+     "revision_id": "0.9.2-dirty",
+     "thread_id": "th-1"
+    },
+    "name": "weather_agent",
+    "outputs": {
+     "output": "It is sunny in Paris."
+    },
+    "parent_run_ids": [
+     "01a2129f-f930-72fb-b506-675a4cf2e102"
+    ],
+    "run_type": "CHAIN",
+    "start_time": "2026-11-25T12:13:23.632623+00:00",
+    "status": "SUCCESS",
+    "tags": [
+     "lc-tag",
+     "seq:step:1"
+    ],
+    "trace_id": "01a2129f-f930-72fb-b506-675a4cf2e102"
+   },
+   {
+    "dotted_order": "20261125T121323632207Z01a2129f-f930-72fb-b506-675a4cf2e102",
+    "end_time": "2026-11-25T12:13:23.639030+00:00",
+    "error": null,
+    "extra": {
+     "runtime": {
+      "langchain_core_version": "1.6.9",
+      "langchain_version": "1.4.4",
+      "library": "langchain-core",
+      "library_version": "1.6.9",
+      "platform": "Linux-7.3.4-x86_64-with-glibc2.36",
+      "py_implementation": "CPython",
+      "runtime": "python",
+      "runtime_version": "3.12.10",
+      "sdk": "langsmith-py",
+      "sdk_version": "0.16.2"
+     }
+    },
+    "id": "01a2129f-f930-72fb-b506-675a4cf2e102",
+    "inputs": {
+     "input": "Weather in Paris?"
+    },
+    "metadata": {
+     "LANGSMITH_ENDPOINT": "http://127.0.0.1:9",
+     "LANGSMITH_PROJECT": "bridge-fixtures",
+     "LANGSMITH_TRACING": "true",
+     "revision_id": "0.9.2-dirty",
+     "thread_id": "th-1"
+    },
+    "name": "RunnableSequence",
+    "outputs": {
+     "output": "IT IS SUNNY IN PARIS."
+    },
+    "parent_run_ids": [],
+    "run_type": "CHAIN",
+    "start_time": "2026-11-25T12:13:23.632207+00:00",
+    "status": "SUCCESS",
+    "tags": [
+     "lc-tag"
+    ],
+    "trace_id": "01a2129f-f930-72fb-b506-675a4cf2e102"
+   }
+  ],
+  "spans": [
+   {
+    "attributes": {
+     "gen_ai.input.messages": "[{\"role\":\"user\",\"content\":\"Weather in Paris?\"}]",
+     "gen_ai.output.messages": "[{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_call\",\"id\":\"call_1\",\"name\":\"get_weather\",\"arguments\":{\"city\":\"Paris\"}}]}]",
+     "gen_ai.request.model": "gpt-4o-mini",
+     "gen_ai.request.temperature": 0.1,
+     "gen_ai.response.finish_reasons": [
+      "tool_call"
+     ],
+     "gen_ai.response.id": "chatcmpl-1",
+     "gen_ai.response.model": "gpt-4o-mini-2024-07-18",
+     "gen_ai.system": "openai",
+     "gen_ai.tool.definitions": "[{\"function\":{\"description\":\"Weather in a city\",\"name\":\"get_weather\",\"parameters\":{\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"],\"type\":\"object\"}},\"type\":\"function\"}]",
+     "gen_ai.usage.cache_read.input_tokens": 4,
+     "gen_ai.usage.input_tokens": 20,
+     "gen_ai.usage.output_tokens": 5,
+     "gen_ai.usage.reasoning.output_tokens": 2,
+     "langsmith.run.id": "01a2129f-f931-73b9-8669-4839d52fa403",
+     "langsmith.run.type": "llm",
+     "llm.usage.total_tokens": 25,
+     "lmnr.association.properties.session_id": "th-1",
+     "lmnr.association.properties.tags": [
+      "lc-tag"
+     ],
+     "lmnr.span.bridge.name": "langsmith",
+     "lmnr.span.type": "LLM"
+    },
+    "end_time_unix_nano": 1795608803635468000,
+    "events": [],
+    "name": "ChatOpenAI",
+    "parent_span_id": "8a16599c5971df96",
+    "span_id": "cd5036a6ff0740db",
+    "start_time_unix_nano": 1795608803633293000,
+    "trace_id": "01a2129ff93072fbb506675a4cf2e102"
+   },
+   {
+    "attributes": {
+     "gen_ai.operation.name": "execute_tool",
+     "gen_ai.tool.name": "get_weather",
+     "gen_ai.tool.type": "function",
+     "langsmith.run.id": "01a2129f-f933-776e-9402-f1f2000b8109",
+     "langsmith.run.type": "tool",
+     "lmnr.association.properties.session_id": "th-1",
+     "lmnr.association.properties.tags": [
+      "lc-tag"
+     ],
+     "lmnr.span.bridge.name": "langsmith",
+     "lmnr.span.input": "{\"city\":\"Paris\"}",
+     "lmnr.span.output": "{\"output\":\"sunny\"}",
+     "lmnr.span.type": "TOOL"
+    },
+    "end_time_unix_nano": 1795608803636250000,
+    "events": [],
+    "name": "get_weather",
+    "parent_span_id": "8a16599c5971df96",
+    "span_id": "d3036252cf17941d",
+    "start_time_unix_nano": 1795608803635871000,
+    "trace_id": "01a2129ff93072fbb506675a4cf2e102"
+   },
+   {
+    "attributes": {
+     "gen_ai.input.messages": "[{\"role\":\"user\",\"content\":\"Weather in Paris?\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_call\",\"id\":\"call_1\",\"name\":\"get_weather\",\"arguments\":{\"city\":\"Paris\"}}]},{\"role\":\"tool\",\"content\":\"sunny\",\"tool_call_id\":\"call_1\"}]",
+     "gen_ai.output.messages": "[{\"role\":\"assistant\",\"content\":\"It is sunny in Paris.\"}]",
+     "gen_ai.request.model": "gpt-4o-mini",
+     "gen_ai.request.temperature": 0.1,
+     "gen_ai.response.finish_reasons": [
+      "stop"
+     ],
+     "gen_ai.response.id": "chatcmpl-1",
+     "gen_ai.response.model": "gpt-4o-mini-2024-07-18",
+     "gen_ai.system": "openai",
+     "gen_ai.tool.definitions": "[{\"function\":{\"description\":\"Weather in a city\",\"name\":\"get_weather\",\"parameters\":{\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"],\"type\":\"object\"}},\"type\":\"function\"}]",
+     "gen_ai.usage.cache_read.input_tokens": 4,
+     "gen_ai.usage.input_tokens": 20,
+     "gen_ai.usage.output_tokens": 5,
+     "gen_ai.usage.reasoning.output_tokens": 2,
+     "langsmith.run.id": "01a2129f-f934-7304-b946-b37d7b87102e",
+     "langsmith.run.type": "llm",
+     "llm.usage.total_tokens": 25,
+     "lmnr.association.properties.session_id": "th-1",
+     "lmnr.association.properties.tags": [
+      "lc-tag"
+     ],
+     "lmnr.span.bridge.name": "langsmith",
+     "lmnr.span.type": "LLM"
+    },
+    "end_time_unix_nano": 1795608803638303000,
+    "events": [],
+    "name": "ChatOpenAI",
+    "parent_span_id": "8a16599c5971df96",
+    "span_id": "442c2f3c66c381ac",
+    "start_time_unix_nano": 1795608803636504000,
+    "trace_id": "01a2129ff93072fbb506675a4cf2e102"
+   },
+   {
+    "attributes": {
+     "gen_ai.operation.name": "execute_task",
+     "langsmith.run.id": "01a2129f-f930-72fb-b506-675ba8d0e1e1",
+     "langsmith.run.type": "chain",
+     "lmnr.association.properties.session_id": "th-1",
+     "lmnr.association.properties.tags": [
+      "lc-tag"
+     ],
+     "lmnr.span.bridge.name": "langsmith",
+     "lmnr.span.type": "DEFAULT"
+    },
+    "end_time_unix_nano": 1795608803638509000,
+    "events": [],
+    "name": "weather_agent",
+    "parent_span_id": "84750ac2e49012ef",
+    "span_id": "8a16599c5971df96",
+    "start_time_unix_nano": 1795608803632623000,
+    "trace_id": "01a2129ff93072fbb506675a4cf2e102"
+   },
+   {
+    "attributes": {
+     "gen_ai.agent.id": "01a2129f-f930-72fb-b506-675a4cf2e102",
+     "gen_ai.agent.name": "RunnableSequence",
+     "gen_ai.operation.name": "invoke_agent",
+     "langsmith.run.id": "01a2129f-f930-72fb-b506-675a4cf2e102",
+     "langsmith.run.type": "chain",
+     "lmnr.association.properties.session_id": "th-1",
+     "lmnr.association.properties.tags": [
+      "lc-tag"
+     ],
+     "lmnr.span.bridge.name": "langsmith",
+     "lmnr.span.type": "DEFAULT"
+    },
+    "end_time_unix_nano": 1795608803639030000,
+    "events": [],
+    "name": "RunnableSequence",
+    "parent_span_id": null,
+    "span_id": "84750ac2e49012ef",
+    "start_time_unix_nano": 1795608803632207000,
+    "trace_id": "01a2129ff93072fbb506675a4cf2e102"
+   }
+  ]
+ },
+ "langgraph": {
+  "runs": [
+   {
+    "dotted_order": "20261125T121332779852Z01a212a0-1ceb-737f-9b52-fe17c8d518cf.20261125T121332781813Z01a212a0-1ced-7013-978e-dfd698799d9f",
+    "end_time": "2026-11-25T12:13:32.782014+00:00",
+    "error": null,
+    "extra": {
+     "runtime": {
+      "langchain_core_version": "1.6.9",
+      "langchain_version": "1.4.4",
+      "library": "langchain-core",
+      "library_version": "1.6.9",
+      "platform": "Linux-7.3.4-x86_64-with-glibc2.36",
+      "py_implementation": "CPython",
+      "runtime": "python",
+      "runtime_version": "3.12.10",
+      "sdk": "langsmith-py",
+      "sdk_version": "0.16.2"
+     }
+    },
+    "id": "01a212a0-1ced-7013-978e-dfd698799d9f",
+    "inputs": {
+     "messages": [
+      "hi",
+      "planned"
+     ],
+     "steps_taken": 1
+    },
+    "metadata": {
+     "LANGSMITH_ENDPOINT": "http://127.0.0.1:9",
+     "LANGSMITH_PROJECT": "bridge-fixtures",
+     "LANGSMITH_TRACING": "true",
+     "langgraph_checkpoint_ns": "act:9b8c11d9-6352-a0d9-5eff-84ca76c15f54",
+     "langgraph_node": "act",
+     "langgraph_path": [
+      "__pregel_pull",
+      "act"
+     ],
+     "langgraph_step": 2,
+     "langgraph_triggers": [
+      "branch:to:act"
+     ],
+     "ls_integration": "langgraph",
+     "revision_id": "0.9.2-dirty",
+     "thread_id": "thread-42"
+    },
+    "name": "act",
+    "outputs": {
+     "messages": [
+      "hi",
+      "planned",
+      "acted"
+     ],
+     "steps_taken": 2
+    },
+    "parent_run_ids": [
+     "01a212a0-1ceb-737f-9b52-fe17c8d518cf"
+    ],
+    "run_type": "CHAIN",
+    "start_time": "2026-11-25T12:13:32.781813+00:00",
+    "status": "SUCCESS",
+    "tags": [
+     "graph:step:2"
+    ],
+    "trace_id": "01a212a0-1ceb-737f-9b52-fe17c8d518cf"
+   },
+   {
+    "dotted_order": "20261125T121332779852Z01a212a0-1ceb-737f-9b52-fe17c8d518cf.20261125T121332781128Z01a212a0-1ced-7013-978e-dfd53d9a8642",
+    "end_time": "2026-11-25T12:13:32.781351+00:00",
+    "error": null,
+    "extra": {
+     "runtime": {
+      "langchain_core_version": "1.6.9",
+      "langchain_version": "1.4.4",
+      "library": "langchain-core",
+      "library_version": "1.6.9",
+      "platform": "Linux-7.3.4-x86_64-with-glibc2.36",
+      "py_implementation": "CPython",
+      "runtime": "python",
+      "runtime_version": "3.12.10",
+      "sdk": "langsmith-py",
+      "sdk_version": "0.16.2"
+     }
+    },
+    "id": "01a212a0-1ced-7013-978e-dfd53d9a8642",
+    "inputs": {
+     "messages": [
+      "hi"
+     ],
+     "steps_taken": 0
+    },
+    "metadata": {
+     "LANGSMITH_ENDPOINT": "http://127.0.0.1:9",
+     "LANGSMITH_PROJECT": "bridge-fixtures",
+     "LANGSMITH_TRACING": "true",
+     "langgraph_checkpoint_ns": "plan:fb35646e-ba88-4e9d-8233-d62237a5aa87",
+     "langgraph_node": "plan",
+     "langgraph_path": [
+      "__pregel_pull",
+      "plan"
+     ],
+     "langgraph_step": 1,
+     "langgraph_triggers": [
+      "branch:to:plan"
+     ],
+     "ls_integration": "langgraph",
+     "revision_id": "0.9.2-dirty",
+     "thread_id": "thread-42"
+    },
+    "name": "plan",
+    "outputs": {
+     "messages": [
+      "hi",
+      "planned"
+     ],
+     "steps_taken": 1
+    },
+    "parent_run_ids": [
+     "01a212a0-1ceb-737f-9b52-fe17c8d518cf"
+    ],
+    "run_type": "CHAIN",
+    "start_time": "2026-11-25T12:13:32.781128+00:00",
+    "status": "SUCCESS",
+    "tags": [
+     "graph:step:1"
+    ],
+    "trace_id": "01a212a0-1ceb-737f-9b52-fe17c8d518cf"
+   },
+   {
+    "dotted_order": "20261125T121332779852Z01a212a0-1ceb-737f-9b52-fe17c8d518cf",
+    "end_time": "2026-11-25T12:13:32.782209+00:00",
+    "error": null,
+    "extra": {
+     "runtime": {
+      "langchain_core_version": "1.6.9",
+      "langchain_version": "1.4.4",
+      "library": "langchain-core",
+      "library_version": "1.6.9",
+      "platform": "Linux-7.3.4-x86_64-with-glibc2.36",
+      "py_implementation": "CPython",
+      "runtime": "python",
+      "runtime_version": "3.12.10",
+      "sdk": "langsmith-py",
+      "sdk_version": "0.16.2"
+     }
+    },
+    "id": "01a212a0-1ceb-737f-9b52-fe17c8d518cf",
+    "inputs": {
+     "messages": [
+      "hi"
+     ],
+     "steps_taken": 0
+    },
+    "metadata": {
+     "LANGSMITH_ENDPOINT": "http://127.0.0.1:9",
+     "LANGSMITH_PROJECT": "bridge-fixtures",
+     "LANGSMITH_TRACING": "true",
+     "ls_integration": "langgraph",
+     "revision_id": "0.9.2-dirty",
+     "thread_id": "thread-42"
+    },
+    "name": "LangGraph",
+    "outputs": {
+     "messages": [
+      "hi",
+      "planned",
+      "acted"
+     ],
+     "steps_taken": 2
+    },
+    "parent_run_ids": [],
+    "run_type": "CHAIN",
+    "start_time": "2026-11-25T12:13:32.779852+00:00",
+    "status": "SUCCESS",
+    "tags": [],
+    "trace_id": "01a212a0-1ceb-737f-9b52-fe17c8d518cf"
+   }
+  ],
+  "spans": [
+   {
+    "attributes": {
+     "gen_ai.operation.name": "execute_task",
+     "langsmith.run.id": "01a212a0-1ced-7013-978e-dfd53d9a8642",
+     "langsmith.run.type": "chain",
+     "lmnr.association.properties.session_id": "thread-42",
+     "lmnr.span.bridge.name": "langsmith",
+     "lmnr.span.input": "{\"steps_taken\":0}",
+     "lmnr.span.output": "{\"steps_taken\":1}",
+     "lmnr.span.type": "DEFAULT"
+    },
+    "end_time_unix_nano": 1795608812781351000,
+    "events": [],
+    "name": "plan",
+    "parent_span_id": "712031341ffac790",
+    "span_id": "18a6dc7e17dd8c26",
+    "start_time_unix_nano": 1795608812781128000,
+    "trace_id": "01a212a01ceb737f9b52fe17c8d518cf"
+   },
+   {
+    "attributes": {
+     "gen_ai.operation.name": "execute_task",
+     "langsmith.run.id": "01a212a0-1ced-7013-978e-dfd698799d9f",
+     "langsmith.run.type": "chain",
+     "lmnr.association.properties.session_id": "thread-42",
+     "lmnr.span.bridge.name": "langsmith",
+     "lmnr.span.input": "{\"steps_taken\":1}",
+     "lmnr.span.output": "{\"steps_taken\":2}",
+     "lmnr.span.type": "DEFAULT"
+    },
+    "end_time_unix_nano": 1795608812782014000,
+    "events": [],
+    "name": "act",
+    "parent_span_id": "712031341ffac790",
+    "span_id": "6ffc3bc842abeed5",
+    "start_time_unix_nano": 1795608812781813000,
+    "trace_id": "01a212a01ceb737f9b52fe17c8d518cf"
+   },
+   {
+    "attributes": {
+     "gen_ai.agent.id": "01a212a0-1ceb-737f-9b52-fe17c8d518cf",
+     "gen_ai.agent.name": "LangGraph",
+     "gen_ai.operation.name": "invoke_agent",
+     "langsmith.run.id": "01a212a0-1ceb-737f-9b52-fe17c8d518cf",
+     "langsmith.run.type": "chain",
+     "lmnr.association.properties.session_id": "thread-42",
+     "lmnr.span.bridge.name": "langsmith",
+     "lmnr.span.input": "{\"steps_taken\":0}",
+     "lmnr.span.output": "{\"steps_taken\":2}",
+     "lmnr.span.type": "DEFAULT"
+    },
+    "end_time_unix_nano": 1795608812782209000,
+    "events": [],
+    "name": "LangGraph",
+    "parent_span_id": null,
+    "span_id": "712031341ffac790",
+    "start_time_unix_nano": 1795608812779852000,
+    "trace_id": "01a212a01ceb737f9b52fe17c8d518cf"
+   }
+  ]
+ },
+ "traceable": {
+  "runs": [
+   {
+    "dotted_order": "20261125T121226586362Z01a2129f-1a5a-7056-a34b-d9f18243e1d4.20261125T121226596653Z01a2129f-1a64-7944-ad36-859835a6cc8d",
+    "end_time": "2026-11-25T12:12:26.596822+00:00",
+    "error": null,
+    "extra": {
+     "runtime": {
+      "langchain_core_version": "1.6.9",
+      "langchain_version": "1.4.4",
+      "library": "langsmith",
+      "platform": "Linux-7.3.4-x86_64-with-glibc2.36",
+      "py_implementation": "CPython",
+      "runtime": "python",
+      "runtime_version": "3.12.10",
+      "sdk": "langsmith-py",
+      "sdk_version": "0.16.2"
+     }
+    },
+    "id": "01a2129f-1a64-7944-ad36-859835a6cc8d",
+    "inputs": {
+     "messages": [
+      {
+       "content": "be brief",
+       "role": "system"
+      },
+      {
+       "content": "hello",
+       "role": "user"
+      }
+     ]
+    },
+    "metadata": {
+     "LANGSMITH_ENDPOINT": "http://127.0.0.1:9",
+     "LANGSMITH_PROJECT": "bridge-fixtures",
+     "LANGSMITH_TRACING": "true",
+     "env": "test",
+     "ls_method": "traceable",
+     "ls_model_name": "gpt-4o",
+     "ls_provider": "openai",
+     "revision_id": "0.9.2-dirty",
+     "session_id": "s-1",
+     "usage_metadata": {
+      "input_tokens": 3,
+      "output_tokens": 2,
+      "total_tokens": 5
+     },
+     "user_id": "u-1"
+    },
+    "name": "llm",
+    "outputs": {
+     "choices": [
+      {
+       "message": {
+        "content": "hi",
+        "role": "assistant"
+       }
+      }
+     ],
+     "usage_metadata": {
+      "input_tokens": 3,
+      "output_tokens": 2,
+      "total_tokens": 5
+     }
+    },
+    "parent_run_ids": [
+     "01a2129f-1a5a-7056-a34b-d9f18243e1d4"
+    ],
+    "run_type": "LLM",
+    "start_time": "2026-11-25T12:12:26.596653+00:00",
+    "status": "SUCCESS",
+    "tags": [
+     "t1"
+    ],
+    "trace_id": "01a2129f-1a5a-7056-a34b-d9f18243e1d4"
+   },
+   {
+    "dotted_order": "20261125T121226586362Z01a2129f-1a5a-7056-a34b-d9f18243e1d4.20261125T121226596210Z01a2129f-1a64-7224-81a4-e497150cdbba",
+    "end_time": "2026-11-25T12:12:26.596501+00:00",
+    "error": null,
+    "extra": {
+     "runtime": {
+      "langchain_core_version": "1.6.9",
+      "langchain_version": "1.4.4",
+      "library": "langsmith",
+      "platform": "Linux-7.3.4-x86_64-with-glibc2.36",
+      "py_implementation": "CPython",
+      "runtime": "python",
+      "runtime_version": "3.12.10",
+      "sdk": "langsmith-py",
+      "sdk_version": "0.16.2"
+     }
+    },
+    "id": "01a2129f-1a64-7224-81a4-e497150cdbba",
+    "inputs": {
+     "query": "hello"
+    },
+    "metadata": {
+     "LANGSMITH_ENDPOINT": "http://127.0.0.1:9",
+     "LANGSMITH_PROJECT": "bridge-fixtures",
+     "LANGSMITH_TRACING": "true",
+     "env": "test",
+     "ls_method": "traceable",
+     "revision_id": "0.9.2-dirty",
+     "session_id": "s-1",
+     "user_id": "u-1"
+    },
+    "name": "search",
+    "outputs": {
+     "output": [
+      "a",
+      "b"
+     ]
+    },
+    "parent_run_ids": [
+     "01a2129f-1a5a-7056-a34b-d9f18243e1d4"
+    ],
+    "run_type": "TOOL",
+    "start_time": "2026-11-25T12:12:26.596210+00:00",
+    "status": "SUCCESS",
+    "tags": [
+     "t1"
+    ],
+    "trace_id": "01a2129f-1a5a-7056-a34b-d9f18243e1d4"
+   },
+   {
+    "dotted_order": "20261125T121226586362Z01a2129f-1a5a-7056-a34b-d9f18243e1d4",
+    "end_time": "2026-11-25T12:12:26.596890+00:00",
+    "error": null,
+    "extra": {
+     "runtime": {
+      "langchain_core_version": "1.6.9",
+      "langchain_version": "1.4.4",
+      "library": "langsmith",
+      "platform": "Linux-7.3.4-x86_64-with-glibc2.36",
+      "py_implementation": "CPython",
+      "runtime": "python",
+      "runtime_version": "3.12.10",
+      "sdk": "langsmith-py",
+      "sdk_version": "0.16.2"
+     }
+    },
+    "id": "01a2129f-1a5a-7056-a34b-d9f18243e1d4",
+    "inputs": {
+     "q": "hello"
+    },
+    "metadata": {
+     "LANGSMITH_ENDPOINT": "http://127.0.0.1:9",
+     "LANGSMITH_PROJECT": "bridge-fixtures",
+     "LANGSMITH_TRACING": "true",
+     "env": "test",
+     "ls_method": "traceable",
+     "revision_id": "0.9.2-dirty",
+     "session_id": "s-1",
+     "usage_metadata": {
+      "input_tokens": 3,
+      "output_tokens": 2,
+      "total_tokens": 5
+     },
+     "user_id": "u-1"
+    },
+    "name": "agent",
+    "outputs": {
+     "choices": [
+      {
+       "message": {
+        "content": "hi",
+        "role": "assistant"
+       }
+      }
+     ],
+     "usage_metadata": {
+      "input_tokens": 3,
+      "output_tokens": 2,
+      "total_tokens": 5
+     }
+    },
+    "parent_run_ids": [],
+    "run_type": "CHAIN",
+    "start_time": "2026-11-25T12:12:26.586362+00:00",
+    "status": "SUCCESS",
+    "tags": [
+     "t1"
+    ],
+    "trace_id": "01a2129f-1a5a-7056-a34b-d9f18243e1d4"
+   }
+  ],
+  "spans": [
+   {
+    "attributes": {
+     "gen_ai.operation.name": "execute_tool",
+     "gen_ai.tool.name": "search",
+     "gen_ai.tool.type": "function",
+     "langsmith.run.id": "01a2129f-1a64-7224-81a4-e497150cdbba",
+     "langsmith.run.type": "tool",
+     "lmnr.association.properties.session_id": "s-1",
+     "lmnr.association.properties.tags": [
+      "t1"
+     ],
+     "lmnr.association.properties.user_id": "u-1",
+     "lmnr.span.bridge.name": "langsmith",
+     "lmnr.span.input": "{\"query\":\"hello\"}",
+     "lmnr.span.output": "{\"output\":[\"a\",\"b\"]}",
+     "lmnr.span.type": "TOOL"
+    },
+    "end_time_unix_nano": 1795608746596501000,
+    "events": [],
+    "name": "search",
+    "parent_span_id": "268b87869f0e48d4",
+    "span_id": "1e5fc78e7fa8ec25",
+    "start_time_unix_nano": 1795608746596210000,
+    "trace_id": "01a2129f1a5a7056a34bd9f18243e1d4"
+   },
+   {
+    "attributes": {
+     "gen_ai.input.messages": "[{\"role\":\"system\",\"content\":\"be brief\"},{\"role\":\"user\",\"content\":\"hello\"}]",
+     "gen_ai.output.messages": "[{\"role\":\"assistant\",\"content\":\"hi\"}]",
+     "gen_ai.request.model": "gpt-4o",
+     "gen_ai.system": "openai",
+     "gen_ai.usage.input_tokens": 3,
+     "gen_ai.usage.output_tokens": 2,
+     "langsmith.run.id": "01a2129f-1a64-7944-ad36-859835a6cc8d",
+     "langsmith.run.type": "llm",
+     "llm.usage.total_tokens": 5,
+     "lmnr.association.properties.session_id": "s-1",
+     "lmnr.association.properties.tags": [
+      "t1"
+     ],
+     "lmnr.association.properties.user_id": "u-1",
+     "lmnr.span.bridge.name": "langsmith",
+     "lmnr.span.type": "LLM"
+    },
+    "end_time_unix_nano": 1795608746596822000,
+    "events": [],
+    "name": "llm",
+    "parent_span_id": "268b87869f0e48d4",
+    "span_id": "44b9a95c3bcc9e1e",
+    "start_time_unix_nano": 1795608746596653000,
+    "trace_id": "01a2129f1a5a7056a34bd9f18243e1d4"
+   },
+   {
+    "attributes": {
+     "langsmith.run.id": "01a2129f-1a5a-7056-a34b-d9f18243e1d4",
+     "langsmith.run.type": "chain",
+     "lmnr.association.properties.session_id": "s-1",
+     "lmnr.association.properties.tags": [
+      "t1"
+     ],
+     "lmnr.association.properties.user_id": "u-1",
+     "lmnr.span.bridge.name": "langsmith",
+     "lmnr.span.input": "{\"q\":\"hello\"}",
+     "lmnr.span.output": "{\"choices\":[{\"message\":{\"content\":\"hi\",\"role\":\"assistant\"}}],\"usage_metadata\":{\"input_tokens\":3,\"output_tokens\":2,\"total_tokens\":5}}",
+     "lmnr.span.type": "DEFAULT"
+    },
+    "end_time_unix_nano": 1795608746596890000,
+    "events": [],
+    "name": "agent",
+    "parent_span_id": null,
+    "span_id": "268b87869f0e48d4",
+    "start_time_unix_nano": 1795608746586362000,
+    "trace_id": "01a2129f1a5a7056a34bd9f18243e1d4"
+   }
+  ]
+ },
+ "traceable_error": {
+  "runs": [
+   {
+    "dotted_order": "20261125T121235655655Z01a2129f-3dc7-7c2a-af77-56c6f288f54c",
+    "end_time": "2026-11-25T12:12:35.656259+00:00",
+    "error": "ValueError('bad input')\n\nTraceback (most recent call last):\n  File \"record.py\", line 227, in boom\n    raise ValueError(\"bad input\")\nValueError: bad input\n",
+    "extra": {
+     "runtime": {
+      "langchain_core_version": "1.6.9",
+      "langchain_version": "1.4.4",
+      "library": "langsmith",
+      "platform": "Linux-7.3.4-x86_64-with-glibc2.36",
+      "py_implementation": "CPython",
+      "runtime": "python",
+      "runtime_version": "3.12.10",
+      "sdk": "langsmith-py",
+      "sdk_version": "0.16.2"
+     }
+    },
+    "id": "01a2129f-3dc7-7c2a-af77-56c6f288f54c",
+    "inputs": {
+     "x": 1
+    },
+    "metadata": {
+     "LANGSMITH_ENDPOINT": "http://127.0.0.1:9",
+     "LANGSMITH_PROJECT": "bridge-fixtures",
+     "LANGSMITH_TRACING": "true",
+     "ls_method": "traceable",
+     "revision_id": "0.9.2-dirty"
+    },
+    "name": "boom",
+    "outputs": {
+     "output": null
+    },
+    "parent_run_ids": [],
+    "run_type": "CHAIN",
+    "start_time": "2026-11-25T12:12:35.655655+00:00",
+    "status": "ERROR",
+    "tags": [],
+    "trace_id": "01a2129f-3dc7-7c2a-af77-56c6f288f54c"
+   }
+  ],
+  "spans": [
+   {
+    "attributes": {
+     "error.type": "ValueError",
+     "langsmith.run.id": "01a2129f-3dc7-7c2a-af77-56c6f288f54c",
+     "langsmith.run.type": "chain",
+     "lmnr.span.bridge.name": "langsmith",
+     "lmnr.span.input": "{\"x\":1}",
+     "lmnr.span.output": "{\"output\":null}",
+     "lmnr.span.type": "DEFAULT"
+    },
+    "end_time_unix_nano": 1795608755656259000,
+    "events": [
+     {
+      "attributes": {
+       "exception.message": "bad input",
+       "exception.stacktrace": "Traceback (most recent call last):\n  File \"record.py\", line 227, in boom\n    raise ValueError(\"bad input\")\nValueError: bad input",
+       "exception.type": "ValueError"
+      },
+      "name": "exception"
+     }
+    ],
+    "name": "boom",
+    "parent_span_id": null,
+    "span_id": "5792802a8a2ea470",
+    "start_time_unix_nano": 1795608755655655000,
+    "trace_id": "01a2129f3dc77c2aaf7756c6f288f54c"
+   }
+  ]
+ },
+ "wrap_anthropic_tools": {
+  "runs": [
+   {
+    "dotted_order": "20261125T121314430066Z01a2129f-d53e-7e3c-88b3-39059c3ef08a",
+    "end_time": "2026-11-25T12:13:14.431743+00:00",
+    "error": null,
+    "extra": {
+     "runtime": {
+      "langchain_core_version": "1.6.9",
+      "langchain_version": "1.4.4",
+      "library": "langsmith",
+      "platform": "Linux-7.3.4-x86_64-with-glibc2.36",
+      "py_implementation": "CPython",
+      "runtime": "python",
+      "runtime_version": "3.12.10",
+      "sdk": "langsmith-py",
+      "sdk_version": "0.16.2"
+     }
+    },
+    "id": "01a2129f-d53e-7e3c-88b3-39059c3ef08a",
+    "inputs": {
+     "max_tokens": 100,
+     "messages": [
+      {
+       "content": "Weather in Paris?",
+       "role": "user"
+      },
+      {
+       "content": [
+        {
+         "citations": null,
+         "text": "Let me check.",
+         "type": "text"
+        },
+        {
+         "caller": null,
+         "id": "toolu_1",
+         "input": {
+          "city": "Paris"
+         },
+         "name": "get_weather",
+         "toolset_name": null,
+         "type": "tool_use"
+        }
+       ],
+       "role": "assistant"
+      },
+      {
+       "content": [
+        {
+         "content": "sunny",
+         "tool_use_id": "toolu_1",
+         "type": "tool_result"
+        }
+       ],
+       "role": "user"
+      }
+     ],
+     "model": "claude-sonnet-4-5",
+     "tools": [
+      {
+       "description": "Weather",
+       "input_schema": {
+        "properties": {
+         "city": {
+          "type": "string"
+         }
+        },
+        "type": "object"
+       },
+       "name": "get_weather"
+      }
+     ]
+    },
+    "metadata": {
+     "LANGSMITH_ENDPOINT": "http://127.0.0.1:9",
+     "LANGSMITH_PROJECT": "bridge-fixtures",
+     "LANGSMITH_TRACING": "true",
+     "ls_invocation_params": {},
+     "ls_max_tokens": 100,
+     "ls_method": "traceable",
+     "ls_model_name": "claude-sonnet-4-5",
+     "ls_model_type": "chat",
+     "ls_provider": "anthropic",
+     "revision_id": "0.9.2-dirty",
+     "usage_metadata": {
+      "input_token_details": {
+       "cache_creation": 2,
+       "cache_read": 5
+      },
+      "input_tokens": 37,
+      "output_tokens": 10,
+      "total_tokens": 47
+     }
+    },
+    "name": "ChatAnthropic",
+    "outputs": {
+     "container": null,
+     "content": [
+      {
+       "citations": null,
+       "text": "Sunny.",
+       "type": "text"
+      }
+     ],
+     "diagnostics": null,
+     "id": "msg_1",
+     "model": "claude-sonnet-4-5",
+     "role": "assistant",
+     "stop_details": null,
+     "stop_reason": "end_turn",
+     "stop_sequence": null,
+     "usage_metadata": {
+      "input_token_details": {
+       "cache_creation": 2,
+       "cache_read": 5
+      },
+      "input_tokens": 37,
+      "output_tokens": 10,
+      "total_tokens": 47
+     }
+    },
+    "parent_run_ids": [],
+    "run_type": "LLM",
+    "start_time": "2026-11-25T12:13:14.430066+00:00",
+    "status": "SUCCESS",
+    "tags": [],
+    "trace_id": "01a2129f-d53e-7e3c-88b3-39059c3ef08a"
+   },
+   {
+    "dotted_order": "20261125T121314417933Z01a2129f-d531-73ac-a8e9-e96d9008c507",
+    "end_time": "2026-11-25T12:13:14.428342+00:00",
+    "error": null,
+    "extra": {
+     "runtime": {
+      "langchain_core_version": "1.6.9",
+      "langchain_version": "1.4.4",
+      "library": "langsmith",
+      "platform": "Linux-7.3.4-x86_64-with-glibc2.36",
+      "py_implementation": "CPython",
+      "runtime": "python",
+      "runtime_version": "3.12.10",
+      "sdk": "langsmith-py",
+      "sdk_version": "0.16.2"
+     }
+    },
+    "id": "01a2129f-d531-73ac-a8e9-e96d9008c507",
+    "inputs": {
+     "max_tokens": 100,
+     "messages": [
+      {
+       "content": "Be brief",
+       "role": "system"
+      },
+      {
+       "content": "Weather in Paris?",
+       "role": "user"
+      }
+     ],
+     "model": "claude-sonnet-4-5",
+     "tools": [
+      {
+       "description": "Weather",
+       "input_schema": {
+        "properties": {
+         "city": {
+          "type": "string"
+         }
+        },
+        "type": "object"
+       },
+       "name": "get_weather"
+      }
+     ]
+    },
+    "metadata": {
+     "LANGSMITH_ENDPOINT": "http://127.0.0.1:9",
+     "LANGSMITH_PROJECT": "bridge-fixtures",
+     "LANGSMITH_TRACING": "true",
+     "ls_invocation_params": {},
+     "ls_max_tokens": 100,
+     "ls_method": "traceable",
+     "ls_model_name": "claude-sonnet-4-5",
+     "ls_model_type": "chat",
+     "ls_provider": "anthropic",
+     "revision_id": "0.9.2-dirty",
+     "usage_metadata": {
+      "input_token_details": {
+       "cache_creation": 2,
+       "cache_read": 5
+      },
+      "input_tokens": 37,
+      "output_tokens": 10,
+      "total_tokens": 47
+     }
+    },
+    "name": "ChatAnthropic",
+    "outputs": {
+     "container": null,
+     "content": "Let me check.",
+     "diagnostics": null,
+     "id": "msg_1",
+     "model": "claude-sonnet-4-5",
+     "role": "assistant",
+     "stop_details": null,
+     "stop_reason": "tool_use",
+     "stop_sequence": null,
+     "tool_calls": [
+      {
+       "function": {
+        "arguments": "{\"city\":\"Paris\"}",
+        "name": "get_weather"
+       },
+       "id": "toolu_1",
+       "index": 0,
+       "type": "function"
+      }
+     ],
+     "usage_metadata": {
+      "input_token_details": {
+       "cache_creation": 2,
+       "cache_read": 5
+      },
+      "input_tokens": 37,
+      "output_tokens": 10,
+      "total_tokens": 47
+     }
+    },
+    "parent_run_ids": [],
+    "run_type": "LLM",
+    "start_time": "2026-11-25T12:13:14.417933+00:00",
+    "status": "SUCCESS",
+    "tags": [],
+    "trace_id": "01a2129f-d531-73ac-a8e9-e96d9008c507"
+   }
+  ],
+  "spans": [
+   {
+    "attributes": {
+     "gen_ai.input.messages": "[{\"role\":\"system\",\"content\":\"Be brief\"},{\"role\":\"user\",\"content\":\"Weather in Paris?\"}]",
+     "gen_ai.output.messages": "[{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Let me check.\"},{\"type\":\"tool_call\",\"id\":\"toolu_1\",\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\":\\\"Paris\\\"}\"}]}]",
+     "gen_ai.request.max_tokens": 100,
+     "gen_ai.request.model": "claude-sonnet-4-5",
+     "gen_ai.response.finish_reasons": [
+      "tool_call"
+     ],
+     "gen_ai.response.id": "msg_1",
+     "gen_ai.response.model": "claude-sonnet-4-5",
+     "gen_ai.system": "anthropic",
+     "gen_ai.tool.definitions": "[{\"description\":\"Weather\",\"input_schema\":{\"properties\":{\"city\":{\"type\":\"string\"}},\"type\":\"object\"},\"name\":\"get_weather\"}]",
+     "gen_ai.usage.cache_read.input_tokens": 5,
+     "gen_ai.usage.cache_write.input_tokens": 2,
+     "gen_ai.usage.input_tokens": 37,
+     "gen_ai.usage.output_tokens": 10,
+     "langsmith.run.id": "01a2129f-d531-73ac-a8e9-e96d9008c507",
+     "langsmith.run.type": "llm",
+     "llm.usage.total_tokens": 47,
+     "lmnr.span.bridge.name": "langsmith",
+     "lmnr.span.type": "LLM"
+    },
+    "end_time_unix_nano": 1795608794428342000,
+    "events": [],
+    "name": "ChatAnthropic",
+    "parent_span_id": null,
+    "span_id": "ff3503e3eddca2ef",
+    "start_time_unix_nano": 1795608794417933000,
+    "trace_id": "01a2129fd53173aca8e9e96d9008c507"
+   },
+   {
+    "attributes": {
+     "gen_ai.input.messages": "[{\"role\":\"user\",\"content\":\"Weather in Paris?\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Let me check.\"},{\"type\":\"tool_call\",\"id\":\"toolu_1\",\"name\":\"get_weather\",\"arguments\":{\"city\":\"Paris\"}}]},{\"role\":\"tool\",\"content\":\"sunny\",\"tool_call_id\":\"toolu_1\"}]",
+     "gen_ai.output.messages": "[{\"role\":\"assistant\",\"content\":\"Sunny.\"}]",
+     "gen_ai.request.max_tokens": 100,
+     "gen_ai.request.model": "claude-sonnet-4-5",
+     "gen_ai.response.finish_reasons": [
+      "stop"
+     ],
+     "gen_ai.response.id": "msg_1",
+     "gen_ai.response.model": "claude-sonnet-4-5",
+     "gen_ai.system": "anthropic",
+     "gen_ai.tool.definitions": "[{\"description\":\"Weather\",\"input_schema\":{\"properties\":{\"city\":{\"type\":\"string\"}},\"type\":\"object\"},\"name\":\"get_weather\"}]",
+     "gen_ai.usage.cache_read.input_tokens": 5,
+     "gen_ai.usage.cache_write.input_tokens": 2,
+     "gen_ai.usage.input_tokens": 37,
+     "gen_ai.usage.output_tokens": 10,
+     "langsmith.run.id": "01a2129f-d53e-7e3c-88b3-39059c3ef08a",
+     "langsmith.run.type": "llm",
+     "llm.usage.total_tokens": 47,
+     "lmnr.span.bridge.name": "langsmith",
+     "lmnr.span.type": "LLM"
+    },
+    "end_time_unix_nano": 1795608794431743000,
+    "events": [],
+    "name": "ChatAnthropic",
+    "parent_span_id": null,
+    "span_id": "1b81c929bfd136f5",
+    "start_time_unix_nano": 1795608794430066000,
+    "trace_id": "01a2129fd53e7e3c88b339059c3ef08a"
+   }
+  ]
+ },
+ "wrap_openai_responses": {
+  "runs": [
+   {
+    "dotted_order": "20261125T121304537704Z01a2129f-ae99-7ddd-bcd4-c416d44a591e",
+    "end_time": "2026-11-25T12:13:04.577891+00:00",
+    "error": null,
+    "extra": {
+     "runtime": {
+      "langchain_core_version": "1.6.9",
+      "langchain_version": "1.4.4",
+      "library": "langsmith",
+      "platform": "Linux-7.3.4-x86_64-with-glibc2.36",
+      "py_implementation": "CPython",
+      "runtime": "python",
+      "runtime_version": "3.12.10",
+      "sdk": "langsmith-py",
+      "sdk_version": "0.16.2"
+     }
+    },
+    "id": "01a2129f-ae99-7ddd-bcd4-c416d44a591e",
+    "inputs": {
+     "input": "Hi",
+     "instructions": "Be nice",
+     "model": "gpt-4.1-mini"
+    },
+    "metadata": {
+     "LANGSMITH_ENDPOINT": "http://127.0.0.1:9",
+     "LANGSMITH_PROJECT": "bridge-fixtures",
+     "LANGSMITH_TRACING": "true",
+     "ls_agent_type": "root",
+     "ls_invocation_params": {
+      "use_responses_api": true
+     },
+     "ls_method": "traceable",
+     "ls_model_name": "gpt-4.1-mini",
+     "ls_model_type": "chat",
+     "ls_provider": "openai",
+     "revision_id": "0.9.2-dirty",
+     "usage_metadata": {
+      "input_token_details": {
+       "cache_read": 0
+      },
+      "input_tokens": 10,
+      "output_token_details": {
+       "reasoning": 0
+      },
+      "output_tokens": 3,
+      "total_tokens": 13
+     }
+    },
+    "name": "ChatOpenAI",
+    "outputs": {
+     "created_at": 1.0,
+     "id": "resp_1",
+     "model": "gpt-4.1-mini",
+     "object": "response",
+     "output": [
+      {
+       "content": [
+        {
+         "annotations": [],
+         "text": "Hi!",
+         "type": "output_text"
+        }
+       ],
+       "id": "msg_1",
+       "role": "assistant",
+       "status": "completed",
+       "type": "message"
+      }
+     ],
+     "parallel_tool_calls": true,
+     "status": "completed",
+     "tool_choice": "auto",
+     "tools": [],
+     "usage_metadata": {
+      "input_token_details": {
+       "cache_read": 0
+      },
+      "input_tokens": 10,
+      "output_token_details": {
+       "reasoning": 0
+      },
+      "output_tokens": 3,
+      "total_tokens": 13
+     }
+    },
+    "parent_run_ids": [],
+    "run_type": "LLM",
+    "start_time": "2026-11-25T12:13:04.537704+00:00",
+    "status": "SUCCESS",
+    "tags": [],
+    "trace_id": "01a2129f-ae99-7ddd-bcd4-c416d44a591e"
+   }
+  ],
+  "spans": [
+   {
+    "attributes": {
+     "gen_ai.input.messages": "[{\"role\":\"system\",\"content\":\"Be nice\"},{\"role\":\"user\",\"content\":\"Hi\"}]",
+     "gen_ai.output.messages": "[{\"role\":\"assistant\",\"content\":\"Hi!\"}]",
+     "gen_ai.request.model": "gpt-4.1-mini",
+     "gen_ai.response.id": "resp_1",
+     "gen_ai.response.model": "gpt-4.1-mini",
+     "gen_ai.system": "openai",
+     "gen_ai.usage.cache_read.input_tokens": 0,
+     "gen_ai.usage.input_tokens": 10,
+     "gen_ai.usage.output_tokens": 3,
+     "gen_ai.usage.reasoning.output_tokens": 0,
+     "langsmith.run.id": "01a2129f-ae99-7ddd-bcd4-c416d44a591e",
+     "langsmith.run.type": "llm",
+     "llm.usage.total_tokens": 13,
+     "lmnr.span.bridge.name": "langsmith",
+     "lmnr.span.type": "LLM"
+    },
+    "end_time_unix_nano": 1795608784577891000,
+    "events": [],
+    "name": "ChatOpenAI",
+    "parent_span_id": null,
+    "span_id": "42b7ec6180131920",
+    "start_time_unix_nano": 1795608784537704000,
+    "trace_id": "01a2129fae997dddbcd4c416d44a591e"
+   }
+  ]
+ },
+ "wrap_openai_stream": {
+  "runs": [
+   {
+    "dotted_order": "20261125T121255322199Z01a2129f-8a9a-7633-9fa4-f3e491abb32a",
+    "end_time": "2026-11-25T12:12:55.326484+00:00",
+    "error": null,
+    "extra": {
+     "runtime": {
+      "langchain_core_version": "1.6.9",
+      "langchain_version": "1.4.4",
+      "library": "langsmith",
+      "platform": "Linux-7.3.4-x86_64-with-glibc2.36",
+      "py_implementation": "CPython",
+      "runtime": "python",
+      "runtime_version": "3.12.10",
+      "sdk": "langsmith-py",
+      "sdk_version": "0.16.2"
+     }
+    },
+    "id": "01a2129f-8a9a-7633-9fa4-f3e491abb32a",
+    "inputs": {
+     "messages": [
+      {
+       "content": "Say hello",
+       "role": "user"
+      }
+     ],
+     "model": "gpt-4o-mini",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     }
+    },
+    "metadata": {
+     "LANGSMITH_ENDPOINT": "http://127.0.0.1:9",
+     "LANGSMITH_PROJECT": "bridge-fixtures",
+     "LANGSMITH_TRACING": "true",
+     "ls_agent_type": "root",
+     "ls_invocation_params": {
+      "stream_options": {
+       "include_usage": true
+      }
+     },
+     "ls_method": "traceable",
+     "ls_model_name": "gpt-4o-mini",
+     "ls_model_type": "chat",
+     "ls_provider": "openai",
+     "revision_id": "0.9.2-dirty",
+     "usage_metadata": {
+      "input_token_details": {},
+      "input_tokens": 7,
+      "output_token_details": {},
+      "output_tokens": 2,
+      "total_tokens": 9
+     }
+    },
+    "name": "ChatOpenAI",
+    "outputs": {
+     "choices": [
+      {
+       "finish_reason": "stop",
+       "index": 0,
+       "message": {
+        "content": "Hello",
+        "role": "assistant"
+       }
+      }
+     ],
+     "created": 1,
+     "id": "chatcmpl-2",
+     "model": "gpt-4o-mini",
+     "moderation": null,
+     "obfuscation": null,
+     "object": "chat.completion.chunk",
+     "service_tier": null,
+     "system_fingerprint": null,
+     "usage_metadata": {
+      "input_token_details": {},
+      "input_tokens": 7,
+      "output_token_details": {},
+      "output_tokens": 2,
+      "total_tokens": 9
+     }
+    },
+    "parent_run_ids": [],
+    "run_type": "LLM",
+    "start_time": "2026-11-25T12:12:55.322199+00:00",
+    "status": "SUCCESS",
+    "tags": [],
+    "trace_id": "01a2129f-8a9a-7633-9fa4-f3e491abb32a"
+   }
+  ],
+  "spans": [
+   {
+    "attributes": {
+     "gen_ai.input.messages": "[{\"role\":\"user\",\"content\":\"Say hello\"}]",
+     "gen_ai.output.messages": "[{\"role\":\"assistant\",\"content\":\"Hello\"}]",
+     "gen_ai.request.model": "gpt-4o-mini",
+     "gen_ai.response.finish_reasons": [
+      "stop"
+     ],
+     "gen_ai.response.id": "chatcmpl-2",
+     "gen_ai.response.model": "gpt-4o-mini",
+     "gen_ai.system": "openai",
+     "gen_ai.usage.input_tokens": 7,
+     "gen_ai.usage.output_tokens": 2,
+     "langsmith.run.id": "01a2129f-8a9a-7633-9fa4-f3e491abb32a",
+     "langsmith.run.type": "llm",
+     "llm.usage.total_tokens": 9,
+     "lmnr.span.bridge.name": "langsmith",
+     "lmnr.span.type": "LLM"
+    },
+    "end_time_unix_nano": 1795608775326484000,
+    "events": [],
+    "name": "ChatOpenAI",
+    "parent_span_id": null,
+    "span_id": "576860c0d7fe667e",
+    "start_time_unix_nano": 1795608775322199000,
+    "trace_id": "01a2129f8a9a76339fa4f3e491abb32a"
+   }
+  ]
+ },
+ "wrap_openai_tools": {
+  "runs": [
+   {
+    "dotted_order": "20261125T121246196160Z01a2129f-66f4-7958-9873-7b89d223c17e.20261125T121246233791Z01a2129f-6719-7b9a-9717-972cb72770df",
+    "end_time": "2026-11-25T12:12:46.235644+00:00",
+    "error": null,
+    "extra": {
+     "runtime": {
+      "langchain_core_version": "1.6.9",
+      "langchain_version": "1.4.4",
+      "library": "langsmith",
+      "platform": "Linux-7.3.4-x86_64-with-glibc2.36",
+      "py_implementation": "CPython",
+      "runtime": "python",
+      "runtime_version": "3.12.10",
+      "sdk": "langsmith-py",
+      "sdk_version": "0.16.2"
+     }
+    },
+    "id": "01a2129f-6719-7b9a-9717-972cb72770df",
+    "inputs": {
+     "messages": [
+      {
+       "content": "Weather in Paris?",
+       "role": "user"
+      },
+      {
+       "role": "assistant",
+       "tool_calls": [
+        {
+         "function": {
+          "arguments": "{\"city\": \"Paris\"}",
+          "name": "get_weather"
+         },
+         "id": "call_1",
+         "type": "function"
+        }
+       ]
+      },
+      {
+       "content": "sunny",
+       "role": "tool",
+       "tool_call_id": "call_1"
+      }
+     ],
+     "model": "gpt-4o-mini",
+     "tools": [
+      {
+       "function": {
+        "description": "Weather in a city",
+        "name": "get_weather",
+        "parameters": {
+         "properties": {
+          "city": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "city"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "metadata": {
+     "LANGSMITH_ENDPOINT": "http://127.0.0.1:9",
+     "LANGSMITH_PROJECT": "bridge-fixtures",
+     "LANGSMITH_TRACING": "true",
+     "ls_invocation_params": {},
+     "ls_method": "traceable",
+     "ls_model_name": "gpt-4o-mini",
+     "ls_model_type": "chat",
+     "ls_provider": "openai",
+     "revision_id": "0.9.2-dirty",
+     "usage_metadata": {
+      "input_token_details": {
+       "cache_read": 4
+      },
+      "input_tokens": 20,
+      "output_token_details": {
+       "reasoning": 2
+      },
+      "output_tokens": 5,
+      "total_tokens": 25
+     }
+    },
+    "name": "ChatOpenAI",
+    "outputs": {
+     "choices": [
+      {
+       "finish_reason": "stop",
+       "index": 0,
+       "logprobs": null,
+       "message": {
+        "annotations": null,
+        "audio": null,
+        "content": "It is sunny in Paris.",
+        "function_call": null,
+        "refusal": null,
+        "role": "assistant",
+        "tool_calls": null
+       }
+      }
+     ],
+     "created": 1,
+     "id": "chatcmpl-1",
+     "metadata": null,
+     "model": "gpt-4o-mini-2024-07-18",
+     "moderation": null,
+     "object": "chat.completion",
+     "service_tier": null,
+     "system_fingerprint": null,
+     "usage_metadata": {
+      "input_token_details": {
+       "cache_read": 4
+      },
+      "input_tokens": 20,
+      "output_token_details": {
+       "reasoning": 2
+      },
+      "output_tokens": 5,
+      "total_tokens": 25
+     }
+    },
+    "parent_run_ids": [
+     "01a2129f-66f4-7958-9873-7b89d223c17e"
+    ],
+    "run_type": "LLM",
+    "start_time": "2026-11-25T12:12:46.233791+00:00",
+    "status": "SUCCESS",
+    "tags": [],
+    "trace_id": "01a2129f-66f4-7958-9873-7b89d223c17e"
+   },
+   {
+    "dotted_order": "20261125T121246196160Z01a2129f-66f4-7958-9873-7b89d223c17e.20261125T121246226450Z01a2129f-6712-71b2-a3e6-6469cda26382",
+    "end_time": "2026-11-25T12:12:46.233139+00:00",
+    "error": null,
+    "extra": {
+     "runtime": {
+      "langchain_core_version": "1.6.9",
+      "langchain_version": "1.4.4",
+      "library": "langsmith",
+      "platform": "Linux-7.3.4-x86_64-with-glibc2.36",
+      "py_implementation": "CPython",
+      "runtime": "python",
+      "runtime_version": "3.12.10",
+      "sdk": "langsmith-py",
+      "sdk_version": "0.16.2"
+     }
+    },
+    "id": "01a2129f-6712-71b2-a3e6-6469cda26382",
+    "inputs": {
+     "messages": [
+      {
+       "content": "Weather in Paris?",
+       "role": "user"
+      }
+     ],
+     "model": "gpt-4o-mini",
+     "temperature": 0.2,
+     "tools": [
+      {
+       "function": {
+        "description": "Weather in a city",
+        "name": "get_weather",
+        "parameters": {
+         "properties": {
+          "city": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "city"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "metadata": {
+     "LANGSMITH_ENDPOINT": "http://127.0.0.1:9",
+     "LANGSMITH_PROJECT": "bridge-fixtures",
+     "LANGSMITH_TRACING": "true",
+     "ls_invocation_params": {},
+     "ls_method": "traceable",
+     "ls_model_name": "gpt-4o-mini",
+     "ls_model_type": "chat",
+     "ls_provider": "openai",
+     "ls_temperature": 0.2,
+     "revision_id": "0.9.2-dirty",
+     "usage_metadata": {
+      "input_token_details": {
+       "cache_read": 4
+      },
+      "input_tokens": 20,
+      "output_token_details": {
+       "reasoning": 2
+      },
+      "output_tokens": 5,
+      "total_tokens": 25
+     }
+    },
+    "name": "ChatOpenAI",
+    "outputs": {
+     "choices": [
+      {
+       "finish_reason": "tool_calls",
+       "index": 0,
+       "logprobs": null,
+       "message": {
+        "annotations": null,
+        "audio": null,
+        "content": null,
+        "function_call": null,
+        "refusal": null,
+        "role": "assistant",
+        "tool_calls": [
+         {
+          "function": {
+           "arguments": "{\"city\": \"Paris\"}",
+           "name": "get_weather"
+          },
+          "id": "call_1",
+          "type": "function"
+         }
+        ]
+       }
+      }
+     ],
+     "created": 1,
+     "id": "chatcmpl-1",
+     "metadata": null,
+     "model": "gpt-4o-mini-2024-07-18",
+     "moderation": null,
+     "object": "chat.completion",
+     "service_tier": null,
+     "system_fingerprint": null,
+     "usage_metadata": {
+      "input_token_details": {
+       "cache_read": 4
+      },
+      "input_tokens": 20,
+      "output_token_details": {
+       "reasoning": 2
+      },
+      "output_tokens": 5,
+      "total_tokens": 25
+     }
+    },
+    "parent_run_ids": [
+     "01a2129f-66f4-7958-9873-7b89d223c17e"
+    ],
+    "run_type": "LLM",
+    "start_time": "2026-11-25T12:12:46.226450+00:00",
+    "status": "SUCCESS",
+    "tags": [],
+    "trace_id": "01a2129f-66f4-7958-9873-7b89d223c17e"
+   },
+   {
+    "dotted_order": "20261125T121246196160Z01a2129f-66f4-7958-9873-7b89d223c17e",
+    "end_time": "2026-11-25T12:12:46.235759+00:00",
+    "error": null,
+    "extra": {
+     "runtime": {
+      "langchain_core_version": "1.6.9",
+      "langchain_version": "1.4.4",
+      "library": "langsmith",
+      "platform": "Linux-7.3.4-x86_64-with-glibc2.36",
+      "py_implementation": "CPython",
+      "runtime": "python",
+      "runtime_version": "3.12.10",
+      "sdk": "langsmith-py",
+      "sdk_version": "0.16.2"
+     }
+    },
+    "id": "01a2129f-66f4-7958-9873-7b89d223c17e",
+    "inputs": {},
+    "metadata": {
+     "LANGSMITH_ENDPOINT": "http://127.0.0.1:9",
+     "LANGSMITH_PROJECT": "bridge-fixtures",
+     "LANGSMITH_TRACING": "true",
+     "ls_method": "traceable",
+     "revision_id": "0.9.2-dirty"
+    },
+    "name": "tool_loop",
+    "outputs": {
+     "output": null
+    },
+    "parent_run_ids": [],
+    "run_type": "CHAIN",
+    "start_time": "2026-11-25T12:12:46.196160+00:00",
+    "status": "SUCCESS",
+    "tags": [],
+    "trace_id": "01a2129f-66f4-7958-9873-7b89d223c17e"
+   }
+  ],
+  "spans": [
+   {
+    "attributes": {
+     "gen_ai.input.messages": "[{\"role\":\"user\",\"content\":\"Weather in Paris?\"}]",
+     "gen_ai.output.messages": "[{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_call\",\"id\":\"call_1\",\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\": \\\"Paris\\\"}\"}]}]",
+     "gen_ai.request.model": "gpt-4o-mini",
+     "gen_ai.request.temperature": 0.2,
+     "gen_ai.response.finish_reasons": [
+      "tool_call"
+     ],
+     "gen_ai.response.id": "chatcmpl-1",
+     "gen_ai.response.model": "gpt-4o-mini-2024-07-18",
+     "gen_ai.system": "openai",
+     "gen_ai.tool.definitions": "[{\"function\":{\"description\":\"Weather in a city\",\"name\":\"get_weather\",\"parameters\":{\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"],\"type\":\"object\"}},\"type\":\"function\"}]",
+     "gen_ai.usage.cache_read.input_tokens": 4,
+     "gen_ai.usage.input_tokens": 20,
+     "gen_ai.usage.output_tokens": 5,
+     "gen_ai.usage.reasoning.output_tokens": 2,
+     "langsmith.run.id": "01a2129f-6712-71b2-a3e6-6469cda26382",
+     "langsmith.run.type": "llm",
+     "llm.usage.total_tokens": 25,
+     "lmnr.span.bridge.name": "langsmith",
+     "lmnr.span.type": "LLM"
+    },
+    "end_time_unix_nano": 1795608766233139000,
+    "events": [],
+    "name": "ChatOpenAI",
+    "parent_span_id": "13cd1fb134655424",
+    "span_id": "66517100e38c6166",
+    "start_time_unix_nano": 1795608766226450000,
+    "trace_id": "01a2129f66f4795898737b89d223c17e"
+   },
+   {
+    "attributes": {
+     "gen_ai.input.messages": "[{\"role\":\"user\",\"content\":\"Weather in Paris?\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_call\",\"id\":\"call_1\",\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\": \\\"Paris\\\"}\"}]},{\"role\":\"tool\",\"content\":\"sunny\",\"tool_call_id\":\"call_1\"}]",
+     "gen_ai.output.messages": "[{\"role\":\"assistant\",\"content\":\"It is sunny in Paris.\"}]",
+     "gen_ai.request.model": "gpt-4o-mini",
+     "gen_ai.response.finish_reasons": [
+      "stop"
+     ],
+     "gen_ai.response.id": "chatcmpl-1",
+     "gen_ai.response.model": "gpt-4o-mini-2024-07-18",
+     "gen_ai.system": "openai",
+     "gen_ai.tool.definitions": "[{\"function\":{\"description\":\"Weather in a city\",\"name\":\"get_weather\",\"parameters\":{\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"],\"type\":\"object\"}},\"type\":\"function\"}]",
+     "gen_ai.usage.cache_read.input_tokens": 4,
+     "gen_ai.usage.input_tokens": 20,
+     "gen_ai.usage.output_tokens": 5,
+     "gen_ai.usage.reasoning.output_tokens": 2,
+     "langsmith.run.id": "01a2129f-6719-7b9a-9717-972cb72770df",
+     "langsmith.run.type": "llm",
+     "llm.usage.total_tokens": 25,
+     "lmnr.span.bridge.name": "langsmith",
+     "lmnr.span.type": "LLM"
+    },
+    "end_time_unix_nano": 1795608766235644000,
+    "events": [],
+    "name": "ChatOpenAI",
+    "parent_span_id": "13cd1fb134655424",
+    "span_id": "cb0581413cdf495b",
+    "start_time_unix_nano": 1795608766233791000,
+    "trace_id": "01a2129f66f4795898737b89d223c17e"
+   },
+   {
+    "attributes": {
+     "langsmith.run.id": "01a2129f-66f4-7958-9873-7b89d223c17e",
+     "langsmith.run.type": "chain",
+     "lmnr.span.bridge.name": "langsmith",
+     "lmnr.span.output": "{\"output\":null}",
+     "lmnr.span.type": "DEFAULT"
+    },
+    "end_time_unix_nano": 1795608766235759000,
+    "events": [],
+    "name": "tool_loop",
+    "parent_span_id": null,
+    "span_id": "13cd1fb134655424",
+    "start_time_unix_nano": 1795608766196160000,
+    "trace_id": "01a2129f66f4795898737b89d223c17e"
+   }
+  ]
+ }
+}
