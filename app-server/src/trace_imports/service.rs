@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
+use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -12,7 +13,6 @@ use super::{
     ImportMessage,
     db::{self as imports_db, ImportStatus, ItemStatus, NewTraceImport, TraceImport},
     publish,
-    sampler::Reservoir,
     source::{SourceError, TraceSource, build_source},
     trace::ImportedTrace,
 };
@@ -20,7 +20,7 @@ use crate::{
     cache::Cache,
     data_plane::crypto,
     db::DB,
-    env::trace_imports::{ESTIMATE_SAMPLE_TRACES, MAX_TRACES},
+    env::trace_imports::{DEFAULT_TRACES, ESTIMATE_SAMPLE_TRACES},
     features::{Feature, is_feature_enabled},
     mq::MessageQueue,
     utils::limits::get_workspace_bytes_limit_exceeded,
@@ -57,7 +57,7 @@ pub struct ImportRequest {
     pub config: Value,
     /// Only traces started at or after this. Defaults to a week ago.
     pub start_time: Option<DateTime<Utc>>,
-    /// At most this many traces, capped by `TRACE_IMPORT_MAX_TRACES`.
+    /// At most this many traces. Defaults to `TRACE_IMPORT_DEFAULT_TRACES`.
     pub max_traces: Option<usize>,
 }
 
@@ -69,7 +69,7 @@ pub struct ImportRequest {
 pub struct ImportEstimate {
     /// Root traces in range, when the source can count them.
     pub matching_traces: Option<u64>,
-    /// `min(matching, cap)`, or the cap when the source can't count.
+    /// `min(matching, maxTraces)`, or `maxTraces` when the source can't count.
     pub traces_to_import: u64,
     pub max_traces: usize,
     pub sampled_traces: usize,
@@ -96,9 +96,9 @@ pub struct TraceImportResponse {
 #[derive(Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct TraceCounts {
-    /// Sampled and not already in the project.
+    /// Picked and not already in the project.
     pub total: i32,
-    /// Sampled but already in the project (an earlier import).
+    /// Picked but already in the project (an earlier import).
     pub skipped: i32,
     pub pending: i64,
     pub copying: i64,
@@ -130,16 +130,14 @@ fn plan(request: &ImportRequest) -> Result<Plan, ImportError> {
             "startTime must be in the past".to_string(),
         ));
     }
-    let cap = MAX_TRACES.get();
-    let max_traces = match request.max_traces {
-        Some(0) => {
-            return Err(ImportError::BadRequest(
-                "maxTraces must be at least 1".to_string(),
-            ));
-        }
-        Some(requested) => requested.min(cap),
-        None => cap,
-    };
+    let max_traces = request.max_traces.unwrap_or(DEFAULT_TRACES.get());
+    // Stored as an INTEGER.
+    if max_traces == 0 || i32::try_from(max_traces).is_err() {
+        return Err(ImportError::BadRequest(format!(
+            "maxTraces must be between 1 and {}",
+            i32::MAX
+        )));
+    }
     let source = build_source(&request.source, &request.credentials, &request.config)?;
     Ok(Plan {
         source,
@@ -153,13 +151,12 @@ pub async fn estimate(request: ImportRequest) -> Result<ImportEstimate, ImportEr
     let matching_traces = plan.source.count_traces(plan.start_time).await?;
     let first_page = plan.source.list_traces(plan.start_time, None).await?;
 
-    let mut picks = Reservoir::new(ESTIMATE_SAMPLE_TRACES.get());
-    for trace_id in first_page.trace_ids {
-        picks.offer(trace_id);
-    }
-    let listed = picks.seen() as u64;
+    let mut picks = first_page.trace_ids;
+    let listed = picks.len() as u64;
+    picks.shuffle(&mut rand::rng());
+    picks.truncate(ESTIMATE_SAMPLE_TRACES.get());
     let mut sizes: Vec<u64> = Vec::new();
-    for source_trace_id in picks.into_items() {
+    for source_trace_id in picks {
         let trace = plan
             .source
             .fetch_trace(&source_trace_id, plan.start_time)
