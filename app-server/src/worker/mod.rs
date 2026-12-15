@@ -160,6 +160,7 @@ pub enum WorkerType {
     SignalJobBackfill,
     #[cfg_attr(not(feature = "signals"), allow(dead_code))]
     SignalAdmission,
+    TraceImport,
     InputExtraction,
     UserTaskRegex,
     Logs,
@@ -179,6 +180,7 @@ impl std::fmt::Display for WorkerType {
             WorkerType::SignalJobRealtime => write!(f, "signal_job_realtime"),
             WorkerType::SignalJobBackfill => write!(f, "signal_job_backfill"),
             WorkerType::SignalAdmission => write!(f, "signal_admission"),
+            WorkerType::TraceImport => write!(f, "trace_import"),
             WorkerType::InputExtraction => write!(f, "input_extraction"),
             WorkerType::UserTaskRegex => write!(f, "user_task_regex"),
             WorkerType::Logs => write!(f, "logs"),
