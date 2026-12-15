@@ -2,6 +2,7 @@
 //! message copies a batch of the sampled traces into ingestion.
 
 use async_trait::async_trait;
+use rand::seq::SliceRandom;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -9,7 +10,6 @@ use super::{
     ImportMessage,
     db::{self as imports_db, ImportStatus, SampledTrace, TraceImport},
     publish,
-    sampler::Reservoir,
     service::credentials,
     sink::{IngestContext, write_trace},
     source::{TraceSource, build_source},
@@ -224,25 +224,24 @@ fn open_source(import: &TraceImport) -> Result<Box<dyn TraceSource>, String> {
     build_source(&import.source, &credentials, &import.config).map_err(|e| e.to_string())
 }
 
-/// A uniform sample of the root traces since the import's start time, up to
-/// its cap. Errors are the import's failure message. Each page touches the
+/// `max_traces` root traces picked at random from those since the import's
+/// start time. Errors are the import's failure message. Each page touches the
 /// import, so the sweep can tell a long discovery from a lost one.
 async fn sample_traces(
     pool: &PgPool,
     source: &dyn TraceSource,
     import: &TraceImport,
 ) -> Result<Vec<SampledTrace>, String> {
-    let max_scanned = MAX_SCANNED_TRACES.get();
-    let mut reservoir = Reservoir::new(import.max_traces.max(0) as usize);
+    let max_traces = import.max_traces.max(0) as usize;
+    let scan_limit = MAX_SCANNED_TRACES.get().max(max_traces);
+    let mut listed: Vec<String> = Vec::new();
     let mut cursor = None;
     loop {
         let page = source
             .list_traces(import.start_time, cursor)
             .await
             .map_err(|e| format!("Listing traces failed: {e}"))?;
-        for trace_id in page.trace_ids {
-            reservoir.offer(trace_id);
-        }
+        listed.extend(page.trace_ids);
         if let Err(e) = imports_db::touch_import(pool, import.id).await {
             log::warn!(
                 "Trace import {}: failed to record progress: {e:?}",
@@ -250,12 +249,13 @@ async fn sample_traces(
             );
         }
         cursor = page.next_cursor;
-        if cursor.is_none() || reservoir.seen() >= max_scanned {
+        if cursor.is_none() || listed.len() >= scan_limit {
             break;
         }
     }
-    reservoir
-        .into_items()
+    listed.shuffle(&mut rand::rng());
+    listed.truncate(max_traces);
+    listed
         .into_iter()
         .map(|source_trace_id| {
             let trace_id = source

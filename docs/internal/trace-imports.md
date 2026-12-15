@@ -1,6 +1,6 @@
 # Trace imports (`app-server/src/trace_imports/`)
 
-Copies a sample of a project's existing traces out of another observability tool into Laminar, as normal traces.
+Copies a project's existing traces out of another observability tool into Laminar, as normal traces.
 
 ## Surface
 
@@ -35,9 +35,10 @@ Copies a sample of a project's existing traces out of another observability tool
    - Encrypts the credentials (`data_plane::crypto`, AAD = import id).
    - Inserts `trace_imports` (status `discovering`) and publishes `Discover` on `trace_imports_queue`.
 2. **Discover.**
-   - Reservoir-samples root ids (`sampler.rs`), touching the import after every page.
-   - The cap is `TRACE_IMPORT_MAX_TRACES` (default 1000); a request may only lower it. Listing stops after `TRACE_IMPORT_MAX_SCANNED_TRACES`.
-   - Writes `trace_import_items` and moves the import to `copying` **in one transaction gated on `status = 'discovering'`**, so a redelivered `Discover` can't double the sample.
+   - Lists root ids, touching the import after every page, then shuffles them and keeps `maxTraces`: a uniform pick across the range.
+   - `maxTraces` defaults to `TRACE_IMPORT_DEFAULT_TRACES` (1000). It is a default, not a cap: a request may ask for any number, because the estimate shows the size first.
+   - Listing stops after `TRACE_IMPORT_MAX_SCANNED_TRACES` (100k) ids, or after `maxTraces` if that is larger. Sources list newest first, so on a larger project the pick covers only the newest traces.
+   - Writes `trace_import_items` and moves the import to `copying` **in one transaction gated on `status = 'discovering'`**, so a redelivered `Discover` can't double the picked traces.
    - Then fans out `Copy` messages of `TRACE_IMPORT_COPY_BATCH_SIZE`.
 3. **Copy.** For each item:
    1. Claim it `pending → copying` (an atomic UPDATE).
@@ -63,7 +64,7 @@ Both claims touch `updated_at`, so one replica re-publishes each per timeout. Bo
 
 - `spans` is a plain MergeTree, so publishing a trace twice duplicates its spans. Guards:
   - The per-item claim.
-  - A partial unique index: `trace_import_items (project_id, trace_id) WHERE status <> 'failed' OR start_time IS NOT NULL`. A trace an earlier import holds is left out of a later sample and counted in `skipped_traces`. Connectors must derive `trace_id` deterministically from the source id.
+  - A partial unique index: `trace_import_items (project_id, trace_id) WHERE status <> 'failed' OR start_time IS NOT NULL`. A trace an earlier import holds is left out of a later import's pick and counted in `skipped_traces`. Connectors must derive `trace_id` deterministically from the source id.
 - **A failed item frees its trace for a later import only if nothing could have been published.**
   - `mark_item_publishing` sets `start_time` right before the sink publishes the first span, as a claim on `status = 'copying'`.
   - So a failure while listing, fetching, or before copying (cancel) frees the trace; one during or after publishing doesn't.
