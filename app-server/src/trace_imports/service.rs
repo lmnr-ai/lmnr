@@ -160,11 +160,15 @@ pub async fn estimate(request: ImportRequest) -> Result<ImportEstimate, ImportEr
     let listed = picks.seen() as u64;
     let mut sizes: Vec<u64> = Vec::new();
     for source_trace_id in picks.into_items() {
-        let trace = plan
+        // The import would fail only this trace, so the estimate skips it.
+        match plan
             .source
             .fetch_trace(&source_trace_id, plan.start_time)
-            .await?;
-        sizes.push(approximate_bytes(&trace));
+            .await
+        {
+            Ok(trace) => sizes.push(approximate_bytes(&trace)),
+            Err(e) => log::warn!("Trace import estimate: skipping trace {source_trace_id}: {e}"),
+        }
     }
 
     let cap = plan.max_traces as u64;

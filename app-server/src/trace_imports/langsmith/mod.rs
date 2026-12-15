@@ -183,7 +183,7 @@ mod tests {
     use serde_json::json;
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
-        matchers::{body_partial_json, header, method, path, query_param},
+        matchers::{body_partial_json, header, method, path, query_param, query_param_contains},
     };
 
     use super::*;
@@ -279,6 +279,7 @@ mod tests {
             .and(path(format!("/api/v2/traces/{TRACE_ID}/runs")))
             .and(query_param("project_id", PROJECT_ID))
             .and(query_param("min_start_time", "2026-12-01T00:00:00.000000Z"))
+            .and(query_param_contains("max_start_time", "Z"))
             .and(query_param("cursor", "next"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "items": [run(TRACE_ID, None, "a")],

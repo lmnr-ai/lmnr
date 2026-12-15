@@ -166,7 +166,8 @@ impl LangSmithClient {
 
     /// Every run of the trace. Runs started before `since` are not searched:
     /// the endpoint looks back one day by default, and a trace's runs start
-    /// no earlier than its root.
+    /// no earlier than its root. It takes `min_start_time` only together with
+    /// `max_start_time`, and every page must repeat the same window.
     pub async fn trace_runs(
         &self,
         project_id: &str,
@@ -178,6 +179,7 @@ impl LangSmithClient {
         let mut query: Vec<(&str, String)> = vec![
             ("project_id", project_id.to_string()),
             ("min_start_time", rfc3339(since)),
+            ("max_start_time", rfc3339(Utc::now())),
             ("page_size", TRACE_PAGE_SIZE.to_string()),
         ];
         query.extend(
