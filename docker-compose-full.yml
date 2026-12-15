@@ -156,6 +156,22 @@ services:
       MCP_RESOURCE_URL: http://localhost:${APP_SERVER_HOST_PORT:-8000}/v1/mcp
       NEXTAUTH_SECRET: some_secret
       NEXT_PUBLIC_URL: http://localhost:5667
+      # Sign-in providers (optional). Set a provider's values in .env to turn it on;
+      # see https://laminar.sh/docs/self-hosting/configuration#sign-in-providers
+      AUTH_GITHUB_ID: ${AUTH_GITHUB_ID:-}
+      AUTH_GITHUB_SECRET: ${AUTH_GITHUB_SECRET:-}
+      AUTH_GOOGLE_ID: ${AUTH_GOOGLE_ID:-}
+      AUTH_GOOGLE_SECRET: ${AUTH_GOOGLE_SECRET:-}
+      AUTH_AZURE_AD_CLIENT_ID: ${AUTH_AZURE_AD_CLIENT_ID:-}
+      AUTH_AZURE_AD_CLIENT_SECRET: ${AUTH_AZURE_AD_CLIENT_SECRET:-}
+      AUTH_AZURE_AD_TENANT_ID: ${AUTH_AZURE_AD_TENANT_ID:-}
+      AUTH_OKTA_CLIENT_ID: ${AUTH_OKTA_CLIENT_ID:-}
+      AUTH_OKTA_CLIENT_SECRET: ${AUTH_OKTA_CLIENT_SECRET:-}
+      AUTH_OKTA_ISSUER: ${AUTH_OKTA_ISSUER:-}
+      AUTH_OKTA_SCIM_TOKEN: ${AUTH_OKTA_SCIM_TOKEN:-}
+      AUTH_KEYCLOAK_ID: ${AUTH_KEYCLOAK_ID:-}
+      AUTH_KEYCLOAK_SECRET: ${AUTH_KEYCLOAK_SECRET:-}
+      AUTH_KEYCLOAK_ISSUER: ${AUTH_KEYCLOAK_ISSUER:-}
       ENVIRONMENT: FULL
       LAMINAR_TELEMETRY_DISABLED: "${LAMINAR_TELEMETRY_DISABLED:-false}"
       CLICKHOUSE_URL: http://clickhouse:8123
