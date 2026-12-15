@@ -260,9 +260,11 @@ await poemWriter();
 First, [create a project](https://laminar.sh/projects) and generate a project API key. Then,
 
 ```sh
-pip install --upgrade 'lmnr[all]'
+uv add lmnr
+# or
+pip install -U lmnr
 ```
-It will install Laminar Python SDK and all instrumentation packages. See list of all instruments [here](https://laminar.sh/docs/tracing/integrations/overview)
+The `lmnr` package ships with all of its instrumentations built in; there are no extras to install. See the list of supported integrations [here](https://laminar.sh/docs/integrations)
 
 
 To start tracing LLM calls just add
