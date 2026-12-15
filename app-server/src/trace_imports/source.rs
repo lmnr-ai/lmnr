@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::{braintrust, langsmith, trace::ImportedTrace};
+use super::{braintrust, langfuse, langsmith, trace::ImportedTrace};
 
 #[derive(thiserror::Error, Debug)]
 pub enum SourceError {
@@ -22,6 +22,20 @@ pub enum SourceError {
     /// Network failure, a 5xx, or rate limiting that outlasted the retries.
     #[error(transparent)]
     Unavailable(#[from] anyhow::Error),
+}
+
+impl SourceError {
+    /// The same error again, for each trace of a batch that failed as a
+    /// whole. An `Unavailable` keeps only its message.
+    pub fn duplicate(&self) -> SourceError {
+        let message = self.to_string();
+        match self {
+            SourceError::InvalidRequest(_) => SourceError::InvalidRequest(message),
+            SourceError::Unauthorized(_) => SourceError::Unauthorized(message),
+            SourceError::NotFound(_) => SourceError::NotFound(message),
+            SourceError::Unavailable(_) => SourceError::Unavailable(anyhow::anyhow!(message)),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -83,6 +97,7 @@ pub fn build_source(
     match kind {
         langsmith::SOURCE_KIND => Ok(Box::new(langsmith::build(credentials, config)?)),
         braintrust::SOURCE_KIND => Ok(Box::new(braintrust::build(credentials, config)?)),
+        langfuse::SOURCE_KIND => Ok(Box::new(langfuse::build(credentials, config)?)),
         _ => Err(SourceError::InvalidRequest(format!(
             "Unsupported import source: {kind}"
         ))),

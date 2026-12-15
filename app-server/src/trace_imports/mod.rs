@@ -11,6 +11,7 @@ pub mod attributes;
 pub mod braintrust;
 pub mod db;
 pub mod ids;
+pub mod langfuse;
 pub mod langsmith;
 pub mod messages;
 pub mod routes;
