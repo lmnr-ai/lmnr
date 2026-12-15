@@ -13,6 +13,7 @@ use super::{
     service::credentials,
     sink::{IngestContext, write_trace},
     source::{TraceSource, build_source},
+    trace::ImportedTrace,
 };
 use crate::{
     env::trace_imports::{COPY_BATCH_SIZE, MAX_TRACES},
@@ -151,49 +152,55 @@ impl TraceImportHandler {
             Err(e) => return self.fail(&import, &e).await,
         };
 
+        let mut claimed: Vec<(String, Uuid)> = Vec::with_capacity(source_trace_ids.len());
         for source_trace_id in source_trace_ids {
-            let Some(trace_id) =
+            if let Some(trace_id) =
                 imports_db::claim_item(&self.ingest.db.pool, import_id, source_trace_id)
                     .await
                     .map_err(HandlerError::transient)?
-            else {
-                continue;
-            };
-            match self
-                .copy_trace(source.as_ref(), &import, source_trace_id, trace_id)
-                .await
             {
-                Ok(()) => {}
-                Err(error) => {
-                    log::warn!(
-                        "Trace import {import_id}: failed to copy trace {source_trace_id}: {error}"
-                    );
-                    imports_db::fail_items(
-                        &self.ingest.db.pool,
-                        import_id,
-                        std::slice::from_ref(source_trace_id),
-                        &error,
-                    )
-                    .await
-                    .map_err(HandlerError::transient)?;
+                claimed.push((source_trace_id.clone(), trace_id));
+            }
+        }
+        if claimed.is_empty() {
+            return Ok(());
+        }
+        let ids: Vec<String> = claimed.iter().map(|(id, _)| id.clone()).collect();
+        let fetched = source.fetch_traces(&ids, import.start_time).await;
+
+        for ((source_trace_id, trace_id), trace) in claimed.into_iter().zip(fetched) {
+            let copied = match trace {
+                Ok(trace) => {
+                    self.store_trace(&import, &source_trace_id, trace_id, trace)
+                        .await
                 }
+                Err(e) => Err(format!("Reading the trace failed: {e}")),
+            };
+            if let Err(error) = copied {
+                log::warn!(
+                    "Trace import {import_id}: failed to copy trace {source_trace_id}: {error}"
+                );
+                imports_db::fail_items(
+                    &self.ingest.db.pool,
+                    import_id,
+                    std::slice::from_ref(&source_trace_id),
+                    &error,
+                )
+                .await
+                .map_err(HandlerError::transient)?;
             }
         }
         Ok(())
     }
 
     /// Errors are the message stored on the failed trace.
-    async fn copy_trace(
+    async fn store_trace(
         &self,
-        source: &dyn TraceSource,
         import: &TraceImport,
         source_trace_id: &str,
         trace_id: Uuid,
+        trace: ImportedTrace,
     ) -> Result<(), String> {
-        let trace = source
-            .fetch_trace(source_trace_id, import.start_time)
-            .await
-            .map_err(|e| format!("Reading the trace failed: {e}"))?;
         if trace.trace_id != trace_id {
             return Err("The source returned a different trace".to_string());
         }
