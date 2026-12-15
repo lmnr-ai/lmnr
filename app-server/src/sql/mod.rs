@@ -1,5 +1,6 @@
 pub mod ch;
 pub mod data_plane;
+pub mod observed_keys;
 
 use bytes::Bytes;
 use opentelemetry::{
