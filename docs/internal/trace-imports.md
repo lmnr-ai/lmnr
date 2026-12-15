@@ -85,7 +85,7 @@ Both claims touch `updated_at`, so one replica re-publishes each per timeout. Bo
   - `GET /api/v2/sessions?name=` resolves the project, matched exactly by name.
   - `POST /api/v1/runs/stats` (`is_root`) counts traces.
   - `POST /api/v2/runs/query` (`is_root`, `selects=[ID]`, page 1000) lists traces.
-  - `GET /api/v2/traces/{id}/runs` (page 100) fetches a trace. **It searches only the last day unless given `min_start_time`**, which is why `TraceSource::fetch_trace` takes the import's `since`. Pages come back in no particular order; `build_trace` sorts by `dotted_order` (a child's extends its parent's) and takes the parent from `parent_run_ids.last()`.
+  - `GET /api/v2/traces/{id}/runs` (page 100) fetches a trace. **It searches only the last day unless given `min_start_time`**, which is why `TraceSource::fetch_trace` takes the import's `since`. It rejects `min_start_time` without `max_start_time`, so the client sends both, with the fetch time as the upper bound. Pages come back in no particular order; `build_trace` sorts by `dotted_order` (a child's extends its parent's) and takes the parent from `parent_run_ids.last()`.
 - Calls retry 429, 5xx and network errors with backoff. A 401/403 becomes `SourceError::Unauthorized`, which the routes return as 400: it is about the source's key, not Laminar's.
 - A trace over `TRACE_IMPORT_MAX_SPANS_PER_TRACE` runs fails.
 - A custom `baseUrl` is checked with `data_plane::egress::check_url` (public HTTPS only) and called through `NO_REDIRECT_HTTP_CLIENT` (DNS-rebinding-safe resolver, no redirects). The key travels in `x-api-key`, and on a cross-host redirect reqwest strips only `Authorization`, `Cookie` and `Proxy-Authorization`, so following redirects would forward it; a 3xx fails the call instead.
