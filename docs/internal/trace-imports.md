@@ -19,7 +19,7 @@ Copies a project's existing traces out of another observability tool into Lamina
   - `count_traces`.
   - `list_traces`: newest-first pages of root trace ids.
   - `fetch_trace(id, since)`: the trace converted to `trace::ImportedTrace`.
-  - `fetch_traces(ids, since)`: a copy batch, in order. Defaults to `fetch_trace` per id; a source whose API reads several traces per request overrides it (Braintrust allows 20 queries a minute). The worker claims a batch's items first, then fetches them together.
+  - `fetch_traces(ids, since)`: a copy batch, in order. Defaults to `fetch_trace` per id; a source whose API reads several traces per request overrides it (Braintrust allows 20 queries a minute). The worker claims a batch's items first, then fetches them together, touching the claimed items every third of `TRACE_IMPORT_STUCK_TIMEOUT_SECS` while the fetch runs: waiting out a source's rate limit can outlast the timeout, and the sweep would fail items that are only slow.
   - `trace_id`: a deterministic Laminar trace id.
 - Everything after conversion is source-agnostic and shared by every connector. It is also meant for other trace files, such as uploaded coding-agent sessions.
   - `ImportedTrace` carries spans with the attributes an SDK would send (`lmnr.span.*`, `gen_ai.*`, `lmnr.association.properties.*`).
@@ -49,7 +49,7 @@ Copies a project's existing traces out of another observability tool into Lamina
    4. Write it through the sink.
    5. Mark it `copied`, which is terminal.
 4. **Sweep** (`sweep.rs`, every `TRACE_IMPORT_SWEEP_INTERVAL_SECS` on each consumer replica):
-   - Fails items stuck in `copying` past `TRACE_IMPORT_STUCK_TIMEOUT_SECS`.
+   - Fails items stuck in `copying` past `TRACE_IMPORT_STUCK_TIMEOUT_SECS` since their last touch (claim, fetch heartbeat, publishing mark).
    - Re-publishes lost messages (below).
    - Completes imports with nothing pending or copying.
    - Credentials are dropped on completion, failure and cancel.
@@ -119,7 +119,7 @@ Both claims touch `updated_at`, so one replica re-publishes each per timeout. Bo
 
 - `credentials {apiKey}` (bearer) and `config {projectName | projectId, orgName?, baseUrl?}` (US API by default; `https://api-eu.braintrust.dev` or a self-hosted data plane otherwise). `orgName` disambiguates a project name the key's user has in several orgs.
 - Endpoints:
-  - `GET /v1/project?project_name=` resolves the project; more than one exact match asks for `orgName` or `projectId`.
+  - `GET /v1/project?project_name=` resolves the project, read page by page (`limit`, `starting_after`; up to 50 pages of 100): the list is paginated, and whether `project_name` matches exactly is undocumented. More than one exact match asks for `orgName` or `projectId`.
   - `POST /btql` with SQL (`{"query": "<sql>", "fmt": "json"}`) for everything else: `count(*) ... WHERE is_root AND created >= '<UTC>'`; root ids `ORDER BY _pagination_key DESC LIMIT 1000`; a batch's rows `WHERE root_span_id IN (...) ORDER BY _pagination_key ASC LIMIT 200`.
   - Pages: `OFFSET '<cursor>'`. The cursor comes in `x-bt-cursor`, in `x-amz-meta-bt_cursor` when a large result redirected to object storage, or in the body's `cursor`; the client reads all three. An empty page ends a listing even with a cursor.
 - **Ids are inlined into SQL**, so only plain ids (`[A-Za-z0-9_.:-]`) are listed, fetched or accepted as trace ids; others are skipped at listing. Strings are quoted by doubling `'`, as Braintrust's own CLI does.

@@ -463,6 +463,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn project_lookup_reads_every_page() {
+        let server = MockServer::start().await;
+        let last_of_first_page = "00000000-0000-0000-0000-000000000063";
+        let first_page: Vec<Value> = (0..100)
+            .map(|i| json!({"id": format!("00000000-0000-0000-0000-{i:012x}"), "name": "prod-old"}))
+            .collect();
+        Mock::given(method("GET"))
+            .and(path("/v1/project"))
+            .and(query_param("starting_after", last_of_first_page))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "objects": [{"id": PROJECT_ID, "name": "prod"}]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v1/project"))
+            .and(query_param("project_name", "prod"))
+            .and(query_param("limit", "100"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"objects": first_page})))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/btql"))
+            .and(sql_contains(&[
+                "project_logs('11111111-2222-3333-4444-555555555555')",
+            ]))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"data": [{"traces": 1}]})),
+            )
+            .mount(&server)
+            .await;
+
+        let source = source(&server, json!({"projectName": "prod"}));
+        assert_eq!(source.count_traces(since()).await.unwrap(), Some(1));
+    }
+
+    #[tokio::test]
     async fn an_ambiguous_project_name_asks_for_the_org() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
