@@ -159,16 +159,25 @@ pub async fn estimate(request: ImportRequest) -> Result<ImportEstimate, ImportEr
     }
     let listed = picks.seen() as u64;
     let mut sizes: Vec<u64> = Vec::new();
+    let mut fetch_error: Option<SourceError> = None;
     for source_trace_id in picks.into_items() {
-        // The import would fail only this trace, so the estimate skips it.
         match plan
             .source
             .fetch_trace(&source_trace_id, plan.start_time)
             .await
         {
             Ok(trace) => sizes.push(approximate_bytes(&trace)),
-            Err(e) => log::warn!("Trace import estimate: skipping trace {source_trace_id}: {e}"),
+            Err(e @ SourceError::Unauthorized(_)) => return Err(e.into()),
+            // The import would fail only this trace, so the estimate skips it.
+            Err(e) => {
+                log::warn!("Trace import estimate: skipping trace {source_trace_id}: {e}");
+                fetch_error = Some(e);
+            }
         }
+    }
+    // When no trace could be read, the failure is the source's, not a trace's.
+    if let (true, Some(e)) = (sizes.is_empty(), fetch_error) {
+        return Err(e.into());
     }
 
     let cap = plan.max_traces as u64;
