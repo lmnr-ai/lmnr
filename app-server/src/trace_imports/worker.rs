@@ -15,7 +15,7 @@ use super::{
     source::{TraceSource, build_source},
 };
 use crate::{
-    env::trace_imports::{COPY_BATCH_SIZE, MAX_SCANNED_TRACES},
+    env::trace_imports::{COPY_BATCH_SIZE, MAX_TRACES},
     features::{Feature, is_feature_enabled},
     utils::limits::get_workspace_bytes_limit_exceeded,
     worker::{HandlerError, MessageHandler},
@@ -98,17 +98,26 @@ impl TraceImportHandler {
             sample.len(),
             to_copy.len()
         );
-        for batch in to_copy.chunks(COPY_BATCH_SIZE.get().max(1)) {
-            let message = ImportMessage::Copy {
-                project_id,
-                import_id,
-                source_trace_ids: batch.to_vec(),
-            };
-            if let Err(e) = publish(&self.ingest.queue, &message).await {
-                log::error!("Trace import {import_id}: failed to publish a copy batch: {e:?}");
-                return self.fail(&import, "Failed to schedule copying").await;
+        // Published off the handler: a consumer that publishes to its own
+        // full queue waits for itself. Batches lost here are pending items
+        // the sweep re-publishes.
+        let queue = self.ingest.queue.clone();
+        tokio::spawn(async move {
+            for batch in to_copy.chunks(COPY_BATCH_SIZE.get().max(1)) {
+                let message = ImportMessage::Copy {
+                    project_id,
+                    import_id,
+                    source_trace_ids: batch.to_vec(),
+                };
+                if let Err(e) = publish(&queue, &message).await {
+                    log::error!(
+                        "Trace import {import_id}: failed to publish copy batches, \
+                         leaving them to the sweep: {e:?}"
+                    );
+                    return;
+                }
             }
-        }
+        });
         Ok(())
     }
 
@@ -233,7 +242,7 @@ async fn sample_traces(
     import: &TraceImport,
 ) -> Result<Vec<SampledTrace>, String> {
     let max_traces = import.max_traces.max(0) as usize;
-    let scan_limit = MAX_SCANNED_TRACES.get().max(max_traces);
+    let scan_limit = MAX_TRACES.get().max(max_traces);
     let mut listed: Vec<String> = Vec::new();
     let mut cursor = None;
     loop {

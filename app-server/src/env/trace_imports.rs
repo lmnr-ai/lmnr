@@ -1,15 +1,13 @@
 use crate::env::NumEnv;
 
-/// Traces an import copies when the request names no `maxTraces`. A request
-/// may ask for any number: the estimate shows the size first.
+/// Traces an import copies when the request names no `maxTraces`.
 pub const DEFAULT_TRACES: NumEnv<usize> = NumEnv::new("TRACE_IMPORT_DEFAULT_TRACES", 1_000);
 
-/// Root traces discovery reads from the source before it stops and picks from
-/// what it has seen, unless the import asks for more. Sources list newest
-/// first, so on a project larger than this the pick covers only its most
-/// recent traces.
-pub const MAX_SCANNED_TRACES: NumEnv<usize> =
-    NumEnv::new("TRACE_IMPORT_MAX_SCANNED_TRACES", 100_000);
+/// Root trace ids one discovery lists and holds in memory before picking, and
+/// so the most `maxTraces` a request may ask for. A resource bound, not a
+/// usage one: the estimate shows the size first. Sources list newest first,
+/// so on a project larger than this the pick covers only its newest traces.
+pub const MAX_TRACES: NumEnv<usize> = NumEnv::new("TRACE_IMPORT_MAX_TRACES", 100_000);
 
 /// Consumers of `trace_imports_queue` per replica. Each holds one source
 /// connection, so this also bounds the concurrent requests an import makes to
