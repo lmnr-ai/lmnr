@@ -80,13 +80,13 @@ Both claims touch `updated_at`, so one replica re-publishes each per timeout. Bo
 
 ## LangSmith (`trace_imports/langsmith/`)
 
-- `credentials {apiKey, workspaceId?}` (`X-Tenant-Id` for org-scoped keys) and `config {projectName | projectId, baseUrl?}` (US cloud by default; EU or self-hosted otherwise).
+- `credentials {apiKey, workspaceId?}` (`X-Tenant-Id` for org-scoped keys) and `config {projectName | projectId, baseUrl?}` (US cloud by default; EU or self-hosted otherwise). A trailing `/api` or `/api/v1` is stripped: self-hosted endpoints are documented as the host plus `/api/v1`, and request paths start at the API root.
 - Uses LangSmith's v2 API only: v1 run queries are deprecated. Endpoints:
   - `GET /api/v2/sessions?name=` resolves the project, matched exactly by name.
   - `POST /api/v1/runs/stats` (`is_root`) counts traces.
   - `POST /api/v2/runs/query` (`is_root`, `selects=[ID]`, page 1000) lists traces.
-  - `GET /api/v2/traces/{id}/runs` (page 100) fetches a trace. **It searches only the last day unless given `min_start_time`**, which is why `TraceSource::fetch_trace` takes the import's `since`. It rejects `min_start_time` without `max_start_time`, so the client sends both, with the fetch time as the upper bound. Pages come back in no particular order; `build_trace` sorts by `dotted_order` (a child's extends its parent's) and takes the parent from `parent_run_ids.last()`.
-- Calls retry 429, 5xx and network errors with backoff. A 401/403 becomes `SourceError::Unauthorized`, which the routes return as 400: it is about the source's key, not Laminar's.
+  - `GET /api/v2/traces/{id}/runs` (page 100) fetches a trace. **It searches only the last day unless given `min_start_time`**, which is why `TraceSource::fetch_trace` takes the import's `since`. It rejects `min_start_time` without `max_start_time`, so the client sends both, with a day past the fetch time as the upper bound (run times come from the traced app's clock). Pages come back in no particular order; `build_trace` sorts by `dotted_order` (a child's extends its parent's) and takes the parent from `parent_run_ids.last()`.
+- Calls retry 429, 5xx and network errors with backoff, including a failure while reading a 2xx body; only a body that doesn't parse is final. A 401/403 becomes `SourceError::Unauthorized`, which the routes return as 400: it is about the source's key, not Laminar's.
 - A trace over `TRACE_IMPORT_MAX_SPANS_PER_TRACE` runs fails.
 - A custom `baseUrl` is checked with `data_plane::egress::check_url` (public HTTPS only) and called through `NO_REDIRECT_HTTP_CLIENT` (DNS-rebinding-safe resolver, no redirects). The key travels in `x-api-key`, and on a cross-host redirect reqwest strips only `Authorization`, `Cookie` and `Proxy-Authorization`, so following redirects would forward it. A 3xx fails the call as a 400 asking for the API's final URL; the endpoints are called at their exact OpenAPI paths, so a correct base URL doesn't redirect.
 - A local E2E against an `http://127.0.0.1` mock needs a temporary bypass in `langsmith::build`.

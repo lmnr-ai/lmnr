@@ -20,6 +20,7 @@ const LIST_PAGE_SIZE: u32 = 1000;
 /// The largest page `GET /api/v2/traces/{id}/runs` serves.
 const TRACE_PAGE_SIZE: u32 = 100;
 const RETRIES: usize = 5;
+const MAX_START_SLACK_DAYS: i64 = 1;
 /// Run fields a trace is converted from.
 const RUN_SELECTS: [&str; 17] = [
     "ID",
@@ -92,11 +93,16 @@ impl LangSmithClient {
         api_key: String,
         workspace_id: Option<String>,
     ) -> Self {
-        // `Url::join` replaces the last segment of a base without a trailing
-        // slash, which would drop a self-hosted deployment's path prefix.
-        if !base_url.path().ends_with('/') {
-            base_url.set_path(&format!("{}/", base_url.path()));
-        }
+        // Self-hosted endpoints are documented (and set for the SDK) as the
+        // host plus `/api/v1`; request paths start at the API root. The
+        // trailing slash keeps `Url::join` from replacing a path prefix's
+        // last segment.
+        let path = base_url.path().trim_end_matches('/');
+        let root = path
+            .strip_suffix("/api/v1")
+            .or_else(|| path.strip_suffix("/api"))
+            .unwrap_or(path);
+        base_url.set_path(&format!("{root}/"));
         Self {
             http,
             base_url,
@@ -167,7 +173,9 @@ impl LangSmithClient {
     /// Every run of the trace. Runs started before `since` are not searched:
     /// the endpoint looks back one day by default, and a trace's runs start
     /// no earlier than its root. It takes `min_start_time` only together with
-    /// `max_start_time`, and every page must repeat the same window.
+    /// `max_start_time`, and every page must repeat the same window. The upper
+    /// bound has slack because run times come from the traced application's
+    /// clock, which may run ahead of ours.
     pub async fn trace_runs(
         &self,
         project_id: &str,
@@ -179,7 +187,10 @@ impl LangSmithClient {
         let mut query: Vec<(&str, String)> = vec![
             ("project_id", project_id.to_string()),
             ("min_start_time", rfc3339(since)),
-            ("max_start_time", rfc3339(Utc::now())),
+            (
+                "max_start_time",
+                rfc3339(Utc::now() + chrono::Duration::days(MAX_START_SLACK_DAYS)),
+            ),
             ("page_size", TRACE_PAGE_SIZE.to_string()),
         ];
         query.extend(
@@ -260,7 +271,13 @@ impl LangSmithClient {
                 ))));
             }
             if status.is_success() {
-                return response.json::<T>().await.map_err(|e| {
+                // Reading the body can still time out or drop; only parsing
+                // it is final.
+                let body = response
+                    .bytes()
+                    .await
+                    .map_err(|e| CallError::Retry(SourceError::Unavailable(anyhow!(e))))?;
+                return serde_json::from_slice::<T>(&body).map_err(|e| {
                     CallError::Fail(SourceError::Unavailable(anyhow!(
                         "Unexpected LangSmith response: {e}"
                     )))
@@ -292,5 +309,41 @@ impl LangSmithClient {
             .when(|e| matches!(e, CallError::Retry(_)))
             .await
             .map_err(SourceError::from)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requests_start_at_the_api_root() {
+        let url = |base: &str| {
+            LangSmithClient::new(
+                reqwest::Client::new(),
+                Url::parse(base).unwrap(),
+                "key".to_string(),
+                None,
+            )
+            .url("api/v2/sessions")
+            .to_string()
+        };
+        for base in [
+            "https://ls.example.com",
+            "https://ls.example.com/",
+            "https://ls.example.com/api",
+            "https://ls.example.com/api/v1",
+            "https://ls.example.com/api/v1/",
+        ] {
+            assert_eq!(
+                url(base),
+                "https://ls.example.com/api/v2/sessions",
+                "{base}"
+            );
+        }
+        assert_eq!(
+            url("https://example.com/langsmith/api/v1"),
+            "https://example.com/langsmith/api/v2/sessions"
+        );
     }
 }
