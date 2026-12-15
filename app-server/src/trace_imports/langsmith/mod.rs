@@ -194,8 +194,13 @@ mod tests {
     fn source(server: &MockServer, config: Value) -> LangSmithSource {
         let credentials =
             serde_json::from_value(json!({"apiKey": "ls-key", "workspaceId": "ws-1"})).unwrap();
+        // Plain HTTP to the mock, but redirects off as in `NO_REDIRECT_HTTP_CLIENT`.
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
         LangSmithSource::new(
-            reqwest::Client::new(),
+            http,
             Url::parse(&server.uri()).unwrap(),
             credentials,
             serde_json::from_value(config).unwrap(),
@@ -333,6 +338,26 @@ mod tests {
         let error = source.list_traces(since(), None).await.unwrap_err();
         assert!(
             matches!(&error, SourceError::Unauthorized(message) if message.contains("401")),
+            "{error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn redirects_are_not_followed() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/runs/stats"))
+            .respond_with(
+                ResponseTemplate::new(307).insert_header("location", "https://elsewhere.example/"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let source = source(&server, json!({"projectId": PROJECT_ID}));
+        let error = source.count_traces(since()).await.unwrap_err();
+        assert!(
+            matches!(&error, SourceError::InvalidRequest(message) if message.contains("307")),
             "{error:?}"
         );
     }
