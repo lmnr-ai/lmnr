@@ -171,7 +171,18 @@ pub async fn estimate(request: ImportRequest) -> Result<ImportEstimate, ImportEr
             // The import would fail only this trace, so the estimate skips it.
             Err(e) => {
                 log::warn!("Trace import estimate: skipping trace {source_trace_id}: {e}");
-                fetch_error = Some(e);
+                // An outage outranks a trace-specific error, whatever the
+                // order, so the same failures always answer the same status.
+                let replace = match &fetch_error {
+                    None => true,
+                    Some(kept) => {
+                        !matches!(kept, SourceError::Unavailable(_))
+                            && matches!(e, SourceError::Unavailable(_))
+                    }
+                };
+                if replace {
+                    fetch_error = Some(e);
+                }
             }
         }
     }
