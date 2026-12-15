@@ -1,15 +1,14 @@
-//! Trace imports: copy a sample of a project's existing traces out of another
+//! Trace imports: copy a project's existing traces out of another
 //! observability tool into Laminar.
 //!
 //! A source connector (`source.rs`) lists traces and converts them to
 //! [`trace::ImportedTrace`]; everything else is shared by every source:
-//! sampling and the import's lifecycle (`worker.rs`, `sweep.rs`), and
+//! picking traces and the import's lifecycle (`worker.rs`, `sweep.rs`), and
 //! `sink.rs`, which writes converted traces through normal ingestion. Design
 //! notes: `docs/internal/trace-imports.md`.
 
 pub mod db;
 pub mod routes;
-pub mod sampler;
 pub mod service;
 pub mod sink;
 pub mod source;
@@ -35,7 +34,7 @@ pub const IMPORT_ID_ATTRIBUTE: &str = "lmnr.import.id";
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ImportMessage {
-    /// Sample the source's traces and fan out copy messages.
+    /// Pick the source's traces to copy and fan out copy messages.
     Discover { project_id: Uuid, import_id: Uuid },
     Copy {
         project_id: Uuid,
