@@ -249,6 +249,25 @@ pub async fn claim_item(
     Ok(trace_id)
 }
 
+/// Marks claimed traces as still being copied, so the sweep doesn't time out
+/// a copy that is only slow (a source's rate limit). Items the sweep or a
+/// cancel already ended stay ended.
+pub async fn touch_items(
+    pool: &PgPool,
+    import_id: Uuid,
+    source_trace_ids: &[String],
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE trace_import_items SET updated_at = NOW()
+         WHERE import_id = $1 AND source_trace_id = ANY($2) AND status = 'copying'",
+    )
+    .bind(import_id)
+    .bind(source_trace_ids)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// Records the trace's start right before its first span is published. A
 /// failed item with a `start_time` may have stored spans, so it keeps the
 /// trace from being imported again; one without never published anything.

@@ -22,6 +22,9 @@ const ROWS_PAGE_SIZE: u32 = 200;
 /// `/btql` allows 20 requests a minute per org; a 429 says how long to wait.
 const RETRIES: usize = 8;
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
+/// `GET /v1/project` pages, and the most read to resolve a name.
+const PROJECT_PAGE_SIZE: usize = 100;
+const MAX_PROJECT_PAGES: usize = 50;
 /// Where `/btql` puts the next page's cursor: a header, or on a large result
 /// that redirected to object storage, that object's metadata.
 const CURSOR_HEADERS: [&str; 2] = ["x-bt-cursor", "x-amz-meta-bt_cursor"];
@@ -127,26 +130,47 @@ impl BraintrustClient {
     }
 
     /// The id of the project named `name`, in `org_name` when the key's user
-    /// belongs to several organizations.
+    /// belongs to several organizations. Reads every page of the list: a
+    /// second project with the name, in another organization, makes the name
+    /// ambiguous.
     pub async fn find_project(
         &self,
         name: &str,
         org_name: Option<&str>,
     ) -> Result<Uuid, SourceError> {
-        let mut query = vec![("project_name", name)];
-        query.extend(org_name.map(|org| ("org_name", org)));
-        let (projects, _): (Projects, _) =
-            self.call(|| self.get("v1/project").query(&query)).await?;
-        let mut matches = projects.objects.into_iter().filter(|p| p.name == name);
-        match (matches.next(), matches.next()) {
-            (Some(project), None) => Ok(project.id),
-            (None, _) => Err(SourceError::NotFound(format!(
-                "Braintrust project \"{name}\" not found"
-            ))),
-            (Some(_), Some(_)) => Err(SourceError::InvalidRequest(format!(
-                "Several Braintrust projects are named \"{name}\"; set orgName or projectId"
-            ))),
+        let mut matches: Vec<Uuid> = Vec::new();
+        let mut after: Option<Uuid> = None;
+        for _ in 0..MAX_PROJECT_PAGES {
+            let mut query = vec![
+                ("project_name", name.to_string()),
+                ("limit", PROJECT_PAGE_SIZE.to_string()),
+            ];
+            query.extend(org_name.map(|org| ("org_name", org.to_string())));
+            query.extend(after.map(|id| ("starting_after", id.to_string())));
+            let (page, _): (Projects, _) =
+                self.call(|| self.get("v1/project").query(&query)).await?;
+            let full = page.objects.len() >= PROJECT_PAGE_SIZE;
+            after = page.objects.last().map(|project| project.id);
+            matches.extend(
+                page.objects
+                    .into_iter()
+                    .filter(|project| project.name == name)
+                    .map(|project| project.id),
+            );
+            if matches.len() > 1 {
+                return Err(SourceError::InvalidRequest(format!(
+                    "Several Braintrust projects are named \"{name}\"; set orgName or projectId"
+                )));
+            }
+            if !full {
+                return matches.pop().ok_or_else(|| {
+                    SourceError::NotFound(format!("Braintrust project \"{name}\" not found"))
+                });
+            }
         }
+        Err(SourceError::InvalidRequest(format!(
+            "Too many Braintrust projects match \"{name}\"; set projectId"
+        )))
     }
 
     /// Root spans (= traces) of the project logged at or after `since`.

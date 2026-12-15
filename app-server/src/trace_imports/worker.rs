@@ -1,9 +1,12 @@
 //! Consumer of `trace_imports_queue`: discovery samples the source, each copy
 //! message copies a batch of the sampled traces into ingestion.
 
+use std::{convert::Infallible, time::Duration};
+
 use async_trait::async_trait;
 use rand::seq::SliceRandom;
 use sqlx::PgPool;
+use tokio::time::{Instant, MissedTickBehavior};
 use uuid::Uuid;
 
 use super::{
@@ -16,7 +19,7 @@ use super::{
     trace::ImportedTrace,
 };
 use crate::{
-    env::trace_imports::{COPY_BATCH_SIZE, MAX_TRACES},
+    env::trace_imports::{COPY_BATCH_SIZE, MAX_TRACES, STUCK_TIMEOUT_SECS},
     features::{Feature, is_feature_enabled},
     utils::limits::get_workspace_bytes_limit_exceeded,
     worker::{HandlerError, MessageHandler},
@@ -166,7 +169,10 @@ impl TraceImportHandler {
             return Ok(());
         }
         let ids: Vec<String> = claimed.iter().map(|(id, _)| id.clone()).collect();
-        let fetched = source.fetch_traces(&ids, import.start_time).await;
+        let fetched = tokio::select! {
+            fetched = source.fetch_traces(&ids, import.start_time) => fetched,
+            never = keep_claimed(&self.ingest.db.pool, import_id, &ids) => match never {},
+        };
 
         for ((source_trace_id, trace_id), trace) in claimed.into_iter().zip(fetched) {
             let copied = match trace {
@@ -232,6 +238,21 @@ impl TraceImportHandler {
         )
         .await
         .map_err(|e| format!("Recording the copy failed: {e}"))
+    }
+}
+
+/// Touches the claimed items until dropped. A batch fetch may wait out a
+/// source's rate limits for longer than the stuck timeout; a crashed worker
+/// stops touching, so the sweep still fails its items.
+async fn keep_claimed(pool: &PgPool, import_id: Uuid, source_trace_ids: &[String]) -> Infallible {
+    let period = Duration::from_secs((STUCK_TIMEOUT_SECS.get() / 3).max(1));
+    let mut ticks = tokio::time::interval_at(Instant::now() + period, period);
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        ticks.tick().await;
+        if let Err(e) = imports_db::touch_items(pool, import_id, source_trace_ids).await {
+            log::warn!("Trace import {import_id}: failed to record copy progress: {e:?}");
+        }
     }
 }
 
