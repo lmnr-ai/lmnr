@@ -18,6 +18,8 @@ use crate::{trace_imports::source::SourceError, utils::retry::bounded_attempts};
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const LIST_PAGE_SIZE: u32 = 1000;
 /// `LIMIT` caps rows, not bytes, and a span row holds whole LLM payloads.
+/// A page Braintrust redirects (too large to return inline) is asked for
+/// again at half the size.
 const ROWS_PAGE_SIZE: u32 = 200;
 /// `/btql` allows 20 requests a minute per org; a 429 says how long to wait.
 const RETRIES: usize = 8;
@@ -25,9 +27,8 @@ const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
 /// `GET /v1/project` pages, and the most read to resolve a name.
 const PROJECT_PAGE_SIZE: usize = 100;
 const MAX_PROJECT_PAGES: usize = 50;
-/// Where `/btql` puts the next page's cursor: a header, or on a large result
-/// that redirected to object storage, that object's metadata.
-const CURSOR_HEADERS: [&str; 2] = ["x-bt-cursor", "x-amz-meta-bt_cursor"];
+/// Where `/btql` puts the next page's cursor; the body's `cursor` otherwise.
+const CURSOR_HEADER: &str = "x-bt-cursor";
 
 pub struct BraintrustClient {
     http: reqwest::Client,
@@ -65,12 +66,21 @@ enum CallError {
     /// (with the delay Braintrust asked for).
     Retry(SourceError, Option<Duration>),
     Fail(SourceError),
+    /// A 3xx, which isn't followed: hosted Braintrust redirects a result too
+    /// large to return inline to a stored copy, and a self-hosted base URL
+    /// may redirect elsewhere.
+    Redirected(StatusCode),
 }
 
 impl From<CallError> for SourceError {
     fn from(error: CallError) -> Self {
         match error {
             CallError::Retry(e, _) | CallError::Fail(e) => e,
+            CallError::Redirected(status) => SourceError::InvalidRequest(format!(
+                "Braintrust redirected (HTTP {}); redirects are not followed, \
+                 so set baseUrl to the API's final URL",
+                status.as_u16()
+            )),
         }
     }
 }
@@ -96,9 +106,9 @@ pub fn is_plain_id(id: &str) -> bool {
 }
 
 fn cursor(headers: &HeaderMap, body: Option<String>) -> Option<String> {
-    CURSOR_HEADERS
-        .iter()
-        .find_map(|name| headers.get(*name)?.to_str().ok())
+    headers
+        .get(CURSOR_HEADER)
+        .and_then(|cursor| cursor.to_str().ok())
         .map(str::to_string)
         .or(body)
         .filter(|cursor| !cursor.is_empty())
@@ -247,17 +257,32 @@ impl BraintrustClient {
             .join(", ");
         let base = format!(
             "SELECT * FROM project_logs({}) WHERE root_span_id IN ({ids}) \
-             ORDER BY _pagination_key ASC LIMIT {ROWS_PAGE_SIZE}",
+             ORDER BY _pagination_key ASC",
             sql_string(&project_id.to_string()),
         );
         let mut rows: Vec<Row> = Vec::new();
         let mut cursor: Option<String> = None;
+        let mut page_size = ROWS_PAGE_SIZE;
         loop {
-            let sql = match &cursor {
-                Some(cursor) => format!("{base} OFFSET {}", sql_string(cursor)),
-                None => base.clone(),
+            let mut sql = format!("{base} LIMIT {page_size}");
+            if let Some(cursor) = &cursor {
+                sql.push_str(&format!(" OFFSET {}", sql_string(cursor)));
+            }
+            let page: Page<Row> = match self.query(&sql).await {
+                Ok(page) => page,
+                Err(CallError::Redirected(_)) if page_size > 1 => {
+                    page_size /= 2;
+                    continue;
+                }
+                Err(CallError::Redirected(status)) => {
+                    return Err(SourceError::InvalidRequest(format!(
+                        "Braintrust redirected even a single span (HTTP {}), as it does \
+                         for a result too large to return inline; redirects are not followed",
+                        status.as_u16()
+                    )));
+                }
+                Err(e) => return Err(e.into()),
             };
-            let page: Page<Row> = self.query(&sql).await?;
             let done = page.rows.is_empty();
             rows.extend(page.rows);
             if rows.len() > max_rows {
@@ -272,7 +297,7 @@ impl BraintrustClient {
         }
     }
 
-    async fn query<T: DeserializeOwned>(&self, sql: &str) -> Result<Page<T>, SourceError> {
+    async fn query<T: DeserializeOwned>(&self, sql: &str) -> Result<Page<T>, CallError> {
         let body = json!({"query": sql, "fmt": "json"});
         let (result, headers): (QueryResult<T>, HeaderMap) =
             self.call(|| self.post("btql").json(&body)).await?;
@@ -306,11 +331,11 @@ impl BraintrustClient {
 
     /// Sends the request, retrying rate limits (after Braintrust's
     /// `Retry-After`), 5xx and network failures with backoff. Returns the
-    /// body and the headers of the final response.
+    /// body and the headers of the response.
     async fn call<T: DeserializeOwned>(
         &self,
         request: impl Fn() -> RequestBuilder,
-    ) -> Result<(T, HeaderMap), SourceError> {
+    ) -> Result<(T, HeaderMap), CallError> {
         let attempt = || async {
             let response = request()
                 .send()
@@ -318,6 +343,9 @@ impl BraintrustClient {
                 .map_err(|e| CallError::Retry(SourceError::Unavailable(anyhow!(e)), None))?;
             let status = response.status();
             let headers = response.headers().clone();
+            if status.is_redirection() {
+                return Err(CallError::Redirected(status));
+            }
             if status.is_success() {
                 return response
                     .json::<T>()
@@ -362,6 +390,5 @@ impl BraintrustClient {
                 _ => delay,
             })
             .await
-            .map_err(SourceError::from)
     }
 }

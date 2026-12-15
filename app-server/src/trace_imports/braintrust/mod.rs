@@ -29,7 +29,7 @@ use super::{
     trace::ImportedTrace,
 };
 use crate::{
-    data_plane::egress::{HTTP_CLIENT, check_url},
+    data_plane::egress::{NO_REDIRECT_HTTP_CLIENT, check_url},
     env::trace_imports::MAX_SPANS_PER_TRACE,
 };
 
@@ -64,9 +64,8 @@ pub struct BraintrustSource {
 }
 
 /// The source for an import request. A user-supplied `baseUrl` goes through
-/// the egress client, which only reaches public HTTPS addresses, on every
-/// redirect too: `/btql` redirects a large result to object storage. The key
-/// travels in `Authorization`, which reqwest drops on a cross-host redirect.
+/// the egress client, which only reaches public HTTPS addresses and follows
+/// no redirects, so the key goes nowhere but the base URL's host.
 pub fn build(credentials: &Value, config: &Value) -> Result<BraintrustSource, SourceError> {
     let credentials: Credentials = serde_json::from_value(credentials.clone())
         .map_err(|e| SourceError::InvalidRequest(format!("Invalid Braintrust credentials: {e}")))?;
@@ -77,7 +76,12 @@ pub fn build(credentials: &Value, config: &Value) -> Result<BraintrustSource, So
     check_url(&base_url).map_err(|_| {
         SourceError::InvalidRequest("Braintrust baseUrl must be a public HTTPS URL".to_string())
     })?;
-    BraintrustSource::new(HTTP_CLIENT.clone(), base_url, credentials, config)
+    BraintrustSource::new(
+        NO_REDIRECT_HTTP_CLIENT.clone(),
+        base_url,
+        credentials,
+        config,
+    )
 }
 
 impl BraintrustSource {
@@ -261,8 +265,13 @@ mod tests {
 
     fn source(server: &MockServer, config: Value) -> BraintrustSource {
         let credentials = serde_json::from_value(json!({"apiKey": "bt-key"})).unwrap();
+        // Plain HTTP to the mock, but redirects off as in `NO_REDIRECT_HTTP_CLIENT`.
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
         BraintrustSource::new(
-            reqwest::Client::new(),
+            http,
             Url::parse(&server.uri()).unwrap(),
             credentials,
             serde_json::from_value(config).unwrap(),
@@ -425,6 +434,67 @@ mod tests {
         let traces = source.fetch_traces(&ids, since()).await;
         assert_eq!(traces[0].as_ref().unwrap().spans[0].name, "a");
         assert!(matches!(traces[1], Err(SourceError::InvalidRequest(_))));
+    }
+
+    #[tokio::test]
+    async fn a_redirected_page_is_asked_for_in_smaller_pages() {
+        let server = MockServer::start().await;
+        let redirect =
+            ResponseTemplate::new(303).insert_header("location", "https://storage.example/result");
+        Mock::given(method("POST"))
+            .and(path("/btql"))
+            .and(sql_contains(&["LIMIT 200"]))
+            .respond_with(redirect.clone())
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/btql"))
+            .and(sql_contains(&["LIMIT 100"]))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "data": [span(ROOT_A, "000000000000000a", None, "a")]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let shrinking = source(&server, json!({"projectId": PROJECT_ID}));
+        let trace = shrinking.fetch_trace(ROOT_A, since()).await.unwrap();
+        assert_eq!(trace.spans[0].name, "a");
+
+        // A single span still too large fails its trace.
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/btql"))
+            .respond_with(redirect)
+            .expect(8)
+            .mount(&server)
+            .await;
+        let too_large = source(&server, json!({"projectId": PROJECT_ID}));
+        let error = too_large.fetch_trace(ROOT_A, since()).await.unwrap_err();
+        assert!(
+            matches!(&error, SourceError::InvalidRequest(message) if message.contains("single span")),
+            "{error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_redirecting_base_url_is_reported() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/project"))
+            .respond_with(
+                ResponseTemplate::new(301).insert_header("location", "https://elsewhere.example/"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let source = source(&server, json!({"projectName": "prod"}));
+        let error = source.count_traces(since()).await.unwrap_err();
+        assert!(
+            matches!(&error, SourceError::InvalidRequest(message) if message.contains("baseUrl")),
+            "{error:?}"
+        );
     }
 
     #[tokio::test]

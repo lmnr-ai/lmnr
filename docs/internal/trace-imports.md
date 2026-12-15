@@ -121,10 +121,12 @@ Both claims touch `updated_at`, so one replica re-publishes each per timeout. Bo
 - Endpoints:
   - `GET /v1/project?project_name=` resolves the project, read page by page (`limit`, `starting_after`; up to 50 pages of 100): the list is paginated, and whether `project_name` matches exactly is undocumented. More than one exact match asks for `orgName` or `projectId`.
   - `POST /btql` with SQL (`{"query": "<sql>", "fmt": "json"}`) for everything else: `count(*) ... WHERE is_root AND created >= '<UTC>'`; root ids `ORDER BY _pagination_key DESC LIMIT 1000`; a batch's rows `WHERE root_span_id IN (...) ORDER BY _pagination_key ASC LIMIT 200`.
-  - Pages: `OFFSET '<cursor>'`. The cursor comes in `x-bt-cursor`, in `x-amz-meta-bt_cursor` when a large result redirected to object storage, or in the body's `cursor`; the client reads all three. An empty page ends a listing even with a cursor.
+  - Pages: `OFFSET '<cursor>'`. The cursor comes in `x-bt-cursor`, or in the body's `cursor`; the client reads both. An empty page ends a listing even with a cursor.
 - **Ids are inlined into SQL**, so only plain ids (`[A-Za-z0-9_.:-]`) are listed, fetched or accepted as trace ids; others are skipped at listing. Strings are quoted by doubling `'`, as Braintrust's own CLI does.
 - `/btql` allows 20 requests a minute per org. 429s wait out `Retry-After` (capped at 60 s), 8 retries. `fetch_traces` reads a whole copy batch in one query, unless the batch passes one trace's `TRACE_IMPORT_MAX_SPANS_PER_TRACE`; then each trace is fetched alone, so the cap stays per trace.
-- Called through the redirect-following egress `HTTP_CLIENT` (redirects re-checked), not `NO_REDIRECT_HTTP_CLIENT`: large results redirect, and the key travels in `Authorization`, which reqwest drops on a cross-host hop.
+- Called through `NO_REDIRECT_HTTP_CLIENT`, like LangSmith: the key never leaves the base URL's host.
+  - Hosted `/btql` answers a result too large to return inline with a redirect to a stored copy. The rows query then asks for the same page at half the `LIMIT` (200 down to 1). A single span still redirected fails its trace, and `fetch_traces` fetches the rest of the batch trace by trace.
+  - Any other 3xx (a self-hosted base URL that redirects) fails as a 400 asking for the API's final URL.
 - A local E2E against an `http://127.0.0.1` mock needs a temporary bypass in `braintrust::build`.
 
 ### Translation
