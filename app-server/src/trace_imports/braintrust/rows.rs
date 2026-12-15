@@ -3,10 +3,7 @@
 //! span id = the Braintrust `span_id` (16 hex digits, else its FNV-1a), trace
 //! id = the `root_span_id`, a span nested under its first `span_parents` entry.
 
-use std::{
-    collections::{HashMap, HashSet},
-    sync::LazyLock,
-};
+use std::sync::LazyLock;
 
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value, json};
@@ -31,11 +28,6 @@ const BRAINTRUST_SPAN_TYPE: &str = "braintrust.span.type";
 /// A span that had not ended when it was imported; it ends where it started.
 const BRAINTRUST_SPAN_INCOMPLETE: &str = "braintrust.span.incomplete";
 const BRIDGE_NAME: &str = "braintrust";
-
-/// Spans Braintrust's own backend adds to a trace (online scoring,
-/// automations, topics), which the SDK never sent. Dropped with their
-/// descendants.
-const BACKEND_SPAN_TYPES: [&str; 4] = ["automation", "facet", "classifier", "preprocessor"];
 
 /// A row of `project_logs` as `/btql` returns it: one span, merged.
 pub type Row = Map<String, Value>;
@@ -112,14 +104,6 @@ pub fn root_span_id(row: &Row) -> Option<&str> {
         .filter(|id| !id.is_empty())
 }
 
-fn is_backend_span(row: &Row) -> bool {
-    object(row, "span_attributes")
-        .get("purpose")
-        .and_then(Value::as_str)
-        == Some("scorer")
-        || braintrust_type(row).is_some_and(|kind| BACKEND_SPAN_TYPES.contains(&kind))
-}
-
 /// A tool span Braintrust's OpenAI wrapper logs for each `function_call`
 /// item a Responses call returns. The LLM span's output already holds the
 /// call, so the bridge leaves it out; provider-run tools have output, and
@@ -147,35 +131,12 @@ fn created(row: &Row) -> Option<DateTime<Utc>> {
 }
 
 /// The trace's spans, without the ones the bridge never records: rows that
-/// aren't spans, Braintrust's backend spans (and their descendants), and
-/// function-call markers.
+/// aren't spans, and function-call markers. Spans Braintrust's backend adds
+/// (online scorers, automations, topics) are kept like any other.
 pub fn build_trace(trace_id: Uuid, rows: Vec<Row>) -> ImportedTrace {
-    let rows: Vec<Row> = rows
-        .into_iter()
-        .filter(|row| span_id(row).is_some())
-        .collect();
-    let children: HashMap<&str, Vec<&str>> =
-        rows.iter().fold(HashMap::new(), |mut children, row| {
-            if let (Some(parent), Some(id)) = (first_parent(row), span_id(row)) {
-                children.entry(parent).or_default().push(id);
-            }
-            children
-        });
-    let mut dropped: HashSet<&str> = HashSet::new();
-    let mut pending: Vec<&str> = rows
-        .iter()
-        .filter(|row| is_backend_span(row))
-        .filter_map(span_id)
-        .collect();
-    while let Some(id) = pending.pop() {
-        if dropped.insert(id) {
-            pending.extend(children.get(id).into_iter().flatten());
-        }
-    }
-
     let mut spans: Vec<ImportedSpan> = rows
         .iter()
-        .filter(|row| span_id(row).is_some_and(|id| !dropped.contains(id)))
+        .filter(|row| span_id(row).is_some())
         .filter(|row| !is_function_call_marker(row))
         .map(build_span)
         .collect();
@@ -268,6 +229,8 @@ fn build_span(row: &Row) -> ImportedSpan {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
 
     /// Equal as the ingested values compare: JSON text by its parsed value
@@ -400,7 +363,7 @@ mod tests {
     }
 
     #[test]
-    fn backend_spans_are_dropped_with_their_children() {
+    fn backend_spans_are_kept() {
         let span = |id: &str, parent: Option<&str>, attributes: Value| {
             json!({
                 "id": format!("row-{id}"),
@@ -439,9 +402,19 @@ mod tests {
             ),
         ]));
         let trace = build_trace(Uuid::new_v4(), rows);
-        let names: Vec<&str> = trace.spans.iter().map(|span| span.name.as_str()).collect();
-        assert_eq!(names, vec!["agent", "llm"]);
-        assert_eq!(trace.spans[1].parent_span_id, Some(10));
+        let span = |name: &str| {
+            trace
+                .spans
+                .iter()
+                .find(|span| span.name == name)
+                .unwrap_or_else(|| panic!("no span {name}"))
+        };
+        assert_eq!(trace.spans.len(), 5);
+        assert_eq!(span("Factuality").parent_span_id, Some(0xa));
+        assert_eq!(span("Factuality").attributes[SPAN_TYPE], json!("DEFAULT"));
+        assert_eq!(span("judge").parent_span_id, Some(0xc));
+        assert_eq!(span("judge").attributes[SPAN_TYPE], json!("LLM"));
+        assert_eq!(span("topics").parent_span_id, Some(0xa));
     }
 
     #[test]
