@@ -31,3 +31,9 @@ pub const STUCK_TIMEOUT_SECS: NumEnv<u64> = NumEnv::new("TRACE_IMPORT_STUCK_TIME
 /// Traces fetched from the source to estimate an import's size.
 pub const ESTIMATE_SAMPLE_TRACES: NumEnv<usize> =
     NumEnv::new("TRACE_IMPORT_ESTIMATE_SAMPLE_TRACES", 3);
+
+/// Most spans one imported trace may have. A larger trace is marked failed
+/// rather than copied, since a single trace that size would dominate the
+/// import's data usage.
+pub const MAX_SPANS_PER_TRACE: NumEnv<usize> =
+    NumEnv::new("TRACE_IMPORT_MAX_SPANS_PER_TRACE", 10_000);

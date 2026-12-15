@@ -1,7 +1,7 @@
 pub mod auth;
 pub mod client;
 pub mod crypto;
-mod egress;
+pub(crate) mod egress;
 
 use anyhow::Result;
 use log::warn;

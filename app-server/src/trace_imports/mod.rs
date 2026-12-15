@@ -7,7 +7,10 @@
 //! `sink.rs`, which writes converted traces through normal ingestion. Design
 //! notes: `docs/internal/trace-imports.md`.
 
+pub mod attributes;
 pub mod db;
+pub mod langsmith;
+pub mod messages;
 pub mod routes;
 pub mod sampler;
 pub mod service;

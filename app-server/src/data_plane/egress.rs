@@ -1,4 +1,5 @@
-//! Outbound HTTP to a workspace's data plane, whose URL is user-supplied.
+//! Outbound HTTP to a user-supplied URL: a workspace's data plane, or a trace
+//! import source's self-hosted endpoint.
 //!
 //! The URL must never let a workspace reach loopback, the VPC, or the cloud metadata
 //! endpoint through us. Hostnames are vetted by [`PublicOnlyResolver`], so a socket only
@@ -32,8 +33,21 @@ pub(super) static HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
         .expect("Failed to build data plane HTTP client")
 });
 
+/// The egress client without redirects, for requests that carry a credential
+/// in a custom header: reqwest strips only `Authorization`, `Cookie` and
+/// `Proxy-Authorization` on a cross-host hop, so a redirect would forward it.
+pub(crate) static NO_REDIRECT_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .https_only(true)
+        .dns_resolver(Arc::new(PublicOnlyResolver))
+        .redirect(Policy::none())
+        .no_proxy()
+        .build()
+        .expect("Failed to build no-redirect HTTP client")
+});
+
 /// Rejects a URL that is not HTTPS or whose host is a non-public IP literal.
-pub(super) fn check_url(url: &Url) -> Result<()> {
+pub(crate) fn check_url(url: &Url) -> Result<()> {
     if url.scheme() != "https" {
         bail!("Data plane URL must use HTTPS");
     }

@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::trace::ImportedTrace;
+use super::{langsmith, trace::ImportedTrace};
 
 #[derive(thiserror::Error, Debug)]
 pub enum SourceError {
@@ -62,10 +62,13 @@ pub trait TraceSource: Send + Sync {
 /// The connector for `kind`, configured from the import's request.
 pub fn build_source(
     kind: &str,
-    _credentials: &Value,
-    _config: &Value,
+    credentials: &Value,
+    config: &Value,
 ) -> Result<Box<dyn TraceSource>, SourceError> {
-    Err(SourceError::InvalidRequest(format!(
-        "Unsupported import source: {kind}"
-    )))
+    match kind {
+        langsmith::SOURCE_KIND => Ok(Box::new(langsmith::build(credentials, config)?)),
+        _ => Err(SourceError::InvalidRequest(format!(
+            "Unsupported import source: {kind}"
+        ))),
+    }
 }
