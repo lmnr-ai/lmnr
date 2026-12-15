@@ -250,6 +250,15 @@ impl LangSmithClient {
                 .await
                 .map_err(|e| CallError::Retry(SourceError::Unavailable(anyhow!(e))))?;
             let status = response.status();
+            if status.is_redirection() {
+                // Not followed (see `langsmith::build`), so it's the base URL
+                // that needs fixing.
+                return Err(CallError::Fail(SourceError::InvalidRequest(format!(
+                    "LangSmith redirected (HTTP {}); redirects are not followed, \
+                     so set baseUrl to the API's final URL",
+                    status.as_u16()
+                ))));
+            }
             if status.is_success() {
                 return response.json::<T>().await.map_err(|e| {
                     CallError::Fail(SourceError::Unavailable(anyhow!(
