@@ -36,8 +36,9 @@ Copies a project's existing traces out of another observability tool into Lamina
    - Inserts `trace_imports` (status `discovering`) and publishes `Discover` on `trace_imports_queue`.
 2. **Discover.**
    - Lists root ids, touching the import after every page, then shuffles them and keeps `maxTraces`: a uniform pick across the range.
-   - `maxTraces` defaults to `TRACE_IMPORT_DEFAULT_TRACES` (1000). It is a default, not a cap: a request may ask for any number, because the estimate shows the size first.
-   - Listing stops after `TRACE_IMPORT_MAX_SCANNED_TRACES` (100k) ids, or after `maxTraces` if that is larger. Sources list newest first, so on a larger project the pick covers only the newest traces.
+   - `maxTraces` defaults to `TRACE_IMPORT_DEFAULT_TRACES` (1000). Usage doesn't limit it, since the estimate shows the size first.
+   - `TRACE_IMPORT_MAX_TRACES` (100k) bounds it for resources: discovery holds every listed id in memory and records them in one insert. Listing stops at that many ids. Sources list newest first, so on a larger project the pick covers only the newest traces. Truly unbounded imports would need discovery to stream pages into `trace_import_items`.
+   - Copy batches are published from a spawned task, not the handler. A consumer publishing to its own full in-memory channel (LITE) would wait on itself. A batch that fails to publish is left `pending` for the sweep.
    - Writes `trace_import_items` and moves the import to `copying` **in one transaction gated on `status = 'discovering'`**, so a redelivered `Discover` can't double the picked traces.
    - Then fans out `Copy` messages of `TRACE_IMPORT_COPY_BATCH_SIZE`.
 3. **Copy.** For each item:

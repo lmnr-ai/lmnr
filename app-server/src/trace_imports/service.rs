@@ -20,7 +20,7 @@ use crate::{
     cache::Cache,
     data_plane::crypto,
     db::DB,
-    env::trace_imports::{DEFAULT_TRACES, ESTIMATE_SAMPLE_TRACES},
+    env::trace_imports::{DEFAULT_TRACES, ESTIMATE_SAMPLE_TRACES, MAX_TRACES},
     features::{Feature, is_feature_enabled},
     mq::MessageQueue,
     utils::limits::get_workspace_bytes_limit_exceeded,
@@ -57,7 +57,8 @@ pub struct ImportRequest {
     pub config: Value,
     /// Only traces started at or after this. Defaults to a week ago.
     pub start_time: Option<DateTime<Utc>>,
-    /// At most this many traces. Defaults to `TRACE_IMPORT_DEFAULT_TRACES`.
+    /// At most this many traces. Defaults to `TRACE_IMPORT_DEFAULT_TRACES`;
+    /// at most `TRACE_IMPORT_MAX_TRACES`.
     pub max_traces: Option<usize>,
 }
 
@@ -130,12 +131,14 @@ fn plan(request: &ImportRequest) -> Result<Plan, ImportError> {
             "startTime must be in the past".to_string(),
         ));
     }
-    let max_traces = request.max_traces.unwrap_or(DEFAULT_TRACES.get());
     // Stored as an INTEGER.
-    if max_traces == 0 || i32::try_from(max_traces).is_err() {
+    let limit = MAX_TRACES.get().min(i32::MAX as usize);
+    let max_traces = request
+        .max_traces
+        .unwrap_or(DEFAULT_TRACES.get().min(limit));
+    if max_traces == 0 || max_traces > limit {
         return Err(ImportError::BadRequest(format!(
-            "maxTraces must be between 1 and {}",
-            i32::MAX
+            "maxTraces must be between 1 and {limit}"
         )));
     }
     let source = build_source(&request.source, &request.credentials, &request.config)?;
