@@ -40,14 +40,9 @@ pub enum Feature {
     /// write and label no span.
     AgentVersioning,
     /// System-prompt versioning: per-agent prompt windows + line-level version
-    /// detection. Gated behind `SP_VERSIONING_ENABLED`, default on.
+    /// detection; signals resolve static prompts through its version registry.
+    /// Gated behind `SP_VERSIONING_ENABLED`, default on.
     SystemPromptVersioning,
-    /// Signals resolve static prompts through the version registry rather
-    /// than the per-naive-signature regex cache. Separate from
-    /// `SystemPromptVersioning` so versioning can run (and be inspected) for a
-    /// while before summarization consumes it; needs BOTH switches on.
-    #[cfg_attr(not(feature = "signals"), allow(dead_code))]
-    SignalsVersionedPrompts,
     RateLimiter,
     /// Per-project data-ingestion rate limit (gRPC + HTTP OTLP traces).
     IngestionRateLimiter,
@@ -107,10 +102,6 @@ pub fn is_feature_enabled(feature: Feature) -> bool {
         }
         Feature::AgentVersioning => env::agent_versioning::ENABLED.get() && has_llm_backend(),
         Feature::SystemPromptVersioning => env::static_sp::V2_ENABLED.get(),
-        Feature::SignalsVersionedPrompts => {
-            is_feature_enabled(Feature::SystemPromptVersioning)
-                && env::static_sp::SIGNALS_ENABLED.get()
-        }
         Feature::RateLimiter => {
             std::env::var(env::connections::REDIS_URL).is_ok_and(|s| !s.is_empty())
                 && std::env::var(env::rate_limit::HTTP_LIMIT).is_ok()

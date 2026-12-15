@@ -11,14 +11,9 @@ pub const OCCURRENCE_THRESHOLD: NumEnv<u64> =
 
 /// Master switch for system-prompt versioning: per-agent prompt windows,
 /// line-level version detection, and per-span version rows in ClickHouse.
-/// When false, ingest does not version system prompts at all.
+/// When false, ingest does not version system prompts at all and signals
+/// resolve static prompts only through the per-naive-signature regex cache.
 pub const V2_ENABLED: BoolEnv = BoolEnv::new("SP_VERSIONING_ENABLED", true);
-
-/// Lets signals keep resolving static prompts through the per-naive-signature
-/// regex cache while versions are already being minted, so the classifier can
-/// be rolled out and observed before summarization depends on it. Requires
-/// `V2_ENABLED` to have any effect.
-pub const SIGNALS_ENABLED: BoolEnv = BoolEnv::new("SP_VERSIONING_SIGNALS_ENABLED", true);
 
 /// Distinct user-message samples accumulated per (user-template version,
 /// has_history) cohort before the multi-sample user-task regex agent runs.
