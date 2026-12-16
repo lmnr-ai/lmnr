@@ -22,9 +22,10 @@ use uuid::Uuid;
 
 use self::{
     client::{BraintrustClient, is_plain_id},
-    rows::{Row, build_trace, root_span_id, trace_id_of},
+    rows::{Row, build_trace, root_span_id},
 };
 use super::{
+    ids::trace_id_of,
     source::{SourceError, TracePage, TraceSource},
     trace::ImportedTrace,
 };
@@ -157,18 +158,6 @@ fn converted(source_trace_id: &str, rows: Option<Vec<Row>>) -> Result<ImportedTr
     Ok(trace)
 }
 
-/// A batch's failure, once per trace (`SourceError` holds an
-/// `anyhow::Error`, so it isn't `Clone`).
-fn copy_error(error: &SourceError) -> SourceError {
-    let message = error.to_string();
-    match error {
-        SourceError::InvalidRequest(_) => SourceError::InvalidRequest(message),
-        SourceError::Unauthorized(_) => SourceError::Unauthorized(message),
-        SourceError::NotFound(_) => SourceError::NotFound(message),
-        SourceError::Unavailable(_) => SourceError::Unavailable(anyhow::anyhow!(message)),
-    }
-}
-
 #[async_trait]
 impl TraceSource for BraintrustSource {
     async fn count_traces(&self, since: DateTime<Utc>) -> Result<Option<u64>, SourceError> {
@@ -233,7 +222,7 @@ impl TraceSource for BraintrustSource {
             Err(SourceError::InvalidRequest(_)) => fetch_each().await,
             Err(error) => source_trace_ids
                 .iter()
-                .map(|_| Err(copy_error(&error)))
+                .map(|_| Err(error.duplicate()))
                 .collect(),
         }
     }

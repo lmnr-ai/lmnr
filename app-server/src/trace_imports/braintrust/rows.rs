@@ -16,7 +16,7 @@ use super::translate::{
 };
 use crate::trace_imports::{
     attributes::{SPAN_BRIDGE_NAME, SPAN_TYPE, json_text},
-    ids::fnv1a_64,
+    ids::span_id_of,
     messages::truthy,
     trace::{ImportedEvent, ImportedSpan, ImportedTrace},
 };
@@ -31,35 +31,6 @@ const BRIDGE_NAME: &str = "braintrust";
 
 /// A row of `project_logs` as `/btql` returns it: one span, merged.
 pub type Row = Map<String, Value>;
-
-fn is_hex(text: &str, len: usize) -> bool {
-    text.len() == len && text.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
-/// A Braintrust `span_id` as a 64-bit span id: itself when it is 16 hex
-/// digits, else its FNV-1a (UUID ids from older SDKs). Same as the SDKs.
-pub fn span_id_of(braintrust_span_id: &str) -> u64 {
-    if is_hex(braintrust_span_id, 16) {
-        return u64::from_str_radix(braintrust_span_id, 16)
-            .unwrap_or_default()
-            .max(1);
-    }
-    fnv1a_64(braintrust_span_id)
-}
-
-/// A Braintrust `root_span_id` as the trace id: itself when it is 32 hex
-/// digits, a UUID as its 128 bits, else its FNV-1a. Same as the SDKs.
-pub fn trace_id_of(root_span_id: &str) -> Uuid {
-    let id = if is_hex(root_span_id, 32) {
-        u128::from_str_radix(root_span_id, 16).unwrap_or_default()
-    } else {
-        match Uuid::parse_str(root_span_id) {
-            Ok(id) => id.as_u128(),
-            Err(_) => fnv1a_64(root_span_id) as u128,
-        }
-    };
-    Uuid::from_u128(id.max(1))
-}
 
 static EMPTY: LazyLock<Map<String, Value>> = LazyLock::new(Map::new);
 
@@ -232,6 +203,7 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
+    use crate::trace_imports::ids::trace_id_of;
 
     /// Equal as the ingested values compare: JSON text by its parsed value
     /// (the Python SDK's `json_dumps` spaces it differently), numbers by value.
@@ -342,24 +314,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn ids_match_the_sdks() {
-        assert_eq!(span_id_of("cd600b3048186e39"), 0xcd60_0b30_4818_6e39);
-        assert_eq!(span_id_of("0000000000000000"), 1);
-        assert_eq!(
-            span_id_of("b2b15b8c-0531-4f25-bbaa-efa472ea9764"),
-            fnv1a_64("b2b15b8c-0531-4f25-bbaa-efa472ea9764")
-        );
-        assert_eq!(
-            trace_id_of("40dc07b9914732c686b7e4ae694f324c").to_string(),
-            "40dc07b9-9147-32c6-86b7-e4ae694f324c"
-        );
-        assert_eq!(
-            trace_id_of("B2B15B8C-0531-4F25-BBAA-EFA472EA9764").to_string(),
-            "b2b15b8c-0531-4f25-bbaa-efa472ea9764"
-        );
     }
 
     #[test]

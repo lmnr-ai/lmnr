@@ -1,7 +1,7 @@
 //! Consumer of `trace_imports_queue`: discovery samples the source, each copy
 //! message copies a batch of the sampled traces into ingestion.
 
-use std::{convert::Infallible, time::Duration};
+use std::{collections::HashSet, convert::Infallible, time::Duration};
 
 use async_trait::async_trait;
 use rand::seq::SliceRandom;
@@ -290,6 +290,10 @@ async fn sample_traces(
             break;
         }
     }
+    // A source may list a trace on two pages (Langfuse lists root
+    // observations, and a trace can have several).
+    let mut seen = HashSet::new();
+    listed.retain(|id| seen.insert(id.clone()));
     listed.shuffle(&mut rand::rng());
     listed.truncate(max_traces);
     listed

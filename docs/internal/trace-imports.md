@@ -10,7 +10,7 @@ Copies a project's existing traces out of another observability tool into Lamina
   - `GET`: list, last 100.
   - `GET /{id}`: one import, with trace counts by state.
   - `POST /{id}/cancel`.
-- Body: `{ source, credentials, config, startTime?, maxTraces? }`. `credentials` and `config` are the connector's to parse. `startTime` defaults to 7 days ago.
+- Body: `{ source, credentials, config?, startTime?, maxTraces? }`. `credentials` and `config` are the connector's to parse; a missing or null one arrives as `{}`. `startTime` defaults to 7 days ago.
 - There is no `/v1` (project API key) surface yet.
 
 ## Connector vs. shared pipeline
@@ -19,7 +19,7 @@ Copies a project's existing traces out of another observability tool into Lamina
   - `count_traces`.
   - `list_traces`: newest-first pages of root trace ids.
   - `fetch_trace(id, since)`: the trace converted to `trace::ImportedTrace`.
-  - `fetch_traces(ids, since)`: a copy batch, in order. Defaults to `fetch_trace` per id; a source whose API reads several traces per request overrides it (Braintrust allows 20 queries a minute). The worker claims a batch's items first, then fetches them together, touching the claimed items every third of `TRACE_IMPORT_STUCK_TIMEOUT_SECS` while the fetch runs: waiting out a source's rate limit can outlast the timeout, and the sweep would fail items that are only slow.
+  - `fetch_traces(ids, since)`: a copy batch, in order. Defaults to `fetch_trace` per id; a source whose API reads several traces per request overrides it (Braintrust allows 20 queries a minute, Langfuse Hobby 30 requests). A batch that fails as a whole reports `SourceError::duplicate` once per trace. The worker claims a batch's items first, then fetches them together, touching the claimed items every third of `TRACE_IMPORT_STUCK_TIMEOUT_SECS` while the fetch runs: waiting out a source's rate limit can outlast the timeout, and the sweep would fail items that are only slow.
   - `trace_id`: a deterministic Laminar trace id.
 - Everything after conversion is source-agnostic and shared by every connector. It is also meant for other trace files, such as uploaded coding-agent sessions.
   - `ImportedTrace` carries spans with the attributes an SDK would send (`lmnr.span.*`, `gen_ai.*`, `lmnr.association.properties.*`).
@@ -36,7 +36,7 @@ Copies a project's existing traces out of another observability tool into Lamina
    - Encrypts the credentials (`data_plane::crypto`, AAD = import id).
    - Inserts `trace_imports` (status `discovering`) and publishes `Discover` on `trace_imports_queue`.
 2. **Discover.**
-   - Lists root ids, touching the import after every page, then shuffles them and keeps `maxTraces`: a uniform pick across the range.
+   - Lists root ids, touching the import after every page, then dedupes them (a source may list a trace twice: Langfuse lists root observations), shuffles them and keeps `maxTraces`: a uniform pick across the range.
    - `maxTraces` defaults to `TRACE_IMPORT_DEFAULT_TRACES` (1000). Usage doesn't limit it, since the estimate shows the size first.
    - `TRACE_IMPORT_MAX_TRACES` (100k) bounds it for resources: discovery holds every listed id in memory and records them in one insert. Listing stops at that many ids. Sources list newest first, so on a larger project the pick covers only the newest traces. Truly unbounded imports would need discovery to stream pages into `trace_import_items`.
    - Copy batches are published from a spawned task, not the handler. A consumer publishing to its own full in-memory channel (LITE) would wait on itself. A batch that fails to publish is left `pending` for the sweep.
@@ -97,7 +97,7 @@ Both claims touch `updated_at`, so one replica re-publishes each per timeout. Bo
 - Runs translate exactly as the Python SDK's LangSmith bridge records them (`lmnr-python`, `bridges/langsmith/translate.py`). So an imported trace and the same trace recorded live are indistinguishable, ids included:
   - span id = FNV-1a of the run id;
   - trace id = the LangSmith trace UUID.
-- Files: `translate.rs` and `runs.rs`. `messages.rs` (`normalize_messages`), `attributes.rs` and `ids.rs` (`fnv1a_64`) port the bridges' `shared/` helpers and are for every connector.
+- Files: `translate.rs` and `runs.rs`. `messages.rs` (`normalize_messages`), `attributes.rs` and `ids.rs` (`fnv1a_64`, and `span_id_of` / `trace_id_of`: OTel hex ids as they are, UUIDs and other ids hashed) port the bridges' `shared/` helpers and are for every connector.
 - The same rules apply as in the bridge:
   - glue runs (nested `RunnableSequence` / `RunnableLambda`, `langsmith:hidden`) are skipped and their children re-parented;
   - chain-like LangChain runs keep only small state;
@@ -135,3 +135,38 @@ Both claims touch `updated_at`, so one replica re-publishes each per timeout. Bo
 - Beyond the bridge: spans Braintrust's backend adds to a trace (online scorers with `span_attributes.purpose = "scorer"`, automations, facets, classifiers, preprocessors) are imported like any other span, though the live bridge never sees them. An unfinished span ends at its start, with `braintrust.span.incomplete`. Attachments stay as Braintrust's reference objects, as in the bridge.
 - **Parity test.** `braintrust/testdata/bridge_parity.json` comes from `testdata/generate.py` (run in `lmnr-python` with `uv run`). It merges the bridge's recorded `/logs3` uploads (Python and JS SDK) per span into `/btql`-shaped rows, and stores the spans the bridge builds from the same uploads. `imports_match_the_python_bridge` compares them attribute by attribute. Times are compared to within 1 µs: serde_json's float parsing can differ from Python's by an ulp.
 - Not yet read: the project's configured `user_id_fields` / `session_id_fields`; only the conventional metadata keys set session and user.
+
+## Langfuse (`trace_imports/langfuse/`)
+
+- `credentials {publicKey, secretKey}`: a project's key pair, which also names the project. `config {baseUrl?}`: a self-hosted v4 or a Cloud region's URL.
+- **Without `baseUrl`, the Cloud region is detected.** A key pair works in its own region only (EU `cloud.langfuse.com`, the SDKs' default, then US, JP, HIPAA); elsewhere it gets a 401. The source asks each region's `GET /api/public/projects` in that order and uses the first that accepts the key. The result is cached per public key in the process (`CLOUD_REGION_BY_KEY`), so copy batches don't probe again. Rejected everywhere is a 400 naming `baseUrl`; a region that fails otherwise (5xx) is reported instead, since it may be the key's.
+- **v2 API only.** Langfuse Cloud removed the v1 trace / observation reads on 2026-11-16. Self-hosted Langfuse before v4 has no v2 endpoints; a 404 is reported as needing Cloud or v4. There is no v1 adapter.
+- Endpoints, all `GET`, basic auth:
+  - `/api/public/v2/metrics` counts root observations (`isRootObservation = true`). Hobby allows it 100 calls a day, so it gets one attempt, and any failure but a rejected key leaves the count unknown.
+  - `/api/public/v2/observations?isRootObservation=true&fields=core&limit=1000` lists traces. A trace can have several root observations (app roots), so ids are deduped. The upper bound (`toStartTime`) is fixed on the first page (`listed_until`) so every page reads the same range.
+  - The same endpoint with `filter=[{column: traceId, operator: "any of", value: [...]}]` and every field group but `metrics` reads a whole copy batch (pages of 100: responses are capped at 5 MB; a 413 halves the page). It searches from the import's `startTime` minus an hour: observations are filtered by their own start time, the listing by the root's.
+  - Pages can be empty while a cursor is present; only a missing `meta.cursor` ends a listing.
+- **Metadata values are cut to 200 characters** unless named in `expandMetadata` (no wildcard). Keys whose value is 200+ characters are read again in one `fields=core,metadata` request and merged by observation id.
+- Retries: 429 after `Retry-After` (capped at 60 s), 5xx (Cloudflare's 524 on slow scans) and network errors, 8 retries. 3xx fails as a 400 asking for the final URL, like the other connectors (`NO_REDIRECT_HTTP_CLIENT`).
+- **Testing against a real Langfuse:** the self-hosted v4 `docker-compose.yml` from langfuse/langfuse runs in the sandbox. Remap its host ports (web 3000, ClickHouse 8123, Postgres 5432 collide with Laminar's), and run compose under `env -u DATABASE_URL -u CLICKHOUSE_URL -u CLICKHOUSE_USER -u CLICKHOUSE_PASSWORD`: the shell's Laminar values otherwise override the compose defaults. `LANGFUSE_INIT_PROJECT_PUBLIC_KEY` / `_SECRET_KEY` create a project and keys at startup. A local E2E against it needs a temporary `http://localhost` bypass in `langfuse::build`.
+
+### What the API returns (observed on self-hosted v4)
+
+- `input` / `output` are the raw strings the SDK sent (a string output is not JSON-quoted).
+- `metadata` merges the trace's metadata into every observation's, flattens nested objects to dotted keys (`a.b: 1`) and keeps numbers and booleans. Langfuse's server adds `resourceAttributes.*` and `scope.*` (dropped), and OTel attributes it didn't map under `attributes.*` (kept).
+- `sessionId` / `userId` / `tags` are the server's resolution (including the `langfuse_session_id` metadata keys), only on observations that carried them.
+- `costDetails` / `usageDetails` include the server's own pricing (and a `total`), not only what the SDK reported. The import keeps Langfuse's costs, so they match what the user saw in Langfuse.
+- Times are milliseconds. An OTel ERROR status becomes `level: ERROR` with the description as `statusMessage`.
+- **The v2 API reads only Langfuse v4's events tables.** Data ingested before a deployment's v4 cutover reaches them only through Langfuse's historic backfill (newest first, in the background; self-hosted operators may skip it and wait out retention instead). Until then, older traces are invisible to the import and to the v2 API alike. A backfilled trace gets a virtual root `t-<traceId>` (type SPAN, the trace's name, input, output, metadata and tags, **no end time**), and its top-level observations become the root's children (`worker/src/backgroundMigrations/createRootSpansFromTraces.ts` and `backfillEventsFullFromObservations.ts` in langfuse/langfuse).
+- OpenInference spans arrive as GENERATIONs with `input.value` as input; the `llm.input_messages.*` attributes are consumed. GenAI semconv spans keep `gen_ai.input.messages` (`{role, parts}`) as input.
+
+### Translation
+
+- Observations translate as the Python SDK's Langfuse bridge translates the exported spans (`bridges/langfuse/processor.py::_translate_langfuse`, `translate.py`): span id = the observation id, trace id = the `traceId`, both via `ids.rs`. Files: `observations.rs` (tree, ids, metadata, errors) and `translate.rs` (input / output shapes, LangChain tool definitions, additive usage details, tags).
+- Types: GENERATION / EMBEDDING -> LLM, TOOL -> TOOL; the rest leave `lmnr.span.type` unset, as the bridge does.
+- Root observations (`isRootObservation`, or no parent in the trace) turn their metadata into Laminar trace metadata. Elsewhere metadata stays as one `langfuse.observation.metadata` JSON attribute: the API can't tell trace metadata from an observation's own.
+- Provider: `ls_provider` metadata, else an OTel instrumentation's `attributes.gen_ai.system` / `gen_ai.provider.name` / `llm.provider`.
+- `{role, parts}` messages pass through unnormalized (`normalize_messages` would drop `parts`).
+- A parent outside the trace (an app root under another service's span) is dropped. A backfilled trace's `t-<traceId>` root adopts any parentless observation, and ends with the trace's last span instead of being marked incomplete. An unfinished observation ends at its start, with `langfuse.observation.incomplete`.
+- **Parity test.** `langfuse/testdata/generate.py` (run in `lmnr-python` with `uv run`, against a Langfuse v4) records scenarios with the Langfuse SDK (the bridge's recorded LLM payloads, decorators, metadata keys, every observation type), sends them to Langfuse and reads them back from the v2 API. It stores those observations with the spans the bridge builds from the same exported spans. `imports_match_the_python_bridge` compares Laminar's attributes (`lmnr.*`, `gen_ai.*`, `llm.*`) per span, association properties per trace, times to the millisecond, and skips costs the bridge didn't see.
+- Not mapped: Langfuse scores, media references (`@@@langfuseMedia:...@@@` stay as text), and the trace name.
