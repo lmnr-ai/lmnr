@@ -1664,6 +1664,74 @@ export const signalJobs = pgTable(
   ]
 );
 
+export const traceImports = pgTable(
+  "trace_imports",
+  {
+    id: uuid().defaultRandom().primaryKey().notNull(),
+    projectId: uuid("project_id").notNull(),
+    source: text().notNull(),
+    status: text().default("discovering").notNull(),
+    config: jsonb().default({}).notNull(),
+    secretsNonce: text("secrets_nonce"),
+    secretsValue: text("secrets_value"),
+    startTime: timestamp("start_time", { withTimezone: true, mode: "string" }).notNull(),
+    maxTraces: integer("max_traces").notNull(),
+    totalTraces: integer("total_traces").default(0).notNull(),
+    skippedTraces: integer("skipped_traces").default(0).notNull(),
+    error: text(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+    finishedAt: timestamp("finished_at", { withTimezone: true, mode: "string" }),
+  },
+  (table) => [
+    index("trace_imports_project_id_idx").using("btree", table.projectId.asc().nullsLast().op("uuid_ops")),
+    index("trace_imports_active_idx")
+      .using("btree", table.status.asc().nullsLast().op("text_ops"))
+      .where(sql`status IN ('discovering', 'copying')`),
+    foreignKey({
+      columns: [table.projectId],
+      foreignColumns: [projects.id],
+      name: "trace_imports_project_id_fkey",
+    }).onDelete("cascade"),
+  ]
+);
+
+export const traceImportItems = pgTable(
+  "trace_import_items",
+  {
+    importId: uuid("import_id").notNull(),
+    projectId: uuid("project_id").notNull(),
+    sourceTraceId: text("source_trace_id").notNull(),
+    traceId: uuid("trace_id").notNull(),
+    status: text().default("pending").notNull(),
+    spanCount: integer("span_count").default(0).notNull(),
+    startTime: timestamp("start_time", { withTimezone: true, mode: "string" }),
+    error: text(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.importId, table.sourceTraceId], name: "trace_import_items_pkey" }),
+    uniqueIndex("trace_import_items_project_trace_idx").using(
+      "btree",
+      table.projectId.asc().nullsLast().op("uuid_ops"),
+      table.traceId.asc().nullsLast().op("uuid_ops")
+    ).where(sql`status <> 'failed' OR start_time IS NOT NULL`),
+    index("trace_import_items_in_flight_idx")
+      .using("btree", table.status.asc().nullsLast().op("text_ops"), table.updatedAt.asc().nullsLast())
+      .where(sql`status IN ('pending', 'copying')`),
+    foreignKey({
+      columns: [table.importId],
+      foreignColumns: [traceImports.id],
+      name: "trace_import_items_import_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.projectId],
+      foreignColumns: [projects.id],
+      name: "trace_import_items_project_id_fkey",
+    }).onDelete("cascade"),
+  ]
+);
+
 export const playgrounds = pgTable(
   "playgrounds",
   {

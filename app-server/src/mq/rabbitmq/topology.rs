@@ -24,6 +24,7 @@ use crate::{
     },
     quickwit::{SPANS_INDEXER_EXCHANGE, SPANS_INDEXER_QUEUE},
     reports::{REPORT_TRIGGERS_EXCHANGE, REPORT_TRIGGERS_QUEUE},
+    trace_imports::{TRACE_IMPORTS_EXCHANGE, TRACE_IMPORTS_QUEUE},
     traces::{
         OBSERVATIONS_EXCHANGE, OBSERVATIONS_QUEUE, SPANS_DATA_PLANE_EXCHANGE,
         SPANS_DATA_PLANE_QUEUE, SPANS_PII_EXCHANGE, SPANS_PII_QUEUE,
@@ -224,6 +225,7 @@ fn plan() -> Vec<Op> {
             NOTIFICATION_DELIVERIES_EXCHANGE,
             NOTIFICATION_DELIVERIES_QUEUE,
         ),
+        (TRACE_IMPORTS_EXCHANGE, TRACE_IMPORTS_QUEUE),
     ];
     for (exchange, queue) in simple {
         add_plain_queue(&mut ops, exchange, queue);

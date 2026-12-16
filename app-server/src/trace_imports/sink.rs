@@ -1,0 +1,156 @@
+//! Where every converted trace enters Laminar: the normal ingestion producer,
+//! so imported spans get the same parsing, dedup, cost and usage accounting
+//! as live ones.
+
+use std::sync::Arc;
+
+use anyhow::{Context, Result, bail};
+use chrono::{DateTime, Utc};
+use uuid::Uuid;
+
+use super::{IMPORT_ID_ATTRIBUTE, trace::ImportedTrace};
+use crate::{
+    api::v1::traces::RabbitMqSpanMessage,
+    cache::Cache,
+    db::{DB, spans::Span},
+    mq::{MessageQueue, stream::StreamPublisher, utils::mq_max_payload},
+    opentelemetry_proto::opentelemetry_proto_common_v1::{
+        AnyValue, KeyValue, any_value::Value as ProtoValue,
+    },
+    traces::producer::publish_span_messages,
+};
+
+#[derive(Clone)]
+pub struct IngestContext {
+    pub db: Arc<DB>,
+    pub cache: Arc<Cache>,
+    pub queue: Arc<MessageQueue>,
+    pub spans_stream_publisher: Option<Arc<StreamPublisher>>,
+}
+
+pub struct WrittenTrace {
+    /// Spans handed to ingestion; the trace is complete once ClickHouse has
+    /// this many.
+    pub span_count: usize,
+    pub start_time: DateTime<Utc>,
+}
+
+/// Publishes a converted trace to ingestion, stamped with the import's id.
+/// A trace larger than one queue message goes out in several, so a failure
+/// part-way can leave part of it ingested.
+pub async fn write_trace(
+    ctx: &IngestContext,
+    project_id: Uuid,
+    import_id: Uuid,
+    trace: &ImportedTrace,
+) -> Result<WrittenTrace> {
+    let start_time = trace.start_time().context("Trace has no spans")?;
+    let messages: Vec<RabbitMqSpanMessage> = trace
+        .to_proto_spans()
+        .into_iter()
+        .map(|mut proto| {
+            proto.attributes.push(import_marker(import_id));
+            Span::from_otel_span(proto, project_id)
+        })
+        .filter(Span::should_save)
+        .map(|span| RabbitMqSpanMessage {
+            span,
+            ..Default::default()
+        })
+        .collect();
+    if messages.is_empty() {
+        bail!("Trace has no spans to store");
+    }
+    let span_count = messages.len();
+
+    for batch in batches(messages, mq_max_payload() / 4 * 3) {
+        let rejected = publish_span_messages(
+            batch,
+            project_id,
+            ctx.queue.clone(),
+            ctx.db.clone(),
+            ctx.cache.clone(),
+            ctx.spans_stream_publisher.clone(),
+        )
+        .await?;
+        if rejected > 0 {
+            bail!("A span is larger than the ingestion queue accepts");
+        }
+    }
+
+    Ok(WrittenTrace {
+        span_count,
+        start_time,
+    })
+}
+
+fn import_marker(import_id: Uuid) -> KeyValue {
+    KeyValue {
+        key: IMPORT_ID_ATTRIBUTE.to_string(),
+        value: Some(AnyValue {
+            value: Some(ProtoValue::StringValue(import_id.to_string())),
+        }),
+    }
+}
+
+/// Groups messages so each batch serializes under `budget` bytes; the
+/// headroom left below the queue's limit covers the dedup verdicts the
+/// producer adds. A message over budget on its own goes alone, and the
+/// producer rejects it.
+fn batches(messages: Vec<RabbitMqSpanMessage>, budget: usize) -> Vec<Vec<RabbitMqSpanMessage>> {
+    let mut batches: Vec<Vec<RabbitMqSpanMessage>> = Vec::new();
+    let mut current: Vec<RabbitMqSpanMessage> = Vec::new();
+    let mut current_bytes = 0;
+    for message in messages {
+        let bytes = serde_json::to_vec(&message).map(|v| v.len()).unwrap_or(0);
+        if !current.is_empty() && current_bytes + bytes > budget {
+            batches.push(std::mem::take(&mut current));
+            current_bytes = 0;
+        }
+        current_bytes += bytes;
+        current.push(message);
+    }
+    if !current.is_empty() {
+        batches.push(current);
+    }
+    batches
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn message(name_len: usize) -> RabbitMqSpanMessage {
+        RabbitMqSpanMessage {
+            span: Span {
+                name: "x".repeat(name_len),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    fn size(name_len: usize) -> usize {
+        serde_json::to_vec(&message(name_len)).unwrap().len()
+    }
+
+    #[test]
+    fn splits_at_the_budget() {
+        let budget = size(100) * 2;
+        let sizes: Vec<usize> = batches(vec![message(100); 5], budget)
+            .iter()
+            .map(Vec::len)
+            .collect();
+        assert_eq!(sizes, vec![2, 2, 1]);
+    }
+
+    #[test]
+    fn an_oversized_message_goes_alone() {
+        let budget = size(100) * 2;
+        let sizes: Vec<usize> = batches(vec![message(100), message(10_000), message(100)], budget)
+            .iter()
+            .map(Vec::len)
+            .collect();
+        assert_eq!(sizes, vec![1, 1, 1]);
+    }
+}
