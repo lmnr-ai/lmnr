@@ -160,12 +160,9 @@ pub async fn estimate(request: ImportRequest) -> Result<ImportEstimate, ImportEr
     picks.truncate(ESTIMATE_SAMPLE_TRACES.get());
     let mut sizes: Vec<u64> = Vec::new();
     let mut fetch_error: Option<SourceError> = None;
-    for source_trace_id in picks {
-        match plan
-            .source
-            .fetch_trace(&source_trace_id, plan.start_time)
-            .await
-        {
+    let fetched = plan.source.fetch_traces(&picks, plan.start_time).await;
+    for (source_trace_id, trace) in picks.iter().zip(fetched) {
+        match trace {
             Ok(trace) => sizes.push(approximate_bytes(&trace)),
             Err(e @ SourceError::Unauthorized(_)) => return Err(e.into()),
             // The import would fail only this trace, so the estimate skips it.

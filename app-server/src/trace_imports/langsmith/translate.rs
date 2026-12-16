@@ -18,6 +18,7 @@ use super::super::{
         GEN_AI_USAGE_COST, GEN_AI_USAGE_INPUT_COST, GEN_AI_USAGE_INPUT_TOKENS,
         GEN_AI_USAGE_OUTPUT_COST, GEN_AI_USAGE_OUTPUT_TOKENS, GEN_AI_USAGE_REASONING_OUTPUT_TOKENS,
         LLM_USAGE_TOTAL_TOKENS, SPAN_INPUT, SPAN_OUTPUT, json_text, model_parameter_attributes,
+        provider_name,
     },
     messages::{normalize_messages, truthy},
 };
@@ -605,20 +606,6 @@ pub fn usage_attributes(usage: &Usage) -> Attributes {
     out
 }
 
-/// LangChain's `ls_provider` as Laminar's model prices name the provider.
-fn provider_name(metadata: &Value) -> Option<&str> {
-    let provider = metadata
-        .get("ls_provider")
-        .and_then(Value::as_str)
-        .filter(|p| !p.is_empty())?;
-    Some(match provider {
-        "amazon_bedrock" => "bedrock",
-        "google_vertexai" => "vertex_ai",
-        "google_genai" => "gemini",
-        other => other,
-    })
-}
-
 fn first_str<'a>(values: impl IntoIterator<Item = Option<&'a Value>>) -> Option<&'a str> {
     values
         .into_iter()
@@ -693,8 +680,12 @@ pub fn request_attributes(
     ]) {
         out.insert(GEN_AI_REQUEST_MODEL.to_string(), json!(model));
     }
-    if let Some(provider) = provider_name(metadata) {
-        out.insert(GEN_AI_SYSTEM.to_string(), json!(provider));
+    if let Some(provider) = metadata
+        .get("ls_provider")
+        .and_then(Value::as_str)
+        .filter(|p| !p.is_empty())
+    {
+        out.insert(GEN_AI_SYSTEM.to_string(), json!(provider_name(provider)));
     }
     // The request's own parameters: LangChain's invocation params, or the
     // kwargs a wrapper recorded as inputs.
@@ -702,7 +693,7 @@ pub fn request_attributes(
         .filter(|params| truthy(params) && params.is_object())
         .unwrap_or(inputs);
     if let Some(map) = params.as_object() {
-        out.extend(model_parameter_attributes(map));
+        out.extend(model_parameter_attributes(map).0);
     }
     out.extend(reasoning_attributes(params));
     for (key, attribute) in [

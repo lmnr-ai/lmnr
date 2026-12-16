@@ -58,16 +58,20 @@ const STRING_MODEL_PARAMETERS: [(&str, &str); 3] = [
     ("service_tier", "gen_ai.request.service_tier"),
 ];
 
-/// Request attributes from a model parameters object. Non-numeric values
-/// are skipped (Python LangChain records an unset `max_tokens` as
-/// "Infinity").
-pub fn model_parameter_attributes(params: &Map<String, Value>) -> Map<String, Value> {
+/// Request attributes from a model parameters object, and the parameters
+/// left unmapped. Non-numeric values are skipped (Python LangChain records an
+/// unset `max_tokens` as "Infinity").
+pub fn model_parameter_attributes(
+    params: &Map<String, Value>,
+) -> (Map<String, Value>, Map<String, Value>) {
     let mut out = Map::new();
+    let mut rest = params.clone();
     for (key, attribute) in NUMBER_MODEL_PARAMETERS {
         if let Some(value) = params.get(key).filter(|value| value.is_number())
             && !out.contains_key(attribute)
         {
             out.insert(attribute.to_string(), value.clone());
+            rest.remove(key);
         }
     }
     for (key, attribute) in STRING_MODEL_PARAMETERS {
@@ -75,6 +79,7 @@ pub fn model_parameter_attributes(params: &Map<String, Value>) -> Map<String, Va
             && !value.is_empty()
         {
             out.insert(attribute.to_string(), Value::String(value.to_string()));
+            rest.remove(key);
         }
     }
     let stops = match params.get("stop") {
@@ -89,8 +94,20 @@ pub fn model_parameter_attributes(params: &Map<String, Value>) -> Map<String, Va
             GEN_AI_REQUEST_STOP_SEQUENCES.to_string(),
             Value::Array(stops),
         );
+        rest.remove("stop");
     }
-    out
+    (out, rest)
+}
+
+/// A LangChain-style provider name (`ls_provider`) as Laminar's model prices
+/// name the provider.
+pub fn provider_name(provider: &str) -> &str {
+    match provider {
+        "amazon_bedrock" => "bedrock",
+        "google_vertexai" => "vertex_ai",
+        "google_genai" => "gemini",
+        other => other,
+    }
 }
 
 /// A value as the JSON text the SDKs send for structured attributes
