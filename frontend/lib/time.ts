@@ -1,18 +1,15 @@
-import { differenceInHours, parseISO } from "date-fns";
+import { parseISO } from "date-fns";
 import { z } from "zod/v4";
 
 import { GroupByInterval } from "@/lib/clickhouse/modifiers";
 
 const RelativeTimeInputSchema = z.object({
-  pastHours: z.union([z.string(), z.number()]).refine(
-    (hours) => {
-      const parsed = typeof hours === "string" ? parseInt(hours) : hours;
-      return !isNaN(parsed) && parsed > 0;
-    },
-    {
+  pastHours: z
+    .union([z.string(), z.number()])
+    .transform(Number)
+    .refine((hours) => Number.isFinite(hours) && hours > 0, {
       message: "pastHours must be a positive number",
-    }
-  ),
+    }),
 });
 
 const AbsoluteTimeInputSchema = z
@@ -44,11 +41,11 @@ const TimeParametersSchema = z.object({
   interval_unit: z.string(),
 });
 
-export type TimeInput = z.infer<typeof TimeInputSchema>;
+export type TimeInput = z.input<typeof TimeInputSchema>;
 export type TimeParameters = z.infer<typeof TimeParametersSchema>;
 
 const inferGroupByInterval = (startTime: Date, endTime: Date): GroupByInterval => {
-  const diffInHours = differenceInHours(endTime, startTime);
+  const diffInHours = (endTime.getTime() - startTime.getTime()) / 3_600_000;
 
   if (diffInHours <= 1) {
     return GroupByInterval.Minute;
@@ -75,11 +72,8 @@ export const convertToTimeParameters = (input: TimeInput, groupByInterval?: Grou
     });
   }
 
-  const hours =
-    typeof validatedInput.pastHours === "string" ? parseInt(validatedInput.pastHours) : validatedInput.pastHours;
-
   const now = new Date();
-  const start = new Date(now.getTime() - hours * 60 * 60 * 1000);
+  const start = new Date(now.getTime() - validatedInput.pastHours * 3_600_000);
 
   const interval = groupByInterval || inferGroupByInterval(start, now);
 

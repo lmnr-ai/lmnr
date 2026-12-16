@@ -479,8 +479,11 @@ impl SpanAttributes {
 
     pub fn provider_name(&self) -> Option<String> {
         let name = if let Some(Value::String(provider)) = self.raw_attributes.get(GEN_AI_SYSTEM) {
-            // handling the cases when provider is sent like "anthropic.messages"
-            provider.split('.').next().map(String::from)
+            // Resolve known provider IDs before stripping instrumentation suffixes.
+            semconv_provider_to_cost_provider(provider)
+                .split('.')
+                .next()
+                .map(String::from)
         } else if let Some(Value::String(provider)) = self.raw_attributes.get(GEN_AI_PROVIDER_NAME)
         {
             Some(semconv_provider_to_cost_provider(provider).to_string())
@@ -5518,7 +5521,19 @@ mod tests {
             ]),
             Some("anthropic".to_string())
         );
-        // Dotted `gen_ai.system` values keep only the first segment.
+        // Legacy semantic-convention IDs keep their provider-specific cost mapping.
+        for (legacy_id, cost_provider) in [
+            ("aws.bedrock", "bedrock"),
+            ("gcp.vertex_ai", "vertex_ai"),
+            ("gcp.gemini", "gemini"),
+            (" Azure.AI.OpenAI ", "azure"),
+        ] {
+            assert_eq!(
+                provider(vec![(GEN_AI_SYSTEM, json!(legacy_id))]).as_deref(),
+                Some(cost_provider)
+            );
+        }
+        // Instrumentation suffixes on other legacy IDs are still ignored.
         assert_eq!(
             provider(vec![(GEN_AI_SYSTEM, json!("openai.chat"))]),
             Some("openai".to_string())

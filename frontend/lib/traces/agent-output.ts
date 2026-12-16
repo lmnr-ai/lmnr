@@ -79,6 +79,9 @@ const isToolCallPart = (obj: Record<string, unknown>): boolean => {
 const isThinking = (obj: Record<string, unknown>): boolean =>
   typeof obj.type === "string" && THINKING_TYPES.has(obj.type.toLowerCase());
 
+const isNonContent = (obj: Record<string, unknown>): boolean =>
+  obj.role === "tool" || (typeof obj.type === "string" && NON_CONTENT_TYPES.has(obj.type.toLowerCase()));
+
 const extractFromPart = (part: unknown, withThinking: boolean): string | null => {
   if (part === null || part === undefined) return null;
   if (typeof part === "string") return part.trim() || null;
@@ -86,6 +89,7 @@ const extractFromPart = (part: unknown, withThinking: boolean): string | null =>
   if (!isRecord(part)) return stringifyLoose(part);
 
   if (isToolCallPart(part)) return renderToolCall(part);
+  if (isNonContent(part)) return null;
   if (!withThinking && isThinking(part)) return null;
 
   const pieces: string[] = [];
@@ -113,8 +117,6 @@ const extractFromPart = (part: unknown, withThinking: boolean): string | null =>
 
   if (pieces.length > 0) return pieces.join("\n\n");
 
-  const type = typeof part.type === "string" ? part.type.toLowerCase() : undefined;
-  if (type && NON_CONTENT_TYPES.has(type)) return null;
   // Recognized text-bearing shape that happens to be empty — not worth JSON noise.
   if ("text" in part || "thinking" in part || "reasoning" in part || "content" in part || "summary" in part) {
     return null;
@@ -128,6 +130,8 @@ const extractFromMessage = (message: unknown, withThinking: boolean): string | n
   if (typeof message === "string") return message.trim() || null;
   if (Array.isArray(message)) return joinNonEmpty(message.map((m) => extractFromMessage(m, withThinking)));
   if (!isRecord(message)) return stringifyLoose(message);
+  if (isToolCallPart(message)) return renderToolCall(message);
+  if (isNonContent(message)) return null;
   // OpenAI Responses top-level `reasoning` items.
   if (!withThinking && isThinking(message)) return null;
 
@@ -153,6 +157,9 @@ const extractFromMessage = (message: unknown, withThinking: boolean): string | n
   }
 
   if (pieces.length > 0) return pieces.join("\n\n");
+  if ("text" in message || "thinking" in message || "reasoning" in message) {
+    return extractFromPart(message, withThinking);
+  }
   if (recognized || "role" in message) return null;
   // Unknown message shape: extract more rather than nothing.
   return stringifyLoose(message);
