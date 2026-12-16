@@ -159,12 +159,36 @@ pub async fn estimate(request: ImportRequest) -> Result<ImportEstimate, ImportEr
     picks.shuffle(&mut rand::rng());
     picks.truncate(ESTIMATE_SAMPLE_TRACES.get());
     let mut sizes: Vec<u64> = Vec::new();
+    let mut fetch_error: Option<SourceError> = None;
     for source_trace_id in picks {
-        let trace = plan
+        match plan
             .source
             .fetch_trace(&source_trace_id, plan.start_time)
-            .await?;
-        sizes.push(approximate_bytes(&trace));
+            .await
+        {
+            Ok(trace) => sizes.push(approximate_bytes(&trace)),
+            Err(e @ SourceError::Unauthorized(_)) => return Err(e.into()),
+            // The import would fail only this trace, so the estimate skips it.
+            Err(e) => {
+                log::warn!("Trace import estimate: skipping trace {source_trace_id}: {e}");
+                // An outage outranks a trace-specific error, whatever the
+                // order, so the same failures always answer the same status.
+                let replace = match &fetch_error {
+                    None => true,
+                    Some(kept) => {
+                        !matches!(kept, SourceError::Unavailable(_))
+                            && matches!(e, SourceError::Unavailable(_))
+                    }
+                };
+                if replace {
+                    fetch_error = Some(e);
+                }
+            }
+        }
+    }
+    // When no trace could be read, the failure is the source's, not a trace's.
+    if let (true, Some(e)) = (sizes.is_empty(), fetch_error) {
+        return Err(e.into());
     }
 
     let cap = plan.max_traces as u64;
