@@ -19,6 +19,8 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const OBSERVATIONS_PATH: &str = "api/public/v2/observations";
 const METRICS_PATH: &str = "api/public/v2/metrics";
 const PROJECTS_PATH: &str = "api/public/projects";
+/// How much of each response body the debug log shows.
+const DEBUG_BODY_CHARS: usize = 1500;
 /// The largest page the observations endpoint serves.
 const LIST_PAGE_SIZE: u32 = 1000;
 /// Responses are capped at 5 MB, and a page with `io` holds whole LLM
@@ -57,6 +59,9 @@ struct ObservationsPage {
 struct PageMeta {
     #[serde(default)]
     cursor: Option<String>,
+    /// Langfuse explains an empty page that still has a cursor here.
+    #[serde(default)]
+    comment: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -117,6 +122,21 @@ fn truncated_metadata_keys(observations: &[Observation]) -> Vec<String> {
     keys
 }
 
+/// One observation's identifying fields, for the debug log.
+fn summary(observation: &Observation) -> String {
+    let field = |key: &str| observation.get(key).cloned().unwrap_or(Value::Null);
+    format!(
+        "id={} traceId={} type={} name={} startTime={} parent={} isRoot={}",
+        field("id"),
+        field("traceId"),
+        field("type"),
+        field("name"),
+        field("startTime"),
+        field("parentObservationId"),
+        field("isRootObservation"),
+    )
+}
+
 impl LangfuseClient {
     pub fn new(
         http: reqwest::Client,
@@ -144,8 +164,24 @@ impl LangfuseClient {
     /// Whether this deployment accepts the key pair: `GET /api/public/projects`
     /// returns the key's project. A key of another Cloud region gets a 401.
     pub async fn check_key(&self) -> Result<(), SourceError> {
-        let _: Value = self.call(|| self.get(PROJECTS_PATH), 2).await?;
-        Ok(())
+        let result: Result<Value, _> = self.call(|| self.get(PROJECTS_PATH), 2).await;
+        match result {
+            Ok(projects) => {
+                log::debug!(
+                    "Langfuse import [region]: {} accepts the key; projects: {projects}",
+                    self.base_url
+                );
+                Ok(())
+            }
+            Err(e) => {
+                let e = SourceError::from(e);
+                log::debug!(
+                    "Langfuse import [region]: {} rejects the key: {e}",
+                    self.base_url
+                );
+                Err(e)
+            }
+        }
     }
 
     /// Root observations (≈ traces) started in `[since, until)`, from the
@@ -202,7 +238,13 @@ impl LangfuseClient {
     ) -> Result<(Vec<String>, Option<String>), SourceError> {
         let limit = LIST_PAGE_SIZE.to_string();
         let (from, to) = (rfc3339(since), rfc3339(until));
-        for _ in 0..MAX_EMPTY_PAGES {
+        let first_page = cursor.is_none();
+        log::debug!(
+            "Langfuse import [list]: base {}, root observations started in [{from}, {to}), cursor {:?}",
+            self.base_url,
+            cursor
+        );
+        for attempt in 0..MAX_EMPTY_PAGES {
             let mut query = vec![
                 ("fields", "core"),
                 ("isRootObservation", "true"),
@@ -220,12 +262,30 @@ impl LangfuseClient {
                     ids.push(id.to_string());
                 }
             }
+            log::debug!(
+                "Langfuse import [list]: page {attempt}: {} root observations, {} distinct traces, \
+                 next cursor: {}, comment: {:?}",
+                page.data.len(),
+                ids.len(),
+                page.meta.cursor.is_some(),
+                page.meta.comment
+            );
+            for observation in page.data.iter().take(5) {
+                log::debug!("Langfuse import [list]:   e.g. {}", summary(observation));
+            }
             cursor = page.meta.cursor.filter(|cursor| !cursor.is_empty());
+            if first_page && attempt == 0 && ids.is_empty() && cursor.is_none() {
+                self.diagnose_empty_listing(since, until).await;
+            }
             // An empty page with a cursor isn't the end.
             if !ids.is_empty() || cursor.is_none() {
                 return Ok((ids, cursor));
             }
         }
+        log::debug!(
+            "Langfuse import [list]: {MAX_EMPTY_PAGES} empty pages in a row; returning an empty page \
+             with a cursor"
+        );
         Ok((Vec::new(), cursor))
     }
 
@@ -243,6 +303,14 @@ impl LangfuseClient {
             .observations(trace_ids, since, until, ROW_FIELDS, None, max_rows)
             .await?;
         let keys = truncated_metadata_keys(&observations);
+        log::debug!(
+            "Langfuse import [fetch]: {} observations for {} traces in [{}, {}); metadata keys to \
+             read in full: {keys:?}",
+            observations.len(),
+            trace_ids.len(),
+            rfc3339(since),
+            rfc3339(until)
+        );
         if keys.is_empty() {
             return Ok(observations);
         }
@@ -308,6 +376,7 @@ impl LangfuseClient {
             {
                 Ok(page) => page,
                 Err(CallError::TooLarge(_)) if page_size > 1 => {
+                    log::debug!("Langfuse import [fetch]: page of {page_size} too large; halving");
                     page_size /= 2;
                     continue;
                 }
@@ -318,6 +387,14 @@ impl LangfuseClient {
                 }
                 Err(e) => return Err(e.into()),
             };
+            log::debug!(
+                "Langfuse import [fetch]: {} traces, fields {fields}, page of {page_size}: {} \
+                 observations, next cursor: {}, comment: {:?}",
+                trace_ids.len(),
+                page.data.len(),
+                page.meta.cursor.is_some(),
+                page.meta.comment
+            );
             observations.extend(page.data);
             if observations.len() > max_rows {
                 return Err(SourceError::InvalidRequest(format!(
@@ -327,6 +404,92 @@ impl LangfuseClient {
             cursor = page.meta.cursor.filter(|cursor| !cursor.is_empty());
             if cursor.is_none() {
                 return Ok(observations);
+            }
+        }
+    }
+
+    /// Debug only: when the listing finds no root observation, what the
+    /// project holds, to tell a wrong window or filter from an empty project.
+    async fn diagnose_empty_listing(&self, since: DateTime<Utc>, until: DateTime<Utc>) {
+        log::debug!("Langfuse import [diagnose]: the listing found no root observations; probing");
+        let (from, to) = (rfc3339(since), rfc3339(until));
+        let probes: [(&str, Vec<(&str, &str)>); 3] = [
+            (
+                "any observation in the same window (no isRootObservation filter)",
+                vec![
+                    ("fields", "core,basic"),
+                    ("fromStartTime", from.as_str()),
+                    ("toStartTime", to.as_str()),
+                    ("limit", "5"),
+                ],
+            ),
+            (
+                "the project's newest observations, any time (from 2020)",
+                vec![
+                    ("fields", "core,basic"),
+                    ("fromStartTime", "2020-01-01T00:00:00.000Z"),
+                    ("toStartTime", to.as_str()),
+                    ("limit", "5"),
+                ],
+            ),
+            (
+                "the newest root observations, any time (from 2020)",
+                vec![
+                    ("fields", "core,basic"),
+                    ("isRootObservation", "true"),
+                    ("fromStartTime", "2020-01-01T00:00:00.000Z"),
+                    ("toStartTime", to.as_str()),
+                    ("limit", "5"),
+                ],
+            ),
+        ];
+        for (what, query) in probes {
+            let result: Result<ObservationsPage, _> = self
+                .call(|| self.get(OBSERVATIONS_PATH).query(&query), 0)
+                .await;
+            match result {
+                Ok(page) => {
+                    log::debug!(
+                        "Langfuse import [diagnose]: {what}: {} rows, next cursor: {}, comment: {:?}",
+                        page.data.len(),
+                        page.meta.cursor.is_some(),
+                        page.meta.comment
+                    );
+                    for observation in &page.data {
+                        log::debug!("Langfuse import [diagnose]:   {}", summary(observation));
+                    }
+                }
+                Err(e) => log::debug!(
+                    "Langfuse import [diagnose]: {what}: failed: {}",
+                    SourceError::from(e)
+                ),
+            }
+        }
+        for (what, root_only) in [("all observations", false), ("root observations", true)] {
+            let filters = if root_only {
+                json!([{"column": "isRootObservation", "operator": "=", "value": true, "type": "boolean"}])
+            } else {
+                json!([])
+            };
+            let query = json!({
+                "view": "observations",
+                "metrics": [{"measure": "count", "aggregation": "count"}],
+                "filters": filters,
+                "fromTimestamp": from,
+                "toTimestamp": to,
+            })
+            .to_string();
+            let result: Result<Value, _> = self
+                .call(|| self.get(METRICS_PATH).query(&[("query", &query)]), 0)
+                .await;
+            match result {
+                Ok(metrics) => log::debug!(
+                    "Langfuse import [diagnose]: metrics count of {what} in the window: {metrics}"
+                ),
+                Err(e) => log::debug!(
+                    "Langfuse import [diagnose]: metrics count of {what} failed: {}",
+                    SourceError::from(e)
+                ),
             }
         }
     }
@@ -353,12 +516,29 @@ impl LangfuseClient {
         retries: usize,
     ) -> Result<T, CallError> {
         let attempt = || async {
-            let response = request()
-                .send()
-                .await
-                .map_err(|e| CallError::Retry(SourceError::Unavailable(anyhow!(e)), None))?;
+            let request = request().build().map_err(|e| {
+                CallError::Fail(SourceError::Unavailable(anyhow!("Invalid request: {e}")))
+            })?;
+            let url = request.url().clone();
+            let started = std::time::Instant::now();
+            log::debug!("Langfuse import [http]: GET {url}");
+            let response = self.http.execute(request).await.map_err(|e| {
+                log::debug!(
+                    "Langfuse import [http]: GET {url} failed after {:?}: {e:?}",
+                    started.elapsed()
+                );
+                CallError::Retry(SourceError::Unavailable(anyhow!(e)), None)
+            })?;
             let status = response.status();
             let retry_after = retry_after(response.headers());
+            log::debug!(
+                "Langfuse import [http]: GET {} -> HTTP {} in {:?} (retry-after: {:?}, location: {:?})",
+                url.path(),
+                status.as_u16(),
+                started.elapsed(),
+                retry_after,
+                response.headers().get(reqwest::header::LOCATION),
+            );
             if status.is_redirection() {
                 return Err(CallError::Fail(SourceError::InvalidRequest(format!(
                     "Langfuse redirected (HTTP {}); redirects are not followed, \
@@ -367,13 +547,27 @@ impl LangfuseClient {
                 ))));
             }
             if status.is_success() {
-                return response.json::<T>().await.map_err(|e| {
+                let body = response
+                    .text()
+                    .await
+                    .map_err(|e| CallError::Retry(SourceError::Unavailable(anyhow!(e)), None))?;
+                log::debug!(
+                    "Langfuse import [http]: {} bytes: {}",
+                    body.len(),
+                    body.chars().take(DEBUG_BODY_CHARS).collect::<String>()
+                );
+                return serde_json::from_str::<T>(&body).map_err(|e| {
+                    log::debug!("Langfuse import [http]: unparseable body: {e}");
                     CallError::Fail(SourceError::Unavailable(anyhow!(
                         "Unexpected Langfuse response: {e}"
                     )))
                 });
             }
             let body = response.text().await.unwrap_or_default();
+            log::debug!(
+                "Langfuse import [http]: error body: {}",
+                body.chars().take(DEBUG_BODY_CHARS).collect::<String>()
+            );
             let detail: String = body.chars().take(300).collect();
             let message = format!("Langfuse returned HTTP {}: {detail}", status.as_u16());
             Err(match status {

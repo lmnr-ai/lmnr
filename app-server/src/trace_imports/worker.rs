@@ -174,9 +174,18 @@ impl TraceImportHandler {
             never = keep_claimed(&self.ingest.db.pool, import_id, &ids) => match never {},
         };
 
+        log::debug!(
+            "Trace import {import_id} [copy]: fetched {} of {} claimed traces",
+            fetched.iter().filter(|trace| trace.is_ok()).count(),
+            ids.len()
+        );
         for ((source_trace_id, trace_id), trace) in claimed.into_iter().zip(fetched) {
             let copied = match trace {
                 Ok(trace) => {
+                    log::debug!(
+                        "Trace import {import_id} [copy]: trace {source_trace_id} -> {trace_id}: {} spans",
+                        trace.spans.len()
+                    );
                     self.store_trace(&import, &source_trace_id, trace_id, trace)
                         .await
                 }
@@ -273,11 +282,32 @@ async fn sample_traces(
     let scan_limit = MAX_TRACES.get().max(max_traces);
     let mut listed: Vec<String> = Vec::new();
     let mut cursor = None;
+    log::debug!(
+        "Trace import {} [discover]: source {}, start_time {}, max_traces {max_traces}, scan_limit {scan_limit}",
+        import.id,
+        import.source,
+        import.start_time
+    );
+    let mut page_number = 0;
     loop {
         let page = source
             .list_traces(import.start_time, cursor)
             .await
-            .map_err(|e| format!("Listing traces failed: {e}"))?;
+            .map_err(|e| {
+                log::debug!(
+                    "Trace import {} [discover]: listing failed: {e:?}",
+                    import.id
+                );
+                format!("Listing traces failed: {e}")
+            })?;
+        log::debug!(
+            "Trace import {} [discover]: page {page_number}: {} trace ids (first: {:?}), next cursor: {}",
+            import.id,
+            page.trace_ids.len(),
+            page.trace_ids.iter().take(3).collect::<Vec<_>>(),
+            page.next_cursor.is_some()
+        );
+        page_number += 1;
         listed.extend(page.trace_ids);
         if let Err(e) = imports_db::touch_import(pool, import.id).await {
             log::warn!(
@@ -293,7 +323,13 @@ async fn sample_traces(
     // A source may list a trace on two pages (Langfuse lists root
     // observations, and a trace can have several).
     let mut seen = HashSet::new();
+    let listed_with_duplicates = listed.len();
     listed.retain(|id| seen.insert(id.clone()));
+    log::debug!(
+        "Trace import {} [discover]: listed {listed_with_duplicates} ids, {} distinct",
+        import.id,
+        listed.len()
+    );
     listed.shuffle(&mut rand::rng());
     listed.truncate(max_traces);
     listed

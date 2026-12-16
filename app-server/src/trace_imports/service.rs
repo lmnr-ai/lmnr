@@ -166,6 +166,13 @@ pub async fn estimate(request: ImportRequest) -> Result<ImportEstimate, ImportEr
     let plan = plan(&request)?;
     let matching_traces = plan.source.count_traces(plan.start_time).await?;
     let first_page = plan.source.list_traces(plan.start_time, None).await?;
+    log::debug!(
+        "Trace import estimate [{}]: start_time {}, matching {matching_traces:?}, first page {} ids, next cursor: {}",
+        request.source,
+        plan.start_time,
+        first_page.trace_ids.len(),
+        first_page.next_cursor.is_some()
+    );
 
     let mut picks = first_page.trace_ids;
     let listed = picks.len() as u64;

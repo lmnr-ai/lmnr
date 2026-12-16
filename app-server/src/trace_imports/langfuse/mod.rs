@@ -154,6 +154,11 @@ impl LangfuseSource {
             .lock()
             .ok()
             .and_then(|regions| regions.get(&self.public_key).cloned());
+        log::debug!(
+            "Langfuse import [region]: no baseUrl; cached region for {}: {:?}",
+            self.public_key,
+            known.as_ref().map(Url::as_str)
+        );
         if let Some(index) = known.and_then(|url| {
             self.candidates
                 .iter()
@@ -219,6 +224,12 @@ impl LangfuseSource {
                     .push(observation);
             }
         }
+        for id in source_trace_ids {
+            log::debug!(
+                "Langfuse import [fetch]: trace {id}: {} observations",
+                by_trace.get(id).map(Vec::len).unwrap_or_default()
+            );
+        }
         Ok(by_trace)
     }
 }
@@ -240,7 +251,9 @@ fn converted(
 impl TraceSource for LangfuseSource {
     async fn count_traces(&self, since: DateTime<Utc>) -> Result<Option<u64>, SourceError> {
         let until = self.listed_until().await;
-        self.client().await?.count_traces(since, until).await
+        let count = self.client().await?.count_traces(since, until).await;
+        log::debug!("Langfuse import [count]: root observations since {since}: {count:?}");
+        count
     }
 
     async fn list_traces(
