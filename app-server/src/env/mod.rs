@@ -51,7 +51,6 @@ pub mod secrets;
 pub mod sentry_sampling;
 pub mod server;
 pub mod sql;
-pub mod static_sp;
 pub mod storage;
 pub mod streams;
 pub mod trace_imports;

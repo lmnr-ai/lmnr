@@ -165,9 +165,7 @@ pub enum WorkerType {
     UserTaskRegex,
     Logs,
     Reports,
-    SpVersioning,
     UserTemplateVersioning,
-    SpRegexExtraction,
 }
 
 impl std::fmt::Display for WorkerType {
@@ -185,9 +183,7 @@ impl std::fmt::Display for WorkerType {
             WorkerType::UserTaskRegex => write!(f, "user_task_regex"),
             WorkerType::Logs => write!(f, "logs"),
             WorkerType::Reports => write!(f, "reports"),
-            WorkerType::SpVersioning => write!(f, "sp_versioning"),
             WorkerType::UserTemplateVersioning => write!(f, "user_template_versioning"),
-            WorkerType::SpRegexExtraction => write!(f, "sp_regex_extraction"),
         }
     }
 }
