@@ -57,7 +57,9 @@ const METADATA_TAGS: &str = "langfuse_tags";
 const SERVER_METADATA_PREFIXES: [&str; 2] = ["resourceAttributes.", "scope."];
 /// The OTel attributes Langfuse's server didn't map, kept in metadata.
 const UNMAPPED_ATTRIBUTES_PREFIX: &str = "attributes.";
-/// The trace-level copy Langfuse migrated v3 traces get as their root.
+/// The root Langfuse's v4 backfill gives each trace ingested before the
+/// cutover, holding the trace's name, input, output and metadata. The
+/// trace's top-level observations are its children.
 const VIRTUAL_ROOT_PREFIX: &str = "t-";
 
 static NULL: Value = Value::Null;
@@ -113,10 +115,32 @@ pub fn build_trace(source_trace_id: &str, observations: Vec<Observation>) -> Imp
             build_span(observation, parent, is_root)
         })
         .collect();
+    if has_virtual_root {
+        end_virtual_root(&mut spans, span_id_of(&virtual_root));
+    }
     spans.sort_by_key(|span| span.start_time);
     ImportedTrace {
         trace_id: trace_id_of(source_trace_id),
         spans,
+    }
+}
+
+/// Langfuse's backfill writes a migrated trace's `t-` root without an end
+/// time. It isn't unfinished: it spans the trace, so it ends with the last
+/// span.
+fn end_virtual_root(spans: &mut [ImportedSpan], root_id: u64) {
+    let Some(last_end) = spans
+        .iter()
+        .filter(|span| span.span_id != root_id)
+        .map(|span| span.end_time)
+        .max()
+    else {
+        return;
+    };
+    if let Some(root) = spans.iter_mut().find(|span| span.span_id == root_id)
+        && root.attributes.remove(LF_OBSERVATION_INCOMPLETE).is_some()
+    {
+        root.end_time = last_end.max(root.start_time);
     }
 }
 
@@ -428,14 +452,22 @@ mod tests {
         let trace = build_trace(
             TRACE,
             observations(json!([
-                {"id": virtual_root, "traceId": TRACE, "type": "SPAN", "name": "trace", "startTime": at, "endTime": at},
-                {"id": "000000000000000a", "traceId": TRACE, "type": "GENERATION", "startTime": at, "endTime": at},
+                {"id": virtual_root, "traceId": TRACE, "type": "SPAN", "name": "trace", "startTime": at, "endTime": null},
+                {"id": "000000000000000a", "traceId": TRACE, "type": "GENERATION", "startTime": at,
+                 "endTime": "2026-12-02T10:00:03.000Z"},
             ])),
         );
         let root = span_id_of(&virtual_root);
         assert_eq!(trace.spans[0].span_id, root);
         assert_eq!(trace.spans[0].parent_span_id, None);
         assert_eq!(trace.spans[1].parent_span_id, Some(root));
+        // It has no end time of its own; it ends with the trace.
+        assert_eq!(trace.spans[0].end_time, trace.spans[1].end_time);
+        assert!(
+            !trace.spans[0]
+                .attributes
+                .contains_key(LF_OBSERVATION_INCOMPLETE)
+        );
     }
 
     #[test]
