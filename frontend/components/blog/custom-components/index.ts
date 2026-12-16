@@ -1,3 +1,4 @@
+import BillCalculator from "./bill-calculator";
 import Callout from "./callout";
 import { CostBar, CostChart } from "./cost-chart";
 import Grade from "./grade";
@@ -13,6 +14,7 @@ import { TraceTab, TraceTabs } from "./trace-tabs";
 // whole MDX render, so rename here only alongside the posts that use it.
 export const blogComponents = {
   ActualIssue,
+  BillCalculator,
   Callout,
   CostBar,
   CostChart,
