@@ -18,6 +18,7 @@ use crate::{trace_imports::source::SourceError, utils::retry::bounded_attempts};
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const OBSERVATIONS_PATH: &str = "api/public/v2/observations";
 const METRICS_PATH: &str = "api/public/v2/metrics";
+const PROJECTS_PATH: &str = "api/public/projects";
 /// The largest page the observations endpoint serves.
 const LIST_PAGE_SIZE: u32 = 1000;
 /// Responses are capped at 5 MB, and a page with `io` holds whole LLM
@@ -134,6 +135,17 @@ impl LangfuseClient {
             public_key,
             secret_key,
         }
+    }
+
+    pub fn base_url(&self) -> &Url {
+        &self.base_url
+    }
+
+    /// Whether this deployment accepts the key pair: `GET /api/public/projects`
+    /// returns the key's project. A key of another Cloud region gets a 401.
+    pub async fn check_key(&self) -> Result<(), SourceError> {
+        let _: Value = self.call(|| self.get(PROJECTS_PATH), 2).await?;
+        Ok(())
     }
 
     /// Root observations (≈ traces) started in `[since, until)`, from the

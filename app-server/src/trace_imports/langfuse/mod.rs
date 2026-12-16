@@ -1,15 +1,18 @@
 //! Imports traces from a Langfuse project.
 //!
 //! `credentials`: `{publicKey, secretKey}`, a project's API key pair (which
-//! also names the project). `config`: `{baseUrl?}`, defaulting to Langfuse
-//! Cloud EU (`https://us.cloud.langfuse.com` for US, a self-hosted v4
-//! deployment's URL otherwise).
+//! also names the project). `config`: `{baseUrl?}`, a self-hosted v4
+//! deployment's URL or a Langfuse Cloud region's. Without it, the Cloud
+//! region is the one that accepts the key.
 
 mod client;
 mod observations;
 mod translate;
 
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    sync::{LazyLock, Mutex},
+};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
@@ -34,7 +37,14 @@ use crate::{
 };
 
 pub const SOURCE_KIND: &str = "langfuse";
-const DEFAULT_BASE_URL: &str = "https://cloud.langfuse.com";
+/// Langfuse Cloud's regions, EU (the SDKs' default) first. A key pair is
+/// valid in its own region only.
+const CLOUD_REGIONS: [&str; 4] = [
+    "https://cloud.langfuse.com",
+    "https://us.cloud.langfuse.com",
+    "https://jp.cloud.langfuse.com",
+    "https://hipaa.cloud.langfuse.com",
+];
 /// Observations are filtered by their own start time, and the listing's
 /// bound is the root's. A child that starts before its root (an explicit
 /// timestamp, clock skew) is still found within this margin.
@@ -54,8 +64,17 @@ struct Config {
     base_url: Option<String>,
 }
 
+/// The Cloud region found for each public key, so every copy batch of an
+/// import doesn't probe the regions again.
+static CLOUD_REGION_BY_KEY: LazyLock<Mutex<HashMap<String, Url>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
 pub struct LangfuseSource {
-    client: LangfuseClient,
+    /// The configured base URL's client, or one per Cloud region.
+    candidates: Vec<LangfuseClient>,
+    /// Index of the candidate that accepts the key, found on first use.
+    chosen: OnceCell<usize>,
+    public_key: String,
     /// The listing's upper bound, fixed on its first page so every page reads
     /// the same range.
     listed_until: OnceCell<DateTime<Utc>>,
@@ -69,18 +88,31 @@ pub fn build(credentials: &Value, config: &Value) -> Result<LangfuseSource, Sour
         .map_err(|e| SourceError::InvalidRequest(format!("Invalid Langfuse credentials: {e}")))?;
     let config: Config = serde_json::from_value(config.clone())
         .map_err(|e| SourceError::InvalidRequest(format!("Invalid Langfuse config: {e}")))?;
-    let base_url = Url::parse(config.base_url.as_deref().unwrap_or(DEFAULT_BASE_URL))
-        .map_err(|e| SourceError::InvalidRequest(format!("Invalid Langfuse baseUrl: {e}")))?;
-    check_url(&base_url).map_err(|_| {
-        SourceError::InvalidRequest("Langfuse baseUrl must be a public HTTPS URL".to_string())
-    })?;
-    LangfuseSource::new(NO_REDIRECT_HTTP_CLIENT.clone(), base_url, credentials)
+    let base_urls = match config.base_url.filter(|url| !url.trim().is_empty()) {
+        Some(base_url) => {
+            let base_url = Url::parse(&base_url).map_err(|e| {
+                SourceError::InvalidRequest(format!("Invalid Langfuse baseUrl: {e}"))
+            })?;
+            check_url(&base_url).map_err(|_| {
+                SourceError::InvalidRequest(
+                    "Langfuse baseUrl must be a public HTTPS URL".to_string(),
+                )
+            })?;
+            vec![base_url]
+        }
+        // Constants, so they always parse.
+        None => CLOUD_REGIONS
+            .iter()
+            .filter_map(|url| Url::parse(url).ok())
+            .collect(),
+    };
+    LangfuseSource::new(NO_REDIRECT_HTTP_CLIENT.clone(), base_urls, credentials)
 }
 
 impl LangfuseSource {
     fn new(
         http: reqwest::Client,
-        base_url: Url,
+        base_urls: Vec<Url>,
         credentials: Credentials,
     ) -> Result<Self, SourceError> {
         if credentials.public_key.trim().is_empty() || credentials.secret_key.trim().is_empty() {
@@ -88,15 +120,74 @@ impl LangfuseSource {
                 "Langfuse publicKey and secretKey are required".to_string(),
             ));
         }
+        let candidates = base_urls
+            .into_iter()
+            .map(|base_url| {
+                LangfuseClient::new(
+                    http.clone(),
+                    base_url,
+                    credentials.public_key.clone(),
+                    credentials.secret_key.clone(),
+                )
+            })
+            .collect();
         Ok(Self {
-            client: LangfuseClient::new(
-                http,
-                base_url,
-                credentials.public_key,
-                credentials.secret_key,
-            ),
+            candidates,
+            chosen: OnceCell::new(),
+            public_key: credentials.public_key,
             listed_until: OnceCell::new(),
         })
+    }
+
+    async fn client(&self) -> Result<&LangfuseClient, SourceError> {
+        let index = self.chosen.get_or_try_init(|| self.find_region()).await?;
+        Ok(&self.candidates[*index])
+    }
+
+    /// The candidate that accepts the key: the only one, the region found
+    /// earlier for this key, or the first region that doesn't reject it.
+    async fn find_region(&self) -> Result<usize, SourceError> {
+        if self.candidates.len() <= 1 {
+            return Ok(0);
+        }
+        let known = CLOUD_REGION_BY_KEY
+            .lock()
+            .ok()
+            .and_then(|regions| regions.get(&self.public_key).cloned());
+        if let Some(index) = known.and_then(|url| {
+            self.candidates
+                .iter()
+                .position(|candidate| candidate.base_url() == &url)
+        }) {
+            return Ok(index);
+        }
+        // A region that fails otherwise (an outage) may be the key's, so its
+        // error outranks "rejected everywhere".
+        let mut failure: Option<SourceError> = None;
+        for (index, candidate) in self.candidates.iter().enumerate() {
+            match candidate.check_key().await {
+                Ok(()) => {
+                    log::debug!(
+                        "Langfuse import: key {} belongs to {}",
+                        self.public_key,
+                        candidate.base_url()
+                    );
+                    if let Ok(mut regions) = CLOUD_REGION_BY_KEY.lock() {
+                        regions.insert(self.public_key.clone(), candidate.base_url().clone());
+                    }
+                    return Ok(index);
+                }
+                Err(SourceError::Unauthorized(_)) => {}
+                Err(error) => {
+                    failure.get_or_insert(error);
+                }
+            }
+        }
+        Err(failure.unwrap_or(SourceError::Unauthorized(
+            "Every Langfuse Cloud region (EU, US, JP, HIPAA) rejected the key pair; \
+             check it, or set baseUrl to your self-hosted Langfuse"
+                .to_string(),
+        )))
     }
 
     async fn listed_until(&self) -> DateTime<Utc> {
@@ -110,7 +201,8 @@ impl LangfuseSource {
         since: DateTime<Utc>,
     ) -> Result<HashMap<String, Vec<Observation>>, SourceError> {
         let observations = self
-            .client
+            .client()
+            .await?
             .trace_observations(
                 source_trace_ids,
                 since - FETCH_MARGIN,
@@ -148,7 +240,7 @@ fn converted(
 impl TraceSource for LangfuseSource {
     async fn count_traces(&self, since: DateTime<Utc>) -> Result<Option<u64>, SourceError> {
         let until = self.listed_until().await;
-        self.client.count_traces(since, until).await
+        self.client().await?.count_traces(since, until).await
     }
 
     async fn list_traces(
@@ -157,7 +249,11 @@ impl TraceSource for LangfuseSource {
         cursor: Option<String>,
     ) -> Result<TracePage, SourceError> {
         let until = self.listed_until().await;
-        let (trace_ids, next_cursor) = self.client.list_traces(since, until, cursor).await?;
+        let (trace_ids, next_cursor) = self
+            .client()
+            .await?
+            .list_traces(since, until, cursor)
+            .await?;
         Ok(TracePage {
             trace_ids,
             next_cursor,
@@ -240,7 +336,7 @@ mod tests {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap();
-        LangfuseSource::new(http, Url::parse(&server.uri()).unwrap(), credentials).unwrap()
+        LangfuseSource::new(http, vec![Url::parse(&server.uri()).unwrap()], credentials).unwrap()
     }
 
     fn since() -> DateTime<Utc> {
@@ -577,6 +673,74 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn without_a_base_url_the_region_is_the_one_that_accepts_the_key() {
+        let (eu, us) = (MockServer::start().await, MockServer::start().await);
+        Mock::given(method("GET"))
+            .and(path("/api/public/projects"))
+            .respond_with(ResponseTemplate::new(401).set_body_string("Invalid credentials"))
+            .expect(1)
+            .mount(&eu)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/public/projects"))
+            .and(header("authorization", "Basic cGstcmVnaW9uOnNr"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": []})))
+            .expect(1)
+            .mount(&us)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(OBSERVATIONS))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "data": [observation(TRACE_A, "000000000000000a", None, "a")],
+                "meta": {}
+            })))
+            .expect(2)
+            .mount(&us)
+            .await;
+
+        let regions = || {
+            let credentials =
+                serde_json::from_value(json!({"publicKey": "pk-region", "secretKey": "sk"}))
+                    .unwrap();
+            let urls = vec![
+                Url::parse(&eu.uri()).unwrap(),
+                Url::parse(&us.uri()).unwrap(),
+            ];
+            LangfuseSource::new(reqwest::Client::new(), urls, credentials).unwrap()
+        };
+        let page = regions().list_traces(since(), None).await.unwrap();
+        assert_eq!(page.trace_ids, vec![TRACE_A.to_string()]);
+        // The next source for the key (the next copy batch) doesn't probe again.
+        let page = regions().list_traces(since(), None).await.unwrap();
+        assert_eq!(page.trace_ids, vec![TRACE_A.to_string()]);
+    }
+
+    #[tokio::test]
+    async fn a_key_every_region_rejects_is_unauthorized() {
+        let (eu, us) = (MockServer::start().await, MockServer::start().await);
+        for server in [&eu, &us] {
+            Mock::given(method("GET"))
+                .and(path("/api/public/projects"))
+                .respond_with(ResponseTemplate::new(401))
+                .expect(1)
+                .mount(server)
+                .await;
+        }
+        let credentials =
+            serde_json::from_value(json!({"publicKey": "pk-nowhere", "secretKey": "sk"})).unwrap();
+        let urls = vec![
+            Url::parse(&eu.uri()).unwrap(),
+            Url::parse(&us.uri()).unwrap(),
+        ];
+        let source = LangfuseSource::new(reqwest::Client::new(), urls, credentials).unwrap();
+        let error = source.list_traces(since(), None).await.unwrap_err();
+        assert!(
+            matches!(&error, SourceError::Unauthorized(message) if message.contains("baseUrl")),
+            "{error:?}"
+        );
+    }
+
     #[test]
     fn config_is_validated() {
         let build = |credentials: Value, config: Value| build(&credentials, &config).err();
@@ -591,7 +755,11 @@ mod tests {
             .is_some()
         );
         assert!(build(keys.clone(), json!({"baseUrl": "https://10.0.0.1"})).is_some());
-        assert!(build(keys.clone(), json!({})).is_none());
+        // No base URL (or an empty one): every Cloud region is a candidate.
+        for config in [json!({}), json!({"baseUrl": ""})] {
+            let source = super::build(&keys, &config).unwrap();
+            assert_eq!(source.candidates.len(), CLOUD_REGIONS.len());
+        }
         assert!(build(keys, json!({"baseUrl": "https://us.cloud.langfuse.com"})).is_none());
     }
 }
