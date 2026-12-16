@@ -5,6 +5,7 @@ import {
   type InputHTMLAttributes,
   Fragment,
   type KeyboardEvent,
+  type ReactNode,
   type Ref,
   useCallback,
   useEffect,
@@ -32,6 +33,8 @@ interface TagInputProps extends Omit<InputHTMLAttributes<HTMLInputElement>, "onC
   joinLabel?: string;
   inputClassName?: string;
   chipClassName?: string;
+  /** Drawn before each value, in the chips and in the dropdown. */
+  renderIcon?: (value: string) => ReactNode;
   onNavigateLeft?: () => void;
   onNavigateRight?: () => void;
   ref?: Ref<FocusableRef>;
@@ -50,6 +53,7 @@ const TagInput = ({
   joinLabel,
   inputClassName,
   chipClassName,
+  renderIcon,
   onNavigateLeft,
   onNavigateRight,
   ref,
@@ -295,6 +299,7 @@ const TagInput = ({
                 chipClassName
               )}
             >
+              {renderIcon?.(value)}
               <span className="truncate max-w-24">{value}</span>
               <button
                 type="button"
@@ -358,6 +363,7 @@ const TagInput = ({
                     index === highlightedIndex && "bg-surface-500 text-foreground-50"
                   )}
                 >
+                  {renderIcon && <span className="mr-1.5 inline-flex shrink-0">{renderIcon(suggestion)}</span>}
                   <span className="truncate">{suggestion}</span>
                 </div>
               ))}
