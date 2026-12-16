@@ -10,7 +10,7 @@ Copies a project's existing traces out of another observability tool into Lamina
   - `GET`: list, last 100.
   - `GET /{id}`: one import, with trace counts by state.
   - `POST /{id}/cancel`.
-- Body: `{ source, credentials, config, startTime?, maxTraces? }`. `credentials` and `config` are the connector's to parse. `startTime` defaults to 7 days ago.
+- Body: `{ source, credentials, config?, startTime?, maxTraces? }`. `credentials` and `config` are the connector's to parse; a missing or null one arrives as `{}`. `startTime` defaults to 7 days ago.
 - There is no `/v1` (project API key) surface yet.
 
 ## Connector vs. shared pipeline
@@ -138,7 +138,8 @@ Both claims touch `updated_at`, so one replica re-publishes each per timeout. Bo
 
 ## Langfuse (`trace_imports/langfuse/`)
 
-- `credentials {publicKey, secretKey}`: a project's key pair, which also names the project. `config {baseUrl?}`: Langfuse Cloud EU by default; `https://us.cloud.langfuse.com` or a self-hosted v4 otherwise.
+- `credentials {publicKey, secretKey}`: a project's key pair, which also names the project. `config {baseUrl?}`: a self-hosted v4 or a Cloud region's URL.
+- **Without `baseUrl`, the Cloud region is detected.** A key pair works in its own region only (EU `cloud.langfuse.com`, the SDKs' default, then US, JP, HIPAA); elsewhere it gets a 401. The source asks each region's `GET /api/public/projects` in that order and uses the first that accepts the key. The result is cached per public key in the process (`CLOUD_REGION_BY_KEY`), so copy batches don't probe again. Rejected everywhere is a 400 naming `baseUrl`; a region that fails otherwise (5xx) is reported instead, since it may be the key's.
 - **v2 API only.** Langfuse Cloud removed the v1 trace / observation reads on 2026-11-16. Self-hosted Langfuse before v4 has no v2 endpoints; a 404 is reported as needing Cloud or v4. There is no v1 adapter.
 - Endpoints, all `GET`, basic auth:
   - `/api/public/v2/metrics` counts root observations (`isRootObservation = true`). Hobby allows it 100 calls a day, so it gets one attempt, and any failure but a rejected key leaves the count unknown.

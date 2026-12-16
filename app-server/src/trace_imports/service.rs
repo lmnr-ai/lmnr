@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
 use rand::seq::SliceRandom;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use super::{
@@ -50,16 +50,29 @@ pub struct ImportRequest {
     /// The connector, e.g. `langsmith`.
     pub source: String,
     /// Source-specific; encrypted at rest and dropped when the import ends.
-    #[serde(default)]
+    #[serde(default = "empty_object", deserialize_with = "object_or_empty")]
     pub credentials: Value,
-    /// Source-specific, non-secret (project, region).
-    #[serde(default)]
+    /// Source-specific, non-secret (project, region). Optional: a missing or
+    /// null config is `{}`, every source's defaults.
+    #[serde(default = "empty_object", deserialize_with = "object_or_empty")]
     pub config: Value,
     /// Only traces started at or after this. Defaults to a week ago.
     pub start_time: Option<DateTime<Utc>>,
     /// At most this many traces. Defaults to `TRACE_IMPORT_DEFAULT_TRACES`;
     /// at most `TRACE_IMPORT_MAX_TRACES`.
     pub max_traces: Option<usize>,
+}
+
+fn empty_object() -> Value {
+    Value::Object(Map::new())
+}
+
+/// `null` as `{}`, so sources parse an omitted and a null object alike.
+fn object_or_empty<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Value, D::Error> {
+    Ok(match Value::deserialize(deserializer)? {
+        Value::Null => empty_object(),
+        value => value,
+    })
 }
 
 /// What the import would add to the workspace's data usage, before starting
@@ -376,4 +389,23 @@ pub fn credentials(import: &TraceImport) -> anyhow::Result<Value> {
     };
     let raw = crypto::decrypt(&import.id.to_string(), nonce, value)?;
     Ok(serde_json::from_str(&raw)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn config_and_credentials_are_optional() {
+        for body in [
+            json!({"source": "langfuse"}),
+            json!({"source": "langfuse", "config": null, "credentials": null}),
+        ] {
+            let request: ImportRequest = serde_json::from_value(body).unwrap();
+            assert_eq!(request.config, json!({}));
+            assert_eq!(request.credentials, json!({}));
+        }
+    }
 }
