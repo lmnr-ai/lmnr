@@ -9,9 +9,10 @@ test("uses the sampled storage estimate at each pricing page slider step", () =>
   assert.deepEqual(TOKENS_PER_RUN_STEPS.map(estimatedStoredBytesPerRun), sampled);
 });
 
-test("interpolates between samples and clamps at both ends", () => {
+test("interpolates between samples, scales below the first and clamps at the top", () => {
   assert.equal(estimatedStoredBytesPerRun(7_500), (13_682 + 27_032) / 2);
-  assert.equal(estimatedStoredBytesPerRun(10), 2_763);
+  assert.equal(estimatedStoredBytesPerRun(500), 2_763 / 2);
+  assert.equal(estimatedStoredBytesPerRun(0), 0);
   assert.equal(estimatedStoredBytesPerRun(5_000_000), 447_826);
 });
 
