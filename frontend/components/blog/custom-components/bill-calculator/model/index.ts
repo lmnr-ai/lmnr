@@ -1,6 +1,8 @@
 import { STORAGE_ESTIMATE_FLAT_FROM_TOKENS } from "@/components/landing/pricing/storage-estimate";
 
 import { type Vendor, type VendorEstimate } from "./types";
+
+export type { Figure } from "./types";
 import { type BillInputs, deriveUsage, type Usage } from "./usage";
 import { arize } from "./vendors/arize";
 import { braintrust } from "./vendors/braintrust";

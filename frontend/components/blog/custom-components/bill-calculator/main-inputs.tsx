@@ -3,9 +3,9 @@
 import Cell from "@/components/landing/pricing/volume-inputs/cell";
 
 import { type BillInputs } from "./model";
-import { stepIndex, TEAM_SIZE_STEPS, TRACES_PER_DAY_STEPS, TURNS_PER_RUN_STEPS } from "./steps";
+import { RETENTION_DAYS_STEPS, stepIndex, TEAM_SIZE_STEPS, TRACES_PER_DAY_STEPS, TURNS_PER_RUN_STEPS } from "./steps";
 
-type MainInput = "tracesPerDay" | "turnsPerRun" | "teamSize";
+type MainInput = "tracesPerDay" | "turnsPerRun" | "teamSize" | "retentionDays";
 
 interface Props {
   inputs: BillInputs;
@@ -31,10 +31,16 @@ const FIELDS: { input: MainInput; label: string; help: string; steps: number[] }
     help: "People who need a seat on the platform.",
     steps: TEAM_SIZE_STEPS,
   },
+  {
+    input: "retentionDays",
+    label: "Retention (days)",
+    help: "How long full traces must stay searchable. Plans that keep data for less don't count.",
+    steps: RETENTION_DAYS_STEPS,
+  },
 ];
 
 const MainInputs = ({ inputs, onChange }: Props) => (
-  <div className="grid gap-6 sm:grid-cols-3 sm:gap-8">
+  <div className="grid gap-6 sm:grid-cols-2 sm:gap-8">
     {FIELDS.map(({ input, label, help, steps }) => (
       <Cell
         key={input}

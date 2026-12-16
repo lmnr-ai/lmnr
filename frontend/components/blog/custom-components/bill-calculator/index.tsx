@@ -9,7 +9,7 @@ import Assumptions from "./assumptions";
 import MainInputs from "./main-inputs";
 import { type BillInputs, DEFAULT_INPUTS, estimateBills, PRICES_VERIFIED_ON } from "./model";
 import Results from "./results";
-import { formatDate, formatKB } from "./steps";
+import { formatDate } from "./steps";
 import { useCalculatorTracking } from "./use-calculator-tracking";
 
 // Server-rendered with the defaults, so the article ships a filled-in result
@@ -44,7 +44,7 @@ export default function BillCalculator() {
       <MainInputs inputs={inputs} onChange={onChange} />
       <p className="text-xs text-foreground-300">
         {usage.tracesPerMonth.toLocaleString("en-US")} traces a month · {formatTokens(usage.tokensPerRun)} tokens and{" "}
-        {formatKB(usage.loggedBytesPerTrace)} logged per trace · {usage.spansPerTrace} spans per trace
+        {usage.llmCallsPerTrace + usage.toolCallsPerTrace} LLM and tool calls per trace
       </p>
       <AdvancedSettings inputs={inputs} onChange={onChange} onToggle={advancedToggled} />
       <Results results={estimate.results} onCta={ctaClicked} />

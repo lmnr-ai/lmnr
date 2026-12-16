@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 
 import { type BillInputs } from "./model";
 
-type AdvancedInput = Exclude<keyof BillInputs, "tracesPerDay" | "turnsPerRun" | "teamSize">;
+type AdvancedInput = Exclude<keyof BillInputs, "tracesPerDay" | "turnsPerRun" | "teamSize" | "retentionDays">;
 
 interface Field {
   input: AdvancedInput;
@@ -35,14 +35,6 @@ const FIELDS: Field[] = [
     step: 50,
   },
   { input: "toolCallsPerTurn", label: "Tool calls per turn", help: "Each is its own span.", min: 0, max: 50, step: 1 },
-  {
-    input: "bytesPerToken",
-    label: "Logged bytes per token",
-    help: "Payload size a span logger writes per token, before deduplication.",
-    min: 0.5,
-    max: 20,
-    step: 0.1,
-  },
   {
     input: "scoresPerTrace",
     label: "Eval scores per trace",

@@ -1,5 +1,7 @@
 import { type BillInputs, type Usage } from "./usage";
 
+export type { Usage };
+
 export type VendorId = "laminar" | "langfuse" | "langsmith" | "braintrust" | "posthog" | "arize";
 
 export interface VendorEstimate {
@@ -14,6 +16,13 @@ export interface VendorEstimate {
   cta?: "book_demo";
 }
 
+/** One number the estimate uses, and where it comes from. */
+export interface Figure {
+  text: string;
+  /** A first-party page, or "assumption" where the vendor documents no figure. */
+  source: { label: string; url: string } | "assumption";
+}
+
 export interface Vendor {
   id: VendorId;
   name: string;
@@ -22,25 +31,36 @@ export interface Vendor {
   sourceUrl: string;
   /** ISO date the public pricing was last checked against `sourceUrl`. */
   checkedOn: string;
-  /** What the model counts and leaves out, shown with the assumptions. */
-  pricingNote: string;
+  /** Every figure the estimate uses, shown in the assumptions table. */
+  figures: Figure[];
   estimate: (usage: Usage, inputs: BillInputs) => VendorEstimate;
 }
 
 /** A plan's monthly cost for this usage, or null when the plan can't take it
- *  (too many seats, or a hard cap with no overage). */
+ *  (too many seats, or a hard cap that stops accepting data). */
 export interface PlanQuote {
   plan: string;
   usd: number | null;
   breakdown: string[];
+  /** Days full traces stay available on this plan, paid extensions included. */
+  retentionDays: number;
 }
 
 /** Past every self-serve plan the vendor quotes instead. */
 export const CUSTOM_PRICING: VendorEstimate = { plan: "Enterprise", monthlyUsd: null, breakdown: ["Custom pricing"] };
 
-export const cheapestPlan = (quotes: PlanQuote[]): VendorEstimate => {
-  const fitting = quotes.filter((q): q is PlanQuote & { usd: number } => q.usd !== null);
-  if (fitting.length === 0) return CUSTOM_PRICING;
+/** Every vendor is held to the same requirements: the team's seats (checked
+ *  in each quote) and the minimum retention (checked here). */
+export const cheapestPlan = (quotes: PlanQuote[], retentionDays: number): VendorEstimate => {
+  const fitting = quotes.filter(
+    (q): q is PlanQuote & { usd: number } => q.usd !== null && q.retentionDays >= retentionDays
+  );
+  if (fitting.length === 0) {
+    const longest = Math.max(...quotes.map((q) => q.retentionDays));
+    const why =
+      longest < retentionDays ? `No self-serve plan keeps data ${retentionDays} days` : "Past self-serve plans";
+    return { ...CUSTOM_PRICING, breakdown: [why] };
+  }
   const best = fitting.reduce((a, b) => (b.usd < a.usd ? b : a));
   return { plan: best.plan, monthlyUsd: best.usd, breakdown: best.breakdown };
 };
