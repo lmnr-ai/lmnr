@@ -175,4 +175,25 @@ describe("extractAgentOutput", () => {
     const message = { type: "message", role: "assistant", content: [{ type: "output_text", text: "Final" }] };
     assert.equal(extractAgentOutput([JSON.stringify(reasoning), JSON.stringify(message)]), "Final");
   });
+
+  it("keeps tool-response content out of an assistant preview", () => {
+    const response = {
+      role: "tool",
+      content: "Intermediate tool response",
+    };
+    const assistant = {
+      role: "assistant",
+      parts: [
+        { type: "tool_call_response", content: "Another intermediate response" },
+        { type: "text", content: "Final answer" },
+      ],
+    };
+    assert.equal(extractAgentOutput([response, assistant]), "Final answer");
+  });
+
+  it("renders top-level tool calls as names and standalone text parts as text", () => {
+    const tool = { type: "function_call", name: "lookup", arguments: '{"query":"topic"}' };
+    const answer = { type: "output_text", text: "Result found" };
+    assert.equal(extractAgentOutput([tool, answer]), "Tool: lookup\n\nResult found");
+  });
 });
