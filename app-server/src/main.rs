@@ -428,12 +428,9 @@ fn main() -> anyhow::Result<()> {
         }
         // ==== 3.10b Trace imports message queue ====
         // Discovery publishes an import's copy messages to its own queue.
-        queue.register_queue_with_capacity(
+        queue.register_unbounded_queue(
             trace_imports::TRACE_IMPORTS_EXCHANGE,
             trace_imports::TRACE_IMPORTS_ROUTING_KEY,
-            env::trace_imports::MAX_TRACES
-                .get()
-                .div_ceil(env::trace_imports::COPY_BATCH_SIZE.get().max(1)),
         );
         // ==== 3.11 Logs message queue ====
         queue.register_queue(LOGS_EXCHANGE, LOGS_QUEUE);

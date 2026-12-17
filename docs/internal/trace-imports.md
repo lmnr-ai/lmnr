@@ -43,7 +43,7 @@ Both handlers are idempotent and rely on RabbitMQ for delivery: a handler acks o
    - `TRACE_IMPORT_MAX_TRACES` (100k) bounds it for resources: discovery holds every listed id in memory and records them in one insert. Listing stops at that many ids. Sources list newest first, so on a larger project the pick covers only the newest traces. Truly unbounded imports would need discovery to stream pages into `trace_import_items`.
    - Writes `trace_import_items` and moves the import to `copying` **in one transaction gated on `status = 'discovering'`**, so a redelivered `Discover` can't double the picked traces.
    - Then publishes `Copy` messages of `TRACE_IMPORT_COPY_BATCH_SIZE`, inside the handler, before the ack. A `Discover` that finds the import already `copying` (redelivered after the sample was recorded) publishes `Copy` for every still-`pending` item: some batches may never have gone out, and the repeats are skipped per trace.
-   - The handler publishes to its own queue, so the in-memory queue (LITE) sizes that channel for a whole import (`register_queue_with_capacity`): a consumer waiting on its own full channel never frees it.
+   - The handler publishes to its own queue, so the in-memory queue (LITE) leaves that channel unbounded (`register_unbounded_queue`): a consumer waiting on its own full channel never frees it, and concurrent imports can fill any fixed bound.
 3. **Copy.** Reads which of the batch's items are still `pending` (a repeated message skips the rest), fetches them, then for each:
    1. Claim it `pending → copying`, setting `start_time`, right before publishing (see Idempotency). A trace the source failed to return, or a lost claim (another delivery, a cancel), fails or skips it without publishing.
    2. Write it through the sink.
@@ -69,7 +69,7 @@ Both handlers are idempotent and rely on RabbitMQ for delivery: a handler acks o
 
 - No UI yet.
 - A crash between inserting the import and publishing its `Discover` leaves it `discovering` until cancelled.
-- LITE: the in-memory queue doesn't survive a restart, so imports in flight stay `discovering` / `copying` until cancelled.
+- LITE: the in-memory queue never redelivers. A restart, or a transient handler error (its `reject(true)` drops the message), leaves the import `discovering` / `copying` until cancelled. Accepted: RabbitMQ is always present in production, and the sweep no longer re-publishes from Postgres.
 - Data Plane projects: the sink writes to the managed ingestion path.
 
 ## LangSmith (`trace_imports/langsmith/`)

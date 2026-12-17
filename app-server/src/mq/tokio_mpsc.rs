@@ -2,13 +2,13 @@ use super::{
     MessageQueueAcker, MessageQueueDelivery, MessageQueueDeliveryTrait, MessageQueueReceiver,
     MessageQueueReceiverTrait, MessageQueueTrait,
 };
-use dashmap::DashMap;
+use dashmap::{DashMap, DashSet};
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
 };
 use tokio::sync::{
-    Mutex,
+    Mutex, Semaphore,
     mpsc::{self, Receiver, Sender},
 };
 
@@ -66,14 +66,14 @@ impl MessageQueueReceiverTrait for TokioMpscReceiver {
 
 pub struct TokioMpscQueue {
     senders: DashMap<String, Arc<Mutex<Vec<Sender<Vec<u8>>>>>>,
-    capacities: DashMap<String, usize>,
+    unbounded: DashSet<String>,
 }
 
 impl TokioMpscQueue {
     pub fn new() -> Self {
         Self {
             senders: DashMap::new(),
-            capacities: DashMap::new(),
+            unbounded: DashSet::new(),
         }
     }
 
@@ -86,11 +86,12 @@ impl TokioMpscQueue {
         self.senders.entry(key).or_default();
     }
 
-    /// A queue whose consumers publish to it themselves needs room for all
-    /// they publish: a consumer waiting on its own full channel never frees it.
-    pub fn register_queue_with_capacity(&self, exchange: &str, routing_key: &str, capacity: usize) {
-        self.capacities
-            .insert(self.key(exchange, routing_key), capacity);
+    /// For a queue whose consumers publish to it themselves: a consumer
+    /// waiting on its own full channel never frees it, and any finite bound
+    /// can be filled by enough concurrent publishers. Channels allocate per
+    /// message, not per slot, so the maximal bound costs nothing up front.
+    pub fn register_unbounded_queue(&self, exchange: &str, routing_key: &str) {
+        self.unbounded.insert(self.key(exchange, routing_key));
         self.register_queue(exchange, routing_key);
     }
 
@@ -181,10 +182,11 @@ impl MessageQueueTrait for TokioMpscQueue {
     ) -> anyhow::Result<MessageQueueReceiver> {
         let key = self.key(exchange, routing_key);
 
-        let capacity = self
-            .capacities
-            .get(&key)
-            .map_or(CHANNEL_CAPACITY, |capacity| (*capacity).max(1));
+        let capacity = if self.unbounded.contains(&key) {
+            Semaphore::MAX_PERMITS
+        } else {
+            CHANNEL_CAPACITY
+        };
         let (sender, receiver) = mpsc::channel(capacity);
         let tokio_mpsc_receiver = TokioMpscReceiver {
             receiver,
@@ -204,5 +206,34 @@ impl MessageQueueTrait for TokioMpscQueue {
     fn is_healthy(&self) -> bool {
         // In-memory queue is always healthy
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn an_unbounded_queue_takes_more_than_a_channel_holds_without_a_consumer() {
+        let queue = TokioMpscQueue::new();
+        queue.register_unbounded_queue("exchange", "key");
+        let _receiver = queue
+            .get_receiver("queue", "exchange", "key", 1)
+            .await
+            .unwrap();
+
+        let burst = async {
+            for _ in 0..CHANNEL_CAPACITY * 10 {
+                queue
+                    .publish(b"message", "exchange", "key", None)
+                    .await
+                    .unwrap();
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), burst)
+            .await
+            .expect("publishing blocked on a full channel");
     }
 }
