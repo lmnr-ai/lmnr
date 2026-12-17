@@ -95,8 +95,8 @@ test("plans that keep data for less than the required retention don't count", ()
   assert.equal(monthly({ retentionDays: 90 }, "posthog").monthlyUsd, null);
   assert.equal(monthly({ retentionDays: 90 }, "arize").monthlyUsd, null);
   // LangSmith past 14 days bills the extended upgrade on every trace.
-  assert.equal(monthly({ retentionDays: 14 }, "langsmith").monthlyUsd, 295);
-  assert.equal(monthly({ retentionDays: 30 }, "langsmith").monthlyUsd, 370);
+  assert.equal(monthly({ tracesPerDay: 1_000, retentionDays: 14 }, "langsmith").monthlyUsd, 295);
+  assert.equal(monthly({ tracesPerDay: 1_000, retentionDays: 30 }, "langsmith").monthlyUsd, 370);
 });
 
 // Outputs of each vendor's own pricing page calculator for the same inputs (2026-12-16).

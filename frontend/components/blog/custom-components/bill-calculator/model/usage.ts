@@ -17,7 +17,7 @@ export interface BillInputs {
 // One trace = one agent run. Defaults put a run at ~6.5K tokens, ~18 KB billed
 // on Laminar: a short agent run.
 export const DEFAULT_INPUTS: BillInputs = {
-  tracesPerDay: 1_000,
+  tracesPerDay: 10_000,
   turnsPerRun: 4,
   teamSize: 5,
   retentionDays: 30,
