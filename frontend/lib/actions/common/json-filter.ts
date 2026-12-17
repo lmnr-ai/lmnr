@@ -10,9 +10,12 @@ export const parseJsonFilterValue = (raw: string | number | string[]): { key: st
   return key && value ? { key, value } : null;
 };
 
-/** Negates a key=value match for `!=`. A row missing the key counts as not equal. */
+/**
+ * Negates a key=value match for `!=`. A row missing the key counts as not equal: on a
+ * Nullable column the match is NULL, which `ifNull` turns into false.
+ */
 export const applyJsonOperator = (match: string, operator: Operator): string =>
-  operator === Operator.Ne ? `NOT ${match}` : match;
+  operator === Operator.Ne ? `NOT ifNull(${match}, false)` : match;
 
 /**
  * ClickHouse key=value match over a JSON string column. Compares the string form

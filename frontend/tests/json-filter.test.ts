@@ -17,6 +17,6 @@ test("parseJsonFilterValue rejects a missing half", () => {
 
 test("chJsonKeyValueCondition negates the whole match for !=", () => {
   const eq = chJsonKeyValueCondition("metadata", "p0", Operator.Eq);
-  assert.equal(chJsonKeyValueCondition("metadata", "p0", Operator.Ne), `NOT ${eq}`);
+  assert.equal(chJsonKeyValueCondition("metadata", "p0", Operator.Ne), `NOT ifNull(${eq}, false)`);
   assert.match(eq, /^\(simpleJSONExtractString\(metadata, \{p0_key:String\}\) = \{p0_val:String\} OR .*\)$/);
 });
