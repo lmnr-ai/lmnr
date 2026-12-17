@@ -59,6 +59,7 @@ const FilterTag = ({ tag, resource = "traces", isSelected = false }: FilterTagPr
 
   const containerRef = useRef<HTMLDivElement>(null);
   const fieldSelectRef = useRef<FocusableRef>(null);
+  const jsonKeyInputRef = useRef<FocusableRef>(null);
   const operatorSelectRef = useRef<FocusableRef>(null);
   const valueInputRef = useRef<FocusableRef>(null);
   const removeRef = useRef<HTMLButtonElement>(null);
@@ -120,7 +121,13 @@ const FilterTag = ({ tag, resource = "traces", isSelected = false }: FilterTagPr
 
   useEffect(() => {
     if (focus?.mode !== "edit") return;
-    const partRefs = { field: fieldSelectRef, operator: operatorSelectRef, value: valueInputRef, remove: removeRef };
+    const partRefs = {
+      field: fieldSelectRef,
+      key: jsonKeyInputRef,
+      operator: operatorSelectRef,
+      value: valueInputRef,
+      remove: removeRef,
+    };
     partRefs[focus.position].current?.focus();
   }, [focus]);
 
@@ -210,6 +217,18 @@ const FilterTag = ({ tag, resource = "traces", isSelected = false }: FilterTagPr
       onBlur={handleBlur}
     >
       <FilterSelect ref={fieldSelectRef} tagId={tag.id} selectType="field" />
+
+      {dataType === "json" && (
+        <ValueInput
+          tagId={tag.id}
+          columnFilter={columnFilter}
+          suggestions={[]}
+          focused={focus?.position === "key" && focus.mode === "edit"}
+          ref={jsonKeyInputRef}
+          mode={focus?.mode ?? "nav"}
+          position="key"
+        />
+      )}
 
       <FilterSelect ref={operatorSelectRef} tagId={tag.id} selectType="operator" />
 

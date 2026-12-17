@@ -24,10 +24,12 @@ interface ValueInputProps {
   suggestions: string[];
   focused: boolean;
   mode: FocusMode;
+  /// `key` is the JSON key half, rendered before the operator.
+  position?: "key" | "value";
   ref?: Ref<FocusableRef>;
 }
 
-const ValueInput = ({ tagId, columnFilter, suggestions, focused, mode, ref }: ValueInputProps) => {
+const ValueInput = ({ tagId, columnFilter, suggestions, focused, mode, position = "value", ref }: ValueInputProps) => {
   const focus = useTagFocus(tagId);
   const setFocus = useAdvancedSearchContext((state) => state.setFocus);
   const operator = useTag(tagId)?.operator;
@@ -38,25 +40,28 @@ const ValueInput = ({ tagId, columnFilter, suggestions, focused, mode, ref }: Va
     (e: MouseEvent) => {
       // Native focus keeps the caret where clicked; programmatic focus jumps it to the end.
       if (e.target instanceof HTMLInputElement) return;
-      setFocus({ tagId, position: "value", mode: "edit" });
+      setFocus({ tagId, position, mode: "edit" });
       if (ref && typeof ref !== "function" && ref.current) {
         ref.current.focus();
       }
     },
-    [tagId, setFocus, ref]
+    [tagId, setFocus, position, ref]
   );
 
-  const isEditing = focus?.position === "value" && focus.mode === "edit";
+  const isEditing = focus?.position === position && focus.mode === "edit";
   const handleFocus = useCallback(() => {
-    if (!isEditing) setFocus({ tagId, position: "value", mode: "edit" });
-  }, [isEditing, tagId, setFocus]);
+    if (!isEditing) setFocus({ tagId, position, mode: "edit" });
+  }, [isEditing, tagId, position, setFocus]);
 
   const wrapperClassName = cn(
     "font-medium h-5.5 flex items-center justify-center",
-    focus?.position === "value" && "bg-primary/30"
+    focus?.position === position && "bg-primary/30"
   );
 
   const renderInput = () => {
+    if (dataType === "json") {
+      return <JsonValueInput ref={ref} tagId={tagId} part={position} mode={mode} />;
+    }
     if (operator === Operator.Is) {
       return <EnumValueInput ref={ref} tagId={tagId} options={EMPTINESS_OPTIONS} />;
     }
@@ -69,9 +74,6 @@ const ValueInput = ({ tagId, columnFilter, suggestions, focused, mode, ref }: Va
 
       case "number":
         return <NumberValueInput ref={ref} tagId={tagId} mode={mode} />;
-
-      case "json":
-        return <JsonValueInput ref={ref} tagId={tagId} mode={mode} />;
 
       case "array":
         return <ArrayValueInput ref={ref} tagId={tagId} suggestions={suggestions} focused={focused} mode={mode} />;
