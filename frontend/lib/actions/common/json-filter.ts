@@ -11,22 +11,34 @@ export const parseJsonFilterValue = (raw: string | number | string[]): { key: st
 };
 
 /**
- * Negates a key=value match for `!=`. A row missing the key counts as not equal: on a
- * Nullable column the match is NULL, which `ifNull` turns into false.
+ * ClickHouse condition for a key=value filter over a JSON string column.
+ *
+ * - `=` compares the string form (`"ui"` → `ui`) and the raw form (`42`, `true`).
+ * - `!=` needs the key present: rows without it match neither `=` nor `!=`.
+ * - `includes` matches when the key holds a list with the value; list items are compared
+ *   as text, so `1` matches both `[1]` and `["1"]`.
+ * - `not includes` needs the key to hold a list.
+ *
+ * The column goes through `ifNull` because the array functions reject a Nullable column.
  */
-export const applyJsonOperator = (match: string, operator: Operator): string =>
-  operator === Operator.Ne ? `NOT ifNull(${match}, false)` : match;
+export const chJsonKeyValueCondition = (column: string, paramKey: string, operator: Operator): string => {
+  const doc = `ifNull(${column}, '')`;
+  const key = `{${paramKey}_key:String}`;
+  const val = `{${paramKey}_val:String}`;
+  const equals = `(simpleJSONExtractString(${doc}, ${key}) = ${val} OR simpleJSONExtractRaw(${doc}, ${key}) = ${val})`;
+  const listHas = `has(JSONExtract(${doc}, ${key}, 'Array(String)'), ${val})`;
 
-/**
- * ClickHouse key=value match over a JSON string column. Compares the string form
- * (`"ui"` → `ui`) and the raw form (`42`, `true`), so non-string values match too.
- */
-export const chJsonKeyValueCondition = (column: string, paramKey: string, operator: Operator): string =>
-  applyJsonOperator(
-    `(simpleJSONExtractString(${column}, {${paramKey}_key:String}) = {${paramKey}_val:String}` +
-      ` OR simpleJSONExtractRaw(${column}, {${paramKey}_key:String}) = {${paramKey}_val:String})`,
-    operator
-  );
+  switch (operator) {
+    case Operator.Ne:
+      return `(simpleJSONHas(${doc}, ${key}) AND NOT ${equals})`;
+    case Operator.Includes:
+      return listHas;
+    case Operator.NotIncludes:
+      return `(JSONType(${doc}, ${key}) = 'Array' AND NOT ${listHas})`;
+    default:
+      return equals;
+  }
+};
 
 export const chJsonKeyValueParams = (raw: string | number | string[], paramKey: string): Record<string, string> => {
   const parsed = parseJsonFilterValue(raw);

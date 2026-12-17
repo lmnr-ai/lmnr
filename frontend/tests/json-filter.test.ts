@@ -15,8 +15,16 @@ test("parseJsonFilterValue rejects a missing half", () => {
   assert.equal(parseJsonFilterValue("source"), null);
 });
 
-test("chJsonKeyValueCondition negates the whole match for !=", () => {
+test("chJsonKeyValueCondition: != needs the key, not includes needs a list", () => {
   const eq = chJsonKeyValueCondition("metadata", "p0", Operator.Eq);
-  assert.equal(chJsonKeyValueCondition("metadata", "p0", Operator.Ne), `NOT ifNull(${eq}, false)`);
-  assert.match(eq, /^\(simpleJSONExtractString\(metadata, \{p0_key:String\}\) = \{p0_val:String\} OR .*\)$/);
+  const includes = chJsonKeyValueCondition("metadata", "p0", Operator.Includes);
+  assert.equal(
+    chJsonKeyValueCondition("metadata", "p0", Operator.Ne),
+    `(simpleJSONHas(ifNull(metadata, ''), {p0_key:String}) AND NOT ${eq})`
+  );
+  assert.equal(includes, "has(JSONExtract(ifNull(metadata, ''), {p0_key:String}, 'Array(String)'), {p0_val:String})");
+  assert.equal(
+    chJsonKeyValueCondition("metadata", "p0", Operator.NotIncludes),
+    `(JSONType(ifNull(metadata, ''), {p0_key:String}) = 'Array' AND NOT ${includes})`
+  );
 });
