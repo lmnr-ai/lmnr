@@ -156,6 +156,22 @@ describe("alert notification headline", () => {
     assert.equal(formatAlert({ summaries: [] }).extraFindings, 0);
   });
 
+  it("skips short fields like a category for the first prose field", () => {
+    const formatted = formatAlert({
+      extracted_information: { category: "api_error", description: "The tool call failed twice. Then it gave up." },
+    });
+    assert.equal(formatted.headline, "The tool call failed twice.");
+  });
+
+  it("strips citation links whose label holds brackets", () => {
+    const formatted = formatAlert({
+      extracted_information: {
+        description: "The agent ignored the error [see [f4c69b/12]](https://lmnr.ai/x). Later.",
+      },
+    });
+    assert.equal(formatted.headline, "The agent ignored the error.");
+  });
+
   it("falls back to the signal name when there is no text", () => {
     assert.equal(formatAlert({ extracted_information: null }).headline, "Issues");
   });

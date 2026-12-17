@@ -9,6 +9,7 @@ import useSWR from "swr";
 import {
   type NotificationEntry,
   NotificationList,
+  quietReports,
 } from "@/components/notifications/notification-panel/notification-list";
 import { ReportDialog } from "@/components/notifications/notification-panel/report-dialog";
 import {
@@ -89,7 +90,9 @@ const NotificationPanel = () => {
     });
   }, [listed, severityFilter]);
 
-  const hasVisibleNotifications = visibleNotifications && visibleNotifications.length > 0;
+  // Quiet reports bucket as info, like the other reports.
+  const quiet = severityFilter === "all" || severityFilter === "info" ? quietReports(formattedNotifications) : [];
+  const hasVisibleNotifications = (visibleNotifications && visibleNotifications.length > 0) || quiet.length > 0;
   const hasAnyNotifications = listed && listed.length > 0;
 
   const pendingIdsRef = useRef<Set<string>>(new Set());
@@ -212,7 +215,7 @@ const NotificationPanel = () => {
                   reads as "text going off the right edge." Forcing the inner wrapper to `display: block`
                   re-anchors width to the viewport so children wrap normally. */}
                 <ScrollArea className="flex-1 [&_[data-radix-scroll-area-viewport]>div]:!block">
-                  {!hasAnyNotifications ? (
+                  {!hasAnyNotifications && quiet.length === 0 ? (
                     <div className="flex items-center justify-center py-8 text-sm text-muted-foreground">
                       No notifications yet
                     </div>
@@ -222,8 +225,8 @@ const NotificationPanel = () => {
                     </div>
                   ) : (
                     <NotificationList
-                      visible={visibleNotifications}
-                      all={formattedNotifications ?? []}
+                      visible={visibleNotifications ?? []}
+                      quiet={quiet}
                       onViewed={handleViewed}
                       onOpenReport={setOpenReport}
                     />

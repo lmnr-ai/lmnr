@@ -114,12 +114,19 @@ export interface ReportNotification {
 
 export type FormattedNotification = NewEventNotification | NewClusterNotification | ReportNotification;
 
-const MARKDOWN_LINK_RE = /\s*\[[^\]]+\]\([^)]+\)/g;
+// A label may hold one level of brackets, e.g. [see [f4c69b/12]](…).
+const MARKDOWN_LINK_RE = /\s*\[(?:[^[\]]|\[[^\]]*\])+\]\([^)]+\)/g;
 
-// Fallback headline for alerts without summaries: the first sentence of the first text field.
-// Citation links like [f4c69b/298](…) are noise in a one-line headline.
+const wordCount = (text: string) => text.trim().split(/\s+/).length;
+
+// Fallback headline for alerts without summaries: the first sentence of the first prose field.
+// Payload keys are alphabetical, so a short field like `category: "api_error"` often comes first:
+// take the first field of 5+ words, else the longest. Citation links are noise in a headline.
 const firstSentence = (fields: Record<string, unknown> | null): string | null => {
-  const text = Object.values(fields ?? {}).find((v): v is string => typeof v === "string" && v.trim() !== "");
+  const texts = Object.values(fields ?? {}).filter((v): v is string => typeof v === "string" && v.trim() !== "");
+  const text =
+    texts.find((t) => wordCount(t) >= 5) ??
+    texts.reduce<string | null>((a, t) => (a && a.length >= t.length ? a : t), null);
   if (!text) return null;
   const plain = text.replace(MARKDOWN_LINK_RE, "").trim();
   return plain.match(/^.+?[.!?](?=\s|$)/)?.[0] ?? plain;
