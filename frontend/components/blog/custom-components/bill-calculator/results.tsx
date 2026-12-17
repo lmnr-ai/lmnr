@@ -63,7 +63,7 @@ const Results = ({ results, onCta }: Props) => (
                   {r.isLowest && <LowestBadge />}
                 </span>
               </td>
-              <td>{r.plan}</td>
+              <td className="whitespace-nowrap">{r.plan}</td>
               <td>
                 <EstimateValue result={r} onCta={onCta} />
               </td>
