@@ -111,7 +111,7 @@ impl From<CrudError> for ToolError {
 #[tool_router(router = signal_tools, vis = "pub(super)")]
 impl LaminarMcpServer {
     /// List the project's signals (LLM judges that run on matching traces), each with its id,
-    /// prompt, payload schema, trigger, filters and mode. Use it to find a signal's `id` for the
+    /// prompt, payload schema, trigger and filters. Use it to find a signal's `id` for the
     /// other signal tools, or to check what exists before `create_signal`. The events a signal
     /// produced are queryable with `query_laminar_sql` (`signal_events`).
     #[tool(
@@ -146,7 +146,7 @@ impl LaminarMcpServer {
         .await
     }
 
-    /// Get one signal: its name, prompt, payload schema, trigger, filters, mode, sample rate,
+    /// Get one signal: its name, prompt, payload schema, trigger, filters, sample rate,
     /// LLM profile and model. Use it to read a signal's current definition before
     /// `update_signal`, or to see what its `signal_events` payloads contain.
     #[tool(
@@ -219,9 +219,9 @@ impl LaminarMcpServer {
     }
 
     /// Create a signal: an LLM judge that runs `prompt` on matching traces and extracts a
-    /// payload matching `structuredOutput`. Three things decide when it runs: `trigger` (when it
-    /// is evaluated: `rootSpanFinished`, or `spanName` with `spanNames` for distributed traces),
-    /// `filters` (whether it runs on a trace that fired) and `mode` (`realtime` or `batch`).
+    /// payload matching `structuredOutput`. Two things decide when it runs: `trigger` (when it
+    /// is evaluated: `rootSpanFinished`, or `spanName` with `spanNames` for distributed traces)
+    /// and `filters` (whether it runs on a trace that fired).
     /// Like the UI, this also creates a critical-severity alert, subscribed to your email when
     /// signed in with OAuth. The signal starts running on new traces right away, and each run is
     /// an LLM call billed as Signals usage (not available on the Free plan); use `sampleRate` or

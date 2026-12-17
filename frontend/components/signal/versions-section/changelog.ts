@@ -22,7 +22,6 @@ const CHANGELOG_FIELDS = [
   { key: "structuredOutputSchema", label: "Schema" },
   { key: "trigger", label: "Trigger" },
   { key: "filters", label: "Filters" },
-  { key: "mode", label: "Mode" },
   { key: "sampleRate", label: "Sample rate" },
   { key: "disabled", label: "Status" },
   { key: "llm", label: "LLM" },

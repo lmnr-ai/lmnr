@@ -12,14 +12,6 @@ pub enum ModelSize {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ProviderRequestItem {
-    pub request: ProviderRequest,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub metadata: Option<serde_json::Value>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ProviderRequest {
     pub contents: Vec<ProviderContent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -28,11 +20,6 @@ pub struct ProviderRequest {
     pub tools: Option<Vec<ProviderTool>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generation_config: Option<ProviderGenerationConfig>,
-    /// Inference service tier (e.g. `"flex"`). Only honored by the Gemini
-    /// provider (https://ai.google.dev/gemini-api/docs/flex-inference);
-    /// other providers ignore it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub service_tier: Option<String>,
     /// Requests sharing this key should be served by the same backend replica.
     /// Sent by the OpenAI-compatible providers in the `LLM_AFFINITY_HEADER`
     /// header when that is set; other providers ignore it. Never serialized.
@@ -151,13 +138,6 @@ pub struct ProviderFunctionDeclaration {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
-pub struct ProviderBatchOutput {
-    pub responses: Vec<ProviderInlineResponse>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ProviderInlineResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response: Option<ProviderResponse>,
@@ -240,31 +220,4 @@ pub struct ProviderUsageMetadata {
     /// Already counted within `candidates_token_count`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_token_count: Option<i32>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(dead_code)]
-pub enum ProviderBatchState {
-    Pending,
-    Running,
-    Succeeded,
-    Failed,
-    Cancelled,
-    Expired,
-    Unspecified,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
-pub struct ProviderBatchOperation {
-    pub name: String,
-    #[serde(default)]
-    pub done: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub response: Option<ProviderBatchOutput>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<ProviderErrorInfo>,
-    #[serde(skip)]
-    pub state: Option<ProviderBatchState>,
 }

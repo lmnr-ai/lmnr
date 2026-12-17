@@ -1,5 +1,3 @@
-export type SignalMode = "batch" | "realtime";
-
 /** Live-trace snapshot. Key names must match the Rust `SignalDefinition`. */
 export type SignalDefinition = {
   name: string;
@@ -8,7 +6,6 @@ export type SignalDefinition = {
   /** Stored `signal_triggers.value` (Filter[]), not the CLI tagged enum. */
   trigger: unknown[];
   filters: unknown[];
-  mode: SignalMode;
   sampleRate: number | null;
   disabled: boolean;
   /** Both `null` = env-var routing. Cloud signals stay `null`. */
@@ -25,15 +22,12 @@ export type SignalVersion = {
 /** Matches 0109 / CLI create when a signal has no trigger row. */
 const DEFAULT_VERSION_TRIGGER: unknown[] = [{ column: "root_span_finished", operator: "eq", value: "true" }];
 
-const modeFromI16 = (mode: number): SignalMode => (mode === 0 ? "batch" : "realtime");
-
 export const buildSignalDefinition = ({
   name,
   prompt,
   structuredOutputSchema,
   trigger,
   filters,
-  mode,
   sampleRate,
   disabled,
   llmProfileId,
@@ -44,7 +38,6 @@ export const buildSignalDefinition = ({
   structuredOutputSchema: Record<string, unknown>;
   trigger?: unknown;
   filters?: unknown;
-  mode?: number | SignalMode;
   sampleRate?: number | null;
   disabled?: boolean;
   llmProfileId?: string | null;
@@ -55,7 +48,6 @@ export const buildSignalDefinition = ({
   structuredOutputSchema,
   trigger: Array.isArray(trigger) ? trigger : DEFAULT_VERSION_TRIGGER,
   filters: Array.isArray(filters) ? filters : [],
-  mode: typeof mode === "number" ? modeFromI16(mode) : (mode ?? "realtime"),
   sampleRate: sampleRate ?? null,
   disabled: disabled ?? false,
   llmProfileId: llmProfileId ?? null,
@@ -101,6 +93,7 @@ const sortFilterList = (list: unknown[]): unknown[] => {
 // `required` is a set the drawer rebuilds from `properties` — which jsonb
 // stores key-sorted — so its order flips without the schema changing. Missing
 // ops fields compare as their stored-row defaults.
+// Older snapshots carry a `mode` key; it is left out so they compare equal to newer ones.
 export const comparable = (definition: SignalDefinition) => {
   const structuredOutputSchema = { ...definition.structuredOutputSchema };
   const { required } = structuredOutputSchema;
@@ -113,7 +106,6 @@ export const comparable = (definition: SignalDefinition) => {
     structuredOutputSchema,
     trigger: sortFilterList(Array.isArray(definition.trigger) ? definition.trigger : []),
     filters: sortFilterList(Array.isArray(definition.filters) ? definition.filters : []),
-    mode: definition.mode === "batch" ? "batch" : "realtime",
     sampleRate: definition.sampleRate ?? null,
     disabled: definition.disabled ?? false,
     llmProfileId: definition.llmProfileId ?? null,

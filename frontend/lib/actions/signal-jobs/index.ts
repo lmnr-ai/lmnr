@@ -55,8 +55,6 @@ export const CreateSignalJob = z.object({
   signalId: z.guid(),
   search: z.string().nullable().optional(),
   traceIds: z.array(z.string()).optional(),
-  /** 0 = batch, 1 = realtime */
-  mode: z.number().int().min(0).max(1).default(0),
   ...FiltersSchema.shape,
   ...TimeRangeSchema.shape,
 });
@@ -89,7 +87,6 @@ export async function createSignalJob(
     startDate,
     endDate,
     traceIds: selectedTraceIds,
-    mode,
   } = CreateSignalJob.parse(input);
 
   const filters: Filter[] = compact(inputFilters);
@@ -126,7 +123,6 @@ export async function createSignalJob(
       query: sqlQuery,
       parameters,
       signalId,
-      mode,
     },
   });
 

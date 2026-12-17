@@ -15,7 +15,6 @@ impl From<&ProviderRequest> for GenerateContentRequest {
             system_instruction,
             tools,
             generation_config,
-            service_tier,
             affinity_key: _,
             route: _,
         } = request;
@@ -26,17 +25,6 @@ impl From<&ProviderRequest> for GenerateContentRequest {
             tools: tools
                 .as_ref()
                 .map(|tools| tools.iter().map(Into::into).collect()),
-            service_tier: service_tier.clone(),
-        }
-    }
-}
-
-impl From<ProviderRequestItem> for InlineRequestItem {
-    fn from(item: ProviderRequestItem) -> Self {
-        let ProviderRequestItem { request, metadata } = item;
-        InlineRequestItem {
-            request: (&request).into(),
-            metadata,
         }
     }
 }
@@ -289,59 +277,6 @@ impl From<GenerateContentResponse> for ProviderResponse {
     }
 }
 
-impl From<ErrorInfo> for ProviderErrorInfo {
-    fn from(err: ErrorInfo) -> Self {
-        ProviderErrorInfo {
-            code: err.code,
-            message: err.message,
-        }
-    }
-}
-
-impl From<GenerateContentBatchOutput> for ProviderBatchOutput {
-    fn from(output: GenerateContentBatchOutput) -> Self {
-        ProviderBatchOutput {
-            responses: output
-                .inlined_responses
-                .inlined_responses
-                .into_iter()
-                .map(|r| ProviderInlineResponse {
-                    response: r.response.map(Into::into),
-                    error: r.error.map(Into::into),
-                    metadata: r.metadata,
-                })
-                .collect(),
-        }
-    }
-}
-
-impl From<JobState> for ProviderBatchState {
-    fn from(state: JobState) -> Self {
-        match state {
-            JobState::BATCH_STATE_UNSPECIFIED => ProviderBatchState::Unspecified,
-            JobState::BATCH_STATE_PENDING => ProviderBatchState::Pending,
-            JobState::BATCH_STATE_RUNNING => ProviderBatchState::Running,
-            JobState::BATCH_STATE_SUCCEEDED => ProviderBatchState::Succeeded,
-            JobState::BATCH_STATE_FAILED => ProviderBatchState::Failed,
-            JobState::BATCH_STATE_CANCELLED => ProviderBatchState::Cancelled,
-            JobState::BATCH_STATE_EXPIRED => ProviderBatchState::Expired,
-        }
-    }
-}
-
-impl From<Operation> for ProviderBatchOperation {
-    fn from(op: Operation) -> Self {
-        let state = op.metadata.map(|m| m.state.into());
-        ProviderBatchOperation {
-            name: op.name,
-            done: op.done,
-            response: op.response.map(Into::into),
-            error: op.error.map(Into::into),
-            state,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -393,7 +328,6 @@ mod tests {
                 response_mime_type: Some("application/json".to_string()),
                 ..Default::default()
             }),
-            service_tier: Some(FLEX_SERVICE_TIER.to_string()),
             affinity_key: Some("key".to_string()),
             route: Default::default(),
         };
@@ -423,8 +357,7 @@ mod tests {
                     "thinkingConfig": {"thinkingLevel": "LOW"},
                     "responseJsonSchema": {"type": "object"},
                     "responseMimeType": "application/json"
-                },
-                "serviceTier": "flex"
+                }
             })
         );
     }

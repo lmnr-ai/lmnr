@@ -591,7 +591,7 @@ const TABLES: &[Table] = &[
             col(
                 "mode",
                 "String (enum signal_run_mode)",
-                "'BATCH' (historical backfill) or 'REALTIME'",
+                "Legacy: 'REALTIME' on every new run, 'BATCH' only on older rows. Backfill runs are the ones with a non-nil job_id",
             ),
             col("event_id", "UUID", "Id of the produced event"),
             col("error_message", "String", "Error message if the run failed"),

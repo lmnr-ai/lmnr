@@ -115,7 +115,7 @@ pnpm db:generate   # generate migrations AND strip "public". qualifiers (require
 Comments are welcome when they add a WHY that names cannot: a constraint, invariant, or workaround. Keep them to a line or two. Skip comments that restate the next lines, and skip changelog notes ("previously X, now Y") — describe the current code, not the diff. Longer design notes belong in `docs/internal/`.
 
 ```rust
-// Exclusive parks happen after admission; a wait_count>0 wake already owns the claim.
+// Settle parks share one TTL: RabbitMQ only expires messages at the queue head.
 ```
 
 ## App-server conventions

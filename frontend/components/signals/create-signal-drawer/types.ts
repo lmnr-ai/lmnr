@@ -13,8 +13,6 @@ export type TriggerFormItem = {
   conditions: Filter[];
   /** Whether a fired trigger actually runs. Total tokens / status. */
   filters: Filter[];
-  /** 0 = batch, 1 = realtime */
-  mode: number;
 };
 
 export type ManageSignalForm = Omit<Signal, "isSemantic" | "createdAt" | "id" | "structuredOutput"> & {
@@ -24,21 +22,20 @@ export type ManageSignalForm = Omit<Signal, "isSemantic" | "createdAt" | "id" | 
   triggers: TriggerFormItem[];
 };
 
-const getDefaultTriggers = (defaultMode: number): TriggerFormItem[] => [
+const getDefaultTriggers = (): TriggerFormItem[] => [
   {
     conditions: [{ column: "root_span_finished", operator: Operator.Eq, value: "true" }],
     filters: [{ column: "total_token_count", operator: Operator.Gt, value: 1000 }],
-    mode: defaultMode,
   },
 ];
 
-export const getDefaultValues = (projectId: string, defaultMode: number): ManageSignalForm => ({
+export const getDefaultValues = (projectId: string): ManageSignalForm => ({
   name: "",
   prompt: "",
   schemaFields: getDefaultSchemaFields(),
   projectId,
   testTraceId: "",
-  triggers: getDefaultTriggers(defaultMode),
+  triggers: getDefaultTriggers(),
   sampleRate: null,
   disabled: false,
   ...NEW_SIGNAL_SETTINGS,

@@ -11,7 +11,6 @@ fn signal_input(structured_output: Value) -> SignalInput {
         disabled: None,
         trigger: None,
         filters: None,
-        mode: None,
         llm_profile_id: None,
         model: None,
     }
@@ -142,24 +141,29 @@ fn defaults_match_the_frontend_seed() {
         default_filters(),
         vec![json!({ "column": "total_token_count", "operator": "gt", "value": "1000" })]
     );
-    assert_eq!(Mode::default(), Mode::Realtime);
 }
 
+/// Older clients still send `mode`; any value must be accepted and ignored.
 #[test]
-fn mode_is_named_on_the_wire_and_numeric_in_storage() {
-    assert_eq!(Mode::Batch.to_i16(), 0);
-    assert_eq!(Mode::Realtime.to_i16(), 1);
-    assert_eq!(Mode::from_i16(1), Mode::Realtime);
-    // Matches `SignalMode::from_u8`, which treats anything else as batch.
-    assert_eq!(Mode::from_i16(7), Mode::Batch);
+fn a_mode_from_an_older_client_is_ignored() {
+    for mode in [
+        json!("realtime"),
+        json!("batch"),
+        json!(1),
+        json!("sometimes"),
+    ] {
+        let update: UpdateSignalInput =
+            serde_json::from_value(json!({ "mode": mode.clone() })).unwrap();
+        assert!(update.prompt.is_none() && update.trigger.is_none() && update.filters.is_none());
 
-    let input: UpdateSignalInput = serde_json::from_value(json!({ "mode": "realtime" })).unwrap();
-    assert_eq!(input.mode, Some(Mode::Realtime));
-    assert!(
-        serde_json::from_value::<UpdateSignalInput>(json!({ "mode": 1 })).is_err(),
-        "the raw discriminant is a storage detail and must not be accepted"
-    );
-    assert!(serde_json::from_value::<UpdateSignalInput>(json!({ "mode": "sometimes" })).is_err());
+        let mut create = json!({
+            "name": "Test",
+            "prompt": "Find things",
+            "structuredOutput": valid_schema(),
+        });
+        create["mode"] = mode;
+        serde_json::from_value::<SignalInput>(create).unwrap();
+    }
 }
 
 #[test]
@@ -493,7 +497,6 @@ fn omitted_patch_fields_are_left_alone() {
     assert_eq!(absent.sample_rate, None);
     assert!(absent.trigger.is_none());
     assert!(absent.filters.is_none());
-    assert!(absent.mode.is_none());
 
     let nulls: UpdateSignalInput =
         serde_json::from_value(json!({ "sampleRate": null, "trigger": null })).unwrap();
@@ -511,14 +514,6 @@ fn omitted_patch_fields_are_left_alone() {
 #[test]
 fn trigger_patch_is_empty_only_when_nothing_is_set() {
     assert!(TriggerPatch::default().is_empty());
-    assert!(
-        !TriggerPatch {
-            mode: Some(1),
-            ..Default::default()
-        }
-        .is_empty(),
-        "a mode-only patch must still write"
-    );
     assert!(
         !TriggerPatch {
             filters: Some(json!([])),

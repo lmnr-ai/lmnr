@@ -64,21 +64,6 @@ pub const LLM_PROFILE_CACHE_KEY: &str = "llm_profile";
 /// scope". A replica on that layout reading a v2 `Absent` (this scope has no
 /// row) would skip the global rows, so the two layouts must never share keys.
 pub const LLM_FEATURE_ROUTE_CACHE_KEY: &str = "llm_feature_route_v2";
-/// Gives one signal run exclusive use of a trace for its FIRST step, so the
-/// next signal's request hits the provider prefix cache the first one warmed
-/// instead of racing it. Held only across step 0 and scoped per
-/// `(project, trace)` — NOT per signal (cross-signal sharing is the point),
-/// which is what distinguishes it from [`SIGNAL_TRIGGER_LOCK_CACHE_KEY`].
-#[cfg_attr(not(feature = "signals"), allow(dead_code))]
-pub const SIGNAL_TRACE_EXCLUSIVE_LOCK_CACHE_KEY: &str = "signal_trace_exclusive_lock";
-/// Set once a signal request for a trace has completed, meaning the provider's
-/// prefix cache for that trace is warm. Every later run on the trace then skips
-/// [`SIGNAL_TRACE_EXCLUSIVE_LOCK_CACHE_KEY`] entirely and runs in PARALLEL — the
-/// lock only has to elect the first warmer, not serialize all K signals.
-/// Its TTL approximates the provider's implicit-cache lifetime, so it is a
-/// heuristic: too long merely costs a cache miss, too short a needless wait.
-#[cfg_attr(not(feature = "signals"), allow(dead_code))]
-pub const SIGNAL_PREFIX_WARM_CACHE_KEY: &str = "signal_prefix_warm";
 /// JSON map `{project_id: runs}` of signal runs waiting for the agent per
 /// project, read through from `signal_runs` with a short TTL. Drives fair-share
 /// demotion on `signals_realtime_queue` (`signals/private/fairness.rs`).

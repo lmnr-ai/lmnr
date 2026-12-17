@@ -261,7 +261,6 @@ async fn judge(
                 max_output_tokens: Some(MAX_OUTPUT_TOKENS),
                 ..Default::default()
             }),
-            service_tier: None,
             affinity_key: None,
             route: LlmRoute::feature(LlmFeature::AgentVersionSource, Some(project_id)),
         };
