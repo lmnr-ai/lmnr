@@ -1,3 +1,4 @@
+import { SEVERITY_LABELS } from "@/lib/actions/alerts/types";
 import { type WebNotification } from "@/lib/actions/notifications";
 
 interface ReportClusterPayload {
@@ -114,25 +115,6 @@ export interface ReportNotification {
 
 export type FormattedNotification = NewEventNotification | NewClusterNotification | ReportNotification;
 
-// A label may hold one level of brackets, e.g. [see [f4c69b/12]](…).
-const MARKDOWN_LINK_RE = /\s*\[(?:[^[\]]|\[[^\]]*\])+\]\([^)]+\)/g;
-
-const wordCount = (text: string) => text.trim().split(/\s+/).length;
-
-// Fallback headline for alerts without summaries: the first sentence of the first prose field.
-// Fields follow the signal's output schema, which often starts with a short one like
-// `category: "api_error"`: take the first field of 5+ words, else the longest.
-// Citation links are noise in a headline.
-const firstSentence = (fields: Record<string, unknown> | null): string | null => {
-  const texts = Object.values(fields ?? {}).filter((v): v is string => typeof v === "string" && v.trim() !== "");
-  const text =
-    texts.find((t) => wordCount(t) >= 5) ??
-    texts.reduce<string | null>((a, t) => (a && a.length >= t.length ? a : t), null);
-  if (!text) return null;
-  const plain = text.replace(MARKDOWN_LINK_RE, "").trim();
-  return plain.match(/^.+?[.!?](?=\s|$)/)?.[0] ?? plain;
-};
-
 const formatNewClusterPayload = (cluster: NewClusterPayload): NewClusterNotification => ({
   kind: "cluster",
   headline: `${cluster.reopened ? "Reopened cluster" : "New cluster"}: ${cluster.cluster_name}`,
@@ -162,7 +144,9 @@ const formatAlertNotification = (notification: WebNotification): FormattedNotifi
 
     return {
       kind: "alert",
-      headline: summaries[0] ?? firstSentence(event.extracted_information) ?? event.event_name,
+      // Alerts without summaries (older alerts, decision-only signals) name only the severity.
+      headline:
+        summaries[0] ?? `${SEVERITY_LABELS[event.severity as keyof typeof SEVERITY_LABELS] ?? "Signal"} event detected`,
       signalName: event.event_name,
       extraFindings: Math.max(0, summaries.length - 1),
       traceLink: `/project/${event.project_id}/traces/${event.trace_id}?chat=true`,
