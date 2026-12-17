@@ -2,6 +2,8 @@
 //! last-turn user-part collection, signpost join/split, order-insensitive
 //! canonicalization, and the combined [`UserTaskInput`].
 
+use std::borrow::Cow;
+
 use serde_json::Value;
 
 use super::fingerprint::fingerprint_user_message;
@@ -124,6 +126,26 @@ fn truncate_for_regex(mut text: String) -> String {
         text.truncate(byte_pos);
     }
     text
+}
+
+/// Marks the middle [`cap_head_tail`] cut out of an over-long text.
+pub const TRUNCATION_MARKER: &str = "\n\n[... middle omitted ...]\n\n";
+
+/// Head+tail truncation to about `max_chars`, on char boundaries. Both ends
+/// rather than a prefix: a template's static anchors and its instruction sit at
+/// the boundaries, while the bulk of a huge message is injected material.
+pub fn cap_head_tail(text: &str, max_chars: usize) -> Cow<'_, str> {
+    let total = text.chars().count();
+    if total <= max_chars {
+        return Cow::Borrowed(text);
+    }
+    let keep = max_chars / 2;
+    let byte_at = |n: usize| text.char_indices().nth(n).map_or(text.len(), |(i, _)| i);
+    Cow::Owned(format!(
+        "{}{TRUNCATION_MARKER}{}",
+        &text[..byte_at(keep)],
+        &text[byte_at(total - keep)..]
+    ))
 }
 
 // ---------------------------------------------------------------------------

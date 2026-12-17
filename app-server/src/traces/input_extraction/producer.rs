@@ -19,6 +19,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use super::input::prepare_user_task_input;
+use super::json_paths;
 use super::lock::{
     UserTaskLockState, WinnerState, lock_cache_key, main_agent_path_cache_key, span_key,
     write_lock_merged, write_main_agent_path,
@@ -541,6 +542,8 @@ async fn process_trace_inputs(
 /// classification, so the window keeps learning from every extraction. The
 /// window is partitioned by agent and turn position. Spans with no system
 /// prompt have no agent to partition by and stay unversioned (legacy keying).
+/// The versioned text has JSON payload lines expanded to key paths
+/// (`json_paths`); `full_hash` stays the raw text's hash.
 async fn resolve_template_version(
     cache: &Cache,
     queue: &MessageQueue,
@@ -554,7 +557,7 @@ async fn resolve_template_version(
         agent_hash,
         has_history: winner.candidate.has_history,
         full_hash: winner.candidate.content_hash.clone(),
-        text: winner.candidate.signposted_text.clone(),
+        text: json_paths::versioned_text(&winner.candidate.signposted_text).into_owned(),
         span_refs: vec![SpanRef {
             trace_id,
             span_id: winner.span_id,
@@ -694,6 +697,21 @@ mod tests {
         assert_eq!(message.span_refs.len(), 1);
         assert_eq!(message.span_refs[0].trace_id, trace_id);
         assert_eq!(message.span_refs[0].span_id, winner.span_id);
+    }
+
+    #[tokio::test]
+    async fn json_payload_templates_are_versioned_on_their_key_paths() {
+        let cache = Cache::InMemory(InMemoryCache::new(None));
+        let queue = MessageQueue::TokioMpsc(TokioMpscQueue::new());
+        let mut receiver = template_receiver(&queue).await;
+        let mut winner = contender(Some("agent01"));
+        winner.candidate.signposted_text = r#"{"question": "why?", "format": "md"}"#.to_string();
+
+        resolve_template_version(&cache, &queue, Uuid::nil(), Uuid::nil(), &winner).await;
+
+        let message = next_published(&mut receiver).await.unwrap();
+        assert_eq!(message.system_prompt, "$.question\n$.format");
+        assert_eq!(message.full_prompt_hash, winner.candidate.content_hash);
     }
 
     #[tokio::test]
