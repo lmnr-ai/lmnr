@@ -6,12 +6,20 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
 
-import { NotificationItem } from "@/components/notifications/notification-panel/notification-item";
+import {
+  type NotificationEntry,
+  NotificationList,
+} from "@/components/notifications/notification-panel/notification-list";
+import { ReportDialog } from "@/components/notifications/notification-panel/report-dialog";
 import {
   SeverityFilter,
   type SeverityFilterValue,
 } from "@/components/notifications/notification-panel/severity-filter";
-import { formatNotification, type FormattedNotification } from "@/components/notifications/notification-panel/utils";
+import {
+  formatNotification,
+  isQuietReport,
+  type ReportNotification,
+} from "@/components/notifications/notification-panel/utils";
 import { useNotificationPanelStore } from "@/components/notifications/notification-store";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useProjectContext } from "@/contexts/project-context";
@@ -37,11 +45,10 @@ const NotificationPanel = () => {
       notification: n,
       formatted: formatNotification(n),
     }))
-    .filter(
-      (item): item is { notification: WebNotification; formatted: FormattedNotification } => item.formatted !== null
-    );
+    .filter((item): item is NotificationEntry => item.formatted !== null);
 
   const [severityFilter, setSeverityFilter] = useState<SeverityFilterValue>("all");
+  const [openReport, setOpenReport] = useState<ReportNotification | null>(null);
 
   // Reset filter when the panel closes so reopening starts fresh. The lint rule against
   // setState-in-effect targets cascading renders, but this only fires on close transitions
@@ -51,9 +58,14 @@ const NotificationPanel = () => {
     if (!isOpen) setSeverityFilter("all");
   }, [isOpen]);
 
+  const listed = useMemo(
+    () => formattedNotifications?.filter(({ formatted }) => !isQuietReport(formatted)),
+    [formattedNotifications]
+  );
+
   const counts = useMemo(() => {
     const base = { all: 0, critical: 0, warning: 0, info: 0 };
-    formattedNotifications?.forEach(({ formatted }) => {
+    listed?.forEach(({ formatted }) => {
       base.all += 1;
       // Non-alert notifications (reports, clusters) have no severity — bucket them as info.
       if (formatted.kind !== "alert") {
@@ -65,20 +77,20 @@ const NotificationPanel = () => {
       else base.info += 1;
     });
     return base;
-  }, [formattedNotifications]);
+  }, [listed]);
 
   const visibleNotifications = useMemo(() => {
-    if (severityFilter === "all") return formattedNotifications;
-    return formattedNotifications?.filter(({ formatted }) => {
+    if (severityFilter === "all") return listed;
+    return listed?.filter(({ formatted }) => {
       if (formatted.kind !== "alert") return severityFilter === "info";
       if (severityFilter === "critical") return formatted.severity === 2;
       if (severityFilter === "warning") return formatted.severity === 1;
       return formatted.severity === 0;
     });
-  }, [formattedNotifications, severityFilter]);
+  }, [listed, severityFilter]);
 
   const hasVisibleNotifications = visibleNotifications && visibleNotifications.length > 0;
-  const hasAnyNotifications = formattedNotifications && formattedNotifications.length > 0;
+  const hasAnyNotifications = listed && listed.length > 0;
 
   const pendingIdsRef = useRef<Set<string>>(new Set());
   const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -137,86 +149,92 @@ const NotificationPanel = () => {
   );
 
   return (
-    <AnimatePresence>
-      {isOpen && (
-        <>
-          <motion.div
-            key="notification-overlay"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.15, ease: "easeOut" }}
-            className="absolute inset-0 z-40 bg-black/20"
-            onClick={close}
-          />
-          <motion.div
-            key="notification-panel"
-            initial={{ x: "-100%" }}
-            animate={{ x: 0 }}
-            exit={{ x: "-100%" }}
-            transition={{ duration: 0.2, ease: "easeOut" }}
-            className="absolute inset-y-0 left-0 z-50 w-104 max-w-full bg-background border-r shadow-lg"
-            onClickCapture={(e) => {
-              if ((e.target as HTMLElement).closest("a")) close();
-            }}
-          >
-            <div className="flex flex-col h-full">
-              <div className="flex items-center justify-between pl-3 pr-2 py-2 shrink-0">
-                <span className="text-sm font-medium">Notifications</span>
-                <div className="flex items-center gap-1">
-                  {project && (
-                    <Link
-                      href={`/project/${project.id}/settings?tab=alerts`}
+    <>
+      <ReportDialog
+        report={openReport}
+        onClose={() => setOpenReport(null)}
+        onNavigate={() => {
+          setOpenReport(null);
+          close();
+        }}
+      />
+      <AnimatePresence>
+        {isOpen && (
+          <>
+            <motion.div
+              key="notification-overlay"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.15, ease: "easeOut" }}
+              className="absolute inset-0 z-40 bg-black/20"
+              onClick={close}
+            />
+            <motion.div
+              key="notification-panel"
+              initial={{ x: "-100%" }}
+              animate={{ x: 0 }}
+              exit={{ x: "-100%" }}
+              transition={{ duration: 0.2, ease: "easeOut" }}
+              className="absolute inset-y-0 left-0 z-50 w-104 max-w-full bg-background border-r shadow-lg"
+              onClickCapture={(e) => {
+                if ((e.target as HTMLElement).closest("a")) close();
+              }}
+            >
+              <div className="flex flex-col h-full">
+                <div className="flex items-center justify-between pl-3 pr-2 py-2 shrink-0">
+                  <span className="text-sm font-medium">Notifications</span>
+                  <div className="flex items-center gap-1">
+                    {project && (
+                      <Link
+                        href={`/project/${project.id}/settings?tab=alerts`}
+                        onClick={close}
+                        title="Alert settings"
+                        className="flex items-center justify-center rounded-md p-1 text-muted-foreground hover:text-foreground hover:overlay-hover transition-colors"
+                      >
+                        <Settings className="size-4" />
+                      </Link>
+                    )}
+                    <button
+                      aria-label="Close"
                       onClick={close}
-                      title="Alert settings"
                       className="flex items-center justify-center rounded-md p-1 text-muted-foreground hover:text-foreground hover:overlay-hover transition-colors"
                     >
-                      <Settings className="size-4" />
-                    </Link>
-                  )}
-                  <button
-                    aria-label="Close"
-                    onClick={close}
-                    className="flex items-center justify-center rounded-md p-1 text-muted-foreground hover:text-foreground hover:overlay-hover transition-colors"
-                  >
-                    <X className="size-4" />
-                  </button>
+                      <X className="size-4" />
+                    </button>
+                  </div>
                 </div>
-              </div>
-              {hasAnyNotifications && (
-                <SeverityFilter value={severityFilter} onChange={setSeverityFilter} counts={counts} />
-              )}
-              {/* Radix Viewport wraps children in `display: table; min-width: 100%`, which auto-sizes to
+                {hasAnyNotifications && (
+                  <SeverityFilter value={severityFilter} onChange={setSeverityFilter} counts={counts} />
+                )}
+                {/* Radix Viewport wraps children in `display: table; min-width: 100%`, which auto-sizes to
                   max-content and lets unbreakable strings (URLs, IDs) push past 100%. The clipped overflow
                   reads as "text going off the right edge." Forcing the inner wrapper to `display: block`
                   re-anchors width to the viewport so children wrap normally. */}
-              <ScrollArea className="flex-1 [&_[data-radix-scroll-area-viewport]>div]:!block">
-                {!hasAnyNotifications ? (
-                  <div className="flex items-center justify-center py-8 text-sm text-muted-foreground">
-                    No notifications yet
-                  </div>
-                ) : !hasVisibleNotifications ? (
-                  <div className="flex items-center justify-center py-8 text-sm text-muted-foreground">
-                    No notifications match this filter
-                  </div>
-                ) : (
-                  <div className="flex flex-col">
-                    {visibleNotifications.map(({ notification, formatted }) => (
-                      <NotificationItem
-                        key={notification.id}
-                        notification={notification}
-                        formatted={formatted}
-                        onViewed={handleViewed}
-                      />
-                    ))}
-                  </div>
-                )}
-              </ScrollArea>
-            </div>
-          </motion.div>
-        </>
-      )}
-    </AnimatePresence>
+                <ScrollArea className="flex-1 [&_[data-radix-scroll-area-viewport]>div]:!block">
+                  {!hasAnyNotifications ? (
+                    <div className="flex items-center justify-center py-8 text-sm text-muted-foreground">
+                      No notifications yet
+                    </div>
+                  ) : !hasVisibleNotifications ? (
+                    <div className="flex items-center justify-center py-8 text-sm text-muted-foreground">
+                      No notifications match this filter
+                    </div>
+                  ) : (
+                    <NotificationList
+                      visible={visibleNotifications}
+                      all={formattedNotifications ?? []}
+                      onViewed={handleViewed}
+                      onOpenReport={setOpenReport}
+                    />
+                  )}
+                </ScrollArea>
+              </div>
+            </motion.div>
+          </>
+        )}
+      </AnimatePresence>
+    </>
   );
 };
 

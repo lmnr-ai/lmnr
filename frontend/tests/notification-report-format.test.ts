@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { formatNotification, type ReportNotification } from "@/components/notifications/notification-panel/utils";
+import {
+  formatNotification,
+  isQuietReport,
+  type NewEventNotification,
+  type ReportNotification,
+} from "@/components/notifications/notification-panel/utils";
 import { type WebNotification } from "@/lib/actions/notifications";
 
 const PROJECT = "p1";
@@ -60,7 +65,8 @@ describe("report notification formatting", () => {
         ["Quiet", 2, 4, "2 events were detected during this period.", `/project/${PROJECT}/signals/s-quiet`],
       ]
     );
-    assert.equal(formatted.summary, "2 signals · 54 events");
+    assert.equal(formatted.eventCount, 54);
+    assert.equal(formatted.previousEventCount, 44);
     assert.ok(!("noteworthyEvents" in formatted));
     assert.ok(!("aiSummary" in formatted));
   });
@@ -106,5 +112,58 @@ describe("report notification formatting", () => {
         ["A", 1, null, 0],
       ]
     );
+  });
+});
+
+const alertNotification = (event: Record<string, unknown>): WebNotification => ({
+  id: "n2",
+  projectId: PROJECT,
+  workspaceId: "w1",
+  definitionType: "ALERT",
+  definitionId: "a1",
+  payload: JSON.stringify({
+    EventIdentification: {
+      project_id: PROJECT,
+      signal_id: "s",
+      trace_id: "t",
+      event_id: "e",
+      event_name: "Issues",
+      severity: 2,
+      alert_name: "Critical",
+      extracted_information: {
+        description: "The agent stopped the run [f4c69b/298](https://lmnr.ai/x). It then retried. More text.",
+      },
+      ...event,
+    },
+  }),
+  createdAt: "2026-11-02T00:00:00Z",
+  isRead: false,
+});
+
+describe("alert notification headline", () => {
+  const formatAlert = (event: Record<string, unknown>) =>
+    formatNotification(alertNotification(event)) as NewEventNotification;
+
+  it("uses the first summary and counts the other findings", () => {
+    const formatted = formatAlert({ summaries: ["Stopped a run unasked.", "Retried without checking."] });
+    assert.equal(formatted.headline, "Stopped a run unasked.");
+    assert.equal(formatted.extraFindings, 1);
+    assert.equal(formatted.traceLink, `/project/${PROJECT}/traces/t?chat=true`);
+  });
+
+  it("falls back to the first sentence of the text, without citation links", () => {
+    assert.equal(formatAlert({}).headline, "The agent stopped the run.");
+    assert.equal(formatAlert({ summaries: [] }).extraFindings, 0);
+  });
+
+  it("falls back to the signal name when there is no text", () => {
+    assert.equal(formatAlert({ extracted_information: null }).headline, "Issues");
+  });
+});
+
+describe("quiet reports", () => {
+  it("flags reports with no events", () => {
+    assert.ok(isQuietReport(format({ signal_event_counts: { A: 0 } })));
+    assert.ok(!isQuietReport(format({ signal_event_counts: { A: 1 } })));
   });
 });
