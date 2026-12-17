@@ -66,12 +66,14 @@ impl MessageQueueReceiverTrait for TokioMpscReceiver {
 
 pub struct TokioMpscQueue {
     senders: DashMap<String, Arc<Mutex<Vec<Sender<Vec<u8>>>>>>,
+    capacities: DashMap<String, usize>,
 }
 
 impl TokioMpscQueue {
     pub fn new() -> Self {
         Self {
             senders: DashMap::new(),
+            capacities: DashMap::new(),
         }
     }
 
@@ -82,6 +84,14 @@ impl TokioMpscQueue {
     pub fn register_queue(&self, exchange: &str, routing_key: &str) {
         let key = self.key(exchange, routing_key);
         self.senders.entry(key).or_default();
+    }
+
+    /// A queue whose consumers publish to it themselves needs room for all
+    /// they publish: a consumer waiting on its own full channel never frees it.
+    pub fn register_queue_with_capacity(&self, exchange: &str, routing_key: &str, capacity: usize) {
+        self.capacities
+            .insert(self.key(exchange, routing_key), capacity);
+        self.register_queue(exchange, routing_key);
     }
 
     /// TTL and priority are both ignored here (local dev only): an mpsc channel
@@ -171,7 +181,11 @@ impl MessageQueueTrait for TokioMpscQueue {
     ) -> anyhow::Result<MessageQueueReceiver> {
         let key = self.key(exchange, routing_key);
 
-        let (sender, receiver) = mpsc::channel(CHANNEL_CAPACITY);
+        let capacity = self
+            .capacities
+            .get(&key)
+            .map_or(CHANNEL_CAPACITY, |capacity| (*capacity).max(1));
+        let (sender, receiver) = mpsc::channel(capacity);
         let tokio_mpsc_receiver = TokioMpscReceiver {
             receiver,
             delivery_counter: AtomicU64::new(0),

@@ -22,9 +22,9 @@ impl ImportStatus {
     }
 }
 
-/// `pending` → `copying` → `copied` (published to ingestion). Any step but
-/// the last can end in `failed`; `copied` is terminal and overrides a sweep
-/// failure that raced a finished publish.
+/// `pending` → `copying` (being published) → `copied`. Any step but the last
+/// can end in `failed`; `copied` is terminal and overrides a sweep failure
+/// that raced a finished publish.
 #[derive(sqlx::Type, Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[sqlx(type_name = "TEXT", rename_all = "snake_case")]
 #[serde(rename_all = "snake_case")]
@@ -130,7 +130,7 @@ pub struct SampledTrace {
 /// redelivered discovery neither doubles the sample nor runs twice. Traces
 /// an earlier import of the project holds are left out: any item that did
 /// not fail, and a failed one whose spans may have been published (its
-/// `start_time` is set, see [`mark_item_publishing`]). The partial unique
+/// `start_time` is set, see [`claim_item`]). The partial unique
 /// index on `(project_id, trace_id)` enforces it. Returns the source ids to
 /// copy, or `None` when the import was no longer discovering.
 pub async fn record_sample(
@@ -231,59 +231,56 @@ pub async fn end_import(
     Ok(ended)
 }
 
-/// Claims a pending trace for copying. `None` when another delivery claimed
-/// it first or the import ended.
-pub async fn claim_item(
-    pool: &PgPool,
-    import_id: Uuid,
-    source_trace_id: &str,
-) -> Result<Option<Uuid>> {
-    let trace_id = sqlx::query_scalar(
-        "UPDATE trace_import_items SET status = 'copying', updated_at = NOW()
-         WHERE import_id = $1 AND source_trace_id = $2 AND status = 'pending'
-         RETURNING trace_id",
+/// Source ids of the import's traces still waiting to be copied.
+pub async fn pending_source_ids(pool: &PgPool, import_id: Uuid) -> Result<Vec<String>> {
+    let ids = sqlx::query_scalar(
+        "SELECT source_trace_id FROM trace_import_items
+         WHERE import_id = $1 AND status = 'pending'",
     )
     .bind(import_id)
-    .bind(source_trace_id)
-    .fetch_optional(pool)
+    .fetch_all(pool)
     .await?;
-    Ok(trace_id)
+    Ok(ids)
 }
 
-/// Marks claimed traces as still being copied, so the sweep doesn't time out
-/// a copy that is only slow (a source's rate limit). Items the sweep or a
-/// cancel already ended stay ended.
-pub async fn touch_items(
+#[derive(FromRow)]
+pub struct PendingItem {
+    pub source_trace_id: String,
+    pub trace_id: Uuid,
+}
+
+/// The traces among `source_trace_ids` still pending, so a repeated `Copy`
+/// doesn't fetch traces already stored or failed.
+pub async fn pending_items(
     pool: &PgPool,
     import_id: Uuid,
     source_trace_ids: &[String],
-) -> Result<()> {
-    sqlx::query(
-        "UPDATE trace_import_items SET updated_at = NOW()
-         WHERE import_id = $1 AND source_trace_id = ANY($2) AND status = 'copying'",
+) -> Result<Vec<PendingItem>> {
+    let rows = sqlx::query_as::<_, PendingItem>(
+        "SELECT source_trace_id, trace_id FROM trace_import_items
+         WHERE import_id = $1 AND source_trace_id = ANY($2) AND status = 'pending'",
     )
     .bind(import_id)
     .bind(source_trace_ids)
-    .execute(pool)
+    .fetch_all(pool)
     .await?;
-    Ok(())
+    Ok(rows)
 }
 
-/// Records the trace's start right before its first span is published. A
-/// failed item with a `start_time` may have stored spans, so it keeps the
-/// trace from being imported again; one without never published anything.
-/// False when the item is no longer `copying` (the sweep timed it out): the
-/// caller must not publish, or the spans would land under a failed item
-/// that a later import may take again.
-pub async fn mark_item_publishing(
+/// Claims a pending trace right before its first span is published, and
+/// records its start. A failed item with a `start_time` may have stored
+/// spans, so it keeps the trace from being imported again; one without never
+/// published anything. False when another delivery claimed it first or the
+/// import ended: the caller must not publish.
+pub async fn claim_item(
     pool: &PgPool,
     import_id: Uuid,
     source_trace_id: &str,
     start_time: DateTime<Utc>,
 ) -> Result<bool> {
-    let marked = sqlx::query(
-        "UPDATE trace_import_items SET start_time = $3, updated_at = NOW()
-         WHERE import_id = $1 AND source_trace_id = $2 AND status = 'copying'",
+    let claimed = sqlx::query(
+        "UPDATE trace_import_items SET status = 'copying', start_time = $3, updated_at = NOW()
+         WHERE import_id = $1 AND source_trace_id = $2 AND status = 'pending'",
     )
     .bind(import_id)
     .bind(source_trace_id)
@@ -292,11 +289,12 @@ pub async fn mark_item_publishing(
     .await?
     .rows_affected()
         > 0;
-    Ok(marked)
+    Ok(claimed)
 }
 
 /// Not gated on `copying`: the spans are published, so an item the sweep
-/// failed meanwhile (its heartbeat could not be written) is copied after all.
+/// failed meanwhile (a publish slower than the stuck timeout) is copied after
+/// all.
 pub async fn mark_item_copied(
     pool: &PgPool,
     import_id: Uuid,
@@ -318,18 +316,22 @@ pub async fn mark_item_copied(
     Ok(())
 }
 
-pub async fn fail_items(
+/// Fails a trace that is still `from`: `pending` before the claim, so a trace
+/// another delivery has claimed is left to it, and `copying` after.
+pub async fn fail_item(
     pool: &PgPool,
     import_id: Uuid,
-    source_trace_ids: &[String],
+    source_trace_id: &str,
+    from: ItemStatus,
     error: &str,
 ) -> Result<()> {
     sqlx::query(
-        "UPDATE trace_import_items SET status = 'failed', error = $3, updated_at = NOW()
-         WHERE import_id = $1 AND source_trace_id = ANY($2) AND status <> 'copied'",
+        "UPDATE trace_import_items SET status = 'failed', error = $4, updated_at = NOW()
+         WHERE import_id = $1 AND source_trace_id = $2 AND status = $3",
     )
     .bind(import_id)
-    .bind(source_trace_ids)
+    .bind(source_trace_id)
+    .bind(from)
     .bind(error)
     .execute(pool)
     .await?;
@@ -354,80 +356,9 @@ pub async fn count_items(pool: &PgPool, import_id: Uuid) -> Result<Vec<StatusCou
     Ok(rows)
 }
 
-/// Marks a discovering import as alive, so the sweep doesn't take its
-/// `Discover` for lost.
-pub async fn touch_import(pool: &PgPool, import_id: Uuid) -> Result<()> {
-    sqlx::query(
-        "UPDATE trace_imports SET updated_at = NOW() WHERE id = $1 AND status = 'discovering'",
-    )
-    .bind(import_id)
-    .execute(pool)
-    .await?;
-    Ok(())
-}
-
-#[derive(FromRow)]
-pub struct StalledImport {
-    pub project_id: Uuid,
-    pub id: Uuid,
-}
-
-/// Discovering imports untouched since `before`: their `Discover` was lost (a
-/// crash after the import was created, or mid-discovery). Touches them, so
-/// one replica re-publishes each per timeout.
-pub async fn claim_stalled_discoveries(
-    pool: &PgPool,
-    before: DateTime<Utc>,
-) -> Result<Vec<StalledImport>> {
-    let rows = sqlx::query_as::<_, StalledImport>(
-        "UPDATE trace_imports SET updated_at = NOW()
-         WHERE status = 'discovering' AND updated_at < $1
-         RETURNING project_id, id",
-    )
-    .bind(before)
-    .fetch_all(pool)
-    .await?;
-    Ok(rows)
-}
-
-#[derive(FromRow)]
-pub struct PendingItem {
-    pub import_id: Uuid,
-    pub project_id: Uuid,
-    pub source_trace_id: String,
-}
-
-/// Pending traces of copying imports untouched since `before`: their `Copy`
-/// was lost (a crash before discovery published every batch) or is still
-/// queued behind a long backlog. Touches them, so one replica re-publishes
-/// each per timeout; a duplicate `Copy` is harmless (`claim_item`).
-pub async fn claim_stalled_pending(
-    pool: &PgPool,
-    before: DateTime<Utc>,
-    limit: i64,
-) -> Result<Vec<PendingItem>> {
-    let rows = sqlx::query_as::<_, PendingItem>(
-        "UPDATE trace_import_items SET updated_at = NOW()
-         WHERE (import_id, source_trace_id) IN (
-             SELECT i.import_id, i.source_trace_id
-             FROM trace_import_items i
-             JOIN trace_imports t ON t.id = i.import_id
-             WHERE i.status = 'pending' AND t.status = 'copying' AND i.updated_at < $1
-             ORDER BY i.updated_at
-             LIMIT $2
-             FOR UPDATE OF i SKIP LOCKED
-         )
-         RETURNING import_id, project_id, source_trace_id",
-    )
-    .bind(before)
-    .bind(limit)
-    .fetch_all(pool)
-    .await?;
-    Ok(rows)
-}
-
-/// Fails traces stuck mid-copy: the worker died, or its message was
-/// redelivered after the claim.
+/// Fails traces whose publish started before `before` and never finished: the
+/// worker died mid-publish. Their `start_time` stays set, since part of the
+/// trace may be stored.
 pub async fn fail_stuck_items(pool: &PgPool, before: DateTime<Utc>) -> Result<u64> {
     let failed = sqlx::query(
         "UPDATE trace_import_items
@@ -442,18 +373,20 @@ pub async fn fail_stuck_items(pool: &PgPool, before: DateTime<Utc>) -> Result<u6
 }
 
 /// Completes copying imports whose every trace is copied or failed, and drops
-/// their credentials.
-pub async fn complete_finished_imports(pool: &PgPool) -> Result<u64> {
+/// their credentials. `import_id` limits it to one import.
+pub async fn complete_finished_imports(pool: &PgPool, import_id: Option<Uuid>) -> Result<u64> {
     let completed = sqlx::query(
         "UPDATE trace_imports t
          SET status = 'completed', updated_at = NOW(), finished_at = NOW(),
              secrets_nonce = NULL, secrets_value = NULL
          WHERE t.status = 'copying'
+           AND ($1::uuid IS NULL OR t.id = $1)
            AND NOT EXISTS (
                SELECT 1 FROM trace_import_items i
                WHERE i.import_id = t.id AND i.status IN ('pending', 'copying')
            )",
     )
+    .bind(import_id)
     .execute(pool)
     .await?
     .rows_affected();

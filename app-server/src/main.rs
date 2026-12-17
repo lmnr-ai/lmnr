@@ -427,9 +427,13 @@ fn main() -> anyhow::Result<()> {
             queue.register_queue(SIGNALS_BACKFILL_EXCHANGE, SIGNALS_BACKFILL_QUEUE);
         }
         // ==== 3.10b Trace imports message queue ====
-        queue.register_queue(
+        // Discovery publishes an import's copy messages to its own queue.
+        queue.register_queue_with_capacity(
             trace_imports::TRACE_IMPORTS_EXCHANGE,
             trace_imports::TRACE_IMPORTS_ROUTING_KEY,
+            env::trace_imports::MAX_TRACES
+                .get()
+                .div_ceil(env::trace_imports::COPY_BATCH_SIZE.get().max(1)),
         );
         // ==== 3.11 Logs message queue ====
         queue.register_queue(LOGS_EXCHANGE, LOGS_QUEUE);
@@ -1522,7 +1526,7 @@ fn main() -> anyhow::Result<()> {
                             TRACE_IMPORTS_EXCHANGE, TRACE_IMPORTS_QUEUE,
                             TRACE_IMPORTS_ROUTING_KEY,
                             sink::IngestContext,
-                            sweep::{SweepContext, run_sweep},
+                            sweep::run_sweep,
                             worker::TraceImportHandler,
                         };
                         let ingest = IngestContext {
@@ -1547,10 +1551,7 @@ fn main() -> anyhow::Result<()> {
                         );
                         // Tracked so shutdown waits out a pass in progress.
                         worker_tasks_for_consumer.spawn(run_sweep(
-                            SweepContext {
-                                db: db_for_consumer.clone(),
-                                queue: mq_for_consumer.clone(),
-                            },
+                            db_for_consumer.clone(),
                             shutdown_for_consumer.clone(),
                         ));
                     }
