@@ -120,8 +120,9 @@ const MARKDOWN_LINK_RE = /\s*\[(?:[^[\]]|\[[^\]]*\])+\]\([^)]+\)/g;
 const wordCount = (text: string) => text.trim().split(/\s+/).length;
 
 // Fallback headline for alerts without summaries: the first sentence of the first prose field.
-// Payload keys are alphabetical, so a short field like `category: "api_error"` often comes first:
-// take the first field of 5+ words, else the longest. Citation links are noise in a headline.
+// Fields follow the signal's output schema, which often starts with a short one like
+// `category: "api_error"`: take the first field of 5+ words, else the longest.
+// Citation links are noise in a headline.
 const firstSentence = (fields: Record<string, unknown> | null): string | null => {
   const texts = Object.values(fields ?? {}).filter((v): v is string => typeof v === "string" && v.trim() !== "");
   const text =
