@@ -23,7 +23,8 @@ impl ImportStatus {
 }
 
 /// `pending` → `copying` → `copied` (published to ingestion). Any step but
-/// the last can end in `failed`.
+/// the last can end in `failed`; `copied` is terminal and overrides a sweep
+/// failure that raced a finished publish.
 #[derive(sqlx::Type, Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[sqlx(type_name = "TEXT", rename_all = "snake_case")]
 #[serde(rename_all = "snake_case")]
@@ -294,6 +295,8 @@ pub async fn mark_item_publishing(
     Ok(marked)
 }
 
+/// Not gated on `copying`: the spans are published, so an item the sweep
+/// failed meanwhile (its heartbeat could not be written) is copied after all.
 pub async fn mark_item_copied(
     pool: &PgPool,
     import_id: Uuid,
@@ -304,7 +307,7 @@ pub async fn mark_item_copied(
     sqlx::query(
         "UPDATE trace_import_items
          SET status = 'copied', span_count = $3, start_time = $4, updated_at = NOW()
-         WHERE import_id = $1 AND source_trace_id = $2 AND status = 'copying'",
+         WHERE import_id = $1 AND source_trace_id = $2",
     )
     .bind(import_id)
     .bind(source_trace_id)

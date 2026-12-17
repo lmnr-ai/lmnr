@@ -19,7 +19,7 @@ Copies a project's existing traces out of another observability tool into Lamina
   - `count_traces`.
   - `list_traces`: newest-first pages of root trace ids.
   - `fetch_trace(id, since)`: the trace converted to `trace::ImportedTrace`.
-  - `fetch_traces(ids, since)`: a copy batch, in order. Defaults to `fetch_trace` per id; a source whose API reads several traces per request overrides it (Braintrust allows 20 queries a minute, Langfuse Hobby 30 requests). A batch that fails as a whole reports `SourceError::duplicate` once per trace. The worker claims a batch's items first, then fetches them together, touching the claimed items every third of `TRACE_IMPORT_STUCK_TIMEOUT_SECS` while the fetch runs: waiting out a source's rate limit can outlast the timeout, and the sweep would fail items that are only slow.
+  - `fetch_traces(ids, since)`: a copy batch, in order. Defaults to `fetch_trace` per id; a source whose API reads several traces per request overrides it (Braintrust allows 20 queries a minute, Langfuse Hobby 30 requests). A batch that fails as a whole reports `SourceError::duplicate` once per trace. The worker claims a batch's items first, then fetches and stores them, touching the claimed items every third of `TRACE_IMPORT_STUCK_TIMEOUT_SECS` until the whole batch is done: waiting out a source's rate limit, or ingestion backpressure while publishing, can outlast the timeout, and the sweep would fail items that are only slow.
   - `trace_id`: a deterministic Laminar trace id.
 - Everything after conversion is source-agnostic and shared by every connector. It is also meant for other trace files, such as uploaded coding-agent sessions.
   - `ImportedTrace` carries spans with the attributes an SDK would send (`lmnr.span.*`, `gen_ai.*`, `lmnr.association.properties.*`).
@@ -47,9 +47,9 @@ Copies a project's existing traces out of another observability tool into Lamina
    2. Fetch and convert the trace.
    3. Mark it publishing (`start_time`; see Idempotency).
    4. Write it through the sink.
-   5. Mark it `copied`, which is terminal.
+   5. Mark it `copied`, which is terminal. Not gated on `copying`: if the sweep failed the item while it was publishing (its heartbeat writes failed), the spans are stored anyway, so `copied` replaces that `failed`.
 4. **Sweep** (`sweep.rs`, every `TRACE_IMPORT_SWEEP_INTERVAL_SECS` on each consumer replica):
-   - Fails items stuck in `copying` past `TRACE_IMPORT_STUCK_TIMEOUT_SECS` since their last touch (claim, fetch heartbeat, publishing mark).
+   - Fails items stuck in `copying` past `TRACE_IMPORT_STUCK_TIMEOUT_SECS` since their last touch (claim, batch heartbeat, publishing mark).
    - Re-publishes lost messages (below).
    - Completes imports with nothing pending or copying.
    - Credentials are dropped on completion, failure and cancel.
