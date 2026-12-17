@@ -81,6 +81,24 @@ mod tests {
     }
 
     #[test]
+    fn partial_thinking_config_survives_the_round_trip() {
+        let shared = super::super::ProviderGenerationConfig {
+            thinking_config: Some(super::super::ProviderThinkingConfig {
+                include_thoughts: None,
+                thinking_level: Some(super::super::ProviderThinkingLevel::Low),
+            }),
+            ..Default::default()
+        };
+        let gemini: GenerationConfig =
+            serde_json::from_value(serde_json::to_value(&shared).unwrap()).unwrap();
+        let wire = serde_json::to_value(&gemini).unwrap();
+        assert_eq!(
+            wire["thinkingConfig"],
+            serde_json::json!({"thinkingLevel": "LOW"})
+        );
+    }
+
+    #[test]
     fn http_499_maps_to_cancelled_and_is_retryable() {
         let status = GeminiErrorStatus::from_http(499, "Cancelled");
         assert_eq!(status, GeminiErrorStatus::Cancelled);
@@ -311,8 +329,12 @@ pub struct GenerationConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThinkingConfig {
-    pub include_thoughts: bool,
-    pub thinking_level: ThinkingLevel,
+    // Optional on both sides of the serde round trip from `ProviderThinkingConfig`:
+    // a required field here fails every request that leaves it unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_thoughts: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_level: Option<ThinkingLevel>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
