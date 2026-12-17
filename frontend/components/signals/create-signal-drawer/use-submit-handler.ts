@@ -65,7 +65,6 @@ export default function useSubmitHandler({
             id: trigger.id,
             conditions: stripBlankSpanNames(trigger.conditions),
             filters: trigger.filters,
-            mode: trigger.mode ?? 0,
           })),
         };
 

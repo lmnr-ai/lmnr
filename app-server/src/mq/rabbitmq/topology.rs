@@ -48,12 +48,9 @@ use crate::{
         SIGNALS_ADMISSION_WAITING_QUEUE, SIGNALS_ADMISSION_WAITING_ROUTING_KEY,
         SIGNALS_BACKFILL_EXCHANGE, SIGNALS_BACKFILL_QUEUE, SIGNALS_BACKFILL_RETRY_EXCHANGE,
         SIGNALS_BACKFILL_RETRY_QUEUE, SIGNALS_BACKFILL_RETRY_ROUTING_KEY,
-        SIGNALS_BACKFILL_ROUTING_KEY, SIGNALS_BACKFILL_WAITING_EXCHANGE,
-        SIGNALS_BACKFILL_WAITING_QUEUE, SIGNALS_BACKFILL_WAITING_ROUTING_KEY,
-        SIGNALS_REALTIME_EXCHANGE, SIGNALS_REALTIME_QUEUE, SIGNALS_REALTIME_RETRY_EXCHANGE,
-        SIGNALS_REALTIME_RETRY_QUEUE, SIGNALS_REALTIME_RETRY_ROUTING_KEY,
-        SIGNALS_REALTIME_ROUTING_KEY, SIGNALS_REALTIME_WAITING_EXCHANGE,
-        SIGNALS_REALTIME_WAITING_QUEUE, SIGNALS_REALTIME_WAITING_ROUTING_KEY,
+        SIGNALS_BACKFILL_ROUTING_KEY, SIGNALS_REALTIME_EXCHANGE, SIGNALS_REALTIME_QUEUE,
+        SIGNALS_REALTIME_RETRY_EXCHANGE, SIGNALS_REALTIME_RETRY_QUEUE,
+        SIGNALS_REALTIME_RETRY_ROUTING_KEY, SIGNALS_REALTIME_ROUTING_KEY,
     },
 };
 
@@ -143,23 +140,18 @@ fn add_main_queue(ops: &mut Vec<Op>, main: MainQueue) {
     }
 }
 
-/// The signals agent's queues: main + waiting + retry delay queues. Realtime serves
+/// The signals agent's queues: main + retry delay queue. Realtime serves
 /// trigger runs and backfill serves job runs, so a large backfill scales on
 /// its own workers and never queues realtime traffic behind it. The admission
-/// gate in front of realtime uses the same shape because it delays and retries
-/// for its own reasons and must not push that churn onto the agent's queue.
+/// gate in front of realtime also has a waiting queue (the settle wait), and
+/// delays and retries on its own queues so that churn stays off the agent's.
 #[cfg(feature = "signals")]
 fn signals_main_queues() -> [MainQueue; 3] {
     [
         MainQueue {
             exchange: SIGNALS_REALTIME_EXCHANGE,
             queue: SIGNALS_REALTIME_QUEUE,
-            waiting: Some(DelayQueue {
-                exchange: SIGNALS_REALTIME_WAITING_EXCHANGE,
-                queue: SIGNALS_REALTIME_WAITING_QUEUE,
-                routing_key: SIGNALS_REALTIME_WAITING_ROUTING_KEY,
-                dead_letter_routing_key: None,
-            }),
+            waiting: None,
             retry: Some(DelayQueue {
                 exchange: SIGNALS_REALTIME_RETRY_EXCHANGE,
                 queue: SIGNALS_REALTIME_RETRY_QUEUE,
@@ -170,12 +162,7 @@ fn signals_main_queues() -> [MainQueue; 3] {
         MainQueue {
             exchange: SIGNALS_BACKFILL_EXCHANGE,
             queue: SIGNALS_BACKFILL_QUEUE,
-            waiting: Some(DelayQueue {
-                exchange: SIGNALS_BACKFILL_WAITING_EXCHANGE,
-                queue: SIGNALS_BACKFILL_WAITING_QUEUE,
-                routing_key: SIGNALS_BACKFILL_WAITING_ROUTING_KEY,
-                dead_letter_routing_key: None,
-            }),
+            waiting: None,
             retry: Some(DelayQueue {
                 exchange: SIGNALS_BACKFILL_RETRY_EXCHANGE,
                 queue: SIGNALS_BACKFILL_RETRY_QUEUE,

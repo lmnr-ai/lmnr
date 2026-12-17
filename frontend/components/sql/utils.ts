@@ -426,7 +426,8 @@ const tableSchemas: Record<string, TableSchema> = {
         name: "mode",
         type: "String",
         enumType: "signal_run_mode",
-        description: "Mode of the signal run. 'BATCH' for historical backfill, 'REALTIME' for live triggers",
+        description:
+          "Legacy: 'REALTIME' on every new run, 'BATCH' only on older rows. Backfill runs are the ones with a non-nil job_id",
       },
       { name: "event_id", type: "UUID", description: "Unique identifier for the event" },
       { name: "error_message", type: "String", description: "Error message if the run failed" },

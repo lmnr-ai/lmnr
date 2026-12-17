@@ -452,7 +452,6 @@ mod tests {
             system_instruction: None,
             tools: None,
             generation_config: None,
-            service_tier: None,
             affinity_key: None,
             route: LlmRoute::default(),
         }

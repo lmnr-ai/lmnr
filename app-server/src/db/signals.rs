@@ -71,7 +71,6 @@ pub struct SignalDefinition {
     pub structured_output_schema: Value,
     pub trigger: Value,
     pub filters: Value,
-    pub mode: String,
     #[serde(default)]
     pub sample_rate: Option<i64>,
     #[serde(default)]
@@ -94,8 +93,8 @@ impl SignalDefinition {
         llm_profile_id: Option<Uuid>,
         llm_model: Option<String>,
     ) -> Self {
-        let (trigger_value, filters, mode) = match trigger {
-            Some(row) => (row.conditions.clone(), row.filters.clone(), row.mode),
+        let (trigger_value, filters) = match trigger {
+            Some(row) => (row.conditions.clone(), row.filters.clone()),
             None => (
                 json!([{
                     "column": "root_span_finished",
@@ -103,7 +102,6 @@ impl SignalDefinition {
                     "value": "true",
                 }]),
                 json!([]),
-                1,
             ),
         };
         Self {
@@ -112,11 +110,6 @@ impl SignalDefinition {
             structured_output_schema,
             trigger: trigger_value,
             filters,
-            mode: if mode == 0 {
-                "batch".to_string()
-            } else {
-                "realtime".to_string()
-            },
             sample_rate: metadata.get("sampleRate").and_then(Value::as_i64),
             disabled: metadata
                 .get("disabled")
@@ -238,7 +231,6 @@ pub async fn create_signal_with_alerts(
     subscriber_email: Option<&str>,
     conditions: &Value,
     filters: &Value,
-    mode: i16,
     llm_route: Option<&(Uuid, String)>,
 ) -> Result<(SignalRow, TriggerRow), CreateSignalError> {
     let mut tx = pool.begin().await.map_err(anyhow::Error::from)?;
@@ -271,11 +263,10 @@ pub async fn create_signal_with_alerts(
         insert_email_alert_targets(&mut tx, project_id, &alert_ids, email).await?;
     }
 
-    let trigger_row = signal_triggers::insert_signal_trigger(
-        &mut tx, project_id, signal.id, conditions, filters, mode,
-    )
-    .await
-    .map_err(CreateSignalError::Other)?;
+    let trigger_row =
+        signal_triggers::insert_signal_trigger(&mut tx, project_id, signal.id, conditions, filters)
+            .await
+            .map_err(CreateSignalError::Other)?;
 
     // v1 of the snapshot. Existing signals got theirs from the 0109 backfill.
     insert_signal_version_if_changed(
@@ -524,12 +515,8 @@ fn comparable(definition: &Value) -> Value {
         }
     }
 
-    match obj.get("mode").and_then(Value::as_str) {
-        Some("batch") => {}
-        _ => {
-            obj.insert("mode".to_string(), json!("realtime"));
-        }
-    }
+    // Older snapshots carry a `mode` that no longer affects how a signal runs.
+    obj.remove("mode");
 
     match obj.get("disabled") {
         Some(Value::Bool(true)) => {}
@@ -769,7 +756,6 @@ mod tests {
                 "value": "true",
             }]),
             filters: json!([]),
-            mode: "realtime".to_string(),
             sample_rate: None,
             disabled: false,
             llm_profile_id: None,
@@ -783,7 +769,6 @@ mod tests {
                 "structuredOutputSchema": { "type": "object" },
                 "trigger": [{ "column": "root_span_finished", "operator": "eq", "value": "true" }],
                 "filters": [],
-                "mode": "realtime",
                 "sampleRate": null,
                 "disabled": false,
                 "llmProfileId": null,
@@ -799,7 +784,6 @@ mod tests {
             "structuredOutputSchema": { "type": "object" },
             "trigger": [{ "column": "root_span_finished", "operator": "eq", "value": "true" }],
             "filters": [],
-            "mode": "realtime",
             "sampleRate": null,
             "disabled": false,
             "llmProfileId": null,
@@ -856,11 +840,17 @@ mod tests {
         assert_eq!(comparable(&names_a), comparable(&names_b));
 
         let base = base_definition();
-        for key in ["disabled", "sampleRate", "mode", "llmProfileId", "llmModel"] {
+        for key in ["disabled", "sampleRate", "llmProfileId", "llmModel"] {
             let mut absent = base.clone();
             absent.as_object_mut().unwrap().remove(key);
             assert_eq!(comparable(&base), comparable(&absent), "{key}");
         }
+        for mode in ["realtime", "batch"] {
+            let mut legacy = base.clone();
+            legacy["mode"] = json!(mode);
+            assert_eq!(comparable(&base), comparable(&legacy), "mode {mode}");
+        }
+
         let mut unnamed = base.clone();
         unnamed.as_object_mut().unwrap().remove("name");
         let mut empty_name = base.clone();
@@ -870,7 +860,6 @@ mod tests {
         for (key, value) in [
             ("disabled", json!(true)),
             ("sampleRate", json!(40)),
-            ("mode", json!("batch")),
             ("name", json!("other")),
             (
                 "llmProfileId",

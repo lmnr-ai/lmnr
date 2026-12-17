@@ -104,7 +104,6 @@ const TriggerInputSchema = z.object({
   id: z.guid().optional(),
   conditions: z.array(FilterSchema).min(1, "A trigger must have at least one condition"),
   filters: z.array(FilterSchema).default([]),
-  mode: z.number().int().min(0).max(1).default(0),
 });
 
 type TriggerInput = z.infer<typeof TriggerInputSchema>;
@@ -200,11 +199,10 @@ async function purgeSignalsFromClickhouse(projectId: string, signalIds: string[]
   }
 }
 
-const toTriggerInput = (row: { id: string; value: unknown; filters: unknown; mode: number }): TriggerInput => ({
+const toTriggerInput = (row: { id: string; value: unknown; filters: unknown }): TriggerInput => ({
   id: row.id,
   conditions: row.value as Filter[],
   filters: (row.filters ?? []) as Filter[],
-  mode: row.mode,
 });
 
 const insertTrigger = async (tx: Transaction, projectId: string, signalId: string, trigger: TriggerInput) => {
@@ -215,7 +213,6 @@ const insertTrigger = async (tx: Transaction, projectId: string, signalId: strin
       signalId,
       value: trigger.conditions,
       filters: trigger.filters,
-      mode: trigger.mode,
     })
     .returning();
   return toTriggerInput(created);
@@ -259,7 +256,6 @@ const syncTriggersInTx = async (
       .set({
         value: trigger.conditions,
         filters: trigger.filters,
-        mode: trigger.mode,
       })
       .where(
         and(
@@ -282,7 +278,6 @@ const newestTrigger = async (tx: Transaction, projectId: string, signalId: strin
     .select({
       value: signalTriggers.value,
       filters: signalTriggers.filters,
-      mode: signalTriggers.mode,
     })
     .from(signalTriggers)
     .where(and(eq(signalTriggers.projectId, projectId), eq(signalTriggers.signalId, signalId)))
@@ -384,7 +379,6 @@ export async function setTemplateSignals(input: z.infer<typeof SetTemplateSignal
           structuredOutputSchema: signal.structuredOutputSchema as Record<string, unknown>,
           trigger: DEFAULT_SIGNAL_TRIGGER_VALUE,
           filters: DEFAULT_SIGNAL_TRIGGER_FILTERS,
-          mode: 0,
         })
       );
     }
@@ -623,7 +617,6 @@ export async function getSignal(input: z.infer<typeof GetSignalSchema>) {
       value: signalTriggers.value,
       filters: signalTriggers.filters,
       createdAt: signalTriggers.createdAt,
-      mode: signalTriggers.mode,
     })
     .from(signalTriggers)
     .where(and(eq(signalTriggers.projectId, projectId), eq(signalTriggers.signalId, result.id)))) as {
@@ -631,7 +624,6 @@ export async function getSignal(input: z.infer<typeof GetSignalSchema>) {
     value: Filter[];
     filters: Filter[];
     createdAt: string;
-    mode: number;
   }[];
 
   const metadata = (result.metadata ?? {}) as SignalMetadata;
@@ -647,7 +639,6 @@ export async function getSignal(input: z.infer<typeof GetSignalSchema>) {
       conditions: row.value,
       filters: row.filters ?? [],
       createdAt: row.createdAt,
-      mode: row.mode,
     })),
   };
 }
@@ -756,7 +747,6 @@ export async function createSignal(
             {
               conditions: DEFAULT_SIGNAL_TRIGGER_VALUE as Filter[],
               filters: DEFAULT_SIGNAL_TRIGGER_FILTERS as Filter[],
-              mode: 1,
             },
           ];
 
@@ -776,7 +766,6 @@ export async function createSignal(
         structuredOutputSchema: structuredOutput,
         trigger: newest?.value,
         filters: newest?.filters,
-        mode: newest?.mode,
         sampleRate: metadata.sampleRate,
         disabled: metadata.disabled,
         llmProfileId: llmRoute?.llmProfileId ?? null,
@@ -884,7 +873,6 @@ export async function updateSignal(input: z.infer<typeof UpdateSignalSchema>) {
         structuredOutputSchema: structuredOutput,
         trigger: newest?.value,
         filters: newest?.filters,
-        mode: newest?.mode,
         sampleRate: metadata.sampleRate,
         disabled: metadata.disabled,
         llmProfileId: llmRoute?.llmProfileId ?? existing.llmProfileId ?? null,

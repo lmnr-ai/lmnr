@@ -19,8 +19,6 @@ pub enum LlmFeature {
     /// Table-level fallback: consulted when a feature has no row of its own.
     Default,
     Signals,
-    SignalsPromptSummarization,
-    SignalsKeepRules,
     InputExtractionDirect,
     InputExtractionRegexGeneration,
     InputExtractionRegexGenerationMulti,
@@ -47,8 +45,6 @@ impl LlmFeature {
         match self {
             LlmFeature::Default => "default",
             LlmFeature::Signals => "signals",
-            LlmFeature::SignalsPromptSummarization => "signals_prompt_summarization",
-            LlmFeature::SignalsKeepRules => "signals_keep_rules",
             LlmFeature::InputExtractionDirect => "input_extraction_direct",
             LlmFeature::InputExtractionRegexGeneration => "input_extraction_regex_generation",
             LlmFeature::InputExtractionRegexGenerationMulti => {
@@ -75,8 +71,6 @@ impl LlmFeature {
             | LlmFeature::ClusteringNaming => ModelSize::Small,
             LlmFeature::Default
             | LlmFeature::Signals
-            | LlmFeature::SignalsPromptSummarization
-            | LlmFeature::SignalsKeepRules
             | LlmFeature::InputExtractionRegexGenerationMulti
             | LlmFeature::StaticPromptExtraction
             | LlmFeature::AgentChat
@@ -133,11 +127,9 @@ impl Default for LlmRoute {
 mod tests {
     use super::*;
 
-    const ALL: [LlmFeature; 16] = [
+    const ALL: [LlmFeature; 14] = [
         LlmFeature::Default,
         LlmFeature::Signals,
-        LlmFeature::SignalsPromptSummarization,
-        LlmFeature::SignalsKeepRules,
         LlmFeature::InputExtractionDirect,
         LlmFeature::InputExtractionRegexGeneration,
         LlmFeature::InputExtractionRegexGenerationMulti,

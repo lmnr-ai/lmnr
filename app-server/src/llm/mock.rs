@@ -1,12 +1,7 @@
-//! Mock LLM provider for local testing of batch processing and failure scenarios.
+//! Mock LLM provider for local testing of step processing and failure scenarios.
 //!
 //! Behaviour is controlled at call time via env vars prefixed with `MOCK_LLM_CLIENT`:
 //!
-//! - `MOCK_LLM_CLIENT_BATCH_FAILURE` — if set, `create_batch` fails with the specified error:
-//!   - `"resource_exhausted"` — 429-style ApiError (retryable, triggers retry/realtime fallback)
-//!   - `"not_supported"` — NotSupported error (triggers immediate realtime fallback)
-//! - `MOCK_LLM_CLIENT_BATCH_PENDING_TRIES` — number of times `get_batch` returns `done: false`
-//!   before succeeding. Defaults to 0 (immediately done).
 //! - `MOCK_LLM_CLIENT_STEPS_COUNT` — total number of steps to before returning the final result.
 //!   All but last step return `grep`, last step returns `submit_identification`.
 //!   Defaults to 2.
@@ -25,26 +20,16 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use dashmap::DashMap;
-use uuid::Uuid;
-
 use super::models::ProviderRequest;
 use crate::llm::{
-    LanguageModelClient, ProviderBatchOperation, ProviderBatchOutput, ProviderBatchState,
-    ProviderCandidate, ProviderContent, ProviderError, ProviderFinishReason, ProviderFunctionCall,
-    ProviderInlineResponse, ProviderPart, ProviderRequestItem, ProviderResponse, ProviderResult,
+    LanguageModelClient, ProviderCandidate, ProviderContent, ProviderError, ProviderFinishReason,
+    ProviderFunctionCall, ProviderPart, ProviderResponse, ProviderResult,
 };
 
 /// Per-request response script: `Some` overrides the built-in step
 /// behaviour for that request, `None` falls through to it.
 pub type MockResponder =
     Arc<dyn Fn(&ProviderRequest) -> Option<ProviderResponse> + Send + Sync + 'static>;
-
-#[allow(dead_code)]
-struct BatchEntry {
-    requests: Vec<ProviderRequestItem>,
-    poll_count: u32,
-}
 
 /// Controls how `generate_content` fails during testing.
 #[derive(Clone)]
@@ -55,8 +40,7 @@ pub enum GenerateFailureMode {
     /// Return a non-retryable 400 ApiError.
     #[allow(dead_code)]
     NonRetryable,
-    /// Return a `RequestError` (network/timeout). Retryable on the standard tier
-    /// but NOT a flex 429/503, so it drives the immediate flex->standard fallback.
+    /// Return a retryable `RequestError` (network/timeout).
     #[allow(dead_code)]
     Timeout,
     /// Never return, like a provider that holds the connection open.
@@ -75,8 +59,6 @@ struct GenerateFailureConfig {
 
 #[derive(Clone)]
 pub struct MockProviderClient {
-    #[allow(dead_code)]
-    batches: Arc<DashMap<String, BatchEntry>>,
     /// Tracks how many times `generate_content` has been called.
     generate_call_count: Arc<AtomicUsize>,
     /// Optional failure injection for `generate_content`.
@@ -92,7 +74,6 @@ pub struct MockProviderClient {
 impl Default for MockProviderClient {
     fn default() -> Self {
         Self {
-            batches: Arc::new(DashMap::new()),
             generate_call_count: Arc::new(AtomicUsize::new(0)),
             generate_failure: None,
             intermediate_tool_call: None,
@@ -330,125 +311,5 @@ impl LanguageModelClient for MockProviderClient {
 
         log::debug!("[Mock LLM client] Generate single. Returning mock response");
         Ok(mock_response(request, self.intermediate_tool_call.as_ref()))
-    }
-
-    async fn create_batch(
-        &self,
-        _model: &str,
-        requests: Vec<ProviderRequestItem>,
-        _display_name: Option<String>,
-    ) -> ProviderResult<ProviderBatchOperation> {
-        match std::env::var(crate::env::mock::BATCH_FAILURE)
-            .ok()
-            .as_deref()
-        {
-            Some("resource_exhausted") => {
-                log::debug!(
-                    "[Mock LLM client] create_batch called. Returning 429 resource exhausted"
-                );
-                return Err(ProviderError::ApiError {
-                    status_code: 429,
-                    message: "Mock: resource exhausted".to_string(),
-                    retryable: true,
-                    resource_exhausted: true,
-                });
-            }
-            Some("not_supported") => {
-                log::debug!("[Mock LLM client] create_batch called. Returning batch not supported");
-                return Err(ProviderError::NotSupported(
-                    "Mock: batch not supported".to_string(),
-                ));
-            }
-            _ => {}
-        }
-
-        let batch_id = Uuid::new_v4().to_string();
-        let request_count = requests.len();
-        self.batches.insert(batch_id.clone(), BatchEntry {
-            requests,
-            poll_count: 0,
-        });
-        log::debug!(
-            "[Mock LLM client] create_batch called with {} requests. batch_id={}. Returning pending",
-            request_count,
-            batch_id
-        );
-        Ok(ProviderBatchOperation {
-            name: batch_id,
-            done: false,
-            response: None,
-            error: None,
-            state: Some(ProviderBatchState::Pending),
-        })
-    }
-
-    async fn get_batch(&self, batch_name: &str) -> ProviderResult<ProviderBatchOperation> {
-        let mut entry = self.batches.get_mut(batch_name).ok_or_else(|| {
-            ProviderError::NotSupported(format!("Batch '{batch_name}' not found"))
-        })?;
-
-        let pending_tries = crate::env::mock::BATCH_PENDING_TRIES.get();
-
-        entry.poll_count += 1;
-
-        if entry.poll_count <= pending_tries {
-            log::debug!(
-                "[Mock LLM client] get_batch called. batch_name={}. poll_count={}/{}. Returning pending",
-                batch_name,
-                entry.poll_count,
-                pending_tries
-            );
-            return Ok(ProviderBatchOperation {
-                name: batch_name.to_string(),
-                done: false,
-                response: None,
-                error: None,
-                state: Some(ProviderBatchState::Running),
-            });
-        }
-
-        let responses = entry
-            .requests
-            .iter()
-            .map(|item| ProviderInlineResponse {
-                response: Some(mock_response(
-                    &item.request,
-                    self.intermediate_tool_call.as_ref(),
-                )),
-                error: None,
-                metadata: item.metadata.clone(),
-            })
-            .collect::<Vec<_>>();
-
-        let is_expired = std::env::var(crate::env::mock::BATCH_EXPIRED)
-            .is_ok_and(|v| v.trim().to_lowercase() == "true");
-
-        if is_expired {
-            log::debug!(
-                "[Mock LLM client] get_batch called. batch_name={}. Returning expired",
-                batch_name
-            );
-            return Ok(ProviderBatchOperation {
-                name: batch_name.to_string(),
-                done: true,
-                response: None,
-                error: None,
-                state: Some(ProviderBatchState::Expired),
-            });
-        }
-
-        log::debug!(
-            "[Mock LLM client] get_batch called. batch_name={}. Returning done with {} responses",
-            batch_name,
-            responses.len()
-        );
-
-        Ok(ProviderBatchOperation {
-            name: batch_name.to_string(),
-            done: true,
-            response: Some(ProviderBatchOutput { responses }),
-            error: None,
-            state: Some(ProviderBatchState::Succeeded),
-        })
     }
 }

@@ -446,7 +446,6 @@ mod tests {
             }),
             tools: None,
             generation_config: None,
-            service_tier: None,
             affinity_key: None,
             route: LlmRoute::default(),
         };
@@ -472,7 +471,6 @@ mod tests {
             system_instruction: None,
             tools: None,
             generation_config: None,
-            service_tier: None,
             affinity_key: None,
             route: LlmRoute::default(),
         };
@@ -507,7 +505,6 @@ mod tests {
                 }],
             }]),
             generation_config: None,
-            service_tier: None,
             affinity_key: None,
             route: LlmRoute::default(),
         };
@@ -535,7 +532,6 @@ mod tests {
                 }),
                 ..Default::default()
             }),
-            service_tier: None,
             affinity_key: None,
             route: LlmRoute::default(),
         };
@@ -567,7 +563,6 @@ mod tests {
                 }),
                 ..Default::default()
             }),
-            service_tier: None,
             affinity_key: None,
             route: LlmRoute::default(),
         };
@@ -599,7 +594,6 @@ mod tests {
                 }),
                 ..Default::default()
             }),
-            service_tier: None,
             affinity_key: None,
             route: LlmRoute::default(),
         };

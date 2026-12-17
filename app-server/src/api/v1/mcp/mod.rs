@@ -1026,7 +1026,6 @@ mod tests {
             "structuredOutput",
             "trigger",
             "filters",
-            "mode",
         ] {
             assert!(
                 properties.get(field).is_some(),

@@ -112,7 +112,7 @@ impl QueueConfig {
     /// Falls back to DEFAULT_PREFETCH_COUNT (128) if not set.
     ///
     /// Note: the env var key is derived from the actual RabbitMQ queue name string
-    /// (e.g. `semantic_event_queue` → `SEMANTIC_EVENT_QUEUE_PREFETCH_COUNT`),
+    /// (e.g. `signals_realtime_queue` → `SIGNALS_REALTIME_QUEUE_PREFETCH_COUNT`),
     /// which may differ from the Rust constant name.
     pub fn new(
         queue_name: &'static str,

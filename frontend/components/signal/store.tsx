@@ -123,7 +123,6 @@ const createSignalStore = (initProps: EventsProps) =>
         id: t.id,
         conditions: t.conditions ?? [],
         filters: t.filters ?? [],
-        mode: t.mode ?? 0,
       })),
     },
     setSignal: (signal) => set({ signal }),

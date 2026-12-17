@@ -541,7 +541,6 @@ mod tests {
                 }],
             }]),
             generation_config: None,
-            service_tier: None,
             affinity_key: None,
             route: LlmRoute::default(),
         };
@@ -626,7 +625,6 @@ mod tests {
                 }),
                 ..Default::default()
             }),
-            service_tier: None,
             affinity_key: None,
             route: LlmRoute::default(),
         };
@@ -649,7 +647,6 @@ mod tests {
                 top_p: Some(0.9),
                 ..Default::default()
             }),
-            service_tier: None,
             affinity_key: None,
             route: LlmRoute::default(),
         };
@@ -670,7 +667,6 @@ mod tests {
                 top_p: Some(0.9),
                 ..Default::default()
             }),
-            service_tier: None,
             affinity_key: None,
             route: LlmRoute::default(),
         };

@@ -1,8 +1,11 @@
 //! Signal CRUD. Ungated — writing a row is a DB write; processing is feature-gated.
 //!
-//! The API exposes `trigger` (when to evaluate), `filters` (whether to run) and
-//! `mode` as sibling fields, while storage stays one `signal_triggers` row
-//! (`value` / `filters` / `mode`) — so the evaluator and the drawer are untouched.
+//! The API exposes `trigger` (when to evaluate) and `filters` (whether to run) as
+//! sibling fields, while storage stays one `signal_triggers` row (`value` /
+//! `filters`) — so the evaluator and the drawer are untouched.
+//!
+//! Inputs carry no `mode`: a `mode` key from an older client is ignored like any
+//! other unknown key.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
@@ -235,34 +238,6 @@ impl Trigger {
     }
 }
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize, schemars::JsonSchema,
-)]
-#[serde(rename_all = "camelCase")]
-pub enum Mode {
-    Batch,
-    #[default]
-    Realtime,
-}
-
-impl Mode {
-    fn to_i16(self) -> i16 {
-        match self {
-            Mode::Batch => 0,
-            Mode::Realtime => 1,
-        }
-    }
-
-    /// Matches `SignalMode::from_u8`: anything unknown is batch.
-    fn from_i16(value: i16) -> Self {
-        if value == 1 {
-            Mode::Realtime
-        } else {
-            Mode::Batch
-        }
-    }
-}
-
 // `JsonSchema`: the MCP signal tools' `outputSchema`.
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -281,7 +256,6 @@ pub struct SignalResponse {
     pub trigger: Trigger,
     /// Conditions a trace must meet, as `{"column", "operator", "value"}` objects.
     pub filters: Vec<Value>,
-    pub mode: Mode,
     /// Current definition version (`list_signal_versions`).
     pub version: i32,
     /// Workspace LLM profile id + pinned model; both `null` when the signal
@@ -303,13 +277,12 @@ impl SignalResponse {
             .get("disabled")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let (trigger, filters, mode) = match trigger_row {
+        let (trigger, filters) = match trigger_row {
             Some(row) => (
                 Trigger::from_conditions(&row.conditions).unwrap_or_default(),
                 row.filters.as_array().cloned().unwrap_or_default(),
-                Mode::from_i16(row.mode),
             ),
-            None => (Trigger::default(), Vec::new(), Mode::default()),
+            None => (Trigger::default(), Vec::new()),
         };
         Self {
             id: row.id,
@@ -322,7 +295,6 @@ impl SignalResponse {
             created_at: row.created_at,
             trigger,
             filters,
-            mode,
             version: row.version,
             llm_profile_id: row.llm_profile_id,
             llm_profile_name,
@@ -462,10 +434,6 @@ pub struct SignalInput {
     /// the default (more than 1000 tokens); `[]` runs on every trace.
     #[serde(default)]
     pub filters: Option<Vec<Value>>,
-    /// `realtime` gives results in minutes, but each run is billed as 2 signal runs; `batch`
-    /// gives results within several hours. Defaults to `realtime`.
-    #[serde(default)]
-    pub mode: Option<Mode>,
     /// Workspace LLM profile (`list_llm_profiles`) the judge runs on, set together with
     /// `model`. Needed on self-hosted deployments; Laminar Cloud uses its own model and
     /// rejects it.
@@ -495,7 +463,6 @@ pub async fn create_signal(
         .trigger
         .map_or_else(default_trigger, Trigger::normalized);
     let filters = normalize_filters(input.filters.unwrap_or_else(default_filters))?;
-    let mode = input.mode.unwrap_or_default();
 
     let metadata = build_signal_metadata(input.sample_rate, input.disabled.unwrap_or(false));
     let llm_route =
@@ -512,7 +479,6 @@ pub async fn create_signal(
         subscriber_email,
         &trigger.to_conditions(),
         &Value::Array(filters),
-        mode.to_i16(),
         llm_route.as_ref(),
     )
     .await?;
@@ -638,10 +604,6 @@ pub struct UpdateSignalInput {
     /// trace.
     #[serde(default)]
     pub filters: Option<Vec<Value>>,
-    /// `realtime` (results in minutes, each run billed as 2 signal runs) or `batch` (results
-    /// within several hours).
-    #[serde(default)]
-    pub mode: Option<Mode>,
     /// Workspace LLM profile to run the judge on, set together with `model` (self-hosted only).
     #[serde(default)]
     pub llm_profile_id: Option<Uuid>,
@@ -691,7 +653,6 @@ pub async fn update_signal(
     let patch = TriggerPatch {
         conditions: trigger,
         filters,
-        mode: input.mode.map(Mode::to_i16),
     };
 
     let sample_rate = input.sample_rate.map(|inner| inner.map(|rate| rate as i16));

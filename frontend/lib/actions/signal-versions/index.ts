@@ -74,7 +74,6 @@ const mintSignalSnapshot = async (tx: Transaction, projectId: string, signalId: 
     .select({
       value: signalTriggers.value,
       filters: signalTriggers.filters,
-      mode: signalTriggers.mode,
     })
     .from(signalTriggers)
     .where(and(eq(signalTriggers.projectId, projectId), eq(signalTriggers.signalId, signalId)))
@@ -93,7 +92,6 @@ const mintSignalSnapshot = async (tx: Transaction, projectId: string, signalId: 
       structuredOutputSchema: signal.structuredOutputSchema as Record<string, unknown>,
       trigger: trigger?.value,
       filters: trigger?.filters,
-      mode: trigger?.mode,
       sampleRate: metadata.sampleRate,
       disabled: metadata.disabled,
       llmProfileId: signal.llmProfileId,
