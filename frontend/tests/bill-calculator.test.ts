@@ -30,9 +30,9 @@ const usage = (over: Partial<Usage>): Usage => ({
 const monthly = (inputs: Partial<BillInputs>, vendor: string) =>
   estimateBills({ ...DEFAULT_INPUTS, ...inputs }).results.find((r) => r.vendor.id === vendor)!;
 
-test("default inputs describe a ~17–18 KB billed trace", () => {
+test("default inputs match the 'about 18 KB per trace' the assumptions state", () => {
   const bytes = estimatedStoredBytesPerRun(tokensPerRun(DEFAULT_INPUTS));
-  assert.ok(bytes >= 17_000 && bytes <= 18_500, `got ${bytes}`);
+  assert.ok(bytes >= 17_500 && bytes < 18_500, `got ${bytes}`);
 });
 
 test("Laminar's article estimate is the pricing page's total for the cheapest plan meeting seats and retention", () => {
