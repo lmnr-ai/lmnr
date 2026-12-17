@@ -1,3 +1,4 @@
+import { formatValue, toFormattableNumber, type ValueFormat } from "@/lib/charts/value-format";
 import { formatSecsToHoursMinsSecs } from "@/lib/utils";
 
 type UnitType = "currency" | "duration" | "plain";
@@ -34,10 +35,17 @@ const toCompact = (value: number) => value.toLocaleString(undefined, { notation:
  * A value chart's cell, typed by what the query returned: numbers get the column's unit (plain ones
  * past a million go compact), anything else is shown as written. NULL, and the NaN an empty `avg`
  * serializes to, read as empty. `compact` shortens plain and currency numbers of any size, for a
- * card too small to show the full value legibly.
+ * card too small to show the full value legibly. A chosen `format` replaces the column-name guess.
  */
-export const formatSingleValue = (value: unknown, columnName?: string, compact = false): SingleValue => {
+export const formatSingleValue = (
+  value: unknown,
+  columnName?: string,
+  compact = false,
+  format?: ValueFormat
+): SingleValue => {
   if (value === null || value === undefined || value === "") return { kind: "empty", text: "—" };
+  const formattable = format ? toFormattableNumber(value) : null;
+  if (format && formattable !== null) return { kind: "number", text: formatValue(formattable, format, { compact }) };
   if (typeof value === "number") {
     if (!Number.isFinite(value)) return { kind: "empty", text: "—" };
     const unit = getUnitForColumn(columnName);
@@ -51,7 +59,8 @@ export const formatSingleValue = (value: unknown, columnName?: string, compact =
   return { kind: "text", text: String(value) };
 };
 
-export const formatMetricValue = (value: number, columnName?: string): string => {
+export const formatMetricValue = (value: number, columnName?: string, format?: ValueFormat): string => {
+  if (format) return formatValue(value, format);
   const unit = getUnitForColumn(columnName);
 
   switch (unit) {
