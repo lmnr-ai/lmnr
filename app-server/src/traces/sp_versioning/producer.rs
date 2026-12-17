@@ -1,24 +1,17 @@
-//! Ingest-side entry points for version classification.
+//! Ingest-side entry point for version classification
+//! ([`resolve_and_publish`]), for a text whose caller needs the version
+//! synchronously (the user-task hook keys its regex on the user template's).
 //!
 //! Every text runs the same inline resolution ([`resolve_inline`]): a memo hit
 //! (text already classified) ships a slim message with the known version hash
 //! and no body; otherwise the subset match against the live registry runs, and
 //! a miss ships the raw text for consumer-side classification.
-//!
-//! - [`publish_static_prompt_candidates`] — system prompts, once per ingest
-//!   batch, when `Feature::SystemPromptVersioning` is on.
-//! - [`resolve_and_publish`] — a single text whose caller needs the version
-//!   synchronously (the user-task hook keys its regex on the user template's).
 
-use std::sync::Arc;
-
-use indexmap::IndexMap;
 use uuid::Uuid;
 
 use super::{VersionKind, consumer::SpVersioningMessage, similarity, versions, window::SpanRef};
 use crate::{
     cache::{Cache, CacheTrait},
-    features::{Feature, is_feature_enabled},
     mq::{MessageQueue, MessageQueueTrait},
 };
 
@@ -67,26 +60,11 @@ async fn should_probe(cache: &Cache, kind: VersionKind, project_id: Uuid, partit
     true
 }
 
-/// An LLM span's system prompt paired with its hashes, collected on the
-/// ingest producer.
-pub struct StaticPromptCandidate {
-    pub project_id: Uuid,
-    /// Source trace — window entries key on it for raw refetch.
-    pub trace_id: Uuid,
-    pub span_id: Uuid,
-    /// The agent identity (`lmnr.span.agent_hash`); `None` for a span no
-    /// defined agent matches, which is not versioned.
-    pub agent_hash: Option<String>,
-    /// Byte-identity hash of the prompt, computed once on the ingest producer.
-    pub full_prompt_hash: String,
-    pub system_prompt: String,
-}
-
 /// One distinct text to version, with every span that presented it.
 pub struct VersionCandidate {
     pub project_id: Uuid,
-    /// First-sentence hash of the system prompt. With `has_history`, it picks
-    /// the window partition ([`VersionKind::partition`]).
+    /// The agent identity (`lmnr.span.agent_hash`). With `has_history`, it
+    /// picks the window partition ([`VersionKind::partition`]).
     pub agent_hash: String,
     pub has_history: bool,
     /// Content hash of `text`: the memo key and the window entry id.
@@ -103,42 +81,6 @@ struct InlineResolution {
     version: Option<String>,
 }
 
-/// Agent naming (`agent_versioning::naming`) traces into this project, so
-/// versioning its prompts would loop.
-fn checkpoints_internal_project_id() -> Option<Uuid> {
-    std::env::var(crate::env::connections::CHECKPOINTS_INTERNAL_PROJECT_ID)
-        .ok()
-        .and_then(|s| Uuid::parse_str(&s).ok())
-}
-
-/// Publish a batch's system prompts to the versioning queue.
-/// Best-effort: cache/publish failures are logged and never propagated — a
-/// later span with the same prompt re-triggers.
-pub async fn publish_static_prompt_candidates(
-    candidates: Vec<StaticPromptCandidate>,
-    cache: Arc<Cache>,
-    queue: Arc<MessageQueue>,
-) {
-    if !is_feature_enabled(Feature::SystemPromptVersioning) {
-        return;
-    }
-    let checkpoints_project_id = checkpoints_internal_project_id();
-    let candidates: Vec<StaticPromptCandidate> = candidates
-        .into_iter()
-        .filter(|c| Some(c.project_id) != checkpoints_project_id)
-        .collect();
-    if candidates.is_empty() {
-        return;
-    }
-
-    let mut messages = Vec::new();
-    for candidate in group_by_prompt(candidates) {
-        let resolution = resolve_inline(&cache, VersionKind::SystemPrompt, candidate).await;
-        messages.push(resolution.message);
-    }
-    publish_messages(&queue, VersionKind::SystemPrompt, &messages).await;
-}
-
 /// Resolve one text's version inline and publish it for classification.
 /// Returns the inline verdict; `None` means no live version yet.
 pub async fn resolve_and_publish(
@@ -150,36 +92,6 @@ pub async fn resolve_and_publish(
     let resolution = resolve_inline(cache, kind, candidate).await;
     publish_messages(queue, kind, std::slice::from_ref(&resolution.message)).await;
     resolution.version
-}
-
-/// One candidate per distinct prompt body in the batch, carrying every span
-/// that presented it.
-fn group_by_prompt(candidates: Vec<StaticPromptCandidate>) -> Vec<VersionCandidate> {
-    let mut groups: IndexMap<(Uuid, String), VersionCandidate> = IndexMap::new();
-    for candidate in candidates {
-        // Windows are partitioned by agent, so an unlabelled span has none.
-        let Some(agent_hash) = candidate.agent_hash else {
-            continue;
-        };
-        let group = groups
-            .entry((candidate.project_id, candidate.full_prompt_hash.clone()))
-            .or_insert_with(|| VersionCandidate {
-                project_id: candidate.project_id,
-                agent_hash,
-                has_history: false,
-                full_hash: candidate.full_prompt_hash,
-                text: candidate.system_prompt,
-                span_refs: Vec::new(),
-            });
-        let span_ref = SpanRef {
-            trace_id: candidate.trace_id,
-            span_id: candidate.span_id,
-        };
-        if !group.span_refs.contains(&span_ref) {
-            group.span_refs.push(span_ref);
-        }
-    }
-    groups.into_values().collect()
 }
 
 /// The resolution ladder — memo GET, then the subset match against the live
@@ -283,7 +195,7 @@ mod tests {
     use super::*;
     use crate::cache::in_memory::InMemoryCache;
 
-    const KIND: VersionKind = VersionKind::SystemPrompt;
+    const KIND: VersionKind = VersionKind::UserTemplate;
 
     fn cache() -> Cache {
         Cache::InMemory(InMemoryCache::new(None))
@@ -311,12 +223,11 @@ mod tests {
         assert!(!should_probe(&cache, KIND, project_id, "agent01").await);
     }
 
-    /// The bound is per agent, so a busy agent holding the slot must not
+    /// The bound is per partition, so a busy agent holding the slot must not
     /// starve every other agent in the project — nor an unrelated project's
-    /// agent that happens to share a first-sentence hash, nor the same agent's
-    /// other kind.
+    /// agent that happens to share an agent hash.
     #[tokio::test]
-    async fn the_slot_is_per_project_agent_and_kind() {
+    async fn the_slot_is_per_project_and_partition() {
         require_rate_limiting();
         let cache = cache();
         let project_id = Uuid::new_v4();
@@ -326,7 +237,6 @@ mod tests {
 
         assert!(should_probe(&cache, KIND, project_id, "quiet").await);
         assert!(should_probe(&cache, KIND, other_project, "busy").await);
-        assert!(should_probe(&cache, VersionKind::UserTemplate, project_id, "busy").await);
     }
 
     /// The marker is shared, so a second ingest pod reading the same cache
@@ -355,30 +265,6 @@ mod tests {
         }
     }
 
-    fn static_candidate(span_id: Uuid) -> StaticPromptCandidate {
-        StaticPromptCandidate {
-            project_id: Uuid::nil(),
-            trace_id: Uuid::nil(),
-            span_id,
-            agent_hash: Some("agent01".to_string()),
-            full_prompt_hash: "full".to_string(),
-            system_prompt: "prompt".to_string(),
-        }
-    }
-
-    #[test]
-    fn grouping_keeps_one_ref_per_span() {
-        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
-        let groups = group_by_prompt(vec![
-            static_candidate(a),
-            static_candidate(a),
-            static_candidate(b),
-        ]);
-        assert_eq!(groups.len(), 1);
-        let ids: Vec<Uuid> = groups[0].span_refs.iter().map(|r| r.span_id).collect();
-        assert_eq!(ids, vec![a, b]);
-    }
-
     #[tokio::test]
     async fn unresolved_text_ships_its_body() {
         let cache = cache();
@@ -395,7 +281,7 @@ mod tests {
             &cache,
             KIND,
             Uuid::nil(),
-            "agent01",
+            &KIND.partition("agent01", false),
             &similarity::full_prompt_hash(text),
             "vhash",
         )
@@ -416,10 +302,9 @@ mod tests {
             &cache,
             KIND,
             Uuid::nil(),
-            "agent01",
+            &KIND.partition("agent01", false),
             "vhash",
             &similarity::line_hashes("head\ntail"),
-            None,
         )
         .await
         .unwrap();
@@ -444,7 +329,6 @@ mod tests {
             &kind.partition("agent01", false),
             "firstturn",
             &similarity::line_hashes("<task>\n</task>"),
-            None,
         )
         .await
         .unwrap();

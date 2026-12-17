@@ -15,7 +15,9 @@ use similar::{Algorithm, DiffOp, capture_diff_slices};
 /// cost, both of which scale with the hash count rather than the raw text.
 pub const MAX_LINES: usize = 4096;
 
-/// 128-bit content hash of the raw prompt (memo key + byte-identity dedup).
+/// 128-bit content hash of a raw text. Tests only: callers bring the text's
+/// own content hash (`VersionCandidate::full_hash`).
+#[cfg(test)]
 pub fn full_prompt_hash(text: &str) -> String {
     hex::encode(blake3::hash(text.as_bytes()).as_bytes())[..32].to_string()
 }
@@ -125,7 +127,7 @@ pub fn is_strict_superset(candidate: &[u64], base: &[u64]) -> bool {
 /// appear, in order, in `intersection`. Sound because the intersection is an
 /// LCS fold over the cluster, so it's a subsequence of every member's line
 /// hashes — including the triggering prompt's. Hashes are one-way, so this is
-/// the only way to recover the text (see the `system_prompt_version_defs`
+/// the only way to recover the text (see the `user_template_version_defs`
 /// journal).
 ///
 /// Walks [`hashable_lines`], so the output carries no blank lines: they aren't

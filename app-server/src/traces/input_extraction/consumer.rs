@@ -158,7 +158,7 @@ impl InputExtractionHandler {
             return Some(version);
         }
         let span_id = message.span_id?;
-        crate::ch::system_prompt_versions::fetch_span_version(
+        crate::ch::user_template_versions::fetch_span_version(
             &self.clickhouse,
             kind,
             message.project_id,
@@ -340,7 +340,7 @@ impl InputExtractionHandler {
         agent_hash: &str,
         version_hash: &str,
     ) {
-        let target_samples = crate::env::static_sp::INPUT_SAMPLES.get().max(2);
+        let target_samples = crate::env::user_template::INPUT_SAMPLES.get().max(2);
         let cohort_key = cohort_cache_key(
             message.project_id,
             agent_hash,

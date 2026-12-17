@@ -38,21 +38,15 @@ use crate::{
     },
     traces::{
         prompt_hash::{extract_system_message, prompt_hashes},
-        sp_versioning::{
-            producer::{StaticPromptCandidate, publish_static_prompt_candidates},
-            similarity as sp_similarity,
-        },
         span_attributes::{SPAN_AGENT_HASH, SPAN_PROMPT_HASH},
     },
     utils::limits::get_workspace_info_for_project_id,
 };
 
-/// System prompt of an LLM span with its hashes: the agent identity (`None`
-/// when no defined agent matches, see `agent_versioning::identity`) and the
-/// byte-identity hash (memo key for classification).
+/// System prompt of an LLM span with its agent identity (`None` when no
+/// defined agent matches, see `agent_versioning::identity`).
 struct SystemPromptVerdict {
     agent_hash: Option<String>,
-    full_prompt_hash: String,
     text: String,
 }
 
@@ -63,8 +57,8 @@ struct DedupVerdicts {
     input: Option<MessageDedup>,
     output: Option<MessageDedup>,
     tools: Option<ToolDedup>,
-    /// Present when the span carries a system message — feeds static-part
-    /// regex extraction (LAM-1899).
+    /// Present when the span carries a system message — feeds the span's
+    /// `agent_prompts` row.
     system_prompt: Option<SystemPromptVerdict>,
     user_task: Option<crate::traces::input_extraction::UserTaskCandidate>,
     output_candidate: Option<crate::traces::input_extraction::OutputCandidate>,
@@ -110,7 +104,6 @@ async fn preprocess_for_queue(
             }
             system_prompt = Some(SystemPromptVerdict {
                 agent_hash,
-                full_prompt_hash: sp_similarity::full_prompt_hash(&system_text),
                 text: system_text,
             });
         }
@@ -181,7 +174,6 @@ pub async fn publish_span_messages(
     // Producer-side preprocessing: per-span, sequential rather than parallel
     // because each Redis check is cheap and we don't want to flood Redis with
     // a thundering herd on large batches. Most ingest calls carry 1-N spans.
-    let mut static_prompt_candidates: Vec<StaticPromptCandidate> = Vec::new();
     // (span idx, input candidate, output candidate) for spans carrying
     // either — the input/output extraction passes run after publish.
     let mut extraction_candidates: Vec<(
@@ -213,14 +205,6 @@ pub async fn publish_span_messages(
                 &verdict.text,
                 &tool_text,
             );
-            static_prompt_candidates.push(StaticPromptCandidate {
-                project_id,
-                trace_id: msg.span.trace_id,
-                span_id: msg.span.span_id,
-                agent_hash: verdict.agent_hash,
-                full_prompt_hash: verdict.full_prompt_hash,
-                system_prompt: verdict.text,
-            });
         }
         if verdicts.user_task.is_some() || verdicts.output_candidate.is_some() {
             extraction_candidates.push((idx, verdicts.user_task, verdicts.output_candidate));
@@ -300,12 +284,6 @@ pub async fn publish_span_messages(
                 .await?;
         }
     }
-
-    // System-prompt versioning candidates ride a separate queue and are
-    // best-effort — only after the span publish succeeded, so a rejected
-    // batch doesn't feed the versioning window with spans that were never
-    // stored.
-    publish_static_prompt_candidates(static_prompt_candidates, cache.clone(), queue.clone()).await;
 
     // Runs after the batch is on the wire so attribute mutation inside the
     // hook can't affect the published payload. Never fails ingestion.

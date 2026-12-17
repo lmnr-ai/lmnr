@@ -81,10 +81,6 @@ use traces::{
         },
     },
     sp_versioning::{VersionKind, consumer::SpVersioningHandler},
-    static_sp_extraction::worker::{
-        SP_REGEX_EXTRACTION_EXCHANGE, SP_REGEX_EXTRACTION_QUEUE, SP_REGEX_EXTRACTION_ROUTING_KEY,
-        SpRegexExtractionHandler,
-    },
     stream_consumer::StreamSpanHandler,
 };
 
@@ -443,8 +439,6 @@ fn main() -> anyhow::Result<()> {
         for kind in VersionKind::ALL {
             queue.register_queue(kind.queues().exchange, kind.queues().queue);
         }
-        // ==== 3.16 SP regex extraction (demand-driven) queue ====
-        queue.register_queue(SP_REGEX_EXTRACTION_EXCHANGE, SP_REGEX_EXTRACTION_QUEUE);
         log::info!("Using tokio mpsc queue");
         Arc::new(queue.into())
     };
@@ -871,10 +865,8 @@ fn main() -> anyhow::Result<()> {
 
         let num_reports_workers = env::workers::NUM_REPORTS.get();
 
-        let num_sp_versioning_workers = env::workers::NUM_SP_VERSIONING.get();
         let num_user_template_versioning_workers = env::user_template::NUM_WORKERS.get();
 
-        let num_sp_regex_extraction_workers = env::workers::NUM_SP_REGEX_EXTRACTION.get();
         let num_user_task_regex_workers = env::workers::NUM_USER_TASK_REGEX.get();
 
         let num_input_extraction_workers = env::workers::NUM_INPUT_EXTRACTION.get();
@@ -1666,9 +1658,6 @@ fn main() -> anyhow::Result<()> {
                     // LLM-free, so they run unconditionally.
                     for kind in VersionKind::ALL {
                         let (worker_type, num_workers) = match kind {
-                            VersionKind::SystemPrompt => {
-                                (WorkerType::SpVersioning, num_sp_versioning_workers)
-                            }
                             VersionKind::UserTemplate => (
                                 WorkerType::UserTemplateVersioning,
                                 num_user_template_versioning_workers,
@@ -1690,36 +1679,6 @@ fn main() -> anyhow::Result<()> {
                                 )
                             },
                             QueueConfig::new(queues.queue, queues.exchange, queues.routing_key),
-                        );
-                    }
-
-                    // Spawn SP-regex extraction workers (demand-driven). A
-                    // node without the shared LLM client must NOT consume this
-                    // queue — it could only ack-and-drop work another node
-                    // enqueued.
-                    if let Some(llm_client) = llm_provider_client.as_ref() {
-                        let cache = cache_for_consumer.clone();
-                        let clickhouse = clickhouse_for_consumer.clone();
-                        let llm_client = llm_client.clone();
-                        worker_pool_clone.spawn(
-                            WorkerType::SpRegexExtraction,
-                            num_sp_regex_extraction_workers,
-                            move || {
-                                SpRegexExtractionHandler::new(
-                                    cache.clone(),
-                                    clickhouse.clone(),
-                                    Some(llm_client.clone()),
-                                )
-                            },
-                            QueueConfig::new(
-                                SP_REGEX_EXTRACTION_QUEUE,
-                                SP_REGEX_EXTRACTION_EXCHANGE,
-                                SP_REGEX_EXTRACTION_ROUTING_KEY,
-                            ),
-                        );
-                    } else {
-                        log::warn!(
-                            "LLM provider not available - skipping SP-regex extraction workers"
                         );
                     }
 
@@ -2186,7 +2145,6 @@ fn main() -> anyhow::Result<()> {
                                     .service(routes::spans::search_spans)
                                     .service(routes::signal_events::search_signal_events)
                                     .service(routes::rollouts::update_session_name)
-                                    .service(routes::static_sp::extract_system_prompt)
                                     .service(trace_imports::routes::estimate_trace_import)
                                     .service(trace_imports::routes::create_trace_import)
                                     .service(trace_imports::routes::list_trace_imports)
