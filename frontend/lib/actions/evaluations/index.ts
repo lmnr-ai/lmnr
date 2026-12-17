@@ -3,6 +3,7 @@ import { compact } from "lodash";
 import { z } from "zod/v4";
 
 import { type Filter } from "@/lib/actions/common/filters";
+import { parseJsonFilterValue } from "@/lib/actions/common/json-filter";
 import { PaginationFiltersSchema } from "@/lib/actions/common/types";
 import { tryParseJson } from "@/lib/actions/common/utils.ts";
 import { executeQuery } from "@/lib/actions/sql";
@@ -37,16 +38,16 @@ export async function getEvaluations(input: z.infer<typeof GetEvaluationsSchema>
   const searchFilter = search && search.trim() !== "" ? sql`${evaluations.name} ILIKE ${`%${search.trim()}%`}` : null;
 
   const metadataFilters = urlParamFilters
-    .filter((filter) => filter.column === "metadata" && filter.operator === "eq")
+    .filter((filter) => filter.column === "metadata" && (filter.operator === "eq" || filter.operator === "ne"))
     .map((filter) => {
-      const [key, value] = String(filter.value).split(/=(.*)/);
-      if (key && value) {
-        const parsedValue = tryParseJson(value);
-        const typedMatch = sql`${evaluations.metadata} @> ${JSON.stringify({ [key]: parsedValue })}`;
-        const stringMatch = sql`${evaluations.metadata}->>${key} = ${String(value)}`;
-        return sql`(${typedMatch} OR ${stringMatch})`;
-      }
-      return sql`1=1`;
+      const parsed = parseJsonFilterValue(filter.value);
+      if (!parsed) return sql`1=1`;
+      const { key, value } = parsed;
+      const typedMatch = sql`${evaluations.metadata} @> ${JSON.stringify({ [key]: tryParseJson(value) })}`;
+      const stringMatch = sql`${evaluations.metadata}->>${key} = ${value}`;
+      // COALESCE: a missing key or NULL metadata makes the match NULL, which `!=` must keep.
+      const match = sql`COALESCE((${typedMatch} OR ${stringMatch}), false)`;
+      return filter.operator === "ne" ? sql`NOT ${match}` : match;
     });
 
   const otherFilters = urlParamFilters.filter((filter) => filter.column !== "metadata");

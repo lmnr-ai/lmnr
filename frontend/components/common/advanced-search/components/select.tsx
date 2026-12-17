@@ -77,7 +77,8 @@ const FilterSelect = ({ tagId, selectType, ref }: FilterSelectProps) => {
         // Array columns take a list of values, and a single-operator column has
         // a static operator label with nothing to focus — skip straight to it.
         updateTagValue(tag.id, getColumnFilter(filters, newValue)?.dataType === "array" ? [] : "");
-        setFocus({ tagId, position: operations.length <= 1 ? "value" : "operator", mode: "edit" });
+        const isJson = getColumnFilter(filters, newValue)?.dataType === "json";
+        setFocus({ tagId, position: isJson ? "key" : operations.length <= 1 ? "value" : "operator", mode: "edit" });
       } else {
         updateTagOperator(tag.id, newValue as Operator);
         setFocus({ tagId, position: "value", mode: "edit" });
