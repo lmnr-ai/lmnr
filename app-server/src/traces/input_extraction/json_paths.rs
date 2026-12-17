@@ -165,11 +165,7 @@ fn key_paths(line: &str) -> Option<Vec<String>> {
                 path.push('.');
                 // Keys carrying a digit are data, not template: ids, dates,
                 // numbered entries (`{"team": {"9a44…": …}}`, `CONTINUE_1`).
-                path.push_str(if key.bytes().any(|b| b.is_ascii_digit()) {
-                    "*"
-                } else {
-                    key
-                });
+                path.push_str(if has_literal_digit(key) { "*" } else { key });
                 if seen.insert(path.clone()) {
                     paths.push(path.clone());
                 }
@@ -205,6 +201,23 @@ fn string_end(bytes: &[u8], start: usize) -> Option<usize> {
         }
     }
     None
+}
+
+/// Whether a raw (still escaped) key contains a digit of its own. Escapes are
+/// skipped: `é` is how Python's `json.dumps` writes `é` by default, and its
+/// hex digits would otherwise fold a real template key to `*`.
+fn has_literal_digit(raw_key: &str) -> bool {
+    let bytes = raw_key.as_bytes();
+    let mut pos = 0;
+    while pos < bytes.len() {
+        match bytes[pos] {
+            b'\\' if bytes.get(pos + 1) == Some(&b'u') => pos += 6,
+            b'\\' => pos += 2,
+            b if b.is_ascii_digit() => return true,
+            _ => pos += 1,
+        }
+    }
+    false
 }
 
 fn after_value(stack: &[(Container, usize)]) -> Expect {
@@ -308,6 +321,14 @@ mod tests {
                 r#"{"team": {"9a440e06-d4de": "Ann", "ba2e5bbb-d606": "Bob"}, "CONTINUE_1": "x", "CONTINUE_2": "y"}"#
             ),
             vec!["$.team", "$.team.*", "$.*"]
+        );
+    }
+
+    #[test]
+    fn escaped_keys_fold_only_on_their_own_digits() {
+        assert_eq!(
+            paths(r#"{"résumé": "x", "café": "y", "référence_2": "z"}"#),
+            vec![r"$.résumé", r"$.café", "$.*"]
         );
     }
 
