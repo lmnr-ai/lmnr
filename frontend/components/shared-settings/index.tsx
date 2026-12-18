@@ -144,7 +144,6 @@ const SharedSettings = ({
     if (section === "billing") return !!featureFlags[Feature.SUBSCRIPTION];
     if (section === "deployment") return !!featureFlags[Feature.DEPLOYMENT];
     if (section === "license") return !!license;
-    if (section === "audit-log") return canViewAuditLog;
     return true;
   };
 
@@ -161,9 +160,7 @@ const SharedSettings = ({
 
   const workspaceMenus = useMemo(() => {
     const items: { label: string; section: Section; icon: LucideIcon }[] = [];
-    if (isOwner) {
-      items.push({ label: "General", section: "workspace-general", icon: Settings2 });
-    }
+    items.push({ label: "General", section: "workspace-general", icon: Settings2 });
     items.push({ label: "Usage", section: "usage", icon: Activity });
     items.push({ label: "Team", section: "team", icon: Users });
     if (featureFlags[Feature.DEPLOYMENT]) {
@@ -178,11 +175,9 @@ const SharedSettings = ({
     if (license) {
       items.push({ label: "License", section: "license", icon: KeyRound });
     }
-    if (canViewAuditLog) {
-      items.push({ label: "Audit log", section: "audit-log", icon: ScrollText });
-    }
+    items.push({ label: "Audit log", section: "audit-log", icon: ScrollText });
     return items;
-  }, [featureFlags, isOwner, license, canViewAuditLog]);
+  }, [featureFlags, license]);
 
   const projectMenus: { label: string; section: Section; icon: LucideIcon; badge?: string }[] = [
     { label: "General", section: "general", icon: Settings2 },
@@ -256,7 +251,7 @@ const SharedSettings = ({
       case "license":
         return license && <WorkspaceLicense license={license} workspaceId={workspaceId} isOwner={isOwner} />;
       case "audit-log":
-        return <AuditLog workspaceId={workspaceId} available={auditLogAvailable} />;
+        return <AuditLog workspaceId={workspaceId} available={auditLogAvailable} canView={canViewAuditLog} />;
       // Project sections
       case "general":
         return (
@@ -309,7 +304,7 @@ const SharedSettings = ({
     }
   };
 
-  const fillsHeight = activeSection === "audit-log" && auditLogAvailable;
+  const fillsHeight = activeSection === "audit-log" && auditLogAvailable && canViewAuditLog;
 
   return (
     <div className="flex flex-col h-full gap-2">
