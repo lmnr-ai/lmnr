@@ -19,7 +19,7 @@ Copies a project's existing traces out of another observability tool into Lamina
   - `count_traces`.
   - `list_traces`: newest-first pages of root trace ids.
   - `fetch_trace(id, since)`: the trace converted to `trace::ImportedTrace`.
-  - `fetch_traces(ids, since)`: a copy batch, in order. Defaults to `fetch_trace` per id; a source whose API reads several traces per request overrides it (Braintrust allows 20 queries a minute, Langfuse Hobby 30 requests). A batch that fails as a whole reports `SourceError::duplicate` once per trace. The worker claims a batch's items first, then fetches them together, touching the claimed items every third of `TRACE_IMPORT_STUCK_TIMEOUT_SECS` while the fetch runs: waiting out a source's rate limit can outlast the timeout, and the sweep would fail items that are only slow.
+  - `fetch_traces(ids, since)`: a copy batch, in order. Defaults to `fetch_trace` per id; a source whose API reads several traces per request overrides it (Braintrust allows 20 queries a minute, Langfuse Hobby 30 requests). A batch that fails as a whole reports `SourceError::duplicate` once per trace. Items stay `pending` while fetched, so a fetch that waits out a source's rate limit holds no claim and needs no heartbeat.
   - `trace_id`: a deterministic Laminar trace id.
 - Everything after conversion is source-agnostic and shared by every connector. It is also meant for other trace files, such as uploaded coding-agent sessions.
   - `ImportedTrace` carries spans with the attributes an SDK would send (`lmnr.span.*`, `gen_ai.*`, `lmnr.association.properties.*`).
@@ -31,52 +31,46 @@ Copies a project's existing traces out of another observability tool into Lamina
 
 ## Flow
 
+Both handlers are idempotent and rely on RabbitMQ for delivery: a handler acks only after its work is recorded, and a message whose worker died is redelivered and handled again. Nothing re-publishes lost messages from Postgres.
+
 1. **Create.**
    - Checks the workspace data limit (`Feature::UsageLimit`).
    - Encrypts the credentials (`data_plane::crypto`, AAD = import id).
-   - Inserts `trace_imports` (status `discovering`) and publishes `Discover` on `trace_imports_queue`.
+   - Inserts `trace_imports` (status `discovering`) and publishes `Discover` on `trace_imports_queue`. A failed publish fails the import.
 2. **Discover.**
-   - Lists root ids, touching the import after every page, then dedupes them (a source may list a trace twice: Langfuse lists root observations), shuffles them and keeps `maxTraces`: a uniform pick across the range.
+   - Lists root ids, then dedupes them (a source may list a trace twice: Langfuse lists root observations), shuffles them and keeps `maxTraces`: a uniform pick across the range.
    - `maxTraces` defaults to `TRACE_IMPORT_DEFAULT_TRACES` (1000). Usage doesn't limit it, since the estimate shows the size first.
    - `TRACE_IMPORT_MAX_TRACES` (100k) bounds it for resources: discovery holds every listed id in memory and records them in one insert. Listing stops at that many ids. Sources list newest first, so on a larger project the pick covers only the newest traces. Truly unbounded imports would need discovery to stream pages into `trace_import_items`.
-   - Copy batches are published from a spawned task, not the handler. A consumer publishing to its own full in-memory channel (LITE) would wait on itself. A batch that fails to publish is left `pending` for the sweep.
    - Writes `trace_import_items` and moves the import to `copying` **in one transaction gated on `status = 'discovering'`**, so a redelivered `Discover` can't double the picked traces.
-   - Then fans out `Copy` messages of `TRACE_IMPORT_COPY_BATCH_SIZE`.
-3. **Copy.** For each item:
-   1. Claim it `pending → copying` (an atomic UPDATE).
-   2. Fetch and convert the trace.
-   3. Mark it publishing (`start_time`; see Idempotency).
-   4. Write it through the sink.
-   5. Mark it `copied`, which is terminal.
-4. **Sweep** (`sweep.rs`, every `TRACE_IMPORT_SWEEP_INTERVAL_SECS` on each consumer replica):
-   - Fails items stuck in `copying` past `TRACE_IMPORT_STUCK_TIMEOUT_SECS` since their last touch (claim, fetch heartbeat, publishing mark).
-   - Re-publishes lost messages (below).
+   - Then publishes `Copy` messages of `TRACE_IMPORT_COPY_BATCH_SIZE`, inside the handler, before the ack. A `Discover` that finds the import already `copying` (redelivered after the sample was recorded) publishes `Copy` for every still-`pending` item: some batches may never have gone out, and the repeats are skipped per trace.
+   - The handler publishes to its own queue, so the in-memory queue (LITE) leaves that channel unbounded (`register_unbounded_queue`): a consumer waiting on its own full channel never frees it, and concurrent imports can fill any fixed bound.
+3. **Copy.** Reads which of the batch's items are still `pending` (a repeated message skips the rest), fetches them, then for each:
+   1. Claim it `pending → copying`, setting `start_time`, right before publishing (see Idempotency). A trace the source failed to return, or a lost claim (another delivery, a cancel), fails or skips it without publishing.
+   2. Write it through the sink.
+   3. Mark it `copied`, which is terminal. Not gated on `copying`: if the sweep failed the item meanwhile (a publish slower than the stuck timeout), the spans are stored anyway, so `copied` replaces that `failed`. The mark is retried in place (`retried`, 4 tries over ~7 s): a redelivered `Copy` reads only `pending` items, so requeueing can't record a stored trace.
+   4. After the batch, complete the import if nothing is `pending` or `copying`. Every handler checks after its own writes commit, so the last one to finish sees the rest.
+4. **Sweep** (`sweep.rs`, every `TRACE_IMPORT_SWEEP_INTERVAL_SECS` on each consumer replica) covers only workers that died mid-publish:
+   - Fails items `copying` for longer than `TRACE_IMPORT_STUCK_TIMEOUT_SECS` since their claim. A redelivered `Copy` can't take them over: they are no longer `pending`, and their spans may be partly stored.
+   - Nothing refreshes a claim while its publish runs, so the sweep can't tell a dead worker from a publish blocked past the timeout (RabbitMQ blocking publishers). Accepted: that item is failed and its import may complete; when the publish finishes, the item flips to `copied`, but the import's `completed` / `finished_at` came early. No spans are lost or duplicated. A heartbeat around `write_trace` would close it.
    - Completes imports with nothing pending or copying.
-   - Credentials are dropped on completion, failure and cancel.
-
-## Lost messages
-
-The sweep re-publishes them (`republish_stalled`). Two cases:
-- **A lost `Discover`:** a crash between creating the import and publishing, or during discovery. An import still `discovering` and untouched for the stuck timeout gets its `Discover` again.
-- **Lost `Copy` batches:** a crash after `record_sample` commits. A redelivered `Discover` then sees `copying` and does nothing, so `pending` items untouched for the same timeout get their `Copy` again.
-
-Both claims touch `updated_at`, so one replica re-publishes each per timeout. Both handlers are idempotent, so a message that was only slow (queued behind a large import) is merely repeated.
+- Credentials are dropped on completion, failure and cancel.
 
 ## Idempotency
 
 - `spans` is a plain MergeTree, so publishing a trace twice duplicates its spans. Guards:
-  - The per-item claim.
+  - The per-item claim right before publishing. Two deliveries of the same batch (redelivery after a worker died) may both fetch a trace; only one publishes it.
   - A partial unique index: `trace_import_items (project_id, trace_id) WHERE status <> 'failed' OR start_time IS NOT NULL`. A trace an earlier import holds is left out of a later import's pick and counted in `skipped_traces`. Connectors must derive `trace_id` deterministically from the source id.
 - **A failed item frees its trace for a later import only if nothing could have been published.**
-  - `mark_item_publishing` sets `start_time` right before the sink publishes the first span, as a claim on `status = 'copying'`.
+  - `claim_item` sets `start_time`, so `start_time IS NOT NULL` means publishing started.
   - So a failure while listing, fetching, or before copying (cancel) frees the trace; one during or after publishing doesn't.
-  - A copy the sweep timed out before the claim finds nothing to mark and does not publish.
-- A crash between publishing and marking `copied` leaves the item `copying` until the timeout fails it. Its spans may already be stored, so it keeps blocking the trace.
-- Nothing uses delayed redelivery, so the in-memory queue (LITE) works unchanged.
+- A crash between publishing and marking `copied` leaves the item `copying` until the sweep fails it. Its spans may already be stored, so it keeps blocking the trace.
+- Nothing uses delayed redelivery.
 
 ## Known gaps
 
 - No UI yet.
+- A crash between inserting the import and publishing its `Discover` leaves it `discovering` until cancelled.
+- LITE: the in-memory queue never redelivers. A restart, or a transient handler error (its `reject(true)` drops the message), leaves the import `discovering` / `copying` until cancelled. Accepted: RabbitMQ is always present in production, and the sweep no longer re-publishes from Postgres.
 - Data Plane projects: the sink writes to the managed ingestion path.
 
 ## LangSmith (`trace_imports/langsmith/`)

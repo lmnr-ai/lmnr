@@ -1,29 +1,34 @@
 //! Consumer of `trace_imports_queue`: discovery samples the source, each copy
 //! message copies a batch of the sampled traces into ingestion.
+//!
+//! Both handlers are idempotent, so a message RabbitMQ redelivers after a
+//! worker died is simply handled again.
 
-use std::{collections::HashSet, convert::Infallible, time::Duration};
+use std::{collections::HashSet, time::Duration};
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use rand::seq::SliceRandom;
-use sqlx::PgPool;
-use tokio::time::{Instant, MissedTickBehavior};
 use uuid::Uuid;
 
 use super::{
     ImportMessage,
-    db::{self as imports_db, ImportStatus, SampledTrace, TraceImport},
+    db::{self as imports_db, ImportStatus, ItemStatus, PendingItem, SampledTrace, TraceImport},
     publish,
     service::credentials,
     sink::{IngestContext, write_trace},
-    source::{TraceSource, build_source},
+    source::{SourceError, TraceSource, build_source},
     trace::ImportedTrace,
 };
 use crate::{
-    env::trace_imports::{COPY_BATCH_SIZE, MAX_TRACES, STUCK_TIMEOUT_SECS},
+    env::trace_imports::{COPY_BATCH_SIZE, MAX_TRACES},
     features::{Feature, is_feature_enabled},
     utils::limits::get_workspace_bytes_limit_exceeded,
     worker::{HandlerError, MessageHandler},
 };
+
+/// Tries of a write no redelivery can repair, 1 s apart and doubling.
+const RETRIED_WRITE_ATTEMPTS: u32 = 4;
 
 pub struct TraceImportHandler {
     pub ingest: IngestContext,
@@ -78,50 +83,50 @@ impl TraceImportHandler {
         let Some(import) = self.load(project_id, import_id).await? else {
             return Ok(());
         };
-        if import.status != ImportStatus::Discovering {
-            return Ok(());
-        }
-        let source = match open_source(&import) {
-            Ok(source) => source,
-            Err(e) => return self.fail(&import, &e).await,
-        };
-        let sample = match sample_traces(&self.ingest.db.pool, source.as_ref(), &import).await {
-            Ok(sample) => sample,
-            Err(e) => return self.fail(&import, &e).await,
+        let to_copy = match import.status {
+            ImportStatus::Discovering => {
+                let source = match open_source(&import) {
+                    Ok(source) => source,
+                    Err(e) => return self.fail(&import, &e).await,
+                };
+                let sample = match sample_traces(source.as_ref(), &import).await {
+                    Ok(sample) => sample,
+                    Err(e) => return self.fail(&import, &e).await,
+                };
+                let Some(inserted) =
+                    imports_db::record_sample(&self.ingest.db.pool, project_id, import_id, &sample)
+                        .await
+                        .map_err(HandlerError::transient)?
+                else {
+                    return Ok(());
+                };
+                log::info!(
+                    "Trace import {import_id}: sampled {}, copying {}",
+                    sample.len(),
+                    inserted.len()
+                );
+                inserted
+            }
+            // Redelivered after the sample was recorded, so some copy
+            // messages may never have gone out. Repeats are skipped per trace.
+            ImportStatus::Copying => {
+                imports_db::pending_source_ids(&self.ingest.db.pool, import_id)
+                    .await
+                    .map_err(HandlerError::transient)?
+            }
+            _ => return Ok(()),
         };
 
-        let Some(to_copy) =
-            imports_db::record_sample(&self.ingest.db.pool, project_id, import_id, &sample)
+        for batch in to_copy.chunks(COPY_BATCH_SIZE.get().max(1)) {
+            let message = ImportMessage::Copy {
+                project_id,
+                import_id,
+                source_trace_ids: batch.to_vec(),
+            };
+            publish(&self.ingest.queue, &message)
                 .await
-                .map_err(HandlerError::transient)?
-        else {
-            return Ok(());
-        };
-        log::info!(
-            "Trace import {import_id}: sampled {}, copying {}",
-            sample.len(),
-            to_copy.len()
-        );
-        // Published off the handler: a consumer that publishes to its own
-        // full queue waits for itself. Batches lost here are pending items
-        // the sweep re-publishes.
-        let queue = self.ingest.queue.clone();
-        tokio::spawn(async move {
-            for batch in to_copy.chunks(COPY_BATCH_SIZE.get().max(1)) {
-                let message = ImportMessage::Copy {
-                    project_id,
-                    import_id,
-                    source_trace_ids: batch.to_vec(),
-                };
-                if let Err(e) = publish(&queue, &message).await {
-                    log::error!(
-                        "Trace import {import_id}: failed to publish copy batches, \
-                         leaving them to the sweep: {e:?}"
-                    );
-                    return;
-                }
-            }
-        });
+                .map_err(HandlerError::transient)?;
+        }
         Ok(())
     }
 
@@ -155,105 +160,122 @@ impl TraceImportHandler {
             Err(e) => return self.fail(&import, &e).await,
         };
 
-        let mut claimed: Vec<(String, Uuid)> = Vec::with_capacity(source_trace_ids.len());
-        for source_trace_id in source_trace_ids {
-            if let Some(trace_id) =
-                imports_db::claim_item(&self.ingest.db.pool, import_id, source_trace_id)
-                    .await
-                    .map_err(HandlerError::transient)?
-            {
-                claimed.push((source_trace_id.clone(), trace_id));
+        let pending = imports_db::pending_items(&self.ingest.db.pool, import_id, source_trace_ids)
+            .await
+            .map_err(HandlerError::transient)?;
+        if !pending.is_empty() {
+            let ids: Vec<String> = pending
+                .iter()
+                .map(|item| item.source_trace_id.clone())
+                .collect();
+            let fetched = source.fetch_traces(&ids, import.start_time).await;
+            for (item, trace) in pending.into_iter().zip(fetched) {
+                self.store_trace(&import, item, trace).await?;
             }
         }
-        if claimed.is_empty() {
-            return Ok(());
-        }
-        let ids: Vec<String> = claimed.iter().map(|(id, _)| id.clone()).collect();
-        let fetched = tokio::select! {
-            fetched = source.fetch_traces(&ids, import.start_time) => fetched,
-            never = keep_claimed(&self.ingest.db.pool, import_id, &ids) => match never {},
-        };
-
-        for ((source_trace_id, trace_id), trace) in claimed.into_iter().zip(fetched) {
-            let copied = match trace {
-                Ok(trace) => {
-                    self.store_trace(&import, &source_trace_id, trace_id, trace)
-                        .await
-                }
-                Err(e) => Err(format!("Reading the trace failed: {e}")),
-            };
-            if let Err(error) = copied {
-                log::warn!(
-                    "Trace import {import_id}: failed to copy trace {source_trace_id}: {error}"
-                );
-                imports_db::fail_items(
-                    &self.ingest.db.pool,
-                    import_id,
-                    std::slice::from_ref(&source_trace_id),
-                    &error,
-                )
-                .await
-                .map_err(HandlerError::transient)?;
-            }
-        }
+        imports_db::complete_finished_imports(&self.ingest.db.pool, Some(import_id))
+            .await
+            .map_err(HandlerError::transient)?;
         Ok(())
     }
 
-    /// Errors are the message stored on the failed trace.
+    /// Claims the trace and publishes it, or records why it couldn't be.
     async fn store_trace(
         &self,
         import: &TraceImport,
-        source_trace_id: &str,
-        trace_id: Uuid,
-        trace: ImportedTrace,
-    ) -> Result<(), String> {
-        if trace.trace_id != trace_id {
-            return Err("The source returned a different trace".to_string());
-        }
-        let start_time = trace.start_time().ok_or("Trace has no spans")?;
-        let marked = imports_db::mark_item_publishing(
-            &self.ingest.db.pool,
-            import.id,
-            source_trace_id,
-            start_time,
-        )
-        .await
-        .map_err(|e| format!("Recording the copy failed: {e}"))?;
-        if !marked {
-            log::warn!(
-                "Trace import {}: trace {source_trace_id} timed out before publishing; not stored",
-                import.id
-            );
+        item: PendingItem,
+        trace: Result<ImportedTrace, SourceError>,
+    ) -> Result<(), HandlerError> {
+        let pool = &self.ingest.db.pool;
+        let (trace, start_time) = match checked(trace, item.trace_id) {
+            Ok(checked) => checked,
+            Err(error) => {
+                return self
+                    .fail_trace(import, &item, ItemStatus::Pending, &error)
+                    .await;
+            }
+        };
+        let claimed = imports_db::claim_item(pool, import.id, &item.source_trace_id, start_time)
+            .await
+            .map_err(HandlerError::transient)?;
+        if !claimed {
             return Ok(());
         }
-        let written = write_trace(&self.ingest, import.project_id, import.id, &trace)
+        match write_trace(&self.ingest, import.project_id, import.id, &trace).await {
+            // Retried here: a redelivered `Copy` only reads `pending` items,
+            // so it can't record a trace that is already stored.
+            Ok(written) => retried(|| {
+                imports_db::mark_item_copied(
+                    pool,
+                    import.id,
+                    &item.source_trace_id,
+                    written.span_count as i32,
+                    written.start_time,
+                )
+            })
             .await
-            .map_err(|e| format!("Storing the trace failed: {e}"))?;
-        imports_db::mark_item_copied(
+            .map_err(HandlerError::transient),
+            Err(e) => {
+                let error = format!("Storing the trace failed: {e}");
+                self.fail_trace(import, &item, ItemStatus::Copying, &error)
+                    .await
+            }
+        }
+    }
+
+    async fn fail_trace(
+        &self,
+        import: &TraceImport,
+        item: &PendingItem,
+        from: ItemStatus,
+        error: &str,
+    ) -> Result<(), HandlerError> {
+        log::warn!(
+            "Trace import {}: failed to copy trace {}: {error}",
+            import.id,
+            item.source_trace_id
+        );
+        imports_db::fail_item(
             &self.ingest.db.pool,
             import.id,
-            source_trace_id,
-            written.span_count as i32,
-            written.start_time,
+            &item.source_trace_id,
+            from,
+            error,
         )
         .await
-        .map_err(|e| format!("Recording the copy failed: {e}"))
+        .map_err(HandlerError::transient)
     }
 }
 
-/// Touches the claimed items until dropped. A batch fetch may wait out a
-/// source's rate limits for longer than the stuck timeout; a crashed worker
-/// stops touching, so the sweep still fails its items.
-async fn keep_claimed(pool: &PgPool, import_id: Uuid, source_trace_ids: &[String]) -> Infallible {
-    let period = Duration::from_secs((STUCK_TIMEOUT_SECS.get() / 3).max(1));
-    let mut ticks = tokio::time::interval_at(Instant::now() + period, period);
-    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    loop {
-        ticks.tick().await;
-        if let Err(e) = imports_db::touch_items(pool, import_id, source_trace_ids).await {
-            log::warn!("Trace import {import_id}: failed to record copy progress: {e:?}");
+async fn retried<F, Fut>(mut write: F) -> anyhow::Result<()>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = anyhow::Result<()>>,
+{
+    let mut delay = Duration::from_secs(1);
+    for _ in 1..RETRIED_WRITE_ATTEMPTS {
+        match write().await {
+            Ok(()) => return Ok(()),
+            Err(e) => log::warn!("Trace import write failed, retrying in {delay:?}: {e:?}"),
         }
+        tokio::time::sleep(delay).await;
+        delay *= 2;
     }
+    write().await
+}
+
+/// The fetched trace with its start, or the message stored on the failed
+/// trace.
+fn checked(
+    trace: Result<ImportedTrace, SourceError>,
+    trace_id: Uuid,
+) -> Result<(ImportedTrace, DateTime<Utc>), String> {
+    let trace = trace.map_err(|e| format!("Reading the trace failed: {e}"))?;
+    if trace.trace_id != trace_id {
+        return Err("The source returned a different trace".to_string());
+    }
+    let start_time = trace.start_time().ok_or("Trace has no spans")?;
+    Ok((trace, start_time))
 }
 
 fn open_source(import: &TraceImport) -> Result<Box<dyn TraceSource>, String> {
@@ -262,10 +284,8 @@ fn open_source(import: &TraceImport) -> Result<Box<dyn TraceSource>, String> {
 }
 
 /// `max_traces` root traces picked at random from those since the import's
-/// start time. Errors are the import's failure message. Each page touches the
-/// import, so the sweep can tell a long discovery from a lost one.
+/// start time. Errors are the import's failure message.
 async fn sample_traces(
-    pool: &PgPool,
     source: &dyn TraceSource,
     import: &TraceImport,
 ) -> Result<Vec<SampledTrace>, String> {
@@ -279,12 +299,6 @@ async fn sample_traces(
             .await
             .map_err(|e| format!("Listing traces failed: {e}"))?;
         listed.extend(page.trace_ids);
-        if let Err(e) = imports_db::touch_import(pool, import.id).await {
-            log::warn!(
-                "Trace import {}: failed to record progress: {e:?}",
-                import.id
-            );
-        }
         cursor = page.next_cursor;
         if cursor.is_none() || listed.len() >= scan_limit {
             break;
@@ -308,4 +322,39 @@ async fn sample_traces(
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use super::*;
+
+    async fn calls_until(succeeds_on: u32) -> (anyhow::Result<()>, u32) {
+        let calls = AtomicU32::new(0);
+        let result = retried(|| async {
+            let call = calls.fetch_add(1, Ordering::SeqCst) + 1;
+            if call >= succeeds_on {
+                Ok(())
+            } else {
+                Err(anyhow::anyhow!("connection reset"))
+            }
+        })
+        .await;
+        (result, calls.load(Ordering::SeqCst))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_retried_write_stops_at_the_first_success() {
+        let (result, calls) = calls_until(3).await;
+        assert!(result.is_ok());
+        assert_eq!(calls, 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_retried_write_gives_up_after_its_attempts() {
+        let (result, calls) = calls_until(u32::MAX).await;
+        assert!(result.is_err());
+        assert_eq!(calls, RETRIED_WRITE_ATTEMPTS);
+    }
 }
