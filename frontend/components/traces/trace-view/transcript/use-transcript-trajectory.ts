@@ -29,18 +29,10 @@ const spanSetKey = (spans: { spanId: string }[]) => {
 };
 
 /**
- * The transcript's previews read from the trajectory, refetched when the LLM or TOOL spans change (a live trace
- * finishes another one, or a search narrows them). Waits for the spans (the store starts empty and not loading), so it
- * does not fetch once before they load and again after. The transcript and its tree button share one request through
- * the SWR key.
+ * What a trajectory request sends: the trace's finished LLM and TOOL spans, and a key that changes when they do (a live
+ * trace finishes another one, or a search narrows them).
  */
-export const useTranscriptTrajectory = (
-  traceId: string | undefined,
-  spans: TraceViewSpan[],
-  isSpansLoading: boolean,
-  isShared = false
-) => {
-  const { projectId } = useParams<{ projectId: string }>();
+export const useTrajectoryRequest = (spans: TraceViewSpan[]) => {
   const body = useMemo(() => {
     const llmSpans: TrajectoryLlmSpan[] = [];
     const toolSpans: TrajectoryToolSpan[] = [];
@@ -53,11 +45,27 @@ export const useTranscriptTrajectory = (
     return { llmSpans, toolSpans };
   }, [spans]);
   const spanSet = useMemo(() => `${spanSetKey(body.llmSpans)}:${spanSetKey(body.toolSpans)}`, [body]);
+  return { body, spanSet };
+};
+
+/**
+ * The transcript's previews read from the trajectory, refetched when the LLM or TOOL spans change. Waits for the spans
+ * (the store starts empty and not loading), so it does not fetch once before they load and again after. The transcript
+ * and its tree button share one request through the SWR key.
+ */
+export const useTranscriptTrajectory = (
+  traceId: string | undefined,
+  spans: TraceViewSpan[],
+  isSpansLoading: boolean,
+  isShared = false
+) => {
+  const { projectId } = useParams<{ projectId: string }>();
+  const { body, spanSet } = useTrajectoryRequest(spans);
 
   // The shared page has no project in its URL; its route finds the project from the share.
   const url = isShared
-    ? `/api/shared/traces/${traceId}/trajectory`
-    : `/api/projects/${projectId}/traces/${traceId}/trajectory`;
+    ? `/api/shared/traces/${traceId}/transcript`
+    : `/api/projects/${projectId}/traces/${traceId}/transcript`;
   const active = !!traceId && (isShared || !!projectId) && !isSpansLoading && body.llmSpans.length > 0;
   const { data, error, isValidating } = useSWR(
     active ? ["transcript-trajectory", url, traceId, spanSet] : null,

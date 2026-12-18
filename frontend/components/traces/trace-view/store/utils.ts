@@ -226,13 +226,12 @@ const buildPathInfo = (
 // Transcript List
 // ============================================================================
 
-const toLightweight = (span: TraceViewSpan): TraceViewListSpan => ({
+export const toLightweight = (span: TraceViewSpan): TraceViewListSpan => ({
   spanId: span.spanId,
   parentSpanId: span.parentSpanId,
   spanType: span.spanType,
   name: span.name,
   model: span.model,
-  path: span.path,
   startTime: span.startTime,
   endTime: span.endTime,
   inputTokens: span.inputTokens,
@@ -410,7 +409,6 @@ export const buildTranscriptListEntries = (
       type: "group",
       groupId,
       name: toolSpan?.name ?? groupSpans[0].name,
-      path: toolSpan?.path ?? "",
       firstSpan: lightSpans[0],
       firstLlmSpanId: firstLlm.spanId,
       lastLlmSpanId: lastLlm && lastLlm.spanId !== firstLlm.spanId ? lastLlm.spanId : null,

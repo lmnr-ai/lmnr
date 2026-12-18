@@ -53,7 +53,7 @@ export default function TraceControlBar({ trace, analyticsFeature = "sessions" }
 
   const handleTabChange = (next: ViewTab) => {
     // Session surfaces only offer tree/transcript (ViewToggle default tabs).
-    if (next === "custom") return;
+    if (next !== "tree" && next !== "transcript") return;
     if (next !== mode) {
       track(analyticsFeature, "view_switched", { from: mode, to: next, traceId: trace.id });
     }

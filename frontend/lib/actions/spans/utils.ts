@@ -272,11 +272,8 @@ const applyParentRewiring = (
   }
   return span.parentSpanId === "00000000-0000-0000-0000-000000000000" ? undefined : span.parentSpanId;
 };
-export const transformSpanWithEvents = (
-  span: Omit<TraceViewSpan, "attributes" | "events"> & {
-    attributes: string;
-    events?: { timestamp: number; name: string; attributes: string }[];
-  },
+export const transformSpan = (
+  span: Omit<TraceViewSpan, "attributes"> & { attributes: string },
   parentRewiring: Map<string, string | undefined>
 ): TraceViewSpan => {
   const parsedAttributes = tryParseJson(span.attributes) || {};
@@ -287,11 +284,6 @@ export const transformSpanWithEvents = (
     ...resolveSpanTokenDetails(span, parsedAttributes),
     parentSpanId: applyParentRewiring(span, parentRewiring),
     name: span.name,
-    events: (span.events || []).map((event) => ({
-      timestamp: event.timestamp,
-      name: event.name,
-      attributes: tryParseJson(event.attributes) || {},
-    })),
     collapsed: false,
   };
 };

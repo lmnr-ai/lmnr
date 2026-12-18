@@ -12,7 +12,7 @@ import {
   buildTraceViewAttributesExpression,
   createParentRewiring,
   spanTokenDetailColumns,
-  transformSpanWithEvents,
+  transformSpan,
 } from "@/lib/actions/spans/utils";
 import { executeQuery } from "@/lib/actions/sql";
 import { clickhouseClient } from "@/lib/clickhouse/client";
@@ -209,8 +209,6 @@ const fetchTraceSpans = async ({
       buildTraceViewAttributesExpression(),
       "model",
       "status",
-      "path",
-      "events",
     ],
     projectId,
     spanIds: spanIds.length > 0 ? spanIds : undefined,
@@ -221,12 +219,7 @@ const fetchTraceSpans = async ({
     orderBy,
   });
 
-  return executeQuery<
-    Omit<TraceViewSpan, "attributes" | "events"> & {
-      attributes: string;
-      events: { timestamp: number; name: string; attributes: string }[];
-    }
-  >({
+  return executeQuery<Omit<TraceViewSpan, "attributes"> & { attributes: string }>({
     query,
     parameters,
     projectId,
@@ -282,7 +275,7 @@ export async function getTraceSpans(input: z.infer<typeof GetTraceSpansSchema>):
         )
       : new Map<string, string | undefined>();
 
-  const transformedSpans = spans.map((span) => transformSpanWithEvents(span as any, parentRewiring));
+  const transformedSpans = spans.map((span) => transformSpan(span, parentRewiring));
 
   const result = aggregateSpanMetrics(transformedSpans);
 

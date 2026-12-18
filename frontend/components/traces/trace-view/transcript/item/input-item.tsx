@@ -10,9 +10,11 @@ interface InputItemProps {
   inGroup?: boolean;
   className?: string;
   startTime?: string;
+  /** Opens the message in its span. */
+  onClick?: () => void;
 }
 
-function InputItemInner({ text, inGroup, className, startTime }: InputItemProps) {
+function InputItemInner({ text, inGroup, className, startTime, onClick }: InputItemProps) {
   if (!text) return null;
 
   return (
@@ -22,10 +24,12 @@ function InputItemInner({ text, inGroup, className, startTime }: InputItemProps)
           "flex flex-col flex-1 min-w-0 py-2 pr-2 border-l-4 border-l-transparent gap-1 bg-blue-400/5",
           {
             "bg-transparent": inGroup,
+            "cursor-pointer transition-colors hover:bg-emphasis-1": onClick,
           },
           "pl-1",
           className
         )}
+        onClick={onClick}
       >
         <div className="flex gap-2 items-center min-w-0">
           <div className="flex items-center justify-center z-10 rounded shrink-0 bg-blue-400/70 w-5 h-5 min-w-5 min-h-5">
