@@ -1,8 +1,11 @@
 import { observe } from "@lmnr-ai/lmnr";
 
+import { resolveFeatureRoute } from "@/lib/ai/feature-model";
+import { LlmFeature } from "@/lib/ai/features";
 import { isAiProviderConfigured } from "@/lib/ai/model";
 import { cache, SPAN_RENDERING_KEY_CACHE_KEY } from "@/lib/cache";
 
+import { decidePreviewKeys, type PreviewStructure } from "./decision";
 import { tryDescriptiveHeuristicPreview, tryHeuristicPreview } from "./heuristic";
 import { generatePreviewKeys, type PreviewVariant } from "./prompts";
 import { matchProviderKey } from "./provider-keys";
@@ -190,6 +193,15 @@ async function applyCachedKeys(
   );
 }
 
+// The Decisions API needs a Gemini key: the feature route's profile when it is Gemini, else the env provider when it
+// is Gemini on Google's own endpoint. Null keeps the generative prompt.
+async function decisionApiKey(projectId: string): Promise<string | null> {
+  const route = await resolveFeatureRoute(LlmFeature.SPAN_PREVIEW_PROMPTS, projectId);
+  if (route) return route.profile.provider === "gemini" ? (route.secrets.apiKey ?? null) : null;
+  const envKey = process.env.LLM_API_KEY?.trim();
+  return process.env.LLM_PROVIDER === "gemini" && !process.env.LLM_BASE_URL?.trim() && envKey ? envKey : null;
+}
+
 async function generateKeysViaLlm(
   projectId: string,
   spans: ParsedSpan[]
@@ -208,7 +220,7 @@ async function generateKeysViaLlm(
 
     const seen = new Set<string>();
     const dedupedFingerprints: string[] = [];
-    const structures: Array<{ data: unknown; variant: PreviewVariant }> = [];
+    const structures: PreviewStructure[] = [];
     const fingerprintToSpans = new Map<string, ParsedSpan[]>();
 
     for (const span of spans) {
@@ -221,14 +233,17 @@ async function generateKeysViaLlm(
       if (!seen.has(span.fingerprint)) {
         seen.add(span.fingerprint);
         dedupedFingerprints.push(span.fingerprint);
-        structures.push({ data: span.parsedData, variant: span.variant });
+        structures.push({ data: span.parsedData, variant: span.variant, name: span.toolName ?? span.name });
       }
     }
 
     let generatedKeys: Array<string | null> = [];
     let llmError: string | null = null;
     try {
-      const raw = await generatePreviewKeys(structures, projectId);
+      const apiKey = await decisionApiKey(projectId).catch(() => null);
+      const raw = apiKey
+        ? (await decidePreviewKeys(structures, apiKey)).map((d) => d.template)
+        : await generatePreviewKeys(structures, projectId);
       generatedKeys = raw.slice(0, dedupedFingerprints.length);
     } catch (error) {
       llmError = error instanceof Error ? error.message : String(error);

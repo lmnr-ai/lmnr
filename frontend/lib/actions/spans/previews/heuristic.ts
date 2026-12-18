@@ -102,7 +102,7 @@ export const tryHeuristicPreview = (data: unknown): string | null => {
 
 // Strict allowlist of keys that carry the model's intent in natural language.
 // Must match the llm_tool_only prompt rules exactly.
-const DESCRIPTIVE_KEYS: readonly string[] = [
+export const DESCRIPTIVE_KEYS: readonly string[] = [
   "description",
   "summary",
   "title",

@@ -134,7 +134,7 @@ const STRUCTURED_FIELD_NAMES: ReadonlySet<string> = new Set([
 
 // True when an object looks like a flat key→value map (e.g. locale codes to
 // translations) rather than a structured response with known fields.
-const isDictionaryLike = (obj: Record<string, unknown>): boolean => {
+export const isDictionaryLike = (obj: Record<string, unknown>): boolean => {
   const keys = Object.keys(obj);
   if (keys.length < 3) return false;
   if (keys.some((k) => STRUCTURED_FIELD_NAMES.has(k))) return false;

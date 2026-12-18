@@ -34,7 +34,7 @@
     "@ai-sdk/amazon-bedrock": "5.0.135",
     "@ai-sdk/anthropic": "4.0.99",
     "@ai-sdk/azure": "4.0.119",
-    "@ai-sdk/google": "4.0.114",
+    "@ai-sdk/google": "4.0.143",
     "@ai-sdk/groq": "4.0.78",
     "@ai-sdk/mistral": "4.0.81",
     "@ai-sdk/openai": "4.0.111",
