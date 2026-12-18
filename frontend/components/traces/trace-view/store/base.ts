@@ -93,7 +93,7 @@ interface BaseTraceViewState {
   langGraph: boolean;
   sessionTime?: number;
   sessionStartTime?: number;
-  tab: "tree" | "transcript" | "custom";
+  tab: "tree" | "transcript" | "trajectory" | "custom";
   hasBrowserSession: boolean;
   showTreeContent: boolean;
   condensedTimelineEnabled: boolean;
@@ -145,6 +145,9 @@ interface BaseTraceViewState {
 
   /** One-shot scroll request: timeline click → transcript scrolls to group header. */
   scrollToGroupId: string | null;
+
+  /** Keys the span view: bumped after a view writes a message link (`#input-N`), so it remounts and lands there. */
+  messageLinkNonce: number;
 }
 
 interface BaseTraceViewActions {
@@ -188,6 +191,7 @@ interface BaseTraceViewActions {
   toggleTranscriptGroup: (groupId: string) => void;
   requestScrollToGroup: (groupId: string) => void;
   consumeScrollToGroup: () => void;
+  bumpMessageLink: () => void;
 
   getTreeSpans: () => TreeSpan[];
   getCondensedTimelineData: () => CondensedTimelineData;
@@ -221,7 +225,7 @@ export function createBaseTraceViewSlice<T extends BaseTraceViewStore>(
     browserSession: options?.initialTrace?.hasBrowserSession || false,
     sessionTime: undefined,
     sessionStartTime: undefined,
-    tab: "transcript",
+    tab: "trajectory",
     langGraph: false,
     hasBrowserSession: options?.initialTrace?.hasBrowserSession || false,
     showTreeContent: true,
@@ -255,6 +259,7 @@ export function createBaseTraceViewSlice<T extends BaseTraceViewStore>(
     // Transcript mode: IDs of groups the user has expanded (all collapsed by default)
     transcriptExpandedGroups: new Set<string>(),
     scrollToGroupId: null,
+    messageLinkNonce: 0,
 
     setHasBrowserSession: (hasBrowserSession: boolean) => set({ hasBrowserSession } as Partial<T>),
     setIsResizing: (isResizing: boolean) => set({ isResizing } as Partial<T>),
@@ -315,6 +320,7 @@ export function createBaseTraceViewSlice<T extends BaseTraceViewStore>(
     },
 
     requestScrollToGroup: (groupId: string) => set({ scrollToGroupId: groupId } as Partial<T>),
+    bumpMessageLink: () => set({ messageLinkNonce: get().messageLinkNonce + 1 } as Partial<T>),
     consumeScrollToGroup: () => {
       if (get().scrollToGroupId !== null) set({ scrollToGroupId: null } as Partial<T>);
     },

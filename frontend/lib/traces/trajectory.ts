@@ -63,16 +63,16 @@ export interface TranscriptTrajectory {
   details: Record<string, TrajectoryStepDetails>;
 }
 
-const TEXT_LENGTH = 2000;
+export const TEXT_LENGTH = 2000;
 
-const clip = (text: string, length: number) => (text.length > length ? `${text.slice(0, length)}…` : text);
+export const clip = (text: string, length: number) => (text.length > length ? `${text.slice(0, length)}…` : text);
 
-const joinText = (parts: TurnPart[], kind: "text" | "reasoning"): string | null => {
+export const joinText = (parts: TurnPart[], kind: "text" | "reasoning"): string | null => {
   const text = parts.flatMap((p) => (p.kind === kind && p.text.trim() ? [p.text.trim()] : [])).join("\n\n");
   return text || null;
 };
 
-const tryParse = (json: string): unknown => {
+export const tryParse = (json: string): unknown => {
   try {
     return JSON.parse(json);
   } catch {
@@ -92,6 +92,11 @@ export const argsPreview = (args: unknown): string => {
   return tryHeuristicPreview(args) ?? preview(args);
 };
 
+// The OpenAI Agents SDK stores a Responses output as the whole response, which the parsers recognize only on its own:
+// in an array its items read as a bare parts list.
+const isResponseObject = (value: unknown) =>
+  isPlainObject(value) && (value as { object?: unknown }).object === "response";
+
 /**
  * One step per LLM span with a stored output. A span's messages are parsed together: detection needs the whole payload
  * (an OpenAI choice only parses as part of an output). A span whose output is not in the trajectory has no step.
@@ -105,7 +110,9 @@ export const parseTrajectorySteps = (rows: TrajectoryOutputRow[]): TrajectorySte
 
   return [...bySpan].map(([spanId, spanRows]) => {
     const ordered = sortBy(spanRows, (r) => r.position);
-    const segment = processMessages(ordered.map((r) => normalizeSpanPayload(tryParse(r.message))));
+    const payloads = ordered.map((r) => normalizeSpanPayload(tryParse(r.message)));
+    const response = payloads.length === 1 && isResponseObject(payloads[0]);
+    const segment = processMessages(response ? payloads[0] : payloads);
     const messages = segment.messages.map((raw, index) => ({ raw, parts: normalizeMessage(segment, index)?.parts }));
     const parts = messages.flatMap((m) => m.parts ?? []);
     const unparsed = messages.flatMap((m) => (m.parts ? [] : [tryHeuristicPreview(m.raw)]));
@@ -113,7 +120,7 @@ export const parseTrajectorySteps = (rows: TrajectoryOutputRow[]): TrajectorySte
     const reasoning = text ? null : joinText(parts, "reasoning");
     return {
       spanId,
-      output: `[${ordered.map((r) => r.message).join(",")}]`,
+      output: response ? ordered[0].message : `[${ordered.map((r) => r.message).join(",")}]`,
       text,
       reasoning: reasoning && clip(reasoning, TEXT_LENGTH),
       toolCalls: parts.flatMap((p) => (p.kind === "tool-call" ? [{ id: p.id, name: p.name, args: p.args }] : [])),
@@ -121,8 +128,12 @@ export const parseTrajectorySteps = (rows: TrajectoryOutputRow[]): TrajectorySte
   });
 };
 
+// MCP tools are called as `mcp__<server>__<tool>` (Claude Code, Claude Agent SDK), while their spans carry the bare name.
 const namedLike = (span: TrajectoryToolSpan, name: string) =>
-  span.name === name || span.name.endsWith(` ${name}`) || span.name.endsWith(`.${name}`);
+  span.name === name ||
+  span.name.endsWith(` ${name}`) ||
+  span.name.endsWith(`.${name}`) ||
+  (name.startsWith("mcp__") && name.endsWith(`__${span.name}`));
 
 /**
  * Links each tool call to the TOOL span that ran it: first by call id, then, for the calls left, by the first unused
@@ -165,7 +176,8 @@ export const linkToolCalls = (
   }));
 };
 
-const callKey = (step: TrajectoryStep, index: number) => step.toolCalls[index].spanId ?? `${step.spanId}#${index}`;
+export const callKey = (step: TrajectoryStep, index: number) =>
+  step.toolCalls[index].spanId ?? `${step.spanId}#${index}`;
 
 /**
  * What to run through the span preview pipeline (`resolvePreviews`), keyed like its span ids: each output with text
@@ -218,4 +230,59 @@ export const assembleTranscriptTrajectory = (
     }
   }
   return { previews, details };
+};
+
+/** One step on screen whose text the trajectory view wants rendered: its output's text, and its calls by index. */
+export interface TrajectoryPreviewRequest {
+  spanId: string;
+  /** The LLM span's name, which the preview pipeline keys its cached templates on. */
+  name: string;
+  text: boolean;
+  calls: { key: string; index: number; name: string }[];
+}
+
+/** The requested outputs and call arguments as the preview pipeline's spans, named as the transcript names them. */
+export const planRequestedPreviews = (steps: TrajectoryStep[], requests: TrajectoryPreviewRequest[]) => {
+  const stepsBySpan = new Map(steps.map((step) => [step.spanId, step]));
+  const rawSpans: { spanId: string; data: string; name: string }[] = [];
+  const spanTypes: Record<string, string> = {};
+  for (const request of requests) {
+    const step = stepsBySpan.get(request.spanId);
+    if (!step) continue;
+    if (request.text && step.text) {
+      rawSpans.push({ spanId: step.spanId, data: step.output, name: request.name });
+      spanTypes[step.spanId] = "LLM";
+    }
+    for (const { key, index, name } of request.calls) {
+      const call = step.toolCalls[index];
+      if (!call) continue;
+      rawSpans.push({ spanId: key, data: JSON.stringify(call.args ?? {}), name });
+      spanTypes[key] = "TOOL";
+    }
+  }
+  return { rawSpans, spanTypes };
+};
+
+/**
+ * The requested text, keyed like the trajectory view's items: each call's arguments (rendered, else as parsed), and an
+ * output's text only where the render differs from the raw text the items already carry.
+ */
+export const trajectoryPreviews = (
+  steps: TrajectoryStep[],
+  requests: TrajectoryPreviewRequest[],
+  rendered: Record<string, string | null>
+): Record<string, string> => {
+  const stepsBySpan = new Map(steps.map((step) => [step.spanId, step]));
+  const previews: Record<string, string> = {};
+  for (const request of requests) {
+    const step = stepsBySpan.get(request.spanId);
+    if (!step) continue;
+    const text = request.text && step.text ? rendered[step.spanId] : null;
+    if (text && step.text && text !== clip(step.text, TEXT_LENGTH)) previews[step.spanId] = text;
+    for (const { key, index } of request.calls) {
+      const call = step.toolCalls[index];
+      if (call) previews[key] = rendered[key] || argsPreview(call.args);
+    }
+  }
+  return previews;
 };

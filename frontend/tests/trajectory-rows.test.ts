@@ -5,7 +5,9 @@ import {
   assembleTranscriptTrajectory,
   linkToolCalls,
   parseTrajectorySteps,
+  planRequestedPreviews,
   planTrajectoryPreviews,
+  trajectoryPreviews,
   type TrajectoryOutputRow,
   type TrajectoryStep,
 } from "@/lib/traces/trajectory";
@@ -110,6 +112,18 @@ describe("linkToolCalls", () => {
     assert.equal(describeStep(steps[0]), "a: search->t-search fetch");
   });
 
+  it("links an MCP call (`mcp__<server>__<tool>`) to the span named after the bare tool", () => {
+    const steps = linkToolCalls(
+      [step("a", openAiCall("call_1", "mcp__observability__query_sql"), openAiCall("call_2", "query_sql"))],
+      [{ spanId: "a", name: "llm", startTime: 100 }],
+      [
+        { spanId: "t-mcp", name: "query_sql", startTime: 120 },
+        { spanId: "t-local", name: "query_sql", startTime: 130 },
+      ]
+    );
+    assert.equal(describeStep(steps[0]), "a: mcp__observability__query_sql->t-mcp query_sql->t-local");
+  });
+
   it("matches by name in the order the LLM calls started, not the order of their outputs", () => {
     const steps = linkToolCalls(
       [step("late", openAiCall("x", "read")), step("early", openAiCall("y", "read"))],
@@ -184,6 +198,32 @@ describe("transcript previews", () => {
       b: { reasoning: null, toolCalls: [{ name: "ls", args: "path: src/, all: true" }] },
       c: { reasoning: "Nothing to click.", toolCalls: [{ name: "scroll", args: "{}" }] },
     });
+  });
+
+  it("renders only the requested outputs and calls, named as asked, and returns text only where the render changes it", () => {
+    const requests = [
+      {
+        spanId: "a",
+        name: "anthropic.messages",
+        text: true,
+        calls: [{ key: "tool-read", index: 0, name: "read_file" }],
+      },
+      { spanId: "b", name: "anthropic.messages", text: false, calls: [{ key: "b#0", index: 0, name: "ls" }] },
+    ];
+    const { rawSpans, spanTypes } = planRequestedPreviews(steps, requests);
+    assert.deepEqual(
+      rawSpans.map((s) => [s.spanId, s.name, spanTypes[s.spanId]]),
+      [
+        ["a", "anthropic.messages", "LLM"],
+        ["tool-read", "read_file", "TOOL"],
+        ["b#0", "ls", "TOOL"],
+      ]
+    );
+    assert.deepEqual(trajectoryPreviews(steps, requests, { a: "Reading it.", "tool-read": "src/a.py", "b#0": null }), {
+      "tool-read": "src/a.py",
+      "b#0": "path: src/, all: true",
+    });
+    assert.equal(trajectoryPreviews(steps, requests, { a: "Reading it (rendered)." }).a, "Reading it (rendered).");
   });
 
   it("falls back to the parsed text when the pipeline renders nothing", () => {

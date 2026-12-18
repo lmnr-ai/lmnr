@@ -24,8 +24,6 @@ const makeSpan = ({
   endTime: new Date(endMs).toISOString(),
   attributes: {},
   spanType: parentSpanId ? SpanType.TOOL : SpanType.DEFAULT,
-  path: spanId,
-  events: [],
   collapsed: false,
   inputTokens: 0,
   outputTokens: 0,

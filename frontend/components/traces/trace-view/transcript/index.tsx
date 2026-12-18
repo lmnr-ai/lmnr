@@ -1,4 +1,4 @@
-import { defaultRangeExtractor, type Range, useVirtualizer } from "@tanstack/react-virtual";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { isEmpty, times } from "lodash";
 import { ListTree } from "lucide-react";
 import { useParams } from "next/navigation";
@@ -17,6 +17,7 @@ import {
   filterToViewport,
   useReportVisibleTimeRange,
 } from "@/components/traces/trace-view/use-report-visible-time-range";
+import { useStickyGroupRange } from "@/components/traces/trace-view/use-sticky-group-range";
 import { useTraceViewTab } from "@/components/traces/trace-view/use-trace-view-tab";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton.tsx";
@@ -36,6 +37,7 @@ const NO_STEP_DETAILS = {};
 const TRAJECTORY_SPAN_TYPES = new Set(["LLM", "CACHED", "TOOL"]);
 
 const isGroupChildType = (type: FlatRow["type"]): boolean => type === "group-span" || type === "group-input";
+const isGroupChildRow = (row: FlatRow) => isGroupChildType(row.type);
 
 function getSpanIdsForRow(row: FlatRow, expandedGroups: Set<string>): string[] {
   switch (row.type) {
@@ -209,54 +211,11 @@ const Transcript = ({ onSpanSelect, isShared = false }: TranscriptProps) => {
     [flatRows]
   );
 
-  const stickyIndexes = useMemo(
-    () =>
-      flatRows.reduce<number[]>((acc, row, idx) => {
-        if (row.type === "group" && transcriptExpandedGroups.has(row.groupId)) acc.push(idx);
-        return acc;
-      }, []),
-    [flatRows, transcriptExpandedGroups]
+  const isExpandedHeader = useCallback(
+    (row: FlatRow) => row.type === "group" && transcriptExpandedGroups.has(row.groupId),
+    [transcriptExpandedGroups]
   );
-
-  const activeStickyIndexRef = useRef<number | null>(null);
-  const isActiveSticky = useCallback((index: number) => activeStickyIndexRef.current === index, []);
-
-  const rangeExtractor = useCallback(
-    (range: Range) => {
-      if (stickyIndexes.length === 0) {
-        activeStickyIndexRef.current = null;
-        return defaultRangeExtractor(range);
-      }
-      // The active sticky header is the most recent expanded-group header
-      // whose index is at or before the viewport start AND whose group's
-      // last child hasn't scrolled out yet. Once we've scrolled past the
-      // last row of the group, the header should un-stick.
-      let active: number | null = null;
-      for (let i = stickyIndexes.length - 1; i >= 0; i--) {
-        const headerIdx = stickyIndexes[i];
-        if (range.startIndex < headerIdx) continue;
-        // Find the index of the last row that belongs to this group
-        // (header itself or the trailing group-span/group-input rows).
-        let lastIdx = headerIdx;
-        for (let j = headerIdx + 1; j < flatRows.length; j++) {
-          const r = flatRows[j];
-          if (r.type === "group-span" || r.type === "group-input") {
-            lastIdx = j;
-          } else {
-            break;
-          }
-        }
-        if (range.startIndex <= lastIdx) {
-          active = headerIdx;
-        }
-        break;
-      }
-      activeStickyIndexRef.current = active;
-      const next = new Set([...(active !== null ? [active] : []), ...defaultRangeExtractor(range)]);
-      return [...next].sort((a, b) => a - b);
-    },
-    [stickyIndexes, flatRows]
-  );
+  const { rangeExtractor, isActiveSticky } = useStickyGroupRange(flatRows, isExpandedHeader, isGroupChildRow);
 
   const virtualizer = useVirtualizer({
     count: flatRows.length,
@@ -482,9 +441,10 @@ const Transcript = ({ onSpanSelect, isShared = false }: TranscriptProps) => {
             const needsSpacing = needsLlmTopSpacing(virtualRow.index);
             const activeSticky = isActiveSticky(virtualRow.index);
 
+            // `top`, not a transform: a transformed row breaks the sticky "Show less" inside it.
             const positionStyle: CSSProperties = activeSticky
               ? { position: "sticky", top: 0, background: "var(--color-surface)" }
-              : { position: "absolute", top: 0, transform: `translateY(${virtualRow.start}px)` };
+              : { position: "absolute", top: virtualRow.start };
 
             if (row.type === "group") {
               positionStyle.zIndex = activeSticky ? 10 : 1;

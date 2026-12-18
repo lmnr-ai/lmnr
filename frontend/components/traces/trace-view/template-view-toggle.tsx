@@ -9,6 +9,7 @@ import {
   type LucideIcon,
   PencilIcon,
   Plus,
+  Route,
 } from "lucide-react";
 import { type MouseEvent, useCallback, useState } from "react";
 
@@ -23,6 +24,7 @@ import { cn } from "@/lib/utils";
 const viewOptions: Partial<Record<ViewTab, { icon: LucideIcon; label: string }>> = {
   tree: { icon: ListTree, label: "Tree" },
   transcript: { icon: List, label: "Transcript" },
+  trajectory: { icon: Route, label: "Trajectory" },
 };
 
 // Shared CommandGroup heading styles use `**:` (grandchild) selectors, but cmdk
@@ -35,7 +37,7 @@ interface TemplateViewToggleProps {
   onTabChange: (tab: ViewTab) => void;
   showContent: boolean;
   onToggleContent: () => void;
-  /** Built-in view tabs listed in the "Default" group (tree/transcript). */
+  /** Built-in view tabs listed in the "Default" group. */
   viewTabs: ViewTab[];
 }
 

@@ -7,12 +7,12 @@ import ViewToggle, { type ViewTab } from "@/components/traces/trace-view/view-to
 import { track } from "@/lib/posthog";
 
 interface ViewDropdownProps {
-  /** Tabs offered in the dropdown. The shared trace page passes tree/transcript
-   *  only — Custom needs authenticated render-data access it doesn't have. */
+  /** Tabs offered in the dropdown. The shared trace page leaves out Custom, which
+   *  needs authenticated render-data access it doesn't have. */
   tabs?: ViewTab[];
 }
 
-export default function ViewDropdown({ tabs = ["tree", "transcript", "custom"] }: ViewDropdownProps) {
+export default function ViewDropdown({ tabs = ["trajectory", "transcript", "tree", "custom"] }: ViewDropdownProps) {
   const [tab, setTab] = useTraceViewTab();
   const { showTreeContent, setShowTreeContent } = useTraceViewBaseStore(
     (state) => ({
