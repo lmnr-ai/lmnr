@@ -4,6 +4,7 @@ import { Calendar, ExternalLink, Info, Loader2 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
+import RoleLocked from "@/components/settings/role-lock";
 import { SettingsSection, SettingsSectionHeader } from "@/components/settings/settings-section";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -215,9 +216,11 @@ export default function WorkspaceBilling({
 
     if (!canManageBilling || subscription?.cancelAtPeriodEnd) {
       return (
-        <Button variant="secondary" className="w-full h-8 text-xs" disabled>
-          {label}
-        </Button>
+        <RoleLocked lock={canManageBilling ? null : "admin"} className="flex w-full">
+          <Button variant="secondary" className="w-full h-8 text-xs" disabled>
+            {label}
+          </Button>
+        </RoleLocked>
       );
     }
 
@@ -325,6 +328,21 @@ export default function WorkspaceBilling({
                   cancelAtPeriodEnd={subscription.cancelAtPeriodEnd}
                   onError={setError}
                 />
+              )}
+              {!subscription.cancelAtPeriodEnd && !subscription.trialEnd && !isOwner && (
+                <div className="pt-2">
+                  <RoleLocked lock="owner">
+                    <div className="flex gap-2">
+                      <Button className="bg-secondary" variant="outline" disabled>
+                        Billing portal
+                        <ExternalLink className="h-3 w-3 ml-1.5" />
+                      </Button>
+                      <Button variant="outline" className="text-destructive-text border-destructive-border" disabled>
+                        Cancel plan
+                      </Button>
+                    </div>
+                  </RoleLocked>
+                </div>
               )}
               {!subscription.cancelAtPeriodEnd && !subscription.trialEnd && isOwner && (
                 <div className="pt-2 flex gap-2">

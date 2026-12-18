@@ -11,14 +11,12 @@ import {
   Key,
   KeyRound,
   ScrollText,
-  type LucideIcon,
   Settings2,
   ShieldCheck,
   Sparkles,
   Unplug,
   Users,
 } from "lucide-react";
-import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useMemo } from "react";
 
@@ -32,7 +30,6 @@ import RenameProject from "@/components/settings/rename-project";
 import RenderTemplates from "@/components/settings/render-templates";
 import { SettingsSectionHeader } from "@/components/settings/settings-section";
 import { ThemeToggle } from "@/components/theme/theme-toggle";
-import { Badge } from "@/components/ui/badge";
 import Header from "@/components/ui/header";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
@@ -40,8 +37,6 @@ import {
   SidebarContent,
   SidebarGroup,
   SidebarMenu,
-  SidebarMenuButton,
-  SidebarMenuItem,
   SidebarProvider,
   SidebarSectionLabel,
 } from "@/components/ui/sidebar";
@@ -69,6 +64,8 @@ import {
   type WorkspaceWithOptionalUsers,
   WorkspaceTier,
 } from "@/lib/workspaces/types";
+
+import SettingsMenuItem, { type SettingsMenu } from "./settings-menu-item";
 
 interface SharedSettingsProps {
   workspace: WorkspaceWithOptionalUsers;
@@ -145,14 +142,15 @@ const SharedSettings = ({
     if (section === "deployment") return !!featureFlags[Feature.DEPLOYMENT];
     if (section === "license") return !!license;
     if (section === "audit-log") return canViewAuditLog;
+    if (section === "workspace-general") return isOwner;
     return true;
   };
 
   const rawSection = searchParams.get("tab") as Section | null;
   const activeSection: Section = (() => {
     if (!rawSection || !VALID_SECTIONS.has(rawSection)) return "general";
-    // A real but feature-disabled workspace section (billing/deployment off) lands on the
-    // default workspace section, not the project General panel the URL never named.
+    // A real but disabled workspace section (feature flag off, or locked to the viewer's role)
+    // lands on the default workspace section, not the project General panel the URL never named.
     if (!isSectionEnabled(rawSection)) return "usage";
     return rawSection;
   })();
@@ -160,10 +158,8 @@ const SharedSettings = ({
   const sectionHref = (section: Section) => `/project/${projectId}/settings?tab=${section}`;
 
   const workspaceMenus = useMemo(() => {
-    const items: { label: string; section: Section; icon: LucideIcon }[] = [];
-    if (isOwner) {
-      items.push({ label: "General", section: "workspace-general", icon: Settings2 });
-    }
+    const items: SettingsMenu<Section>[] = [];
+    items.push({ label: "General", section: "workspace-general", icon: Settings2, lock: isOwner ? null : "owner" });
     items.push({ label: "Usage", section: "usage", icon: Activity });
     items.push({ label: "Team", section: "team", icon: Users });
     if (featureFlags[Feature.DEPLOYMENT]) {
@@ -178,13 +174,11 @@ const SharedSettings = ({
     if (license) {
       items.push({ label: "License", section: "license", icon: KeyRound });
     }
-    if (canViewAuditLog) {
-      items.push({ label: "Audit log", section: "audit-log", icon: ScrollText });
-    }
+    items.push({ label: "Audit log", section: "audit-log", icon: ScrollText, lock: canViewAuditLog ? null : "admin" });
     return items;
   }, [featureFlags, isOwner, license, canViewAuditLog]);
 
-  const projectMenus: { label: string; section: Section; icon: LucideIcon; badge?: string }[] = [
+  const projectMenus: SettingsMenu<Section>[] = [
     { label: "General", section: "general", icon: Settings2 },
     { label: "Project API Keys", section: "project-api-keys", icon: Key },
     { label: "Model costs", section: "model-costs", icon: DollarSign },
@@ -323,27 +317,12 @@ const SharedSettings = ({
                 <SidebarSectionLabel>Project settings</SidebarSectionLabel>
                 <SidebarMenu className="gap-0.5">
                   {projectMenus.map((m) => (
-                    <SidebarMenuItem className="h-7" key={m.section}>
-                      <SidebarMenuButton
-                        asChild
-                        className="flex h-7 items-center flex-1 hover:overlay-hover active:overlay-selected data-[active=true]:overlay-selected"
-                        isActive={activeSection === m.section}
-                        tooltip={m.label}
-                      >
-                        <Link href={sectionHref(m.section)}>
-                          <m.icon />
-                          <span>{m.label}</span>
-                          {m.badge && (
-                            <Badge
-                              variant="outline"
-                              className="h-5 px-1.5 text-[11px] font-normal border-primary/30 bg-primary/5 text-primary-text/80"
-                            >
-                              {m.badge}
-                            </Badge>
-                          )}
-                        </Link>
-                      </SidebarMenuButton>
-                    </SidebarMenuItem>
+                    <SettingsMenuItem
+                      key={m.section}
+                      menu={m}
+                      href={sectionHref(m.section)}
+                      isActive={activeSection === m.section}
+                    />
                   ))}
                 </SidebarMenu>
               </SidebarGroup>
@@ -352,19 +331,12 @@ const SharedSettings = ({
                 <SidebarSectionLabel>Workspace settings</SidebarSectionLabel>
                 <SidebarMenu className="gap-0.5">
                   {workspaceMenus.map((m) => (
-                    <SidebarMenuItem className="h-7" key={m.section}>
-                      <SidebarMenuButton
-                        asChild
-                        className="flex h-7 items-center flex-1 hover:overlay-hover active:overlay-selected data-[active=true]:overlay-selected"
-                        isActive={activeSection === m.section}
-                        tooltip={m.label}
-                      >
-                        <Link href={sectionHref(m.section)}>
-                          <m.icon />
-                          <span className="mr-2">{m.label}</span>
-                        </Link>
-                      </SidebarMenuButton>
-                    </SidebarMenuItem>
+                    <SettingsMenuItem
+                      key={m.section}
+                      menu={m}
+                      href={sectionHref(m.section)}
+                      isActive={activeSection === m.section}
+                    />
                   ))}
                 </SidebarMenu>
               </SidebarGroup>
