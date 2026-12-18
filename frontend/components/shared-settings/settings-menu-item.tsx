@@ -32,9 +32,8 @@ export default function SettingsMenuItem<S extends string>({ menu, href, isActiv
       <SidebarMenuItem className="h-7">
         <RoleLocked lock={menu.lock} side="right" className="flex w-full">
           <SidebarMenuButton aria-disabled className="flex h-7 items-center flex-1 opacity-50 pointer-events-none">
-            <Icon />
+            <Lock />
             <span className="mr-2">{menu.label}</span>
-            <Lock className="ml-auto size-3.5!" />
           </SidebarMenuButton>
         </RoleLocked>
       </SidebarMenuItem>
