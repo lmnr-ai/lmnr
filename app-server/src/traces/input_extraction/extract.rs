@@ -19,6 +19,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use super::generate::call_llm;
+use super::input::cap_head_tail;
 use super::regex::ApplyRegexResult;
 use super::self_tracing::SpanScope;
 use crate::cache::keys::USER_TASK_DIRECT_RESULT_CACHE_KEY;
@@ -39,6 +40,12 @@ const MAX_OUTPUT_TOKENS: i32 = 8192;
 /// Repeats of one text are mostly seconds apart, so a short TTL catches nearly
 /// all of them without holding a cache entry per extracted text for long.
 const DIRECT_RESULT_CACHE_TTL_SECONDS: u64 = 5 * 60;
+
+/// Head+tail cap on the text sent to the model (~16k tokens). The signposted
+/// text itself runs to 200k chars, and calls that large were 5% of direct
+/// extractions but over 40% of their spend, while the instruction sits at an end
+/// of the message and the middle is injected material.
+const DIRECT_INPUT_MAX_CHARS: usize = 64_000;
 
 const DIRECT_EXTRACTION_SYSTEM_PROMPT: &str = r#"# Task
 
@@ -63,6 +70,8 @@ Do not use "changes per message" as a proxy for "is the instruction". Ask instea
 Markup living INSIDE the instruction (HTML or markdown in a quoted PR body, bot comment, or pasted document) is part of its content, not scaffolding.
 
 The message may carry "== lmnr_part_separator ==" lines separating sibling message parts. Ignore them and do not reproduce them.
+
+A very long message is shortened to its beginning and end, with a "[... middle omitted ...]" line where text was cut. Do not reproduce that line.
 
 # Output
 
@@ -161,7 +170,7 @@ fn build_request(signposted_text: &str, project_id: Uuid) -> ProviderRequest {
         contents: vec![ProviderContent {
             role: Some("user".to_string()),
             parts: Some(vec![ProviderPart {
-                text: Some(signposted_text.to_string()),
+                text: Some(cap_head_tail(signposted_text, DIRECT_INPUT_MAX_CHARS).into_owned()),
                 ..Default::default()
             }]),
         }],
@@ -277,5 +286,23 @@ mod tests {
         let project_id = Uuid::new_v4();
         cache_direct_result(&cache, project_id, "text", &ApplyRegexResult::NoMatch).await;
         assert_eq!(cached_direct_result(&cache, project_id, "text").await, None);
+    }
+
+    #[test]
+    fn oversized_input_is_sent_head_and_tail() {
+        let text = format!("TASK{}END", "x".repeat(DIRECT_INPUT_MAX_CHARS * 3));
+        let request = build_request(&text, Uuid::new_v4());
+        let sent = request.contents[0].parts.as_ref().unwrap()[0]
+            .text
+            .clone()
+            .unwrap();
+        assert!(sent.starts_with("TASK") && sent.ends_with("END"));
+        assert!(sent.chars().count() <= DIRECT_INPUT_MAX_CHARS + 32);
+
+        let short = build_request("fix the bug", Uuid::new_v4());
+        assert_eq!(
+            short.contents[0].parts.as_ref().unwrap()[0].text.as_deref(),
+            Some("fix the bug")
+        );
     }
 }

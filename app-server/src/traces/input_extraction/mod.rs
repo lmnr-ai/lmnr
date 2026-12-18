@@ -24,6 +24,7 @@
 //!   - `fingerprint` — structural fingerprinting of user messages;
 //!   - `input` — last-turn collection, signpost join/split, prepared
 //!     input (`UserTaskInput`);
+//!   - `json_paths` — JSON payload lines → key paths for template versioning;
 //!   - `regex` — regex application (`fancy-regex`) and the regex cache;
 //!   - `generate` — the LLM call that generates an extraction regex;
 //!   - `lock` — per-trace winner arbitration (`UserTaskLockState`);
@@ -41,6 +42,7 @@ pub mod generate;
 pub mod generate_multi;
 pub mod inherit;
 pub mod input;
+pub mod json_paths;
 pub mod lock;
 pub mod messages;
 pub mod metadata;
