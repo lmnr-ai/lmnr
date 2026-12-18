@@ -26,6 +26,15 @@ const ARGUMENT_KEYS: ReadonlySet<string> = new Set([
   "action_input",
   "body",
 ]);
+// Like metadata, nothing under provider bookkeeping is a preview.
+const SKIPPED_KEYS: ReadonlySet<string> = new Set([
+  ...METADATA_KEYS,
+  "providerOptions",
+  "providerMetadata",
+  "service_tier",
+]);
+// A serialized null (Python's `None`) reads as text but says nothing.
+const NULL_TEXT = /^(none|null|undefined|nan)$/i;
 
 const DECISION_INPUT =
   "Laminar previews each step of an AI agent's trace in one line. Each question lists the fields of one step's " +
@@ -56,28 +65,30 @@ export interface PreviewDecision {
 }
 
 /**
- * Scalar leaves a Mustache path renders on every payload of this shape. Arrays of objects are read through their
- * first item; arrays of scalars (unstable order), nested dictionary-like maps, metadata and opaque values are left out.
+ * Text leaves a Mustache path renders on every payload of this shape, arrays read through their first item. Numbers
+ * and flags never make a preview, and a choice question has no "none": a shape without text goes to the heuristic.
+ * Metadata and provider bookkeeping (whole subtrees), nested dictionary-like maps, serialized nulls and opaque values
+ * are left out.
  */
 export const previewCandidates = (data: unknown): PreviewCandidate[] => {
   const out: PreviewCandidate[] = [];
   const walk = (value: unknown, path: string) => {
-    if (isString(value) || typeof value === "number" || typeof value === "boolean") {
-      const sample = String(value).replace(/\s+/g, " ").trim();
-      if (path && sample && !METADATA_KEYS.has(lastKey(path)) && !isOpaqueString(sample)) {
+    if (isString(value)) {
+      const sample = value.replace(/\s+/g, " ").trim();
+      if (path && sample && !NULL_TEXT.test(sample) && !isOpaqueString(sample)) {
         out.push({ path, sample: sample.slice(0, SAMPLE_CHARS) });
       }
       return;
     }
     if (Array.isArray(value)) {
-      if (isPlainObject(value[0])) walk(value[0], `${path}.0`);
+      walk(value[0], `${path}.0`);
       return;
     }
     if (!isPlainObject(value)) return;
     const obj = value as Record<string, unknown>;
     if (path !== "" && !ARGUMENT_KEYS.has(lastKey(path)) && isDictionaryLike(obj)) return;
     for (const [key, child] of Object.entries(obj)) {
-      if (MUSTACHE_NAME.test(key)) walk(child, path ? `${path}.${key}` : key);
+      if (MUSTACHE_NAME.test(key) && !SKIPPED_KEYS.has(key)) walk(child, path ? `${path}.${key}` : key);
     }
   };
   walk(Array.isArray(data) ? data[0] : data, "");

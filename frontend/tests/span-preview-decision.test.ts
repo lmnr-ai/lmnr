@@ -25,7 +25,7 @@ const mockDecisions = (choices: Record<string, string>) =>
 describe("span preview decisions", () => {
   afterEach(() => mock.restoreAll());
 
-  it("offers readable fields only, reading tool arguments as a struct", () => {
+  it("offers text fields only, reading tool arguments as a struct", () => {
     const paths = (data: unknown) => previewCandidates(data).map((c) => c.path);
     assert.deepStrictEqual(
       paths({
@@ -34,11 +34,16 @@ describe("span preview decisions", () => {
         name: "plan",
         note: "",
         extra: BLOB,
+        count: 3,
+        done: true,
+        delta: { function_call: "None" },
+        usage: { inference_geo: "us" },
+        providerOptions: { openai: { itemId: "msg_1" } },
         tags: ["a", "b"],
         tasks: { a: "x", b: "y", c: "z" },
         steps: [{ title: "Open settings" }],
       }),
-      ["name", "steps.0.title"]
+      ["name", "tags.0", "steps.0.title"]
     );
     assert.deepStrictEqual(paths({ ticker: "AAPL", start: "2026-01-01", interval: "1d" }), [
       "ticker",
@@ -62,7 +67,7 @@ describe("span preview decisions", () => {
         { data: { id: "x", command: "git status" } },
         { data: { id: "x" } },
         { data: { name: "Bash", input: { command: "ls", description: "List files" } }, name: "Bash" },
-        { data: [{ output: [{ text: "hi" }], status: "done", step: 2 }] },
+        { data: [{ output: [{ text: "hi" }], label: "greeting", status: "done", step: 2 }] },
       ],
       "key"
     );
