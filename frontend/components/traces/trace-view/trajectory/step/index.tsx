@@ -5,8 +5,8 @@ import { type StepRow } from "@/components/traces/trace-view/trajectory/build-st
 import SpanStats from "@/components/traces/trace-view/trajectory/step/span-stats";
 import StepOutput from "@/components/traces/trace-view/trajectory/step/step-output";
 import ToolCall from "@/components/traces/trace-view/trajectory/step/tool-call";
+import SubagentFrame from "@/components/traces/trace-view/trajectory/subagent/frame";
 import { CollapsedTextWithMore } from "@/components/traces/trace-view/transcript/collapsed-text-with-more";
-import { GroupChildWrapper } from "@/components/traces/trace-view/transcript/item";
 import { getSpanDisplayName } from "@/components/traces/trace-view/utils";
 import { SpanType } from "@/lib/traces/types";
 import { cn } from "@/lib/utils";
@@ -87,7 +87,7 @@ function Step({ row, selectedSpanId, onSelectSpanId, onOpenMessage }: StepProps)
       )}
     </div>
   );
-  return row.groupId ? <GroupChildWrapper isLast={row.isLast}>{content}</GroupChildWrapper> : content;
+  return row.groupId ? <SubagentFrame isLast={row.isLast}>{content}</SubagentFrame> : content;
 }
 
 export default memo(Step);

@@ -2,8 +2,8 @@ import { type VirtualItem } from "@tanstack/react-virtual";
 import { type CSSProperties } from "react";
 
 import { stepSpanIds, type ViewRow } from "@/components/traces/trace-view/trajectory/build-steps";
-import GroupRow from "@/components/traces/trace-view/trajectory/group-row";
 import Step from "@/components/traces/trace-view/trajectory/step";
+import SubagentHeader from "@/components/traces/trace-view/trajectory/subagent";
 import { cn } from "@/lib/utils";
 
 interface TrajectoryListRowProps {
@@ -31,11 +31,11 @@ export default function TrajectoryListRow({
   onOpenMessage,
   onToggleGroup,
 }: TrajectoryListRowProps) {
-  // `top`, not a transform: a transformed row breaks the sticky "Show less" inside it.
+  // `top`, not a transform: a transformed row breaks the sticky "Show less" inside it. Every row is its own stacking
+  // context, so the icons' z-index stays under a pinned subagent header.
   const position: CSSProperties = sticky
     ? { position: "sticky", top: 0, background: "var(--color-surface)", zIndex: 10 }
-    : { position: "absolute", top: virtualRow.start };
-  if (row.type === "group" && !sticky) position.zIndex = 1;
+    : { position: "absolute", top: virtualRow.start, zIndex: row.type === "group" ? 1 : 0 };
 
   return (
     <div
@@ -44,9 +44,9 @@ export default function TrajectoryListRow({
       style={{ ...position, left: 0, width: "100%" }}
       className={cn({
         "pt-3": row.type === "group",
-        "pb-1": collapsed || (row.type === "step" && !!row.isLast),
-        // A subagent hangs under the step text column (padding, icon and gap, less the card's margin).
-        "pl-8": row.type === "group" || !!row.groupId,
+        "pb-1": collapsed,
+        // A subagent hangs under the step text column: the row's padding, the icon and the gap.
+        "pl-10": row.type === "group" || !!row.groupId,
       })}
     >
       {row.type === "step" ? (
@@ -57,7 +57,7 @@ export default function TrajectoryListRow({
           onOpenMessage={onOpenMessage}
         />
       ) : (
-        <GroupRow row={row} collapsed={collapsed} onToggleGroup={onToggleGroup} />
+        <SubagentHeader row={row} collapsed={collapsed} onToggleGroup={onToggleGroup} />
       )}
     </div>
   );
