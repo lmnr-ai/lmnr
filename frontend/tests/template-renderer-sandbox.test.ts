@@ -20,3 +20,16 @@ test("CSP frame-src lists no host that serves user-uploaded pages", () => {
   const config = readFileSync(join(__dirname, "../next.config.ts"), "utf8");
   assert.equal(config.match(/frame-src ([^;]*);/)?.[1], "'self' https://www.youtube-nocookie.com");
 });
+
+// An unpinned import URL resolves to whatever the CDN serves as "latest" when a viewer opens the
+// template, so a hijacked or broken release would run in every viewer's renderer with no change here.
+test("every template renderer import is pinned to an exact version", () => {
+  const source = readFileSync(RENDERER, "utf8");
+  const importMap = source.match(/<script type="importmap">([\s\S]*?)<\/script>/)?.[1];
+  assert.ok(importMap, "import map not found");
+  const urls = Object.values(JSON.parse(importMap).imports as Record<string, string>);
+  assert.ok(urls.length > 0);
+  for (const url of urls) {
+    assert.match(url, /^https:\/\/esm\.sh\/(@[^/@]+\/)?[^/@]+@\d+\.\d+\.\d+(\/|$)/, `${url} is not pinned`);
+  }
+});
