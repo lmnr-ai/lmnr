@@ -88,8 +88,10 @@ export const NotificationRow = ({
         </span>
         <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
           {[...source(formatted), formatRelativeTime(notification.createdAt)].join(" · ")}
-          {isUnread && <span className="ml-auto size-1.5 rounded-full bg-orange-500 shrink-0" />}
         </span>
+      </div>
+      <div className="flex h-[18px] w-1.5 shrink-0 items-center">
+        {isUnread && <span className="size-1.5 rounded-full bg-orange-500" />}
       </div>
     </>
   );
