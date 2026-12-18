@@ -47,10 +47,11 @@ Both handlers are idempotent and rely on RabbitMQ for delivery: a handler acks o
 3. **Copy.** Reads which of the batch's items are still `pending` (a repeated message skips the rest), fetches them, then for each:
    1. Claim it `pending → copying`, setting `start_time`, right before publishing (see Idempotency). A trace the source failed to return, or a lost claim (another delivery, a cancel), fails or skips it without publishing.
    2. Write it through the sink.
-   3. Mark it `copied`, which is terminal. Not gated on `copying`: if the sweep failed the item meanwhile (a publish slower than the stuck timeout), the spans are stored anyway, so `copied` replaces that `failed`.
+   3. Mark it `copied`, which is terminal. Not gated on `copying`: if the sweep failed the item meanwhile (a publish slower than the stuck timeout), the spans are stored anyway, so `copied` replaces that `failed`. The mark is retried in place (`retried`, 4 tries over ~7 s): a redelivered `Copy` reads only `pending` items, so requeueing can't record a stored trace.
    4. After the batch, complete the import if nothing is `pending` or `copying`. Every handler checks after its own writes commit, so the last one to finish sees the rest.
 4. **Sweep** (`sweep.rs`, every `TRACE_IMPORT_SWEEP_INTERVAL_SECS` on each consumer replica) covers only workers that died mid-publish:
    - Fails items `copying` for longer than `TRACE_IMPORT_STUCK_TIMEOUT_SECS` since their claim. A redelivered `Copy` can't take them over: they are no longer `pending`, and their spans may be partly stored.
+   - Nothing refreshes a claim while its publish runs, so the sweep can't tell a dead worker from a publish blocked past the timeout (RabbitMQ blocking publishers). Accepted: that item is failed and its import may complete; when the publish finishes, the item flips to `copied`, but the import's `completed` / `finished_at` came early. No spans are lost or duplicated. A heartbeat around `write_trace` would close it.
    - Completes imports with nothing pending or copying.
 - Credentials are dropped on completion, failure and cancel.
 

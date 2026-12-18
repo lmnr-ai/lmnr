@@ -4,7 +4,7 @@
 //! Both handlers are idempotent, so a message RabbitMQ redelivers after a
 //! worker died is simply handled again.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, time::Duration};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -26,6 +26,9 @@ use crate::{
     utils::limits::get_workspace_bytes_limit_exceeded,
     worker::{HandlerError, MessageHandler},
 };
+
+/// Tries of a write no redelivery can repair, 1 s apart and doubling.
+const RETRIED_WRITE_ATTEMPTS: u32 = 4;
 
 pub struct TraceImportHandler {
     pub ingest: IngestContext,
@@ -199,13 +202,17 @@ impl TraceImportHandler {
             return Ok(());
         }
         match write_trace(&self.ingest, import.project_id, import.id, &trace).await {
-            Ok(written) => imports_db::mark_item_copied(
-                pool,
-                import.id,
-                &item.source_trace_id,
-                written.span_count as i32,
-                written.start_time,
-            )
+            // Retried here: a redelivered `Copy` only reads `pending` items,
+            // so it can't record a trace that is already stored.
+            Ok(written) => retried(|| {
+                imports_db::mark_item_copied(
+                    pool,
+                    import.id,
+                    &item.source_trace_id,
+                    written.span_count as i32,
+                    written.start_time,
+                )
+            })
             .await
             .map_err(HandlerError::transient),
             Err(e) => {
@@ -238,6 +245,23 @@ impl TraceImportHandler {
         .await
         .map_err(HandlerError::transient)
     }
+}
+
+async fn retried<F, Fut>(mut write: F) -> anyhow::Result<()>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = anyhow::Result<()>>,
+{
+    let mut delay = Duration::from_secs(1);
+    for _ in 1..RETRIED_WRITE_ATTEMPTS {
+        match write().await {
+            Ok(()) => return Ok(()),
+            Err(e) => log::warn!("Trace import write failed, retrying in {delay:?}: {e:?}"),
+        }
+        tokio::time::sleep(delay).await;
+        delay *= 2;
+    }
+    write().await
 }
 
 /// The fetched trace with its start, or the message stored on the failed
@@ -298,4 +322,39 @@ async fn sample_traces(
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use super::*;
+
+    async fn calls_until(succeeds_on: u32) -> (anyhow::Result<()>, u32) {
+        let calls = AtomicU32::new(0);
+        let result = retried(|| async {
+            let call = calls.fetch_add(1, Ordering::SeqCst) + 1;
+            if call >= succeeds_on {
+                Ok(())
+            } else {
+                Err(anyhow::anyhow!("connection reset"))
+            }
+        })
+        .await;
+        (result, calls.load(Ordering::SeqCst))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_retried_write_stops_at_the_first_success() {
+        let (result, calls) = calls_until(3).await;
+        assert!(result.is_ok());
+        assert_eq!(calls, 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_retried_write_gives_up_after_its_attempts() {
+        let (result, calls) = calls_until(u32::MAX).await;
+        assert!(result.is_err());
+        assert_eq!(calls, RETRIED_WRITE_ATTEMPTS);
+    }
 }
