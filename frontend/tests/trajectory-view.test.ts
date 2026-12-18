@@ -92,6 +92,40 @@ describe("buildTrajectoryItems", () => {
     ]);
   });
 
+  it("reads an OpenAI Responses output stored as the whole response object (OpenAI Agents SDK)", () => {
+    const response = (output: unknown[]) => ({ id: "resp_1", object: "response", model: "gpt-4o-mini", output });
+    const rows = conversation([
+      ["a", false, "user", { role: "user", content: "Analyse NVDA" }],
+      [
+        "a",
+        true,
+        "assistant",
+        response([
+          { type: "function_call", call_id: "c1", name: "web_search", arguments: '{"query":"NVDA financials"}' },
+          { type: "function_call", call_id: "c2", name: "stock_lookup", arguments: '{"ticker":"NVDA"}' },
+        ]),
+      ],
+      [
+        "b",
+        true,
+        "assistant",
+        response([{ type: "message", role: "assistant", content: [{ type: "output_text", text: "Buy" }] }]),
+      ],
+    ]);
+
+    const toolSpans = [
+      { spanId: "s1", name: "web_search", startTime: 5 },
+      { spanId: "s2", name: "stock_lookup", startTime: 6 },
+    ];
+    assert.deepStrictEqual(itemsOf(rows, toolSpans).map(describeItem), [
+      "user@a: Analyse NVDA",
+      "llm@a: ()",
+      "tool@a web_search->s1",
+      "tool@a stock_lookup->s2",
+      "llm@b: Buy",
+    ]);
+  });
+
   it("skips tool results, whatever role they were stored under, and keeps a mixed message's text", () => {
     const call = (id: string, name: string, args: string) => ({
       id,
