@@ -4,8 +4,9 @@ import { experimental_decide } from "ai";
 import { chunk, isPlainObject, isString, mapValues } from "lodash";
 
 import { DESCRIPTIVE_KEYS } from "./heuristic";
-import type { PreviewVariant } from "./prompts";
 import { isDictionaryLike, isOpaqueString, METADATA_KEYS } from "./utils";
+
+export type PreviewVariant = "generic" | "llm_tool_only";
 
 const DECISION_MODEL = "gemini-decision-2";
 // Decisions API limits: 2-255 options per choice question, option ids up to 128 chars, 1,000 questions per request.

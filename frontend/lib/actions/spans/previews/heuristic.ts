@@ -87,8 +87,8 @@ const firstNonMetaLeaf = (value: unknown): string | null => {
 };
 
 /**
- * Fallback preview used when no AI provider is configured or LLM-key
- * generation fails. Searches for keys in `PRIORITY_KEYS` order, then falls
+ * Fallback preview used when there is no Gemini key or the decision gives
+ * no key. Searches for keys in `PRIORITY_KEYS` order, then falls
  * back to the first non-metadata primitive leaf. Not cached.
  */
 export const tryHeuristicPreview = (data: unknown): string | null => {
@@ -101,7 +101,6 @@ export const tryHeuristicPreview = (data: unknown): string | null => {
 };
 
 // Strict allowlist of keys that carry the model's intent in natural language.
-// Must match the llm_tool_only prompt rules exactly.
 export const DESCRIPTIVE_KEYS: readonly string[] = [
   "description",
   "summary",
@@ -119,8 +118,8 @@ export const DESCRIPTIVE_KEYS: readonly string[] = [
 /**
  * Fallback for the LLM-output tool-only case. Strict allowlist only:
  * returns the first non-empty value under one of DESCRIPTIVE_KEYS, or null.
- * No fallback to other fields — matches the prompt's rules so cached and
- * non-cached paths produce the same shape.
+ * No fallback to other fields: the same allowlist decision.ts picks tool-only
+ * fields from, so cached and uncached previews match.
  */
 export const tryDescriptiveHeuristicPreview = (data: unknown): string | null => {
   const parsed = deepParseJson(data);

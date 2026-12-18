@@ -2,12 +2,10 @@ import { observe } from "@lmnr-ai/lmnr";
 
 import { resolveFeatureRoute } from "@/lib/ai/feature-model";
 import { LlmFeature } from "@/lib/ai/features";
-import { isAiProviderConfigured } from "@/lib/ai/model";
 import { cache, SPAN_RENDERING_KEY_CACHE_KEY } from "@/lib/cache";
 
-import { decidePreviewKeys, type PreviewStructure } from "./decision";
+import { decidePreviewKeys, type PreviewStructure, type PreviewVariant } from "./decision";
 import { tryDescriptiveHeuristicPreview, tryHeuristicPreview } from "./heuristic";
-import { generatePreviewKeys, type PreviewVariant } from "./prompts";
 import { matchProviderKey } from "./provider-keys";
 import { extractToolsIfToolOnly } from "./tool-detection";
 import { classifyPayload, detectOutputStructure, generateFingerprint, validateMustacheKey } from "./utils";
@@ -194,7 +192,7 @@ async function applyCachedKeys(
 }
 
 // The Decisions API needs a Gemini key: the feature route's profile when it is Gemini, else the env provider when it
-// is Gemini on Google's own endpoint. Null keeps the generative prompt.
+// is Gemini on Google's own endpoint. Null leaves previews to the heuristic.
 async function decisionApiKey(projectId: string): Promise<string | null> {
   const route = await resolveFeatureRoute(LlmFeature.SPAN_PREVIEW_PROMPTS, projectId);
   if (route) return route.profile.provider === "gemini" ? (route.secrets.apiKey ?? null) : null;
@@ -202,20 +200,20 @@ async function decisionApiKey(projectId: string): Promise<string | null> {
   return process.env.LLM_PROVIDER === "gemini" && !process.env.LLM_BASE_URL?.trim() && envKey ? envKey : null;
 }
 
-async function generateKeysViaLlm(
-  projectId: string,
+async function decideKeys(
+  apiKey: string,
   spans: ParsedSpan[]
 ): Promise<{
   resolved: Record<string, string | null>;
   unresolved: ParsedSpan[];
   keysToSave: Array<{ fingerprint: string; key: string }>;
 }> {
-  return observe({ name: "previews:generate-mustache-keys", input: { spans } }, async () => {
+  return observe({ name: "previews:decide-keys", input: { spans } }, async () => {
     const resolved: Record<string, string | null> = {};
     const keysToSave: Array<{ fingerprint: string; key: string }> = [];
 
     if (spans.length === 0) {
-      return { resolved, unresolved: [], keysToSave, llmCalled: false, generatedKeys: [] };
+      return { resolved, unresolved: [], keysToSave };
     }
 
     const seen = new Set<string>();
@@ -237,17 +235,7 @@ async function generateKeysViaLlm(
       }
     }
 
-    let generatedKeys: Array<string | null> = [];
-    let llmError: string | null = null;
-    try {
-      const apiKey = await decisionApiKey(projectId).catch(() => null);
-      const raw = apiKey
-        ? (await decidePreviewKeys(structures, apiKey)).map((d) => d.template)
-        : await generatePreviewKeys(structures, projectId);
-      generatedKeys = raw.slice(0, dedupedFingerprints.length);
-    } catch (error) {
-      llmError = error instanceof Error ? error.message : String(error);
-    }
+    const generatedKeys = (await decidePreviewKeys(structures, apiKey)).map((d) => d.template);
 
     const unresolved: ParsedSpan[] = [];
     const skippedKeys: Array<{ fingerprint: string; key: string; groupSize: number }> = [];
@@ -288,8 +276,6 @@ async function generateKeysViaLlm(
       resolved,
       unresolved,
       keysToSave,
-      llmCalled: true,
-      llmError,
       uniqueFingerprints: dedupedFingerprints.length,
       generatedNonNullKeys: generatedKeys.filter((k) => !!k).length,
       keysSkippedNoValidRender: skippedKeys,
@@ -390,7 +376,7 @@ export interface ResolveOptions {
   skipGeneration?: boolean;
 }
 
-// Pipeline: classify → cache lookup → LLM generation (if configured) →
+// Pipeline: classify → cache lookup → Gemini Decision (with a Gemini key) →
 // heuristic fallback → assemble per-tool results back into per-span previews.
 export async function resolvePreviews(
   rawSpans: Array<{ spanId: string; data: string; name: string }>,
@@ -417,7 +403,7 @@ export async function resolvePreviews(
           inlineResolved: inlineResolvedCount,
           needsProcessing: 0,
           cacheResolved: 0,
-          llmResolved: 0,
+          decisionResolved: 0,
           heuristicResolved: 0,
           unresolved: 0,
           path: "inline-only",
@@ -427,27 +413,26 @@ export async function resolvePreviews(
       const { resolved: cacheResolved, uncached } = await applyCachedKeys(projectId, needsProcessing);
       let keyResolved: Record<string, string | null> = { ...cacheResolved };
       const cacheResolvedCount = Object.keys(cacheResolved).length;
-      let llmResolvedCount = 0;
+      let decisionResolvedCount = 0;
       let heuristicResolvedCount = 0;
-      let path: "cache-only" | "llm" | "heuristic-fallback" = "cache-only";
+      let path: "cache-only" | "decision" | "heuristic-fallback" = "cache-only";
 
       if (uncached.length > 0) {
-        const aiConfigured = isAiProviderConfigured();
-        const llmAvailable = !skipGeneration && aiConfigured;
+        const apiKey = skipGeneration ? null : await decisionApiKey(projectId).catch(() => null);
 
-        if (!llmAvailable) {
+        if (!apiKey) {
           path = "heuristic-fallback";
           const heuristic = applyHeuristicFallback(uncached);
           heuristicResolvedCount = Object.values(heuristic).filter((v) => v !== null).length;
           keyResolved = { ...keyResolved, ...heuristic };
         } else {
-          path = "llm";
-          const { resolved: llmResolved, unresolved, keysToSave } = await generateKeysViaLlm(projectId, uncached);
-          llmResolvedCount = Object.keys(llmResolved).length;
+          path = "decision";
+          const { resolved: decided, unresolved, keysToSave } = await decideKeys(apiKey, uncached);
+          decisionResolvedCount = Object.keys(decided).length;
           await saveRenderingKeys(projectId, keysToSave);
           const heuristic = applyHeuristicFallback(unresolved);
           heuristicResolvedCount = Object.values(heuristic).filter((v) => v !== null).length;
-          keyResolved = { ...keyResolved, ...llmResolved, ...heuristic };
+          keyResolved = { ...keyResolved, ...decided, ...heuristic };
         }
       }
 
@@ -460,7 +445,7 @@ export async function resolvePreviews(
         inlineResolved: inlineResolvedCount,
         needsProcessing: needsProcessing.length,
         cacheResolved: cacheResolvedCount,
-        llmResolved: llmResolvedCount,
+        decisionResolved: decisionResolvedCount,
         heuristicResolved: heuristicResolvedCount,
         unresolved: Object.values(previews).filter((v) => v === null).length,
       };
