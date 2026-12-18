@@ -1,4 +1,4 @@
-import { isEmpty, isNil, isPlainObject, isString, last, map, mapValues, range, sumBy } from "lodash";
+import { isEmpty, isNil, isPlainObject, isString, map, mapValues, range, sumBy } from "lodash";
 import Mustache from "mustache";
 
 import { deepParseJson } from "@/lib/actions/common/utils.ts";
@@ -53,8 +53,8 @@ export { type ProviderHint };
 export const detectOutputStructure = (data: unknown): ProviderHint => detectProvider(data);
 
 // ---------------------------------------------------------------------------
-// Key classification — used by fingerprinting, path flattening, and
-// consumed by the heuristic module.
+// Key classification — used by fingerprinting, decision candidates and the
+// heuristic module.
 // ---------------------------------------------------------------------------
 
 export const METADATA_KEYS: ReadonlySet<string> = new Set([
@@ -134,7 +134,7 @@ const STRUCTURED_FIELD_NAMES: ReadonlySet<string> = new Set([
 
 // True when an object looks like a flat key→value map (e.g. locale codes to
 // translations) rather than a structured response with known fields.
-const isDictionaryLike = (obj: Record<string, unknown>): boolean => {
+export const isDictionaryLike = (obj: Record<string, unknown>): boolean => {
   const keys = Object.keys(obj);
   if (keys.length < 3) return false;
   if (keys.some((k) => STRUCTURED_FIELD_NAMES.has(k))) return false;
@@ -171,59 +171,6 @@ const describeShape = (value: unknown): string => {
 
 /** Deterministic schema fingerprint for cache lookups. */
 export const generateFingerprint = (spanName: string, data: unknown): string => `${spanName}:${describeShape(data)}`;
-
-// ---------------------------------------------------------------------------
-// Path flattening — used to build the LLM prompt
-// ---------------------------------------------------------------------------
-
-const SAMPLE_VALUE_MAX_CHARS = 80;
-
-// Short, single-line sample of a scalar value for the LLM prompt. Collapses
-// whitespace so multi-line strings don't blow up the flattened path output.
-const formatSample = (value: string | number | boolean): string => {
-  const raw = typeof value === "string" ? value : String(value);
-  const collapsed = raw.replace(/\s+/g, " ").trim();
-  if (collapsed.length === 0) return '""';
-  const truncated =
-    collapsed.length > SAMPLE_VALUE_MAX_CHARS ? `${collapsed.slice(0, SAMPLE_VALUE_MAX_CHARS)}…` : collapsed;
-  return typeof value === "string" ? `"${truncated.replace(/"/g, '\\"')}"` : truncated;
-};
-
-export const flattenPaths = (data: unknown): string[] => {
-  const paths: string[] = [];
-
-  const walk = (value: unknown, prefix: string): void => {
-    if (isNil(value)) return;
-
-    if (isString(value) || typeof value === "number" || typeof value === "boolean") {
-      const lastKey = last(prefix.split("."))?.replace(/\[\]$/, "") ?? "";
-      let tag = METADATA_KEYS.has(lastKey) ? " [meta]" : IDENTIFIER_KEYS.has(lastKey) ? " [id]" : "";
-      if (!tag && isString(value) && isOpaqueString(value)) tag = " [meta]";
-      const sample = tag === " [meta]" ? "" : ` = ${formatSample(value)}`;
-      paths.push(`${prefix}: ${typeof value}${tag}${sample}`);
-      return;
-    }
-
-    if (Array.isArray(value)) {
-      if (!isEmpty(value)) walk(value[0], `${prefix}[]`);
-      return;
-    }
-
-    if (isPlainObject(value)) {
-      const obj = value as Record<string, unknown>;
-      if (isDictionaryLike(obj)) {
-        paths.push(`${prefix}{*}: ${typeof obj[Object.keys(obj)[0]]}`);
-        return;
-      }
-      for (const key of Object.keys(obj)) {
-        walk(obj[key], prefix ? `${prefix}.${key}` : key);
-      }
-    }
-  };
-
-  walk(data, "");
-  return paths;
-};
 
 // ---------------------------------------------------------------------------
 // Mustache rendering
