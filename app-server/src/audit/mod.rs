@@ -184,6 +184,10 @@ pub struct AuditEventInput {
     pub user_agent: Option<String>,
     #[serde(default)]
     pub metadata: Option<Value>,
+    /// The API, CLI or MCP credential the call came with (`AuthContext::audit_credential`),
+    /// stored as `metadata.credential`. Never read from the internal route's body.
+    #[serde(skip)]
+    pub credential: Option<Value>,
 }
 
 impl AuditEventInput {
@@ -208,6 +212,7 @@ impl AuditEventInput {
             ip: None,
             user_agent: None,
             metadata: None,
+            credential: None,
         }
     }
 }
@@ -298,6 +303,9 @@ async fn enrich(
 ) -> anyhow::Result<AuditEvent> {
     let scope = resolve_scope(db.clone(), cache.clone(), &input).await?;
     sql::storable_metadata(&db.pool, cache, &mut input).await;
+    if let Some(credential) = input.credential.take() {
+        add_credential(&mut input.metadata, credential);
+    }
 
     let (actor_type, actor_id, actor_label, actor_owner_user_id) = match &input.actor {
         AuditActor::User { user_id } => (
@@ -352,6 +360,15 @@ async fn enrich(
         user_agent: input.user_agent.unwrap_or_default(),
         metadata: input.metadata,
     })
+}
+
+fn add_credential(metadata: &mut Option<Value>, credential: Value) {
+    match metadata.get_or_insert_with(|| Value::Object(Default::default())) {
+        Value::Object(fields) => {
+            fields.insert("credential".to_string(), credential);
+        }
+        _ => log::warn!("audit metadata is not an object; credential not recorded"),
+    }
 }
 
 async fn resolve_scope(
@@ -414,6 +431,35 @@ mod tests {
             "outcome": "success",
         }));
         assert!(spoofed.is_err());
+    }
+
+    #[test]
+    fn credential_goes_to_metadata() {
+        let credential = serde_json::json!({ "kind": "api_key", "id": "k1" });
+        let mut none = None;
+        add_credential(&mut none, credential.clone());
+        assert_eq!(none, Some(serde_json::json!({ "credential": credential })));
+
+        let mut sql = Some(serde_json::json!({ "query": "SELECT 1" }));
+        add_credential(&mut sql, credential.clone());
+        assert_eq!(
+            sql,
+            Some(serde_json::json!({ "query": "SELECT 1", "credential": credential }))
+        );
+    }
+
+    #[test]
+    fn input_never_reads_a_credential() {
+        let input: AuditEventInput = serde_json::from_value(serde_json::json!({
+            "actor": { "type": "user", "userId": Uuid::new_v4() },
+            "source": "ui",
+            "resourceType": "api_key",
+            "action": "create",
+            "outcome": "success",
+            "credential": { "kind": "api_key", "id": "spoofed" },
+        }))
+        .unwrap();
+        assert_eq!(input.credential, None);
     }
 
     #[test]

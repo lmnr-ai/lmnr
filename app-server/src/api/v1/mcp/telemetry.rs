@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use super::AgentContext;
 use crate::{
-    auth::mcp_oauth::McpCaller,
+    auth::{AuthContext, Credential},
     cache::Cache,
     db::DB,
     instrumentation::{
@@ -110,7 +110,7 @@ impl ToolSpanHandle {
 /// The span of one tool call, open until [`ToolCallSpan::finish`].
 pub(super) struct ToolCallSpan {
     span: tracing::Span,
-    caller: McpCaller,
+    caller: AuthContext,
     accepted_project: ToolSpanHandle,
 }
 
@@ -125,7 +125,7 @@ impl ToolCallSpan {
         let ClientRequest::CallToolRequest(call) = &request.request else {
             return None;
         };
-        let caller = req.extensions().get::<McpCaller>().cloned()?;
+        let caller = req.extensions().get::<AuthContext>().cloned()?;
         let meta = request.request.get_meta();
         let mcp_session_id = header(req, MCP_SESSION_ID_HEADER);
         let client = meta
@@ -149,12 +149,13 @@ impl ToolCallSpan {
             .project(Some(project_id))
             .input(&tool_input(call.params.arguments.as_ref()))
             .metadata_str("auth", auth_kind(&caller));
-        if let Some(user_id) = recorded_user_id(&caller) {
+        if let Some(user_id) = caller.person() {
             span = span.user_id(&user_id.to_string());
         }
-        span = match &caller {
-            McpCaller::ApiKey(key) => span.metadata_str("api_key_id", &key.id.to_string()),
-            McpCaller::User(user) => span.metadata_str("oauth_client_id", &user.client_id),
+        span = match caller.credential() {
+            Credential::ApiKey(key) => span.metadata_str("api_key_id", &key.id.to_string()),
+            Credential::McpOAuth(user) => span.metadata_str("oauth_client_id", &user.client_id),
+            Credential::CliToken { .. } => span,
         };
         if let Some(client) = &client {
             span = span
@@ -232,10 +233,9 @@ impl ToolCallSpan {
         } = self;
         // An OAuth caller's `projectId` counts only once `run` accepted it: a rejected id may
         // be another workspace's project.
-        let project_id = match &caller {
-            McpCaller::ApiKey(key) => Some(key.project_id),
-            McpCaller::User(_) => accepted_project.0.get().copied(),
-        };
+        let project_id = caller
+            .key_project()
+            .or_else(|| accepted_project.0.get().copied());
         if let Some(project_id) = project_id {
             spans::set_metadata_str(&span, PROJECT_ID_METADATA, &project_id.to_string());
             match get_workspace_info_for_project_id(db, cache, project_id).await {
@@ -329,18 +329,10 @@ fn meta_id(value: Option<&Value>) -> Option<String> {
     }
 }
 
-/// The person behind the call: the OAuth user, or the user who created the API key.
-fn recorded_user_id(caller: &McpCaller) -> Option<Uuid> {
-    match caller {
-        McpCaller::ApiKey(key) => key.user_id,
-        McpCaller::User(user) => Some(user.user_id),
-    }
-}
-
-fn auth_kind(caller: &McpCaller) -> &'static str {
-    match caller {
-        McpCaller::ApiKey(_) => "api_key",
-        McpCaller::User(_) => "oauth",
+fn auth_kind(caller: &AuthContext) -> &'static str {
+    match caller.credential() {
+        Credential::ApiKey(_) => "api_key",
+        Credential::McpOAuth(_) | Credential::CliToken { .. } => "oauth",
     }
 }
 
