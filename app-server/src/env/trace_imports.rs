@@ -18,13 +18,13 @@ pub const NUM_WORKERS: NumEnv<usize> = NumEnv::new("NUM_TRACE_IMPORT_WORKERS", 2
 /// another, so this trades parallelism for fewer source-client rebuilds.
 pub const COPY_BATCH_SIZE: NumEnv<usize> = NumEnv::new("TRACE_IMPORT_COPY_BATCH_SIZE", 10);
 
-/// How often each replica fails stalled copies, re-publishes lost messages
-/// and completes finished imports.
-pub const SWEEP_INTERVAL_SECS: NumEnv<u64> = NumEnv::new("TRACE_IMPORT_SWEEP_INTERVAL_SECS", 5);
+/// How often each replica fails traces stuck mid-publish and completes the
+/// imports they held open. Imports normally complete with their last copy
+/// message; the sweep only covers workers that died.
+pub const SWEEP_INTERVAL_SECS: NumEnv<u64> = NumEnv::new("TRACE_IMPORT_SWEEP_INTERVAL_SECS", 60);
 
-/// A trace whose copy started this long ago and never finished (a crashed
-/// worker) is marked failed. Discovery and pending copies untouched for this
-/// long have their messages re-published.
+/// A trace whose publish started this long ago and never finished (a crashed
+/// worker) is marked failed.
 pub const STUCK_TIMEOUT_SECS: NumEnv<u64> = NumEnv::new("TRACE_IMPORT_STUCK_TIMEOUT_SECS", 900);
 
 /// Traces fetched from the source to estimate an import's size.
