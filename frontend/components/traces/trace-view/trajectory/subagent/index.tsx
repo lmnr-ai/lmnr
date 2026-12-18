@@ -3,38 +3,41 @@ import { memo } from "react";
 
 import { SpanStatsShield } from "@/components/traces/trace-view/span-stats-shield";
 import { type GroupRow } from "@/components/traces/trace-view/trajectory/build-steps";
-import { CollapsedTextWithMore } from "@/components/traces/trace-view/transcript/collapsed-text-with-more";
+import LabeledText from "@/components/traces/trace-view/trajectory/subagent/labeled-text";
 import { cn } from "@/lib/utils";
 
-interface SubagentHeaderProps {
+interface SubagentRowProps {
   row: GroupRow;
   collapsed: boolean;
+  selected: boolean;
   onToggleGroup: (groupId: string) => void;
+  onSelectSpanId: (spanId: string) => void;
 }
 
-const Labeled = ({ label, text }: { label: string; text: string }) => (
-  <div className="flex min-w-0 gap-2">
-    <span className="w-7 shrink-0 pt-px text-xs text-muted-foreground">{label}</span>
-    <CollapsedTextWithMore text={text} lineHeight={17} maxLines={2} className="min-w-0 flex-1" />
-  </div>
-);
-
-/** A subagent's panel header: its name and totals, and while folded, the task it got and its last output. */
-function SubagentHeader({ row, collapsed, onToggleGroup }: SubagentHeaderProps) {
-  const { group } = row;
+/**
+ * A subagent, drawn like the tool call that spawned it: its name and totals, and while folded, its input and result.
+ * A click selects the call's span (it holds the result) and folds or unfolds the subagent's steps.
+ */
+function SubagentRow({ row, collapsed, selected, onToggleGroup, onSelectSpanId }: SubagentRowProps) {
+  const { group, call } = row;
+  // Calls' arguments load with the previews. Without a spawning call, the task the subagent was given; without text
+  // at the end, the call it ended with (a hand-back tool carries the report).
+  const input = call ? call.item.input : row.input;
+  const output = row.output ?? (row.outputCall ? row.outputCall.input : null);
   return (
     <div
-      onClick={() => onToggleGroup(group.groupId)}
+      onClick={() => {
+        if (call?.item.spanId) onSelectSpanId(call.item.spanId);
+        onToggleGroup(group.groupId);
+      }}
       className={cn(
-        "mr-2.5 flex cursor-pointer flex-col gap-1.5 bg-emphasis-1 px-2.5 py-2 transition-colors hover:bg-emphasis-2",
-        collapsed ? "rounded-xl" : "rounded-t-xl"
+        "mr-1 flex cursor-pointer flex-col gap-1 rounded-md bg-emphasis-1 px-1.5 py-1.5 transition-colors hover:bg-emphasis-2",
+        selected && "bg-primary/10 hover:bg-primary/15"
       )}
     >
-      <div className="flex h-5 min-w-0 items-center gap-2.5">
-        <span className="flex size-5 shrink-0 items-center justify-center rounded bg-subagent-icon-background">
-          <Bot size={12} className="text-white" />
-        </span>
-        <span className="truncate text-[13px] font-medium text-foreground">{group.name}</span>
+      <div className="flex min-w-0 items-center gap-2">
+        <Bot size={13} className="shrink-0 text-subagent" />
+        <span className="min-w-0 truncate text-[13px]">{group.name}</span>
         <div className="ml-auto flex shrink-0 items-center gap-1 text-muted-foreground">
           <SpanStatsShield
             variant="inline"
@@ -48,14 +51,14 @@ function SubagentHeader({ row, collapsed, onToggleGroup }: SubagentHeaderProps) 
           <ChevronRight size={13} className={cn("transition-transform", !collapsed && "rotate-90")} />
         </div>
       </div>
-      {collapsed && (row.input || row.output) && (
-        <div className="flex flex-col gap-1 pl-[30px]">
-          {row.input && <Labeled label="In" text={row.input} />}
-          {row.output && <Labeled label="Out" text={row.output} />}
-        </div>
+      {collapsed && (
+        <>
+          <LabeledText label="In" text={input} />
+          <LabeledText label="Out" text={output} />
+        </>
       )}
     </div>
   );
 }
 
-export default memo(SubagentHeader);
+export default memo(SubagentRow);

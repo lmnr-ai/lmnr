@@ -3,7 +3,7 @@ import { type CSSProperties } from "react";
 
 import { stepSpanIds, type ViewRow } from "@/components/traces/trace-view/trajectory/build-steps";
 import Step from "@/components/traces/trace-view/trajectory/step";
-import SubagentHeader from "@/components/traces/trace-view/trajectory/subagent";
+import SubagentRow from "@/components/traces/trace-view/trajectory/subagent";
 import { cn } from "@/lib/utils";
 
 interface TrajectoryListRowProps {
@@ -43,10 +43,10 @@ export default function TrajectoryListRow({
       ref={measureElement}
       style={{ ...position, left: 0, width: "100%" }}
       className={cn({
-        "pt-3": row.type === "group",
-        "pb-1": collapsed,
-        // A subagent hangs under the step text column: the row's padding, the icon and the gap.
-        "pl-10": row.type === "group" || !!row.groupId,
+        // A subagent's row lines up with its step's tool rows (step inset, tool indent); its steps hang on a guide
+        // line under the row's icon.
+        "pl-8.5 pt-1.5": row.type === "group",
+        "pl-11.5": row.type === "step" && !!row.groupId,
       })}
     >
       {row.type === "step" ? (
@@ -57,7 +57,13 @@ export default function TrajectoryListRow({
           onOpenMessage={onOpenMessage}
         />
       ) : (
-        <SubagentHeader row={row} collapsed={collapsed} onToggleGroup={onToggleGroup} />
+        <SubagentRow
+          row={row}
+          collapsed={collapsed}
+          selected={!!selectedSpanId && row.call?.item.spanId === selectedSpanId}
+          onToggleGroup={onToggleGroup}
+          onSelectSpanId={onSelectSpanId}
+        />
       )}
     </div>
   );
