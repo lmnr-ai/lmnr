@@ -15,8 +15,8 @@ interface RoleLockedProps {
   className?: string;
 }
 
-// The children must render themselves disabled. A disabled control swallows pointer
-// events, so the tooltip anchors on a focusable wrapper instead.
+// The children must render themselves disabled. A disabled control can swallow pointer
+// events, so the tooltip anchors on a focusable wrapper and the children ignore the pointer.
 export default function RoleLocked({ lock, children, side = "bottom", className }: RoleLockedProps) {
   if (!lock) return <>{children}</>;
 
@@ -24,7 +24,7 @@ export default function RoleLocked({ lock, children, side = "bottom", className 
     <TooltipProvider delayDuration={0}>
       <Tooltip>
         <TooltipTrigger asChild>
-          <span tabIndex={0} className={cn("inline-flex cursor-not-allowed", className)}>
+          <span tabIndex={0} className={cn("inline-flex cursor-not-allowed [&>*]:pointer-events-none", className)}>
             {children}
           </span>
         </TooltipTrigger>

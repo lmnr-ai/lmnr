@@ -329,22 +329,7 @@ export default function WorkspaceBilling({
                   onError={setError}
                 />
               )}
-              {!subscription.cancelAtPeriodEnd && !subscription.trialEnd && !isOwner && (
-                <div className="pt-2">
-                  <RoleLocked lock="owner">
-                    <div className="flex gap-2">
-                      <Button className="bg-secondary" variant="outline" disabled>
-                        Billing portal
-                        <ExternalLink className="h-3 w-3 ml-1.5" />
-                      </Button>
-                      <Button variant="outline" className="text-destructive-text border-destructive-border" disabled>
-                        Cancel plan
-                      </Button>
-                    </div>
-                  </RoleLocked>
-                </div>
-              )}
-              {!subscription.cancelAtPeriodEnd && !subscription.trialEnd && isOwner && (
+              {!subscription.cancelAtPeriodEnd && !subscription.trialEnd && (
                 <div className="pt-2 flex gap-2">
                   <Button
                     className="bg-secondary"
@@ -356,19 +341,27 @@ export default function WorkspaceBilling({
                     Billing portal
                     <ExternalLink className="h-3 w-3 ml-1.5" />
                   </Button>
-                  <CancelSubscriptionDialog
-                    workspaceId={workspace.id}
-                    tierName={currentTierInfo?.name ?? workspace.tierName}
-                    periodEnd={formatDate(subscription.currentPeriodEnd)}
-                    onError={setError}
-                  >
-                    <Button
-                      variant="outline"
-                      className="text-destructive-text border-destructive-border hover:bg-destructive/10"
+                  {isOwner ? (
+                    <CancelSubscriptionDialog
+                      workspaceId={workspace.id}
+                      tierName={currentTierInfo?.name ?? workspace.tierName}
+                      periodEnd={formatDate(subscription.currentPeriodEnd)}
+                      onError={setError}
                     >
-                      Cancel plan
-                    </Button>
-                  </CancelSubscriptionDialog>
+                      <Button
+                        variant="outline"
+                        className="text-destructive-text border-destructive-border hover:bg-destructive/10"
+                      >
+                        Cancel plan
+                      </Button>
+                    </CancelSubscriptionDialog>
+                  ) : (
+                    <RoleLocked lock="owner">
+                      <Button variant="outline" className="text-destructive-text border-destructive-border" disabled>
+                        Cancel plan
+                      </Button>
+                    </RoleLocked>
+                  )}
                 </div>
               )}
             </CardContent>
