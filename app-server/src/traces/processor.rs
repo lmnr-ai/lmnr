@@ -399,8 +399,7 @@ pub async fn process_span_messages(
     )
     .await;
 
-    let spans_for_realtime: Vec<Span> = recordable_refs.iter().map(|s| (*s).clone()).collect();
-    send_span_updates(&spans_for_realtime, &pubsub).await;
+    send_span_updates(&recordable_refs, &pubsub).await;
 
     // Skipped entirely when nothing will ever drain `publish_for_indexing`:
     // neither the stream reader nor the queue-path indexer workers exist (see
