@@ -47,6 +47,8 @@ export const scrollOptionIntoView = (viewport: HTMLElement | null, option: HTMLE
   else if (bottom > viewport.scrollTop + viewport.clientHeight) viewport.scrollTop = bottom - viewport.clientHeight;
 };
 
+export const autocompleteIdKey = (field: string, value: string) => `${field}\u0000${value}`;
+
 export interface ValueSuggestion {
   field: string;
   value: string;

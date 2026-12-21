@@ -5,9 +5,10 @@ import ClientTimestampFormatter from "@/components/client-timestamp-formatter";
 import TagsCell from "@/components/tags/tags-cell";
 import TraceTagsCell from "@/components/tags/trace-tags-cell";
 import { CostCell, DurationCell, TokensCell } from "@/components/traces/cells";
+import { clusterFilters } from "@/components/traces/cluster-filters";
 import { SnippetPreview } from "@/components/traces/snippet-preview";
 import { createSpanTypeIcon } from "@/components/traces/span-type-icon";
-import ClustersCell from "@/components/traces/traces-table/clusters-cell";
+import TraceClustersCell from "@/components/traces/traces-table/clusters-cell/trace-clusters-cell";
 import InputCell from "@/components/traces/traces-table/input-cell";
 import RootSpanCell from "@/components/traces/traces-table/root-span-cell";
 import SessionIdCell from "@/components/traces/traces-table/session-id-cell";
@@ -82,7 +83,7 @@ export const columns: ColumnDef<TraceRow, any>[] = [
     size: 335,
   },
   {
-    cell: (row) => <ClustersCell traceId={row.row.original.id} />,
+    cell: (row) => <TraceClustersCell traceId={row.row.original.id} />,
     header: "Clusters",
     id: "clusters",
     size: 320,
@@ -222,6 +223,7 @@ export const filters: ColumnFilter[] = [
     key: "span_names",
     dataType: "array",
   },
+  ...clusterFilters,
   {
     name: "Input",
     key: "agent_input",
