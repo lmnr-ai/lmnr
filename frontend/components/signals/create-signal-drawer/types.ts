@@ -15,7 +15,7 @@ export type TriggerFormItem = {
   filters: Filter[];
 };
 
-export type ManageSignalForm = Omit<Signal, "isSemantic" | "createdAt" | "id" | "structuredOutput"> & {
+export type ManageSignalForm = Omit<Signal, "isSemantic" | "createdAt" | "id" | "fields"> & {
   id?: string;
   schemaFields: SchemaField[];
   testTraceId?: string;

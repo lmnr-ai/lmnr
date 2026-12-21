@@ -2,39 +2,41 @@ import { z } from "zod/v4";
 
 import { assertProjectHasSignals } from "@/lib/actions/usage/plan-gates";
 import { callAppServer } from "@/lib/api/backend";
+import { fieldsByName, SignalFieldsSchema } from "@/lib/signals/fields";
 
 const ExecuteSignalSchema = z.object({
   projectId: z.guid(),
   traceId: z.guid(),
   signal: z.object({
     prompt: z.string().min(1, { error: "Prompt is required" }),
-    structured_output_schema: z.record(z.string(), z.unknown()),
+    fields: SignalFieldsSchema,
   }),
   // StepConfig route fields; both or neither. Absent = the server's env LLM.
   llmProfileId: z.guid().optional(),
   model: z.string().trim().min(1).optional(),
 });
 
-const SignalResponseSchema = z.object({
-  success: z.boolean(),
-  attributes: z.record(z.string(), z.unknown()).nullable().optional(),
-  error: z.string().nullable().optional(),
+// app-server's `TestSignalRunResult`: the outcome is tagged by `result`.
+const SignalTestResponseSchema = z.object({
+  result: z.enum(["event", "noEvent", "skipped", "failed"]),
+  finding: z.object({ attributes: z.record(z.string(), z.unknown()) }).optional(),
+  error: z.string().optional(),
 });
 
 export const executeSignal = async (input: z.infer<typeof ExecuteSignalSchema>) => {
   const { projectId, traceId, signal, llmProfileId, model } = ExecuteSignalSchema.parse(input);
   await assertProjectHasSignals(projectId);
 
-  const response = await callAppServer(`/projects/${projectId}/signals/execute`, {
+  const response = await callAppServer(`/projects/${projectId}/signal-test`, {
     method: "POST",
-    body: { traceId, signal, llmProfileId, model },
+    body: { traceId, signalPrompt: signal.prompt, fields: fieldsByName(signal.fields), llmProfileId, model },
   });
 
-  const signalResponse = SignalResponseSchema.parse(response);
+  const outcome = SignalTestResponseSchema.parse(response);
 
-  if (signalResponse.error && !signalResponse.attributes) {
-    throw new Error(signalResponse.error);
+  if (outcome.result === "failed") {
+    throw new Error(outcome.error ?? "Signal run failed");
   }
 
-  return signalResponse.attributes || "Event was not identified in trace.";
+  return outcome.finding?.attributes ?? "Event was not identified in trace.";
 };

@@ -252,7 +252,8 @@ export const PROJECT_API_KEY_CACHE_KEY = "project_api_key";
 // and is repopulated from a fresh DB query — no key bump needed.
 export const PROJECT_CACHE_KEY = "project";
 export const WORKSPACE_BYTES_USAGE_CACHE_KEY = "workspace_bytes_usage";
-export const SIGNAL_TRIGGERS_CACHE_KEY = "signal_triggers";
+// Must stay in sync with `SIGNAL_TRIGGERS_CACHE_KEY` in `app-server/src/cache/keys.rs`.
+export const SIGNAL_TRIGGERS_CACHE_KEY = "signal_triggers_v2";
 // Must stay in sync with `AGENT_DEFINITIONS_CACHE_KEY` in `app-server/src/cache/keys.rs`.
 export const AGENT_DEFINITIONS_CACHE_KEY = "agent_definitions";
 // Must stay in sync with `SIGNAL_NAME_CACHE_KEY` in `app-server/src/cache/keys.rs`.

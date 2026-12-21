@@ -10,7 +10,6 @@ import { ChartSkeleton } from "@/components/charts/time-series-chart/skeleton";
 import { type TimeSeriesDataPoint } from "@/components/charts/time-series-chart/types";
 import { useTimeSeriesStatsUrl } from "@/components/charts/time-series-chart/use-time-series-stats-url";
 import { SeverityIcon } from "@/components/notifications/notification-panel/severity-icon";
-import { jsonSchemaToSchemaFields } from "@/components/signals/utils";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import DateRangeFilter from "@/components/ui/date-range-filter";
@@ -35,6 +34,7 @@ import { type SlackChannel } from "@/lib/actions/slack";
 import { swrFetcher } from "@/lib/api/fetch-api";
 import { useToast } from "@/lib/hooks/use-toast";
 import { track } from "@/lib/posthog";
+import { type SignalField } from "@/lib/signals/fields";
 import { cn } from "@/lib/utils";
 
 import AlertFiltersSection from "../alert-filters-section";
@@ -111,10 +111,11 @@ export function AlertForm({
     return signals;
   }, [signals, boundSignal]);
 
-  const { data: selectedSignalDetails } = useSWR<{ structuredOutput?: unknown }>(
+  const { data: selectedSignalDetails } = useSWR<Pick<Signal, "fields">>(
     selectedSignal ? `/api/projects/${projectId}/signals/${selectedSignal.id}` : null,
     swrFetcher
   );
+  const selectedFields = useMemo<SignalField[]>(() => selectedSignalDetails?.fields ?? [], [selectedSignalDetails]);
 
   const additionalParams = useMemo(
     () =>
@@ -126,13 +127,13 @@ export function AlertForm({
 
   // Map signal output fields to ClickHouse-comparable types for the event-stats filter.
   const filterFieldTypes = useMemo(() => {
-    const fields = jsonSchemaToSchemaFields(selectedSignalDetails?.structuredOutput);
     const map = new Map<string, FilterDataType>();
-    for (const field of fields) {
-      map.set(field.name, field.type === "number" ? "number" : field.type === "boolean" ? "boolean" : "string");
+    for (const field of selectedFields) {
+      const numeric = field.type === "number" || field.type === "score";
+      map.set(field.name, numeric ? "number" : field.type === "boolean" ? "boolean" : "string");
     }
     return map;
-  }, [selectedSignalDetails?.structuredOutput]);
+  }, [selectedFields]);
 
   const filterGroups = useMemo(() => (alertFilters ?? []).filter((t) => t.filters.length > 0), [alertFilters]);
 
@@ -634,7 +635,7 @@ export function AlertForm({
                       }}
                     />
 
-                    <AlertFiltersSection schema={selectedSignalDetails?.structuredOutput} />
+                    <AlertFiltersSection fields={selectedFields} />
 
                     <Controller
                       name="skipSimilar"

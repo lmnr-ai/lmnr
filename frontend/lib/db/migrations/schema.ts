@@ -139,13 +139,14 @@ export const signals = pgTable(
     projectId: uuid("project_id").notNull(),
     name: text().notNull(),
     prompt: text().notNull(),
-    structuredOutputSchema: jsonb("structured_output_schema").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
     metadata: jsonb().default({}).notNull(),
     // Newest `signal_versions.version` row.
     version: integer().default(1).notNull(),
     llmProfileId: uuid("llm_profile_id"),
     llmModel: text("llm_model"),
+    // `SignalField[]` (`lib/signals/fields.ts`): the signal's output, one payload key per field.
+    fields: jsonb().notNull(),
   },
   (table) => [
     foreignKey({

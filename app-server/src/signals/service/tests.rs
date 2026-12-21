@@ -6,7 +6,8 @@ fn signal_input(structured_output: Value) -> SignalInput {
     SignalInput {
         name: "Test".to_string(),
         prompt: "Find things".to_string(),
-        structured_output,
+        fields: None,
+        structured_output: Some(structured_output),
         sample_rate: None,
         disabled: None,
         trigger: None,
@@ -380,114 +381,133 @@ fn sample_rate_bounds_are_enforced() {
     }
 }
 
+fn fields_input(fields: Value) -> SignalInput {
+    SignalInput {
+        fields: Some(serde_json::from_value(fields).unwrap()),
+        structured_output: None,
+        ..signal_input(Value::Null)
+    }
+}
+
 #[test]
-fn field_names_must_be_identifiers() {
-    for bad in ["1st", "has space", "dash-name", "", "payload.f1"] {
-        let schema = json!({
-            "type": "object",
-            "properties": { bad: { "type": "string", "description": "d" } },
-            "required": [bad],
-        });
+fn legacy_structured_output_becomes_fields() {
+    let mut input = signal_input(json!({
+        "type": "object",
+        "properties": {
+            "reason": { "type": "string", "description": "" },
+            "level": { "type": "string", "enum": ["low", "high"] },
+        },
+        "required": ["level", "reason"],
+    }));
+    let fields = validate_signal_input(&mut input).unwrap();
+    assert_eq!(
+        serde_json::to_value(fields).unwrap(),
+        json!([
+            { "name": "level", "type": "enum", "options": [{ "value": "low" }, { "value": "high" }] },
+            { "name": "reason", "type": "string" },
+        ])
+    );
+}
+
+#[test]
+fn legacy_schemas_fields_cannot_express_are_rejected() {
+    for schema in [
+        json!({ "type": "object", "properties": { "a": { "type": "string" } } }),
+        json!({ "type": "object", "properties": { "a": { "type": "string", "format": "email" } }, "required": ["a"] }),
+        json!({ "type": "object", "properties": { "a": { "type": "string", "enum": ["x"] } }, "required": ["a"] }),
+        json!({ "type": "object", "properties": {}, "required": [] }),
+    ] {
+        let err = validate_signal_input(&mut signal_input(schema.clone()))
+            .expect_err(&schema.to_string());
+        assert!(matches!(err, CrudError::Validation(_)), "{schema}");
+    }
+}
+
+#[test]
+fn fields_or_structured_output_but_not_both() {
+    let mut neither = fields_input(json!([]));
+    neither.fields = None;
+    assert!(validate_signal_input(&mut neither).is_err());
+
+    let mut both = fields_input(json!([{ "name": "a", "type": "string" }]));
+    both.structured_output = Some(valid_schema());
+    assert!(validate_signal_input(&mut both).is_err());
+
+    let mut fields = fields_input(json!([{ "name": "a.b", "type": "number" }]));
+    assert!(validate_signal_input(&mut fields).is_ok());
+}
+
+#[test]
+fn created_fields_are_checked_for_shape_kind_and_limits() {
+    let score = json!([{ "name": "q", "type": "score", "options": [{ "description": "bad" }, { "description": "good" }] }]);
+    let described = json!([{ "name": "level", "type": "enum", "options": [
+        { "value": "low", "description": "cosmetic" }, { "value": "high" },
+    ] }]);
+    let described_boolean = json!([{ "name": "ok", "type": "boolean", "options": [
+        { "value": true, "description": "it passed" },
+    ] }]);
+    for good in [score.clone(), described, described_boolean] {
         assert!(
-            validate_structured_output(&schema).is_err(),
-            "field name {bad:?} must be rejected"
+            validate_signal_input(&mut fields_input(good.clone())).is_ok(),
+            "{good} must be accepted"
+        );
+    }
+
+    let explained_score = json!([{ "name": "q", "type": "score", "options": [
+        { "description": "bad", "explain": true }, { "description": "good" },
+    ] }]);
+    let explained_enum = json!([{ "name": "level", "type": "enum", "options": [
+        { "value": "low" }, { "value": "high", "explain": true },
+    ] }]);
+    let explained_boolean = json!([{ "name": "ok", "type": "boolean", "options": [{ "value": false, "explain": true }] }]);
+    let many: Vec<Value> = (0..=fields::MAX_FIELDS)
+        .map(|i| json!({ "name": format!("f{i}"), "type": "string" }))
+        .collect();
+    for bad in [
+        json!([]),
+        json!([{ "name": "1st", "type": "string" }]),
+        explained_score,
+        explained_enum,
+        explained_boolean,
+        Value::Array(many),
+    ] {
+        assert!(
+            validate_signal_input(&mut fields_input(bad.clone())).is_err(),
+            "{bad} must be rejected"
         );
     }
 }
 
 #[test]
-fn required_must_list_exactly_the_properties() {
-    let missing = json!({
-        "type": "object",
-        "properties": {
-            "a": { "type": "string" },
-            "b": { "type": "string" },
-        },
+fn fields_travel_keyed_by_name_in_order() {
+    let wire = json!({
+        "severity": { "type": "enum", "options": [{ "value": "low" }, { "value": "high" }] },
+        "metadata.reason": { "type": "string", "description": "why" },
     });
-    assert!(validate_structured_output(&missing).is_err());
+    let input: SignalInput =
+        serde_json::from_value(json!({ "name": "s", "prompt": "p", "fields": wire })).unwrap();
+    let fields = input.fields.unwrap();
+    let names: Vec<&str> = fields.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["severity", "metadata.reason"]);
+    let shown = fields::by_name::to_value(&fields);
+    assert_eq!(shown, wire);
+    let keys: Vec<&String> = shown.as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["severity", "metadata.reason"]);
 
-    let partial = json!({
-        "type": "object",
-        "properties": {
-            "a": { "type": "string" },
-            "b": { "type": "string" },
-        },
-        "required": ["a"],
+    let list = json!({ "name": "s", "prompt": "p", "fields": [{ "name": "a", "type": "string" }] });
+    assert!(serde_json::from_value::<SignalInput>(list).is_err());
+
+    let version = SignalVersionResponse::from(SignalVersionRow {
+        version: 2,
+        definition: json!({
+            "prompt": "p",
+            "structuredOutputSchema": { "type": "object" },
+            "fields": serde_json::to_value(&fields).unwrap(),
+        }),
+        created_at: chrono::Utc::now(),
     });
-    assert!(validate_structured_output(&partial).is_err());
-
-    let extra = json!({
-        "type": "object",
-        "properties": { "a": { "type": "string" } },
-        "required": ["a", "b"],
-    });
-    assert!(validate_structured_output(&extra).is_err());
-
-    let exact = json!({
-        "type": "object",
-        "properties": {
-            "a": { "type": "string" },
-            "b": { "type": "string" },
-        },
-        "required": ["b", "a"],
-    });
-    assert!(validate_structured_output(&exact).is_ok());
-}
-
-#[test]
-fn schema_must_have_at_least_one_property() {
-    let schema = json!({ "type": "object", "properties": {}, "required": [] });
-    assert!(validate_structured_output(&schema).is_err());
-}
-
-#[test]
-fn extra_json_schema_keys_are_ignored() {
-    let top_level = json!({
-        "type": "object",
-        "properties": { "a": { "type": "string" } },
-        "required": ["a"],
-        "additionalProperties": false,
-    });
-    assert!(validate_structured_output(&top_level).is_ok());
-
-    let per_property = json!({
-        "type": "object",
-        "properties": { "a": { "type": "string", "format": "email" } },
-        "required": ["a"],
-    });
-    assert!(validate_structured_output(&per_property).is_ok());
-}
-
-#[test]
-fn enum_values_must_be_unique_non_empty_strings() {
-    let duplicates = json!({
-        "type": "object",
-        "properties": { "a": { "type": "string", "enum": ["x", "x"] } },
-    });
-    assert!(validate_structured_output(&duplicates).is_err());
-
-    let empty = json!({
-        "type": "object",
-        "properties": { "a": { "type": "string", "enum": [] } },
-    });
-    assert!(validate_structured_output(&empty).is_err());
-
-    let ok = json!({
-        "type": "object",
-        "properties": { "a": { "type": "string", "enum": ["low", "high"] } },
-        "required": ["a"],
-    });
-    assert!(validate_structured_output(&ok).is_ok());
-}
-
-#[test]
-fn missing_description_is_allowed() {
-    let schema = json!({
-        "type": "object",
-        "properties": { "a": { "type": "string" } },
-        "required": ["a"],
-    });
-    assert!(validate_structured_output(&schema).is_ok());
+    assert_eq!(version.definition["fields"], wire);
+    assert!(version.definition.get("structuredOutputSchema").is_none());
 }
 
 #[test]
@@ -498,8 +518,11 @@ fn omitted_patch_fields_are_left_alone() {
     assert!(absent.trigger.is_none());
     assert!(absent.filters.is_none());
 
-    let nulls: UpdateSignalInput =
-        serde_json::from_value(json!({ "sampleRate": null, "trigger": null })).unwrap();
+    let nulls: UpdateSignalInput = serde_json::from_value(
+        json!({ "sampleRate": null, "trigger": null, "fields": null, "structuredOutput": null }),
+    )
+    .unwrap();
+    assert!(nulls.fields.is_none() && nulls.structured_output.is_none());
     assert_eq!(
         nulls.sample_rate,
         Some(None),

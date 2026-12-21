@@ -8,7 +8,9 @@ import { type InternalClaims } from "@/lib/api/internal";
 import { ALERT_FILTERS_CACHE_KEY, cache } from "@/lib/cache.ts";
 import { db } from "@/lib/db/drizzle";
 import { alertFilters, alerts, alertTargets, projects, signals, users } from "@/lib/db/migrations/schema";
+import { type SignalField } from "@/lib/signals/fields";
 
+import { alertFilterProblem } from "./filter-fields";
 import { ALERT_TARGET_TYPE, ALERT_TYPE, type AlertMetadata, type AlertType } from "./types";
 
 // The `lmnr-cli alert` write API (`/api/internal/projects/:projectId/alerts`, reached through
@@ -101,7 +103,7 @@ export async function createCliAlert(ctx: CliAlertContext, input: unknown): Prom
     },
     {}
   );
-  const filters = body.filters ? validateFilters(type, body.filters, signal.structuredOutputSchema) : [];
+  const filters = body.filters ? validateFilters(type, body.filters, signal.fields as SignalField[]) : [];
   const slack = await resolveSlackChannels(ctx.projectId, body.slackChannels ?? []);
   // Default on, but an account without an email simply gets no email target.
   const email = body.notifyMe === false ? null : body.notifyMe ? requireEmail(ctx.userEmail) : ctx.userEmail;
@@ -157,7 +159,7 @@ export async function updateCliAlert(ctx: CliAlertContext, alertId: string, inpu
       if (!signal) {
         throw new AlertApiError("The alert's signal no longer exists, so its filters can't be checked", 400);
       }
-      filters = validateFilters(type, body.filters, signal.structuredOutputSchema);
+      filters = validateFilters(type, body.filters, signal.fields as SignalField[]);
     }
 
     await tx
@@ -250,7 +252,7 @@ async function queryAlerts(ctx: CliAlertContext, where: ReturnType<typeof and>):
 
 async function getSignal(projectId: string, signalId: string) {
   const [signal] = await db
-    .select({ name: signals.name, structuredOutputSchema: signals.structuredOutputSchema })
+    .select({ name: signals.name, fields: signals.fields })
     .from(signals)
     .where(and(eq(signals.id, signalId), eq(signals.projectId, projectId)))
     .limit(1);
@@ -334,23 +336,13 @@ function storedSeverities(metadata: AlertMetadata): Severity[] {
   return levels.flatMap((l) => (typeof l === "number" && SEVERITIES[l] ? [SEVERITIES[l]] : []));
 }
 
-/** Filters run against the signal's extracted payload, so each column must be one of its output fields. */
-function validateFilters(type: AlertType, groups: Filter[][], schema: unknown): Filter[][] {
+/** Filters run against the signal's extracted payload, so each must be able to match one of its output fields. */
+function validateFilters(type: AlertType, groups: Filter[][], fields: SignalField[]): Filter[][] {
   if (type !== ALERT_TYPE.SIGNAL_EVENT && groups.length > 0) {
     throw new AlertApiError("filters only apply to SIGNAL_EVENT alerts", 400);
   }
-  const properties = (schema as { properties?: Record<string, unknown> } | null)?.properties ?? {};
-  const fields = Object.keys(properties).sort();
-  groups.forEach((group, i) => {
-    if (group.length === 0) throw new AlertApiError(`filters[${i}] must have at least one condition`, 400);
-    const bad = group.find((f) => !fields.includes(f.column));
-    if (bad) {
-      throw new AlertApiError(
-        `filters[${i}]: column "${bad.column}" is not a field of the signal's output; fields: ${fields.join(", ")}`,
-        400
-      );
-    }
-  });
+  const problem = alertFilterProblem(groups, fields);
+  if (problem) throw new AlertApiError(problem, 400);
   return groups;
 }
 

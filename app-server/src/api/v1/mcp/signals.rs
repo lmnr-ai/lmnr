@@ -219,9 +219,9 @@ impl LaminarMcpServer {
     }
 
     /// Create a signal: an LLM judge that runs `prompt` on matching traces and extracts a
-    /// payload matching `structuredOutput`. Two things decide when it runs: `trigger` (when it
-    /// is evaluated: `rootSpanFinished`, or `spanName` with `spanNames` for distributed traces)
-    /// and `filters` (whether it runs on a trace that fired).
+    /// payload with one key per entry of `fields`. Two things decide when it runs: `trigger`
+    /// (when it is evaluated: `rootSpanFinished`, or `spanName` with `spanNames` for distributed
+    /// traces) and `filters` (whether it runs on a trace that fired).
     /// Like the UI, this also creates a critical-severity alert, subscribed to your email when
     /// signed in with OAuth. The signal starts running on new traces right away, and each run is
     /// an LLM call billed as Signals usage (not available on the Free plan); use `sampleRate` or
@@ -271,7 +271,7 @@ impl LaminarMcpServer {
     }
 
     /// Update a signal; only the fields you pass change, and the changes apply to traces
-    /// evaluated from now on. Changing `prompt` or `structuredOutput` adds a definition version
+    /// evaluated from now on. Changing `prompt` or `fields` adds a definition version
     /// (`list_signal_versions`) instead of overwriting the old one. Returns the updated signal.
     #[tool(
         name = "update_signal",
