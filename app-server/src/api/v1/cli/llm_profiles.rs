@@ -1,4 +1,4 @@
-//! CLI workspace LLM profile CRUD. Auth via `CliProjectAuth`; the caller's
+//! CLI workspace LLM profile CRUD. CLI user token; the caller's
 //! project resolves to a workspace and the shared `api::v1::llm_profiles::handlers`
 //! do the rest. Any workspace member may write, matching the signals CLI.
 //! Profiles back the playground everywhere, so these routes are not Cloud-gated;
@@ -8,22 +8,19 @@ use actix_web::{HttpRequest, HttpResponse, delete, get, patch, post, web};
 use uuid::Uuid;
 
 use crate::api::v1::llm_profiles::handlers;
-use crate::auth::cli_user::CliProjectAuth;
+use crate::auth::Auth;
 use crate::cache::Cache;
 use crate::db::DB;
 use crate::llm::profiles::service::{CreateLlmProfileInput, UpdateLlmProfileInput};
 
 #[get("llm-profiles")]
-pub async fn list_llm_profiles(
-    auth: CliProjectAuth,
-    db: web::Data<DB>,
-) -> actix_web::Result<HttpResponse> {
+pub async fn list_llm_profiles(auth: Auth, db: web::Data<DB>) -> actix_web::Result<HttpResponse> {
     Ok(handlers::list(&db, auth.project_id).await)
 }
 
 #[get("llm-profiles/{profile_id}")]
 pub async fn get_llm_profile(
-    auth: CliProjectAuth,
+    auth: Auth,
     path: web::Path<Uuid>,
     db: web::Data<DB>,
 ) -> actix_web::Result<HttpResponse> {
@@ -33,7 +30,7 @@ pub async fn get_llm_profile(
 #[post("llm-profiles")]
 pub async fn create_llm_profile(
     req: HttpRequest,
-    auth: CliProjectAuth,
+    auth: Auth,
     body: web::Json<CreateLlmProfileInput>,
     db: web::Data<DB>,
 ) -> actix_web::Result<HttpResponse> {
@@ -43,7 +40,7 @@ pub async fn create_llm_profile(
 #[patch("llm-profiles/{profile_id}")]
 pub async fn update_llm_profile(
     req: HttpRequest,
-    auth: CliProjectAuth,
+    auth: Auth,
     path: web::Path<Uuid>,
     body: web::Json<UpdateLlmProfileInput>,
     db: web::Data<DB>,
@@ -63,7 +60,7 @@ pub async fn update_llm_profile(
 #[delete("llm-profiles/{profile_id}")]
 pub async fn delete_llm_profile(
     req: HttpRequest,
-    auth: CliProjectAuth,
+    auth: Auth,
     path: web::Path<Uuid>,
     db: web::Data<DB>,
     cache: web::Data<Cache>,

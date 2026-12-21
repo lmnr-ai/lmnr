@@ -1,17 +1,16 @@
 //! Authentication for the public API. Every credential goes through [`authenticate`], which
 //! verifies it into an [`AuthContext`]; the per-surface middlewares below only decide which
-//! credentials a surface accepts and how a failure is answered.
+//! credentials a surface accepts and how a failure is answered. Handlers get the caller from
+//! [`Auth`] / [`CallerAuth`].
 
 use anyhow::Result;
 use sqlx::PgPool;
-use std::future::{Ready, ready};
 use std::sync::Arc;
 
 use actix_web::Error;
-use actix_web::dev::Payload;
 use actix_web::dev::ServiceRequest;
 use actix_web::web;
-use actix_web::{FromRequest, HttpMessage, HttpRequest};
+use actix_web::{HttpMessage, HttpRequest};
 use actix_web_httpauth::extractors::AuthenticationError;
 use actix_web_httpauth::extractors::bearer::{BearerAuth, Config};
 use tonic::Status;
@@ -20,13 +19,14 @@ use uuid::Uuid;
 use crate::api::utils::get_api_key_from_raw_value;
 use crate::cache::Cache;
 use crate::db::DB;
-use crate::db::project_api_keys::ProjectApiKey;
 
 pub mod cli_user;
 pub mod context;
+mod extract;
 pub mod mcp_oauth;
 
 pub use context::{AuthContext, AuthorizedProject, Credential, CredentialKind};
+pub use extract::{Auth, CallerAuth};
 
 use cli_user::JwksCache;
 use mcp_oauth::McpOAuthConfig;
@@ -116,22 +116,6 @@ pub(crate) fn request_verifiers(req: &HttpRequest) -> Option<(Arc<DB>, Arc<Cache
     let db = req.app_data::<web::Data<DB>>()?.clone().into_inner();
     let cache = req.app_data::<web::Data<Cache>>()?.clone().into_inner();
     Some((db, cache))
-}
-
-impl FromRequest for ProjectApiKey {
-    type Error = Error;
-    type Future = Ready<Result<Self, Self::Error>>;
-
-    fn from_request(req: &HttpRequest, _payload: &mut Payload) -> Self::Future {
-        match req
-            .extensions()
-            .get::<AuthContext>()
-            .map(AuthContext::credential)
-        {
-            Some(Credential::ApiKey(key)) => ready(Ok(key.clone())),
-            _ => ready(Err(actix_web::error::ParseError::Incomplete.into())),
-        }
-    }
 }
 
 async fn validate_project_api_key(
