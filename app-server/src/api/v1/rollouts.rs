@@ -5,7 +5,7 @@ use uuid::Uuid;
 use super::debugger::{AddBlockRequest, handle_add_block, handle_list_blocks};
 use crate::{
     audit,
-    auth::{Auth, require},
+    auth::Auth,
     cache::Cache,
     db::{
         DB,
@@ -32,7 +32,7 @@ pub struct RegisterSessionRequest {
 pub async fn register_session(
     req: HttpRequest,
     path: web::Path<Uuid>,
-    auth: Auth<require::EvalsWrite>,
+    auth: Auth,
     body: web::Json<RegisterSessionRequest>,
     db: web::Data<DB>,
 ) -> ResponseResult {
@@ -69,7 +69,7 @@ pub struct CacheLookupRequest {
 #[post("rollouts/{session_id}/cache")]
 pub async fn lookup_cache(
     _path: web::Path<Uuid>,
-    auth: Auth<require::TracesRead>,
+    auth: Auth,
     body: web::Json<CacheLookupRequest>,
     cache: web::Data<Cache>,
     clickhouse: web::Data<clickhouse::Client>,
@@ -94,11 +94,7 @@ pub async fn lookup_cache(
 /// first. Unknown or cross-project session → 404; a registered session with no
 /// blocks yet → 200 with an empty list.
 #[get("rollouts/{session_id}/blocks")]
-pub async fn list_blocks(
-    path: web::Path<Uuid>,
-    auth: Auth<require::EvalsRead>,
-    db: web::Data<DB>,
-) -> ResponseResult {
+pub async fn list_blocks(path: web::Path<Uuid>, auth: Auth, db: web::Data<DB>) -> ResponseResult {
     handle_list_blocks(auth.project_id, path.into_inner(), &db).await
 }
 
@@ -109,7 +105,7 @@ pub async fn list_blocks(
 #[post("rollouts/{session_id}/blocks")]
 pub async fn add_block(
     path: web::Path<Uuid>,
-    auth: Auth<require::EvalsWrite>,
+    auth: Auth,
     body: web::Json<AddBlockRequest>,
     db: web::Data<DB>,
     pubsub: web::Data<Arc<PubSub>>,
@@ -128,7 +124,7 @@ pub async fn add_block(
 pub async fn delete(
     req: HttpRequest,
     path: web::Path<String>,
-    auth: Auth<require::EvalsWrite>,
+    auth: Auth,
     db: web::Data<DB>,
     pubsub: web::Data<Arc<PubSub>>,
 ) -> ResponseResult {

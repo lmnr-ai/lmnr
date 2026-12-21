@@ -8,22 +8,19 @@ use actix_web::{HttpRequest, HttpResponse, delete, get, patch, post, web};
 use uuid::Uuid;
 
 use crate::api::v1::llm_profiles::handlers;
-use crate::auth::{Auth, require};
+use crate::auth::Auth;
 use crate::cache::Cache;
 use crate::db::DB;
 use crate::llm::profiles::service::{CreateLlmProfileInput, UpdateLlmProfileInput};
 
 #[get("llm-profiles")]
-pub async fn list_llm_profiles(
-    auth: Auth<require::LlmProfilesRead>,
-    db: web::Data<DB>,
-) -> actix_web::Result<HttpResponse> {
+pub async fn list_llm_profiles(auth: Auth, db: web::Data<DB>) -> actix_web::Result<HttpResponse> {
     Ok(handlers::list(&db, auth.project_id).await)
 }
 
 #[get("llm-profiles/{profile_id}")]
 pub async fn get_llm_profile(
-    auth: Auth<require::LlmProfilesRead>,
+    auth: Auth,
     path: web::Path<Uuid>,
     db: web::Data<DB>,
 ) -> actix_web::Result<HttpResponse> {
@@ -33,7 +30,7 @@ pub async fn get_llm_profile(
 #[post("llm-profiles")]
 pub async fn create_llm_profile(
     req: HttpRequest,
-    auth: Auth<require::LlmProfilesWrite>,
+    auth: Auth,
     body: web::Json<CreateLlmProfileInput>,
     db: web::Data<DB>,
 ) -> actix_web::Result<HttpResponse> {
@@ -43,7 +40,7 @@ pub async fn create_llm_profile(
 #[patch("llm-profiles/{profile_id}")]
 pub async fn update_llm_profile(
     req: HttpRequest,
-    auth: Auth<require::LlmProfilesWrite>,
+    auth: Auth,
     path: web::Path<Uuid>,
     body: web::Json<UpdateLlmProfileInput>,
     db: web::Data<DB>,
@@ -63,7 +60,7 @@ pub async fn update_llm_profile(
 #[delete("llm-profiles/{profile_id}")]
 pub async fn delete_llm_profile(
     req: HttpRequest,
-    auth: Auth<require::LlmProfilesWrite>,
+    auth: Auth,
     path: web::Path<Uuid>,
     db: web::Data<DB>,
     cache: web::Data<Cache>,

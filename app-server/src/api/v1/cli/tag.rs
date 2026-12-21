@@ -5,7 +5,7 @@ use actix_web::{
 
 use crate::{
     api::v1::tag::{TagRequest, handle_tag_trace},
-    auth::{Auth, require},
+    auth::Auth,
     routes::types::ResponseResult,
 };
 
@@ -14,7 +14,7 @@ use crate::{
 /// project API key). Like `/v1/tag` and UI tagging, not audited.
 #[post("")]
 pub async fn tag_trace(
-    auth: Auth<require::TracesAnnotate>,
+    auth: Auth,
     req: Json<TagRequest>,
     clickhouse: web::Data<clickhouse::Client>,
 ) -> ResponseResult {

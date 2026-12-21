@@ -5,7 +5,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    auth::{Auth, require},
+    auth::Auth,
     browser_events::QueueBrowserEventMessage,
     db::DB,
     features::{Feature, is_feature_enabled},
@@ -65,7 +65,7 @@ pub struct EventBatch {
 #[post("events")]
 async fn create_session_event(
     batch: web::Json<EventBatch>,
-    auth: Auth<require::TracesIngest>,
+    auth: Auth,
     queue: web::Data<Arc<MessageQueue>>,
     db: web::Data<DB>,
     cache: web::Data<crate::cache::Cache>,

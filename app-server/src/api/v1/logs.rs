@@ -5,7 +5,7 @@ use bytes::Bytes;
 use prost::Message;
 
 use crate::{
-    auth::{Auth, require},
+    auth::Auth,
     db::DB,
     features::{Feature, is_feature_enabled},
     logs::producer::push_logs_to_queue,
@@ -20,7 +20,7 @@ use crate::{
 pub async fn process_logs(
     req: HttpRequest,
     body: Bytes,
-    auth: Auth<require::TracesIngest>,
+    auth: Auth,
     logs_message_queue: web::Data<Arc<MessageQueue>>,
     cache: web::Data<crate::cache::Cache>,
     db: web::Data<DB>,

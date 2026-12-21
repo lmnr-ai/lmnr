@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::{
     api::v1::traces::RabbitMqSpanMessage,
-    auth::{Auth, require},
+    auth::Auth,
     cache::Cache,
     db::{
         DB,
@@ -46,7 +46,7 @@ pub struct CreateSpanResponse {
 #[post("")]
 pub async fn create_spans(
     request: web::Json<Vec<CreateSpanRequest>>,
-    auth: Auth<require::TracesIngest>,
+    auth: Auth,
     spans_message_queue: web::Data<Arc<MessageQueue>>,
     spans_stream_publisher: web::Data<Option<Arc<StreamPublisher>>>,
     db: web::Data<DB>,

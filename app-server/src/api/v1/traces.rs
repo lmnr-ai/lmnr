@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     agent_versioning::ingest::AgentPrompt,
-    auth::{Auth, require},
+    auth::Auth,
     db::{DB, spans::Span},
     features::{Feature, is_feature_enabled},
     mq::{MessageQueue, stream::StreamPublisher},
@@ -59,7 +59,7 @@ pub struct RabbitMqSpanMessage {
 pub async fn process_traces(
     req: HttpRequest,
     body: Bytes,
-    auth: Auth<require::TracesIngest>,
+    auth: Auth,
     cache: web::Data<crate::cache::Cache>,
     spans_message_queue: web::Data<Arc<MessageQueue>>,
     spans_stream_publisher: web::Data<Option<Arc<StreamPublisher>>>,

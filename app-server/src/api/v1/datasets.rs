@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::{
     audit,
-    auth::{Auth, require},
+    auth::Auth,
     cache::Cache,
     datasets::service::{self, CreateDatapointsOutcome, DatasetIdentifier, NewDatapoint},
     db::{self, DB},
@@ -31,7 +31,7 @@ pub(crate) struct DatasetNameRequest {
 pub async fn create_dataset(
     req: HttpRequest,
     db: web::Data<DB>,
-    auth: Auth<require::DatasetsWrite>,
+    auth: Auth,
     body: web::Json<DatasetNameRequest>,
 ) -> actix_web::Result<HttpResponse> {
     Ok(handlers::create(&req, &db, auth.project_id, body.into_inner()).await)
@@ -40,7 +40,7 @@ pub async fn create_dataset(
 #[get("/datasets/{dataset_id}")]
 pub async fn get_dataset(
     db: web::Data<DB>,
-    auth: Auth<require::DatasetsRead>,
+    auth: Auth,
     path: web::Path<Uuid>,
 ) -> actix_web::Result<HttpResponse> {
     Ok(handlers::get(&db, auth.project_id, path.into_inner()).await)
@@ -50,7 +50,7 @@ pub async fn get_dataset(
 pub async fn update_dataset(
     req: HttpRequest,
     db: web::Data<DB>,
-    auth: Auth<require::DatasetsWrite>,
+    auth: Auth,
     path: web::Path<Uuid>,
     body: web::Json<DatasetNameRequest>,
 ) -> actix_web::Result<HttpResponse> {
@@ -69,7 +69,7 @@ pub async fn delete_dataset(
     req: HttpRequest,
     db: web::Data<DB>,
     clickhouse: web::Data<clickhouse::Client>,
-    auth: Auth<require::DatasetsWrite>,
+    auth: Auth,
     path: web::Path<Uuid>,
 ) -> actix_web::Result<HttpResponse> {
     Ok(handlers::delete(&req, &db, &clickhouse, auth.project_id, path.into_inner()).await)
@@ -148,7 +148,7 @@ pub(crate) struct GetDatasetsRequest {
 #[get("/datasets")]
 pub async fn get_datasets(
     db: web::Data<DB>,
-    auth: Auth<require::DatasetsRead>,
+    auth: Auth,
     req: web::Query<GetDatasetsRequest>,
 ) -> ResponseResult {
     let project_id = auth.project_id;
@@ -175,7 +175,7 @@ pub async fn get_datapoints(
     db: web::Data<DB>,
     clickhouse_ro: web::Data<Option<Arc<ClickhouseReadonlyClient>>>,
     query_engine: web::Data<Arc<QueryEngine>>,
-    auth: Auth<require::DatasetsRead>,
+    auth: Auth,
     http_client: web::Data<reqwest::Client>,
     cache: web::Data<Cache>,
 ) -> ResponseResult {
@@ -236,7 +236,7 @@ pub async fn create_datapoints(
     body: web::Json<CreateDatapointsRequest>,
     db: web::Data<DB>,
     clickhouse: web::Data<clickhouse::Client>,
-    auth: Auth<require::DatasetsWrite>,
+    auth: Auth,
 ) -> ResponseResult {
     let project_id = auth.project_id;
     let request = body.into_inner();
@@ -328,7 +328,7 @@ pub async fn get_parquet(
     path: web::Path<(String, String)>,
     db: web::Data<DB>,
     storage: web::Data<Arc<Storage>>,
-    auth: Auth<require::DatasetsRead>,
+    auth: Auth,
 ) -> ResponseResult {
     let (dataset_id_str, name) = path.into_inner();
     let dataset_id =

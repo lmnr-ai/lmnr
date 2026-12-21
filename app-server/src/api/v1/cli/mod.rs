@@ -22,14 +22,14 @@ use serde_json::json;
 
 use crate::api::utils::get_api_key_from_raw_value;
 use crate::auth::cli_user::is_user_member_of_project;
-use crate::auth::{CallerAuth, require};
+use crate::auth::CallerAuth;
 use crate::cache::Cache;
 use crate::db::{self, DB};
 
 /// `GET /v1/cli/projects` — user-scoped project discovery (no project to authorize, so `CallerAuth`).
 #[get("projects")]
 pub async fn list_projects(
-    auth: CallerAuth<require::ProjectsRead>,
+    auth: CallerAuth,
     db: web::Data<DB>,
 ) -> actix_web::Result<HttpResponse> {
     let projects = db::projects::get_projects_for_user(&db.pool, &auth.user_id()?)
@@ -52,7 +52,7 @@ pub struct ResolveProjectRequest {
 /// resolved project so a leaked key can't reveal a project the user can't access.
 #[post("project")]
 pub async fn resolve_project(
-    auth: CallerAuth<require::ProjectsRead>,
+    auth: CallerAuth,
     body: web::Json<ResolveProjectRequest>,
     db: web::Data<DB>,
     cache: web::Data<Cache>,

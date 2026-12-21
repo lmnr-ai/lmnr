@@ -8,7 +8,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::audit;
-use crate::auth::{Auth, require};
+use crate::auth::Auth;
 use crate::cache::Cache;
 use crate::db::DB;
 use crate::features::{Feature, is_feature_enabled};
@@ -17,7 +17,7 @@ use crate::signals::service::{self, SignalInput, UpdateSignalInput};
 #[post("/signals")]
 pub async fn create_signal(
     req: HttpRequest,
-    auth: Auth<require::SignalsWrite>,
+    auth: Auth,
     body: web::Json<SignalInput>,
     db: web::Data<DB>,
     cache: web::Data<Cache>,
@@ -51,7 +51,7 @@ pub struct ListSignalsQuery {
 
 #[get("/signals")]
 pub async fn list_signals(
-    auth: Auth<require::SignalsRead>,
+    auth: Auth,
     query: web::Query<ListSignalsQuery>,
     db: web::Data<DB>,
 ) -> actix_web::Result<HttpResponse> {
@@ -65,7 +65,7 @@ pub async fn list_signals(
 
 #[get("/signals/{signal_id}")]
 pub async fn get_signal(
-    auth: Auth<require::SignalsRead>,
+    auth: Auth,
     path: web::Path<Uuid>,
     db: web::Data<DB>,
 ) -> actix_web::Result<HttpResponse> {
@@ -79,7 +79,7 @@ pub async fn get_signal(
 
 #[get("/signals/{signal_id}/versions")]
 pub async fn list_signal_versions(
-    auth: Auth<require::SignalsRead>,
+    auth: Auth,
     path: web::Path<Uuid>,
     db: web::Data<DB>,
 ) -> actix_web::Result<HttpResponse> {
@@ -94,7 +94,7 @@ pub async fn list_signal_versions(
 #[patch("/signals/{signal_id}")]
 pub async fn update_signal(
     req: HttpRequest,
-    auth: Auth<require::SignalsWrite>,
+    auth: Auth,
     path: web::Path<Uuid>,
     body: web::Json<UpdateSignalInput>,
     db: web::Data<DB>,
@@ -121,7 +121,7 @@ pub async fn update_signal(
 #[delete("/signals/{signal_id}")]
 pub async fn delete_signal(
     req: HttpRequest,
-    auth: Auth<require::SignalsWrite>,
+    auth: Auth,
     path: web::Path<Uuid>,
     db: web::Data<DB>,
     cache: web::Data<Cache>,

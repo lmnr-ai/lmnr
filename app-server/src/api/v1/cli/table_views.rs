@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::audit;
-use crate::auth::{Auth, require};
+use crate::auth::Auth;
 use crate::next_api::NextApiError;
 use crate::table_views;
 
@@ -23,7 +23,7 @@ fn target_view(req: &HttpRequest, view: &Value) {
 #[post("views")]
 pub async fn create_view(
     req: HttpRequest,
-    auth: Auth<require::DashboardsWrite>,
+    auth: Auth,
     body: web::Json<Value>,
     http_client: web::Data<reqwest::Client>,
 ) -> ViewResult {
@@ -35,7 +35,7 @@ pub async fn create_view(
 #[patch("views/{view_id}")]
 pub async fn update_view(
     req: HttpRequest,
-    auth: Auth<require::DashboardsWrite>,
+    auth: Auth,
     path: web::Path<Uuid>,
     body: web::Json<Value>,
     http_client: web::Data<reqwest::Client>,
@@ -53,7 +53,7 @@ pub async fn update_view(
 #[delete("views/{view_id}")]
 pub async fn delete_view(
     req: HttpRequest,
-    auth: Auth<require::DashboardsWrite>,
+    auth: Auth,
     path: web::Path<Uuid>,
     http_client: web::Data<reqwest::Client>,
 ) -> ViewResult {

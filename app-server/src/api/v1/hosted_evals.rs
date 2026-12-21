@@ -15,7 +15,7 @@ use super::payload::{
 };
 use crate::{
     audit,
-    auth::{Auth, require},
+    auth::Auth,
     cache::Cache,
     ch::evaluation_logs::{self, CHEvaluationLog, LogState},
     db::DB,
@@ -116,7 +116,7 @@ pub struct CreateImageRequest {
 #[post("/hosted-evals/images/layers/missing")]
 pub async fn missing_layers(
     req: Json<LayersRequest>,
-    auth: Auth<require::EvalsRead>,
+    auth: Auth,
     hosted: HostedEvalsData,
     cache: web::Data<Cache>,
 ) -> ResponseResult {
@@ -127,7 +127,7 @@ pub async fn missing_layers(
 pub async fn upload_layer(
     path: web::Path<String>,
     payload: web::Payload,
-    auth: Auth<require::EvalsWrite>,
+    auth: Auth,
     hosted: HostedEvalsData,
     cache: web::Data<Cache>,
 ) -> ResponseResult {
@@ -137,7 +137,7 @@ pub async fn upload_layer(
 #[post("/hosted-evals/images")]
 pub async fn create_image(
     req: Json<CreateImageRequest>,
-    auth: Auth<require::EvalsWrite>,
+    auth: Auth,
     hosted: HostedEvalsData,
     cache: web::Data<Cache>,
 ) -> ResponseResult {
@@ -242,7 +242,7 @@ pub async fn handle_create_image(
 #[post("/hosted-evals/images/snapshots")]
 pub async fn ensure_snapshot(
     req: Json<ImageRequest>,
-    auth: Auth<require::EvalsWrite>,
+    auth: Auth,
     hosted: HostedEvalsData,
 ) -> ResponseResult {
     let Some(hosted) = hosted.get_ref() else {
@@ -265,7 +265,7 @@ pub async fn ensure_snapshot(
 #[post("/hosted-evals/sandboxes")]
 pub async fn create_sandbox(
     req: Json<ImageRequest>,
-    auth: Auth<require::EvalsWrite>,
+    auth: Auth,
     hosted: HostedEvalsData,
     cache: web::Data<Cache>,
 ) -> ResponseResult {
@@ -287,7 +287,7 @@ pub async fn create_sandbox(
 #[get("/hosted-evals/sandboxes/{sandbox_id}")]
 pub async fn get_sandbox(
     path: web::Path<String>,
-    auth: Auth<require::EvalsRead>,
+    auth: Auth,
     hosted: HostedEvalsData,
     cache: web::Data<Cache>,
 ) -> ResponseResult {
@@ -317,7 +317,7 @@ pub async fn handle_get_sandbox(
 #[delete("/hosted-evals/sandboxes/{sandbox_id}")]
 pub async fn delete_sandbox(
     path: web::Path<String>,
-    auth: Auth<require::EvalsWrite>,
+    auth: Auth,
     hosted: HostedEvalsData,
     cache: web::Data<Cache>,
 ) -> ResponseResult {
@@ -344,7 +344,7 @@ pub struct StartCommand {
 pub async fn start_command(
     path: web::Path<String>,
     req: Json<StartCommand>,
-    auth: Auth<require::EvalsWrite>,
+    auth: Auth,
     hosted: HostedEvalsData,
     cache: web::Data<Cache>,
 ) -> ResponseResult {
@@ -365,7 +365,7 @@ pub async fn start_command(
 #[get("/hosted-evals/sandboxes/{sandbox_id}/commands/{command_id}")]
 pub async fn get_command(
     path: web::Path<(String, String)>,
-    auth: Auth<require::EvalsRead>,
+    auth: Auth,
     hosted: HostedEvalsData,
     cache: web::Data<Cache>,
 ) -> ResponseResult {
@@ -393,7 +393,7 @@ pub async fn upload_file(
     path: web::Path<String>,
     query: web::Query<FilePath>,
     payload: web::Payload,
-    auth: Auth<require::EvalsWrite>,
+    auth: Auth,
     hosted: HostedEvalsData,
     cache: web::Data<Cache>,
 ) -> ResponseResult {
@@ -421,7 +421,7 @@ pub async fn upload_file(
 pub async fn download_file(
     path: web::Path<String>,
     query: web::Query<FilePath>,
-    auth: Auth<require::EvalsRead>,
+    auth: Auth,
     hosted: HostedEvalsData,
     cache: web::Data<Cache>,
 ) -> ResponseResult {
@@ -451,7 +451,7 @@ pub async fn download_file(
 #[post("/hosted-evals/uploads")]
 pub async fn create_upload(
     payload: web::Payload,
-    auth: Auth<require::EvalsWrite>,
+    auth: Auth,
     hosted: HostedEvalsData,
     storage: web::Data<Arc<Storage>>,
 ) -> ResponseResult {
@@ -462,7 +462,7 @@ pub async fn create_upload(
 #[get("/hosted-evals/uploads/{upload_id}")]
 pub async fn download_upload(
     path: web::Path<Uuid>,
-    auth: Auth<require::EvalsRead>,
+    auth: Auth,
     hosted: HostedEvalsData,
     storage: web::Data<Arc<Storage>>,
 ) -> ResponseResult {
@@ -490,7 +490,7 @@ pub async fn download_upload(
 pub async fn upload_index(
     path: web::Path<Uuid>,
     payload: web::Payload,
-    auth: Auth<require::EvalsWrite>,
+    auth: Auth,
     hosted: HostedEvalsData,
     storage: web::Data<Arc<Storage>>,
 ) -> ResponseResult {
@@ -504,7 +504,7 @@ pub async fn upload_job(
     path: web::Path<Uuid>,
     query: web::Query<JobSuite>,
     payload: web::Payload,
-    auth: Auth<require::EvalsWrite>,
+    auth: Auth,
     hosted: HostedEvalsData,
     storage: web::Data<Arc<Storage>>,
 ) -> ResponseResult {
@@ -548,7 +548,7 @@ pub async fn upload_job_index(
     path: web::Path<Uuid>,
     query: web::Query<JobSuite>,
     payload: web::Payload,
-    auth: Auth<require::EvalsWrite>,
+    auth: Auth,
     hosted: HostedEvalsData,
     storage: web::Data<Arc<Storage>>,
 ) -> ResponseResult {
@@ -573,7 +573,7 @@ pub async fn upload_job_index(
 pub async fn start_run(
     req: HttpRequest,
     body: Json<RunRequest>,
-    auth: Auth<require::EvalsWrite>,
+    auth: Auth,
     hosted: HostedEvalsData,
     db: web::Data<DB>,
     cache: web::Data<Cache>,
@@ -597,7 +597,7 @@ pub async fn start_run(
 pub async fn append_run_logs(
     path: web::Path<Uuid>,
     body: Json<RunLogBatch>,
-    auth: Auth<require::EvalsWrite>,
+    auth: Auth,
     hosted: HostedEvalsData,
     clickhouse: web::Data<clickhouse::Client>,
 ) -> ResponseResult {
@@ -642,7 +642,7 @@ pub async fn end_run_logs(
     path: web::Path<Uuid>,
     query: web::Query<RunEnd>,
     payload: web::Payload,
-    auth: Auth<require::EvalsWrite>,
+    auth: Auth,
     hosted: HostedEvalsData,
     clickhouse: web::Data<clickhouse::Client>,
 ) -> ResponseResult {
@@ -688,7 +688,7 @@ pub async fn end_run_logs(
 pub async fn get_run_logs(
     path: web::Path<Uuid>,
     query: web::Query<LogsFrom>,
-    auth: Auth<require::EvalsRead>,
+    auth: Auth,
     hosted: HostedEvalsData,
     clickhouse: web::Data<clickhouse::Client>,
 ) -> ResponseResult {

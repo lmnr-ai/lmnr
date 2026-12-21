@@ -16,6 +16,7 @@ use actix_web::{
     middleware::{ErrorHandlerResponse, ErrorHandlers, Logger, NormalizePath},
     web::{self, JsonConfig, PayloadConfig},
 };
+use actix_web_httpauth::middleware::HttpAuthentication;
 use api::v1::browser_sessions::{
     BROWSER_SESSIONS_EXCHANGE, BROWSER_SESSIONS_QUEUE, BROWSER_SESSIONS_ROUTING_KEY,
 };
@@ -1795,11 +1796,13 @@ fn main() -> anyhow::Result<()> {
 
                     log::info!("Spinning up full HTTP server");
                     HttpServer::new(move || {
-                        // Authentication per surface; each handler's `auth::Auth<scope>`
-                        // extractor checks its scope and, for CLI users, the project.
-                        let project_auth = || actix_web::middleware::from_fn(auth::api_auth);
+                        let project_auth = HttpAuthentication::bearer(auth::project_validator);
                         let project_ingestion_auth =
-                            || actix_web::middleware::from_fn(auth::ingest_auth);
+                            HttpAuthentication::bearer(auth::project_ingestion_validator);
+                        // AuthN-only middleware for the /v1/cli scope; project
+                        // authz is the auth::Auth extractor's job per-handler.
+                        let cli_auth =
+                            HttpAuthentication::bearer(auth::cli_user::cli_auth_validator);
 
                         let mut app = App::new()
                             .wrap(
@@ -1889,7 +1892,7 @@ fn main() -> anyhow::Result<()> {
                         // Built as a binding so the signals-gated agent twin can be conditionally
                         // attached (the rest of the chain stays inline).
                         let cli_scope = web::scope("/v1/cli")
-                            .wrap(actix_web::middleware::from_fn(auth::cli_auth))
+                            .wrap(cli_auth.clone())
                             .service(api::v1::cli::list_projects)
                             .service(api::v1::cli::resolve_project)
                             .service(
@@ -1960,34 +1963,34 @@ fn main() -> anyhow::Result<()> {
                             .service(
                                 web::scope("/v1/browser-sessions").service(
                                     web::scope("")
-                                        .wrap(project_ingestion_auth())
+                                        .wrap(project_ingestion_auth.clone())
                                         .service(api::v1::browser_sessions::create_session_event),
                                 ),
                             )
                             .service(
                                 web::scope("/v1/traces")
-                                    .wrap(project_ingestion_auth())
+                                    .wrap(project_ingestion_auth.clone())
                                     .service(api::v1::traces::process_traces)
                                     .service(api::v1::traces_metadata::update_trace_metadata),
                             )
                             .service(
                                 web::scope("/v1/spans")
-                                    .wrap(project_ingestion_auth())
+                                    .wrap(project_ingestion_auth.clone())
                                     .service(api::v1::spans::create_spans),
                             )
                             .service(
                                 web::scope("/v1/logs")
-                                    .wrap(project_ingestion_auth())
+                                    .wrap(project_ingestion_auth.clone())
                                     .service(api::v1::logs::process_logs),
                             )
                             .service(
                                 web::scope("/v1/metrics")
-                                    .wrap(project_ingestion_auth())
+                                    .wrap(project_ingestion_auth.clone())
                                     .service(api::v1::metrics::process_metrics),
                             )
                             .service(
                                 web::scope("/v1/labeling_queues")
-                                    .wrap(project_ingestion_auth())
+                                    .wrap(project_ingestion_auth.clone())
                                     .service(
                                         api::v1::labeling_queues::create_labeling_queues_items,
                                     ),
@@ -1995,7 +1998,7 @@ fn main() -> anyhow::Result<()> {
                             // Default endpoints block ingest-only keys
                             .service(
                                 web::scope("/v1/tag")
-                                    .wrap(project_auth())
+                                    .wrap(project_auth.clone())
                                     .service(api::v1::tag::tag_trace),
                             )
                             // Public, so registered before the authenticated `/v1/mcp` scope.
@@ -2022,7 +2025,7 @@ fn main() -> anyhow::Result<()> {
                             )
                             .service(
                                 web::scope("/v1/sql")
-                                    .wrap(project_auth())
+                                    .wrap(project_auth.clone())
                                     .wrap(actix_web::middleware::from_fn(
                                         posthog::usage::sql_query_usage,
                                     ))
@@ -2039,7 +2042,7 @@ fn main() -> anyhow::Result<()> {
                         #[cfg(feature = "signals")]
                         let app = app.service(
                             web::scope("/v1/chat")
-                                .wrap(project_auth())
+                                .wrap(project_auth.clone())
                                 .service(crate::signals::private::gateway::chat_completions),
                         );
                         let app = app
@@ -2048,7 +2051,7 @@ fn main() -> anyhow::Result<()> {
                             .service(cli_scope)
                             .service(
                                 web::scope("/v1")
-                                    .wrap(project_auth())
+                                    .wrap(project_auth.clone())
                                     .service(api::v1::projects::get_current_project)
                                     .service(api::v1::llm_profiles::list_llm_profiles)
                                     .service(api::v1::llm_profiles::create_llm_profile)

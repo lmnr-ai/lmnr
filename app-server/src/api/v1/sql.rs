@@ -13,7 +13,7 @@ use uuid::Uuid;
 use crate::{
     access_policy::{self, Actor},
     audit,
-    auth::{Auth, require},
+    auth::Auth,
     cache::{Cache, CacheTrait, keys::SQL_RATE_LIMIT_CACHE_KEY},
     db::DB,
     query_engine::QueryEngine,
@@ -90,7 +90,7 @@ pub struct SqlQueryResponse {
 pub async fn execute_sql_query(
     http_req: HttpRequest,
     req: web::Json<SqlQueryRequest>,
-    auth: Auth<require::TracesRead>,
+    auth: Auth,
     limiter: Option<web::Data<SqlRateLimiter>>,
     db: web::Data<DB>,
     clickhouse_ro: web::Data<Option<Arc<ClickhouseReadonlyClient>>>,

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    auth::{Auth, require},
+    auth::Auth,
     ch::labeling_queue_items::{CHLabelingQueueItem, insert_labeling_queue_items},
     db::{self, DB},
     routes::types::ResponseResult,
@@ -42,7 +42,7 @@ pub async fn create_labeling_queues_items(
     body: web::Json<CreateLabelingQueueItemsRequest>,
     db: web::Data<DB>,
     clickhouse: web::Data<clickhouse::Client>,
-    auth: Auth<require::TracesIngest>,
+    auth: Auth,
 ) -> ResponseResult {
     let queue_id = path.into_inner();
     let request = body.into_inner();

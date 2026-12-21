@@ -3,7 +3,7 @@ use std::{collections::HashMap, sync::Arc};
 use super::debugger;
 use crate::{
     audit,
-    auth::{Auth, require},
+    auth::Auth,
     cache::Cache,
     datasets_v2,
     db::{self, DB},
@@ -50,7 +50,7 @@ pub async fn init_eval(
     db: web::Data<DB>,
     name_generator: web::Data<Arc<NameGenerator>>,
     pubsub: web::Data<Arc<PubSub>>,
-    auth: Auth<require::EvalsWrite>,
+    auth: Auth,
 ) -> ResponseResult {
     let body = body.into_inner();
     if let Some(dataset) = body
@@ -125,7 +125,7 @@ pub async fn update_eval(
     eval_id: web::Path<Uuid>,
     req: Json<UpdateEvalRequest>,
     db: web::Data<DB>,
-    auth: Auth<require::EvalsWrite>,
+    auth: Auth,
 ) -> ResponseResult {
     let eval_id = eval_id.into_inner();
     let req = req.into_inner();
@@ -156,7 +156,7 @@ pub async fn save_eval_trials(
     clickhouse: web::Data<clickhouse::Client>,
     cache: web::Data<Cache>,
     pubsub: web::Data<Arc<PubSub>>,
-    auth: Auth<require::EvalsWrite>,
+    auth: Auth,
 ) -> ResponseResult {
     let eval_id = eval_id.into_inner();
     let req = req.into_inner();
@@ -208,7 +208,7 @@ pub async fn update_eval_trial(
     clickhouse: web::Data<clickhouse::Client>,
     cache: web::Data<Cache>,
     pubsub: web::Data<Arc<PubSub>>,
-    auth: Auth<require::EvalsWrite>,
+    auth: Auth,
 ) -> ResponseResult {
     let (eval_id, trial_id) = path.into_inner();
     let req = req.into_inner();

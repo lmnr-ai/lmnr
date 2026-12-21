@@ -1,12 +1,19 @@
-//! CLI user tokens for the `/v1/cli/*` surface: JWT verification against the frontend's
-//! JWKS ([`verify_jwt`], used by `auth::cli_auth`), and the project a CLI call acts on
-//! ([`cli_project`], the `x-lmnr-project-id` header plus a workspace-membership check, used by
-//! the `auth::Auth` extractor).
+//! CLI user-token auth for the `/v1/cli/*` surface.
+//!
+//!   - `cli_auth_validator` (bearer middleware) verifies the BetterAuth EdDSA
+//!     access JWT against the frontend's JWKS and inserts an `AuthContext` into
+//!     request extensions. This is the single auth middleware for the whole
+//!     `/v1/cli` scope: it proves *identity* only.
+//!   - [`cli_project`] resolves the project a call acts on (the `x-lmnr-project-id`
+//!     header plus a workspace-membership check) for the `auth::Auth` extractor.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use actix_web::{Error, HttpMessage, HttpRequest};
+use actix_web::dev::ServiceRequest;
+use actix_web::{Error, HttpMessage, HttpRequest, web};
+use actix_web_httpauth::extractors::AuthenticationError;
+use actix_web_httpauth::extractors::bearer::{BearerAuth, Config};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 use jwks_client_rs::source::WebSource;
 use jwks_client_rs::{JsonWebKey, JwksClient};
@@ -15,7 +22,10 @@ use sqlx::PgPool;
 use url::Url;
 use uuid::Uuid;
 
-use super::{AuthContext, AuthorizedProject, context::ProjectAccessError};
+use super::{
+    AuthContext, AuthError, AuthorizedProject, Surface, Verifiers, authenticate,
+    context::ProjectAccessError, request_verifiers,
+};
 use crate::cache::{Cache, CacheTrait, keys::PROJECT_MEMBER_CACHE_KEY};
 use crate::db::DB;
 
@@ -140,6 +150,57 @@ pub async fn verify_jwt(token: &str, jwks: &JwksCache) -> Result<Uuid, VerifyErr
 
     let data = decode::<Claims>(token, &key, &validation)?;
     Ok(data.claims.user_id)
+}
+
+/// Single bearer middleware for the whole `/v1/cli` scope. Verifies the
+/// BetterAuth EdDSA JWT (401 on bad/expired/unknown-kid) and inserts an
+/// `AuthContext`. AuthN only — project authorization is the
+/// `auth::Auth` extractor's job, so discovery routes (no project) and
+/// project-scoped routes can share this one middleware.
+pub async fn cli_auth_validator(
+    req: ServiceRequest,
+    credentials: BearerAuth,
+) -> Result<ServiceRequest, (Error, ServiceRequest)> {
+    let config = req.app_data::<Config>().cloned().unwrap_or_default();
+    // Missing JwksCache is a server misconfiguration (it's registered in
+    // main.rs when the /v1/cli scope is wired), NOT a client auth failure — so
+    // return 500, not 401: a 401 would send the CLI into a re-login loop against
+    // a server that can never verify tokens. And never `.unwrap()` here: a panic
+    // in auth middleware crashes the worker and drops its in-flight requests.
+    let jwks = req.app_data::<web::Data<Arc<JwksCache>>>().cloned();
+    let (Some(jwks), Some((db, cache))) = (jwks, request_verifiers(req.request())) else {
+        log::error!(
+            "JwksCache, DB or cache not registered in app_data; CLI auth cannot verify tokens"
+        );
+        return Err((
+            actix_web::error::ErrorInternalServerError("CLI auth unavailable"),
+            req,
+        ));
+    };
+    let verifiers = Verifiers {
+        pool: &db.pool,
+        cache,
+        jwks: Some(&jwks),
+        mcp_oauth: None,
+    };
+
+    match authenticate(credentials.token(), Surface::Cli, &verifiers).await {
+        Ok(context) => {
+            req.extensions_mut().insert(context);
+            Ok(req)
+        }
+        Err(AuthError::Unavailable(what)) => {
+            log::error!("{what} unavailable; CLI auth cannot verify tokens");
+            Err((
+                actix_web::error::ErrorInternalServerError("CLI auth unavailable"),
+                req,
+            ))
+        }
+        Err(e) => {
+            log::warn!("CLI user JWT verification failed: {e}");
+            Err((AuthenticationError::from(config).into(), req))
+        }
+    }
 }
 
 /// The project a CLI call acts on: the `x-lmnr-project-id` header, membership-checked.
@@ -387,7 +448,8 @@ pub(super) mod tests {
     /// data is needed). Confirms the `/v1/cli` scope is bearer-protected.
     #[actix_web::test]
     async fn missing_bearer_returns_401() {
-        use actix_web::{App, HttpResponse, middleware::from_fn, test, web};
+        use actix_web::{App, HttpResponse, test, web};
+        use actix_web_httpauth::middleware::HttpAuthentication;
 
         async fn ok_handler() -> HttpResponse {
             HttpResponse::Ok().finish()
@@ -396,7 +458,7 @@ pub(super) mod tests {
         let app = test::init_service(
             App::new().service(
                 web::scope("/v1/cli")
-                    .wrap(from_fn(crate::auth::cli_auth))
+                    .wrap(HttpAuthentication::bearer(cli_auth_validator))
                     .route("/datasets", web::get().to(ok_handler)),
             ),
         )

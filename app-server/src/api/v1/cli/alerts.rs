@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::alerts;
 use crate::audit;
-use crate::auth::{Auth, require};
+use crate::auth::Auth;
 
 type AlertResult = actix_web::Result<HttpResponse>;
 
@@ -25,7 +25,7 @@ fn target_alert(req: &HttpRequest, alert: &Value) {
 #[post("alerts")]
 pub async fn create_alert(
     req: HttpRequest,
-    auth: Auth<require::AlertsWrite>,
+    auth: Auth,
     body: web::Json<Value>,
     http_client: web::Data<reqwest::Client>,
 ) -> AlertResult {
@@ -43,7 +43,7 @@ pub async fn create_alert(
 #[patch("alerts/{alert_id}")]
 pub async fn update_alert(
     req: HttpRequest,
-    auth: Auth<require::AlertsWrite>,
+    auth: Auth,
     path: web::Path<Uuid>,
     body: web::Json<Value>,
     http_client: web::Data<reqwest::Client>,
@@ -63,7 +63,7 @@ pub async fn update_alert(
 #[delete("alerts/{alert_id}")]
 pub async fn delete_alert(
     req: HttpRequest,
-    auth: Auth<require::AlertsWrite>,
+    auth: Auth,
     path: web::Path<Uuid>,
     http_client: web::Data<reqwest::Client>,
 ) -> AlertResult {

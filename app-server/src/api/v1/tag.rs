@@ -8,7 +8,7 @@ use actix_web::{
 };
 use serde::Deserialize;
 
-use crate::auth::{Auth, require};
+use crate::auth::Auth;
 use uuid::Uuid;
 
 #[derive(Deserialize)]
@@ -38,7 +38,7 @@ pub enum TagRequest {
 pub async fn tag_trace(
     req: Json<TagRequest>,
     clickhouse: web::Data<clickhouse::Client>,
-    auth: Auth<require::TracesAnnotate>,
+    auth: Auth,
 ) -> ResponseResult {
     handle_tag_trace(auth.project_id, req, clickhouse).await
 }

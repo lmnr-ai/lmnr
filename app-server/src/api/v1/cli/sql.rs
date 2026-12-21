@@ -4,7 +4,7 @@ use actix_web::{HttpRequest, HttpResponse, get, post, web};
 
 use crate::{
     api::v1::sql::{SqlQueryRequest, SqlRateLimiter, handle_sql_query},
-    auth::{Auth, require},
+    auth::Auth,
     cache::Cache,
     db::DB,
     query_engine::QueryEngine,
@@ -24,7 +24,7 @@ use crate::{
 /// Static per build, so it takes no project scope and hits neither the DB nor
 /// ClickHouse; auth exists only to keep the surface consistent with `query`.
 #[get("schema")]
-pub async fn get_sql_schema(_auth: Auth<require::TracesRead>) -> ResponseResult {
+pub async fn get_sql_schema(_auth: Auth) -> ResponseResult {
     Ok(HttpResponse::Ok().json(crate::query_engine::schema::schema_payload()))
 }
 
@@ -35,7 +35,7 @@ pub async fn get_sql_schema(_auth: Auth<require::TracesRead>) -> ResponseResult 
 #[post("query")]
 pub async fn execute_sql_query(
     http_req: HttpRequest,
-    auth: Auth<require::TracesRead>,
+    auth: Auth,
     limiter: Option<web::Data<SqlRateLimiter>>,
     req: web::Json<SqlQueryRequest>,
     db: web::Data<DB>,

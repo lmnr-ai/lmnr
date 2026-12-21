@@ -6,7 +6,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::{
-    auth::{Auth, require},
+    auth::Auth,
     cache::Cache,
     ch::traces_agg::trace_exists,
     db::DB,
@@ -38,7 +38,7 @@ pub struct UpdateTraceMetadataRequest {
 #[post("metadata")]
 pub async fn update_trace_metadata(
     req: web::Json<UpdateTraceMetadataRequest>,
-    auth: Auth<require::TracesIngest>,
+    auth: Auth,
     spans_message_queue: web::Data<Arc<MessageQueue>>,
     spans_stream_publisher: web::Data<Option<Arc<StreamPublisher>>>,
     db: web::Data<DB>,

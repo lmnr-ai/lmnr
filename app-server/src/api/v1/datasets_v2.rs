@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use super::payload::{self, IndexError, MAX_ARCHIVE_BYTES, body_error_response, forward_payload};
 use crate::{
-    auth::{Auth, require},
+    auth::Auth,
     datasets_v2::{self, VersionRef, is_dataset_name, is_task_name, is_version_hash},
     db::{self, DB, datasets_v2::TaskHash},
     env,
@@ -74,7 +74,7 @@ impl VersionPath {
 pub async fn missing_versions(
     path: web::Path<DatasetPath>,
     body: Json<MissingVersionsRequest>,
-    auth: Auth<require::DatasetsRead>,
+    auth: Auth,
     db: web::Data<DB>,
 ) -> ResponseResult {
     handle_missing_versions(&auth.project_id, &path.dataset(), body.into_inner(), &db).await
@@ -86,7 +86,7 @@ pub async fn missing_versions(
 pub async fn upload_version(
     path: web::Path<VersionPath>,
     payload: web::Payload,
-    auth: Auth<require::DatasetsWrite>,
+    auth: Auth,
     storage: web::Data<Arc<Storage>>,
 ) -> ResponseResult {
     handle_upload_version(&auth.project_id, &path.version(), payload, &storage).await
@@ -98,7 +98,7 @@ pub async fn upload_version(
 pub async fn upload_version_index(
     path: web::Path<VersionPath>,
     payload: web::Payload,
-    auth: Auth<require::DatasetsWrite>,
+    auth: Auth,
     db: web::Data<DB>,
     storage: web::Data<Arc<Storage>>,
 ) -> ResponseResult {
@@ -108,7 +108,7 @@ pub async fn upload_version_index(
 #[get("/eval-datasets/{org}/{name}/tasks/{task_org}/{task_name}/versions/{hash}")]
 pub async fn download_version(
     path: web::Path<VersionPath>,
-    auth: Auth<require::DatasetsRead>,
+    auth: Auth,
     db: web::Data<DB>,
     storage: web::Data<Arc<Storage>>,
 ) -> ResponseResult {

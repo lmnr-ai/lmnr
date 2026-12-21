@@ -1,14 +1,11 @@
 use actix_web::{HttpRequest, HttpResponse, post};
 
-use crate::auth::{Auth, require};
+use crate::auth::Auth;
 use crate::routes::types::ResponseResult;
 
 // /v1/metrics
 #[post("")]
-pub async fn process_metrics(
-    _auth: Auth<require::TracesIngest>,
-    req: HttpRequest,
-) -> ResponseResult {
+pub async fn process_metrics(_auth: Auth, req: HttpRequest) -> ResponseResult {
     // This is a placeholder that just returns ok, so that client otel exporters
     // don't fail when trying to send metrics to the server.
     // TODO: Implement metrics processing

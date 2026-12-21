@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::audit;
-use crate::auth::{Auth, require};
+use crate::auth::Auth;
 use crate::dashboards::{self, Dashboard};
 use crate::routes::types::ResponseResult;
 use crate::utils::frontend_url_with_default;
@@ -74,7 +74,7 @@ fn dashboard_response(req: &HttpRequest, dashboard: Dashboard) -> HttpResponse {
 #[post("dashboards")]
 pub async fn create_dashboard(
     req: HttpRequest,
-    auth: Auth<require::DashboardsWrite>,
+    auth: Auth,
     body: web::Json<DashboardNameInput>,
     http_client: web::Data<reqwest::Client>,
 ) -> ResponseResult {
@@ -88,7 +88,7 @@ pub async fn create_dashboard(
 #[patch("dashboards/{dashboard_id}")]
 pub async fn rename_dashboard(
     req: HttpRequest,
-    auth: Auth<require::DashboardsWrite>,
+    auth: Auth,
     path: web::Path<Uuid>,
     body: web::Json<DashboardNameInput>,
     http_client: web::Data<reqwest::Client>,
@@ -105,7 +105,7 @@ pub async fn rename_dashboard(
 #[delete("dashboards/{dashboard_id}")]
 pub async fn delete_dashboard(
     req: HttpRequest,
-    auth: Auth<require::DashboardsWrite>,
+    auth: Auth,
     path: web::Path<Uuid>,
     http_client: web::Data<reqwest::Client>,
 ) -> ResponseResult {
@@ -123,7 +123,7 @@ pub async fn delete_dashboard(
 #[put("dashboards/{dashboard_id}/charts")]
 pub async fn upsert_charts(
     req: HttpRequest,
-    auth: Auth<require::DashboardsWrite>,
+    auth: Auth,
     path: web::Path<Uuid>,
     body: web::Json<UpsertChartsInput>,
     http_client: web::Data<reqwest::Client>,
@@ -166,7 +166,7 @@ pub async fn upsert_charts(
 #[delete("dashboards/{dashboard_id}/charts")]
 pub async fn delete_charts(
     req: HttpRequest,
-    auth: Auth<require::DashboardsWrite>,
+    auth: Auth,
     path: web::Path<Uuid>,
     body: web::Json<DeleteChartsInput>,
     http_client: web::Data<reqwest::Client>,
