@@ -87,8 +87,9 @@ describe("signal fields", () => {
     for (const bad of [
       [],
       [{ name: "1st", type: "string" }],
-      [{ name: "_lmnr_note", type: "string" }],
-      [{ name: "x._lmnr_explanation", type: "string" }],
+      [{ name: "ok_explanation", type: "string" }],
+      [{ name: "x.ok_evidence", type: "string" }],
+      [{ name: "_explanation", type: "string" }],
       [
         { name: "a", type: "string" },
         { name: "a", type: "number" },
@@ -117,10 +118,12 @@ describe("signal fields", () => {
       assert.equal(SignalFieldsSchema.safeParse(bad).success, false, JSON.stringify(bad));
     }
 
-    // Only Laminar's `_lmnr` prefix is reserved, not the words it puts after it.
+    // Only Laminar's `_explanation` and `_evidence` suffixes are reserved, not the words.
     const natural = [
+      { name: "explanation", type: "string" as const },
       { name: "refund.explanation", type: "string" as const },
-      { name: "step.evidence", type: "string" as const },
+      { name: "evidence_count", type: "number" as const },
+      { name: "_lmnr_note", type: "string" as const },
     ];
     assert.equal(SignalFieldsSchema.safeParse(natural).success, true);
 

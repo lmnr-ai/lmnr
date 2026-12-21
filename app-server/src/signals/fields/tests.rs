@@ -62,7 +62,7 @@ fn the_llm_schema_offers_an_explanation_only_where_asked() {
         { "name": "kind", "type": "enum", "options": [{ "value": "a" }, { "value": "b" }] }
     ])));
     let keys: Vec<&String> = schema["properties"].as_object().unwrap().keys().collect();
-    assert_eq!(keys, ["ok", "ok._lmnr_explanation", "kind"]);
+    assert_eq!(keys, ["ok", "ok_explanation", "kind"]);
     assert_eq!(schema["required"], json!(["ok", "kind"]));
 }
 
@@ -83,10 +83,11 @@ fn names_are_identifiers_or_dotted_paths() {
         "_x",
         "metadata.user_id",
         "a.b.c",
+        "explanation",
         "refund.explanation",
-        "step.evidence",
-        "lmnr_x",
-        "a._lmn",
+        "evidence_count",
+        "ok_explanations",
+        "_lmnr_x",
     ] {
         let f = fields(json!([{ "name": good, "type": "string" }]));
         assert!(check_fields(&f).is_empty(), "{good} must be accepted");
@@ -100,10 +101,10 @@ fn names_are_identifiers_or_dotted_paths() {
         ".a",
         "a.",
         "a.1b",
-        "_lmnr",
-        "_lmnr_x",
-        "a._lmnr_explanation",
-        "a._lmnrx.b",
+        "ok_explanation",
+        "ok_evidence",
+        "_explanation",
+        "a.b_evidence",
     ] {
         let f = fields(json!([{ "name": bad, "type": "string" }]));
         assert_eq!(check_fields(&f).len(), 1, "{bad:?} must be rejected");

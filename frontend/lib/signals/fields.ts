@@ -11,15 +11,15 @@ export const MAX_ENUM_OPTIONS = 26;
 export const MAX_SCORE_OPTIONS = 6;
 export const MAX_FIELD_NAME_LEN = 64;
 /**
- * Laminar writes its own payload keys next to a field's under it (`<name>._lmnr_explanation`), so no segment of a
- * field name may start with it. Keep in sync with `RESERVED_PREFIX` in `fields.rs`.
+ * Laminar writes a field's explanation and evidence next to it, under `<name>_explanation` and `<name>_evidence`,
+ * so no field name may end with either. Keep in sync with `RESERVED_SUFFIXES` in `fields.rs`.
  */
-export const RESERVED_PREFIX = "_lmnr";
+export const RESERVED_SUFFIXES = ["_explanation", "_evidence"];
 /** An identifier, or a dotted path of them (`metadata.field`): migration 0143 flattened nested schemas that way. */
 export const FIELD_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/;
 
-export const isReservedFieldName = (name: string) => name.split(".").some((seg) => seg.startsWith(RESERVED_PREFIX));
-export const RESERVED_NAME_MESSAGE = `A name segment can't start with "${RESERVED_PREFIX}": Laminar keeps it for its own payload keys`;
+export const isReservedFieldName = (name: string) => RESERVED_SUFFIXES.some((suffix) => name.endsWith(suffix));
+export const RESERVED_NAME_MESSAGE = `Names ending in ${RESERVED_SUFFIXES.map((s) => `"${s}"`).join(" or ")} are reserved for Laminar's explanations and evidence`;
 
 const fieldBase = { name: z.string(), description: z.string().optional() };
 

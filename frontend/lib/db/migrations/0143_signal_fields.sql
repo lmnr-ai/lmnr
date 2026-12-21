@@ -23,7 +23,7 @@
 --   any other enum                          -> its base type, description + "One of: ..."
 --   field missing from `required`           -> required
 --   a name segment that is not an identifier -> invalid characters replaced with `_`
---   a name segment starting with `_lmnr`    -> its leading `_` dropped (Laminar's keys)
+--   a name ending in `_explanation` or `_evidence` -> a `_2` suffix (Laminar's keys)
 --   schema without properties               -> one `description` string field
 -- `additionalProperties: false` is dropped without a loss: the evaluator already rejects keys
 -- outside the fields. A key that is already a dotted path (`a.b`, as `fields` compile to) stays
@@ -31,18 +31,14 @@
 -- More than 20 fields and names over 64 characters are reported in `overLimits` and kept.
 
 -- A property key as a dotted path of identifiers: each `.`-separated segment matches
--- `^[A-Za-z_][A-Za-z0-9_]*$` and does not start with `_lmnr`, which Laminar keeps for its own
--- payload keys (`<name>._lmnr_explanation`).
+-- `^[A-Za-z_][A-Za-z0-9_]*$`.
 CREATE OR REPLACE FUNCTION pg_temp.signal_fields_path(key text) RETURNS text
 LANGUAGE sql IMMUTABLE AS $$
   SELECT coalesce(string_agg(
-    regexp_replace(
-      CASE
-        WHEN seg ~ '^[A-Za-z_][A-Za-z0-9_]*$' THEN seg
-        ELSE regexp_replace(CASE WHEN seg ~ '^[A-Za-z_]' THEN seg ELSE '_' || seg END, '[^A-Za-z0-9_]', '_', 'g')
-      END,
-      '^_lmnr', 'lmnr'
-    ),
+    CASE
+      WHEN seg ~ '^[A-Za-z_][A-Za-z0-9_]*$' THEN seg
+      ELSE regexp_replace(CASE WHEN seg ~ '^[A-Za-z_]' THEN seg ELSE '_' || seg END, '[^A-Za-z0-9_]', '_', 'g')
+    END,
     '.' ORDER BY ord
   ), '_')
   FROM unnest(string_to_array(key, '.')) WITH ORDINALITY AS t(seg, ord)
@@ -283,10 +279,11 @@ BEGIN
   FROM pg_temp.signal_fields_walk(schema -> 'properties', schema -> 'required', '', '')
     WITH ORDINALITY AS t(f, ls, src, ord);
   -- A field whose path is already a valid name keeps it, so its payload key stays the same; a
-  -- renamed field that lands on it takes a suffix instead.
+  -- renamed field that lands on it takes a suffix instead. Laminar writes a field's explanation
+  -- and evidence under `<name>_explanation` and `<name>_evidence`, so no field keeps those.
   SELECT coalesce(array_agg(x ->> 'src'), '{}') INTO kept
   FROM jsonb_array_elements(walked) AS x
-  WHERE x -> 'f' ->> 'name' = x ->> 'src';
+  WHERE x -> 'f' ->> 'name' = x ->> 'src' AND x ->> 'src' !~ '_(explanation|evidence)$';
 
   FOR w IN
     SELECT
@@ -302,7 +299,7 @@ BEGIN
     IF NOT (nm = w.src AND nm = ANY (kept) AND NOT nm = ANY (seen)) THEN
       base := nm;
       i := 2;
-      WHILE nm = ANY (seen) OR nm = ANY (kept) LOOP
+      WHILE nm = ANY (seen) OR nm = ANY (kept) OR nm ~ '_(explanation|evidence)$' LOOP
         nm := base || '_' || i;
         i := i + 1;
       END LOOP;
