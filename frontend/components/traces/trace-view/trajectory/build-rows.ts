@@ -29,10 +29,14 @@ export type TrajectoryRow =
       type: "group";
       key: string;
       group: TranscriptListGroup;
+      /** The TOOL span of the call that spawned the subagent. */
+      toolSpanId: string;
       spanIds: Set<string>;
-      /** The subagent's first user message and last output, for the collapsed card. */
+      /** The subagent's first user message and its result, for the collapsed card. */
       input: string | null;
       output: string | null;
+      /** The result as a call, when the subagent's last LLM call wrote no text (a hand-back tool carries the report). */
+      outputCall?: TrajectoryToolItem;
     };
 
 /** The span a row belongs to: a tool call belongs to the LLM call that made it. */
@@ -87,14 +91,20 @@ const groupRow = (
   const toolSpan = spansById.get(group.toolSpanId);
   const firstLlmSpanId = llms[0]?.spanId ?? null;
   const lastLlmSpanId = llms.at(-1)?.spanId ?? null;
-  const output = items.findLast((item) => item.kind === "llm" && item.text);
+  const last = items.findLast((item): item is TrajectoryLlmItem => item.kind === "llm" && item.isOutput);
+  const outputCall =
+    last && !last.text
+      ? items.findLast((item): item is TrajectoryToolItem => item.kind === "tool" && item.llmSpanId === last.spanId)
+      : undefined;
 
   return {
     type: "group",
     key: group.groupId,
+    toolSpanId: group.toolSpanId,
     spanIds: new Set(group.spanIds),
     input: items.find((item) => item.kind === "user")?.text ?? null,
-    output: output?.kind === "llm" ? output.text : null,
+    output: last?.text || null,
+    outputCall,
     group: {
       type: "group",
       groupId: group.groupId,

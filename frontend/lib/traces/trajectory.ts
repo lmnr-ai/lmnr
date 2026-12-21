@@ -92,6 +92,11 @@ export const argsPreview = (args: unknown): string => {
   return tryHeuristicPreview(args) ?? preview(args);
 };
 
+// The OpenAI Agents SDK stores a Responses output as the whole response, which the parsers recognize only on its own:
+// in an array its items read as a bare parts list.
+const isResponseObject = (value: unknown) =>
+  isPlainObject(value) && (value as { object?: unknown }).object === "response";
+
 /**
  * One step per LLM span with a stored output. A span's messages are parsed together: detection needs the whole payload
  * (an OpenAI choice only parses as part of an output). A span whose output is not in the trajectory has no step.
@@ -105,7 +110,9 @@ export const parseTrajectorySteps = (rows: TrajectoryOutputRow[]): TrajectorySte
 
   return [...bySpan].map(([spanId, spanRows]) => {
     const ordered = sortBy(spanRows, (r) => r.position);
-    const segment = processMessages(ordered.map((r) => normalizeSpanPayload(tryParse(r.message))));
+    const payloads = ordered.map((r) => normalizeSpanPayload(tryParse(r.message)));
+    const response = payloads.length === 1 && isResponseObject(payloads[0]);
+    const segment = processMessages(response ? payloads[0] : payloads);
     const messages = segment.messages.map((raw, index) => ({ raw, parts: normalizeMessage(segment, index)?.parts }));
     const parts = messages.flatMap((m) => m.parts ?? []);
     const unparsed = messages.flatMap((m) => (m.parts ? [] : [tryHeuristicPreview(m.raw)]));
@@ -113,7 +120,7 @@ export const parseTrajectorySteps = (rows: TrajectoryOutputRow[]): TrajectorySte
     const reasoning = text ? null : joinText(parts, "reasoning");
     return {
       spanId,
-      output: `[${ordered.map((r) => r.message).join(",")}]`,
+      output: response ? ordered[0].message : `[${ordered.map((r) => r.message).join(",")}]`,
       text,
       reasoning: reasoning && clip(reasoning, TEXT_LENGTH),
       toolCalls: parts.flatMap((p) => (p.kind === "tool-call" ? [{ id: p.id, name: p.name, args: p.args }] : [])),

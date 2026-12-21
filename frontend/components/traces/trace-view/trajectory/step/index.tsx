@@ -5,8 +5,8 @@ import { type StepRow } from "@/components/traces/trace-view/trajectory/build-st
 import SpanStats from "@/components/traces/trace-view/trajectory/step/span-stats";
 import StepOutput from "@/components/traces/trace-view/trajectory/step/step-output";
 import ToolCall from "@/components/traces/trace-view/trajectory/step/tool-call";
+import SubagentFrame from "@/components/traces/trace-view/trajectory/subagent/frame";
 import { CollapsedTextWithMore } from "@/components/traces/trace-view/transcript/collapsed-text-with-more";
-import { GroupChildWrapper } from "@/components/traces/trace-view/transcript/item";
 import { getSpanDisplayName } from "@/components/traces/trace-view/utils";
 import { SpanType } from "@/lib/traces/types";
 import { cn } from "@/lib/utils";
@@ -38,7 +38,7 @@ function Step({ row, selectedSpanId, onSelectSpanId, onOpenMessage }: StepProps)
         </div>
       ))}
       {(llm || row.tools.length > 0) && (
-        <div className="flex flex-col gap-1">
+        <div className="flex flex-col gap-1.5">
           {llm && (
             <div
               // An earlier turn this trace received as input opens in the span that received it.
@@ -56,6 +56,7 @@ function Step({ row, selectedSpanId, onSelectSpanId, onOpenMessage }: StepProps)
                 containerWidth={20}
                 containerHeight={20}
                 size={12}
+                className="rounded-md"
               />
               <div className="flex min-w-0 flex-1 flex-col gap-1">
                 <div className="flex h-5 min-w-0 items-center gap-2">
@@ -72,7 +73,7 @@ function Step({ row, selectedSpanId, onSelectSpanId, onOpenMessage }: StepProps)
           )}
           {row.tools.length > 0 && (
             // Under the text column: icon and gap (30px), less the tool row's own padding.
-            <div className="-mr-1.5 ml-6 flex flex-col">
+            <div className="-mr-1.5 ml-6 flex flex-col gap-1">
               {row.tools.map((tool) => (
                 <ToolCall
                   key={tool.key}
@@ -87,7 +88,7 @@ function Step({ row, selectedSpanId, onSelectSpanId, onOpenMessage }: StepProps)
       )}
     </div>
   );
-  return row.groupId ? <GroupChildWrapper isLast={row.isLast}>{content}</GroupChildWrapper> : content;
+  return row.groupId ? <SubagentFrame isLast={row.isLast}>{content}</SubagentFrame> : content;
 }
 
 export default memo(Step);

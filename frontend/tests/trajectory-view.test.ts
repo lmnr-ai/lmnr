@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 
 import { type TraceViewSpan } from "@/components/traces/trace-view/store/base";
 import { buildTrajectoryRows, type TrajectoryRow } from "@/components/traces/trace-view/trajectory/build-rows";
-import { previewRequestsOf, type ViewRow } from "@/components/traces/trace-view/trajectory/build-steps";
+import { buildStepRows, previewRequestsOf, type ViewRow } from "@/components/traces/trace-view/trajectory/build-steps";
 import {
   linkToolCalls,
   parseTrajectorySteps,
@@ -89,6 +89,40 @@ describe("buildTrajectoryItems", () => {
       "llm@a: Searching",
       "tool@a search->s1",
       "llm@b: Found 3 cats",
+    ]);
+  });
+
+  it("reads an OpenAI Responses output stored as the whole response object (OpenAI Agents SDK)", () => {
+    const response = (output: unknown[]) => ({ id: "resp_1", object: "response", model: "gpt-4o-mini", output });
+    const rows = conversation([
+      ["a", false, "user", { role: "user", content: "Analyse NVDA" }],
+      [
+        "a",
+        true,
+        "assistant",
+        response([
+          { type: "function_call", call_id: "c1", name: "web_search", arguments: '{"query":"NVDA financials"}' },
+          { type: "function_call", call_id: "c2", name: "stock_lookup", arguments: '{"ticker":"NVDA"}' },
+        ]),
+      ],
+      [
+        "b",
+        true,
+        "assistant",
+        response([{ type: "message", role: "assistant", content: [{ type: "output_text", text: "Buy" }] }]),
+      ],
+    ]);
+
+    const toolSpans = [
+      { spanId: "s1", name: "web_search", startTime: 5 },
+      { spanId: "s2", name: "stock_lookup", startTime: 6 },
+    ];
+    assert.deepStrictEqual(itemsOf(rows, toolSpans).map(describeItem), [
+      "user@a: Analyse NVDA",
+      "llm@a: ()",
+      "tool@a web_search->s1",
+      "tool@a stock_lookup->s2",
+      "llm@b: Buy",
     ]);
   });
 
@@ -247,7 +281,7 @@ const describeRow = (row: TrajectoryRow) => {
   const indent = row.type !== "group" && row.groupId ? "  " : "";
   switch (row.type) {
     case "group":
-      return `group ${row.group.name} in=${row.input} out=${row.output}`;
+      return `group ${row.group.name} in=${row.input} out=${row.output ?? (row.outputCall && `call ${row.outputCall.name}`)}`;
     case "tool":
       return `${indent}tool ${row.item.name}${row.span ? ` (${row.span.spanId})` : ""}`;
     default:
@@ -323,6 +357,50 @@ describe("buildTrajectoryRows", () => {
       "group agent in=explore out=done",
       "llm main_2",
     ]);
+  });
+
+  it("takes the result from the last call when the subagent's last LLM call wrote no text", () => {
+    const handback: TrajectoryItem[] = [
+      ...items.slice(0, 6),
+      { kind: "llm", key: "sub_2", spanId: "sub_2", text: null, reasoning: null, isOutput: true },
+      { kind: "tool", key: "sub_2#0", llmSpanId: "sub_2", name: "SubagentHandback", index: 0 },
+      items[7],
+    ];
+    const rows = buildTrajectoryRows(handback, spans, new Set(), new Set());
+    assert.ok(rows.map(describeRow).includes("group agent in=explore out=call SubagentHandback"));
+  });
+
+  it("moves the spawning call onto the subagent's row and asks for its and the result call's arguments", () => {
+    const pending = items.map((item) =>
+      item.kind === "tool" && item.key === "agent" ? { ...item, input: undefined, index: 0 } : item
+    );
+    const withHandback: TrajectoryItem[] = [
+      ...pending.slice(0, 6),
+      { kind: "llm", key: "sub_2", spanId: "sub_2", text: null, reasoning: null, isOutput: true },
+      { kind: "tool", key: "sub_2#0", llmSpanId: "sub_2", name: "SubagentHandback", index: 0 },
+      pending[7],
+    ];
+    const steps = buildStepRows(buildTrajectoryRows(withHandback, spans, new Set(), new Set()));
+    const step = steps[0];
+    const group = steps[1];
+    assert.ok(step.type === "step" && step.tools.length === 0);
+    assert.ok(group.type === "group" && group.call?.item.key === "agent");
+    assert.deepStrictEqual(
+      previewRequestsOf([group], () => undefined).map((r) => [r.spanId, r.calls.map((c) => c.key)]),
+      [
+        ["main_1", ["agent"]],
+        ["sub_2", ["sub_2#0"]],
+      ]
+    );
+  });
+
+  it("drops the spawning step when the call was all a search left of it", () => {
+    const searched = spans.filter((s) => s.spanId !== "main_1");
+    const steps = buildStepRows(buildTrajectoryRows(items, searched, new Set(), new Set()));
+    assert.deepStrictEqual(
+      steps.map((row) => row.type),
+      ["group", "step"]
+    );
   });
 
   it("keeps only rows whose spans are in the store and the timeline selection", () => {

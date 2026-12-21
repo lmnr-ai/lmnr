@@ -2,8 +2,8 @@ import { type VirtualItem } from "@tanstack/react-virtual";
 import { type CSSProperties } from "react";
 
 import { stepSpanIds, type ViewRow } from "@/components/traces/trace-view/trajectory/build-steps";
-import GroupRow from "@/components/traces/trace-view/trajectory/group-row";
 import Step from "@/components/traces/trace-view/trajectory/step";
+import SubagentRow from "@/components/traces/trace-view/trajectory/subagent";
 import { cn } from "@/lib/utils";
 
 interface TrajectoryListRowProps {
@@ -31,11 +31,11 @@ export default function TrajectoryListRow({
   onOpenMessage,
   onToggleGroup,
 }: TrajectoryListRowProps) {
-  // `top`, not a transform: a transformed row breaks the sticky "Show less" inside it.
+  // `top`, not a transform: a transformed row breaks the sticky "Show less" inside it. Every row is its own stacking
+  // context, so the icons' z-index stays under a pinned subagent header.
   const position: CSSProperties = sticky
     ? { position: "sticky", top: 0, background: "var(--color-surface)", zIndex: 10 }
-    : { position: "absolute", top: virtualRow.start };
-  if (row.type === "group" && !sticky) position.zIndex = 1;
+    : { position: "absolute", top: virtualRow.start, zIndex: row.type === "group" ? 1 : 0 };
 
   return (
     <div
@@ -43,10 +43,10 @@ export default function TrajectoryListRow({
       ref={measureElement}
       style={{ ...position, left: 0, width: "100%" }}
       className={cn({
-        "pt-3": row.type === "group",
-        "pb-1": collapsed || (row.type === "step" && !!row.isLast),
-        // A subagent hangs under the step text column (padding, icon and gap, less the card's margin).
-        "pl-8": row.type === "group" || !!row.groupId,
+        // A subagent's row lines up with its step's tool rows (step inset, tool indent); its steps hang on a guide
+        // line under the row's icon.
+        "pl-8.5 pt-1.5": row.type === "group",
+        "pl-11.5": row.type === "step" && !!row.groupId,
       })}
     >
       {row.type === "step" ? (
@@ -57,7 +57,13 @@ export default function TrajectoryListRow({
           onOpenMessage={onOpenMessage}
         />
       ) : (
-        <GroupRow row={row} collapsed={collapsed} onToggleGroup={onToggleGroup} />
+        <SubagentRow
+          row={row}
+          collapsed={collapsed}
+          selected={!!selectedSpanId && row.call?.item.spanId === selectedSpanId}
+          onToggleGroup={onToggleGroup}
+          onSelectSpanId={onSelectSpanId}
+        />
       )}
     </div>
   );
