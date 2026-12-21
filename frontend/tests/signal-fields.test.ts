@@ -19,6 +19,7 @@ import {
   fieldsByName,
   MAX_FIELDS,
   MAX_SCORE_OPTIONS,
+  newReservedNameProblems,
   type SignalField,
   SignalFieldsSchema,
 } from "@/lib/signals/fields";
@@ -87,8 +88,6 @@ describe("signal fields", () => {
     for (const bad of [
       [],
       [{ name: "1st", type: "string" }],
-      [{ name: "_lmnr_note", type: "string" }],
-      [{ name: "x._lmnr_explanation", type: "string" }],
       [
         { name: "a", type: "string" },
         { name: "a", type: "number" },
@@ -117,12 +116,30 @@ describe("signal fields", () => {
       assert.equal(SignalFieldsSchema.safeParse(bad).success, false, JSON.stringify(bad));
     }
 
-    // Only Laminar's `_lmnr` prefix is reserved, not the words it puts after it.
+    // Only Laminar's `_explanation` and `_evidence` suffixes are reserved, not the words.
     const natural = [
+      { name: "explanation", type: "string" as const },
       { name: "refund.explanation", type: "string" as const },
-      { name: "step.evidence", type: "string" as const },
+      { name: "evidence_count", type: "number" as const },
+      { name: "_lmnr_note", type: "string" as const },
     ];
     assert.equal(SignalFieldsSchema.safeParse(natural).success, true);
+    assert.deepStrictEqual(newReservedNameProblems(natural), []);
+
+    // Reserved names are a valid shape, and only a field the signal doesn't have yet can't take one.
+    const reserved = ["ok_explanation", "x.ok_evidence", "_explanation"].map((name) => ({
+      name,
+      type: "string" as const,
+    }));
+    assert.equal(SignalFieldsSchema.safeParse(reserved).success, true);
+    assert.equal(newReservedNameProblems(reserved).length, 3);
+    const stored: SignalField[] = [{ name: "ok", type: "boolean" }, reserved[0]];
+    const edited: SignalField[] = [...stored, { name: "kind_evidence", type: "string" }];
+    assert.equal(newReservedNameProblems(stored, stored).length, 0);
+    assert.deepStrictEqual(
+      newReservedNameProblems(edited, stored).map((p) => p.split(":")[0]),
+      ['Field name "kind_evidence"']
+    );
 
     const many = Array.from({ length: MAX_FIELDS + 1 }, (_, i) => ({ name: `f${i}`, type: "string" as const }));
     assert.equal(SignalFieldsSchema.safeParse(many).success, true);

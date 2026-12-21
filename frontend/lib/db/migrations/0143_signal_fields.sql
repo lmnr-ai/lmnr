@@ -23,7 +23,6 @@
 --   any other enum                          -> its base type, description + "One of: ..."
 --   field missing from `required`           -> required
 --   a name segment that is not an identifier -> invalid characters replaced with `_`
---   a name segment starting with `_lmnr`    -> its leading `_` dropped (Laminar's keys)
 --   schema without properties               -> one `description` string field
 -- `additionalProperties: false` is dropped without a loss: the evaluator already rejects keys
 -- outside the fields. A key that is already a dotted path (`a.b`, as `fields` compile to) stays
@@ -31,18 +30,14 @@
 -- More than 20 fields and names over 64 characters are reported in `overLimits` and kept.
 
 -- A property key as a dotted path of identifiers: each `.`-separated segment matches
--- `^[A-Za-z_][A-Za-z0-9_]*$` and does not start with `_lmnr`, which Laminar keeps for its own
--- payload keys (`<name>._lmnr_explanation`).
+-- `^[A-Za-z_][A-Za-z0-9_]*$`.
 CREATE OR REPLACE FUNCTION pg_temp.signal_fields_path(key text) RETURNS text
 LANGUAGE sql IMMUTABLE AS $$
   SELECT coalesce(string_agg(
-    regexp_replace(
-      CASE
-        WHEN seg ~ '^[A-Za-z_][A-Za-z0-9_]*$' THEN seg
-        ELSE regexp_replace(CASE WHEN seg ~ '^[A-Za-z_]' THEN seg ELSE '_' || seg END, '[^A-Za-z0-9_]', '_', 'g')
-      END,
-      '^_lmnr', 'lmnr'
-    ),
+    CASE
+      WHEN seg ~ '^[A-Za-z_][A-Za-z0-9_]*$' THEN seg
+      ELSE regexp_replace(CASE WHEN seg ~ '^[A-Za-z_]' THEN seg ELSE '_' || seg END, '[^A-Za-z0-9_]', '_', 'g')
+    END,
     '.' ORDER BY ord
   ), '_')
   FROM unnest(string_to_array(key, '.')) WITH ORDINALITY AS t(seg, ord)

@@ -658,7 +658,7 @@ pub async fn update_signal(
     let fields = match resolve_fields(input.fields, input.structured_output)? {
         Some(fields) => {
             check_fields_shape(&fields)?;
-            check_field_limits(pool, project_id, signal_id, &fields).await?;
+            check_stored_field_rules(pool, project_id, signal_id, &fields).await?;
             Some(fields)
         }
         None => None,
@@ -834,24 +834,30 @@ fn check_fields_shape(fields: &[Field]) -> Result<(), CrudError> {
     }
 }
 
-/// Signals stored before the limits may exceed them; they can still be saved with the same fields.
-async fn check_field_limits(
+/// Signals stored before the limits and the reserved names may break them: they can still be
+/// saved with the same fields, and a field they already have keeps its name.
+async fn check_stored_field_rules(
     pool: &PgPool,
     project_id: Uuid,
     signal_id: Uuid,
     fields: &[Field],
 ) -> Result<(), CrudError> {
-    let problems = fields::limit_problems(fields);
-    if problems.is_empty() {
+    let limits = fields::limit_problems(fields);
+    if limits.is_empty() && fields::new_reserved_name_problems(fields, &[]).is_empty() {
         return Ok(());
     }
     let stored = signals::get_signal_row(pool, project_id, signal_id)
         .await
-        .map_err(CrudError::Internal)?;
-    if stored.is_some_and(|row| row.fields == fields) {
-        return Ok(());
+        .map_err(CrudError::Internal)?
+        .map(|row| row.fields)
+        .unwrap_or_default();
+    let mut problems = if stored == fields { Vec::new() } else { limits };
+    problems.extend(fields::new_reserved_name_problems(fields, &stored));
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(CrudError::Validation(problems.join("; ")))
     }
-    Err(CrudError::Validation(problems.join("; ")))
 }
 
 fn validate_signal_input(input: &mut SignalInput) -> Result<Vec<Field>, CrudError> {
@@ -869,9 +875,10 @@ fn validate_signal_input(input: &mut SignalInput) -> Result<Vec<Field>, CrudErro
     let fields = resolve_fields(input.fields.take(), input.structured_output.take())?
         .ok_or_else(|| CrudError::Validation("fields is required".to_string()))?;
     check_fields_shape(&fields)?;
-    let limits = fields::limit_problems(&fields);
-    if !limits.is_empty() {
-        return Err(CrudError::Validation(limits.join("; ")));
+    let mut problems = fields::limit_problems(&fields);
+    problems.extend(fields::new_reserved_name_problems(&fields, &[]));
+    if !problems.is_empty() {
+        return Err(CrudError::Validation(problems.join("; ")));
     }
     Ok(fields)
 }

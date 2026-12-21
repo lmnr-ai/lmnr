@@ -77,14 +77,13 @@ INSERT INTO signal_fields_cases VALUES
    "overLimits": []}'
 ),
 (
-  'Laminar''s reserved prefix, at the start and after a dot',
-  '{"type": "object", "required": ["_lmnr_note", "lmnr_note", "m"], "properties": {
-    "_lmnr_note": {"type": "string"}, "lmnr_note": {"type": "string"},
-    "m": {"type": "object", "required": ["_lmnr"], "properties": {"_lmnr": {"type": "string"}}}}}',
-  '{"fields": [{"name": "lmnr_note_2", "type": "string"}, {"name": "lmnr_note", "type": "string"},
-    {"name": "m.lmnr", "type": "string"}],
-   "losses": ["renamed:_lmnr_note->lmnr_note", "renamed:lmnr_note->lmnr_note_2", "flattened:m",
-     "renamed:m._lmnr->m.lmnr"], "overLimits": []}'
+  'stored names keep Laminar''s reserved suffixes and the old `_lmnr` prefix',
+  '{"type": "object", "required": ["ok", "ok_explanation", "_lmnr_note", "m"], "properties": {
+    "ok": {"type": "boolean"}, "ok_explanation": {"type": "string"}, "_lmnr_note": {"type": "string"},
+    "m": {"type": "object", "required": ["x_evidence"], "properties": {"x_evidence": {"type": "string"}}}}}',
+  '{"fields": [{"name": "ok", "type": "boolean"}, {"name": "ok_explanation", "type": "string"},
+    {"name": "_lmnr_note", "type": "string"}, {"name": "m.x_evidence", "type": "string"}],
+   "losses": ["flattened:m"], "overLimits": []}'
 ),
 (
   'renamed field collides with a valid name, which keeps it',

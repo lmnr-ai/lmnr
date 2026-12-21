@@ -62,7 +62,7 @@ fn the_llm_schema_offers_an_explanation_only_where_asked() {
         { "name": "kind", "type": "enum", "options": [{ "value": "a" }, { "value": "b" }] }
     ])));
     let keys: Vec<&String> = schema["properties"].as_object().unwrap().keys().collect();
-    assert_eq!(keys, ["ok", "ok._lmnr_explanation", "kind"]);
+    assert_eq!(keys, ["ok", "ok_explanation", "kind"]);
     assert_eq!(schema["required"], json!(["ok", "kind"]));
 }
 
@@ -83,13 +83,18 @@ fn names_are_identifiers_or_dotted_paths() {
         "_x",
         "metadata.user_id",
         "a.b.c",
+        "explanation",
         "refund.explanation",
-        "step.evidence",
-        "lmnr_x",
-        "a._lmn",
+        "evidence_count",
+        "ok_explanations",
+        "_lmnr_x",
     ] {
         let f = fields(json!([{ "name": good, "type": "string" }]));
         assert!(check_fields(&f).is_empty(), "{good} must be accepted");
+        assert!(
+            new_reserved_name_problems(&f, &[]).is_empty(),
+            "{good} is not reserved"
+        );
     }
     for bad in [
         "1st",
@@ -100,14 +105,42 @@ fn names_are_identifiers_or_dotted_paths() {
         ".a",
         "a.",
         "a.1b",
-        "_lmnr",
-        "_lmnr_x",
-        "a._lmnr_explanation",
-        "a._lmnrx.b",
     ] {
         let f = fields(json!([{ "name": bad, "type": "string" }]));
         assert_eq!(check_fields(&f).len(), 1, "{bad:?} must be rejected");
     }
+}
+
+#[test]
+fn only_new_fields_take_no_reserved_name() {
+    for reserved in [
+        "ok_explanation",
+        "ok_evidence",
+        "_explanation",
+        "a.b_evidence",
+    ] {
+        let f = fields(json!([{ "name": reserved, "type": "string" }]));
+        assert!(check_fields(&f).is_empty(), "{reserved} has a valid shape");
+        assert_eq!(
+            new_reserved_name_problems(&f, &[]).len(),
+            1,
+            "{reserved} is new"
+        );
+    }
+
+    let stored = fields(json!([
+        { "name": "ok", "type": "boolean" },
+        { "name": "ok_explanation", "type": "string" }
+    ]));
+    let edited = fields(json!([
+        { "name": "ok", "type": "boolean" },
+        { "name": "ok_explanation", "type": "string", "description": "Why" },
+        { "name": "kind_evidence", "type": "string" }
+    ]));
+    assert_eq!(
+        new_reserved_name_problems(&edited, &stored),
+        [reserved_name_problem("kind_evidence")]
+    );
 }
 
 #[test]

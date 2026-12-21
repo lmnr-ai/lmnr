@@ -21,12 +21,14 @@ pub const MAX_ENUM_OPTIONS: usize = 26;
 /// Score options are worth 0, 1, … in order ([`score_value`]); `/v1/decide` scores are 0 to 5.
 pub const MAX_SCORE_OPTIONS: usize = 6;
 pub const MAX_FIELD_NAME_LEN: usize = 64;
-/// Laminar's own payload keys sit next to a field's under it: `<name>._lmnr_explanation`, and
-/// any later one the same way (`<name>._lmnr_evidence`). No segment of a field name may start
-/// with it, so a field never takes one of those keys.
-pub const RESERVED_PREFIX: &str = "_lmnr";
-/// The key of a field's explanation, after its name.
-pub const EXPLANATION_SUFFIX: &str = "._lmnr_explanation";
+/// The key of a field's explanation, after its name: `<name>_explanation`.
+pub const EXPLANATION_SUFFIX: &str = "_explanation";
+/// The key of a field's evidence, after its name: `<name>_evidence`.
+pub const EVIDENCE_SUFFIX: &str = "_evidence";
+/// Laminar writes these keys next to a field's, so no new field name may end with one
+/// ([`new_reserved_name_problems`]). Fields stored before the rule keep their names. Keep in
+/// sync with `RESERVED_SUFFIXES` in `frontend/lib/signals/fields.ts`.
+pub const RESERVED_SUFFIXES: [&str; 2] = [EXPLANATION_SUFFIX, EVIDENCE_SUFFIX];
 
 static FIELD_NAME_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$").unwrap());
@@ -221,20 +223,31 @@ impl Field {
     }
 }
 
-/// Whether a segment of `name` starts with [`RESERVED_PREFIX`].
+/// Whether `name` ends with one of [`RESERVED_SUFFIXES`].
 pub fn is_reserved_name(name: &str) -> bool {
-    name.split('.').any(|seg| seg.starts_with(RESERVED_PREFIX))
+    RESERVED_SUFFIXES
+        .iter()
+        .any(|suffix| name.ends_with(suffix))
 }
 
 pub fn reserved_name_problem(name: &str) -> String {
     format!(
-        "field name \"{name}\" starts a segment with \"{RESERVED_PREFIX}\", which Laminar keeps \
-         for its own payload keys"
+        "field name \"{name}\" ends with \"{EXPLANATION_SUFFIX}\" or \"{EVIDENCE_SUFFIX}\", which \
+         Laminar keeps for a field's explanation and evidence"
     )
 }
 
-/// Every problem with the fields' shape. The size limits are separate ([`limit_problems`]):
-/// signals stored before them may exceed them.
+/// A reserved name ([`is_reserved_name`]) on each field `stored` doesn't already have.
+pub fn new_reserved_name_problems(fields: &[Field], stored: &[Field]) -> Vec<String> {
+    fields
+        .iter()
+        .filter(|f| is_reserved_name(&f.name) && !stored.iter().any(|s| s.name == f.name))
+        .map(|f| reserved_name_problem(&f.name))
+        .collect()
+}
+
+/// Every problem with the fields' shape. The size limits ([`limit_problems`]) and reserved names
+/// ([`new_reserved_name_problems`]) are separate: signals stored before them may break them.
 pub fn check_fields(fields: &[Field]) -> Vec<String> {
     let mut problems = Vec::new();
     if fields.is_empty() {
@@ -248,8 +261,6 @@ pub fn check_fields(fields: &[Field]) -> Vec<String> {
                 "field name \"{name}\" must be an identifier or a dotted path of identifiers \
                  (letters, digits and _, not starting with a digit)"
             ));
-        } else if is_reserved_name(name) {
-            problems.push(reserved_name_problem(name));
         } else if !seen.insert(name.as_str()) {
             problems.push(format!("field \"{name}\" appears twice"));
         }
@@ -346,7 +357,7 @@ pub fn to_json_schema(fields: &[Field]) -> Value {
 }
 
 /// The JSON Schema the evaluator submits: [`to_json_schema`], plus an optional
-/// `<field>.explanation` for each field with answers to explain.
+/// `<field>_explanation` for each field with answers to explain.
 #[cfg_attr(not(feature = "signals"), allow(dead_code))]
 pub fn llm_schema(fields: &[Field]) -> Value {
     let mut properties = Map::new();
