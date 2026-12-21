@@ -59,7 +59,7 @@ export const seedFirstProject = async ({
         projectId,
         name: DEFAULT_SIGNAL.name,
         prompt: DEFAULT_SIGNAL.prompt,
-        structuredOutput: DEFAULT_SIGNAL.structuredOutputSchema,
+        fields: DEFAULT_SIGNAL.fields,
         ...readSignalSettings(DEFAULT_SIGNAL),
         subscriberEmail: userEmail ?? undefined,
       },

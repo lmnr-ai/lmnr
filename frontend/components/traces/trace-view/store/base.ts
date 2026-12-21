@@ -3,6 +3,7 @@ import { createContext, useContext } from "react";
 import { type StoreApi } from "zustand";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 
+import { type SchemaField } from "@/components/signals/utils";
 import { SPAN_KEYS } from "@/lib/lang-graph/types";
 import { type SpanType } from "@/lib/traces/types";
 
@@ -77,7 +78,7 @@ export type TraceSignal = {
   signalId: string;
   signalName: string;
   prompt: string;
-  schemaFields: Array<{ name: string; type: string; description?: string }>;
+  schemaFields: SchemaField[];
   events: TraceSignalEvent[];
 };
 

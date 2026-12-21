@@ -1082,6 +1082,8 @@ impl TableRegistry {
             "id",
             "name",
             "prompt",
+            "fields",
+            // Deprecated, always empty (CH migration 98); kept so older queries still run.
             "structured_output_schema",
             "metadata",
             "llm_model",

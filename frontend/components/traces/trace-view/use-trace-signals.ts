@@ -5,7 +5,7 @@ import { useEffect, useMemo } from "react";
 import useSWR from "swr";
 import { shallow } from "zustand/shallow";
 
-import { jsonSchemaToSchemaFields } from "@/components/signals/utils";
+import { signalFieldsToSchemaFields } from "@/components/signals/utils";
 import { useTraceViewStore } from "@/components/traces/trace-view/store";
 import {
   type TraceSignal,
@@ -14,6 +14,7 @@ import {
 } from "@/components/traces/trace-view/store/base";
 import { swrFetcher } from "@/lib/api/fetch-api";
 import { useToast } from "@/lib/hooks/use-toast";
+import { type SignalField } from "@/lib/signals/fields";
 
 /** Wire shape of both signal endpoints. `prompt` is absent on the shared one —
  *  nothing renders it, so the public route withholds it. */
@@ -21,7 +22,7 @@ type TraceSignalResponse = {
   signalId: string;
   signalName: string;
   prompt?: string;
-  structuredOutput: Record<string, unknown>;
+  fields: SignalField[];
   events: Array<
     Omit<TraceSignalEvent, "leafClusters"> & {
       leafClusters?: TraceSignalClusterNode[] | null;
@@ -33,11 +34,7 @@ const toTraceSignal = (signal: TraceSignalResponse): TraceSignal => ({
   signalId: signal.signalId,
   signalName: signal.signalName,
   prompt: signal.prompt ?? "",
-  schemaFields: jsonSchemaToSchemaFields(signal.structuredOutput).map((field) => ({
-    name: field.name,
-    type: field.type,
-    description: field.description,
-  })),
+  schemaFields: signalFieldsToSchemaFields(signal.fields ?? []),
   events: Array.isArray(signal.events)
     ? signal.events.map((event) => ({
         id: event.id,

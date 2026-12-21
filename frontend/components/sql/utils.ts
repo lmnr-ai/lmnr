@@ -481,15 +481,16 @@ const tableSchemas: Record<string, TableSchema> = {
   },
   signals: {
     description:
-      "Signal definitions stored in Postgres: prompt, output schema, model, and current version. Join to signal_events, signal_runs, or traces.signal_events on signals.id = signal_id",
+      "Signal definitions stored in Postgres: prompt, output fields, model, and current version. Join to signal_events, signal_runs, or traces.signal_events on signals.id = signal_id",
     columns: [
       { name: "id", type: "UUID", description: "Unique identifier for the signal" },
       { name: "name", type: "String", description: "Signal name, unique per project" },
       { name: "prompt", type: "String", description: "Signal definition prompt" },
       {
-        name: "structured_output_schema",
+        name: "fields",
         type: "String",
-        description: "JSON schema the signal's output conforms to",
+        description:
+          "The signal's output fields, as a JSON list of {name, type, description?, options?}; each event's payload has one key per field",
       },
       { name: "metadata", type: "String", description: "Signal metadata, as a JSON object" },
       {

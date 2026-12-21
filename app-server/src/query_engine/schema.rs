@@ -699,15 +699,15 @@ const TABLES: &[Table] = &[
     },
     Table {
         name: "signals",
-        description: "Signal definitions stored in Postgres: prompt, output schema, model, and current version. Join to signal_events / signal_runs / traces.signal_events on signals.id = signal_id; for just the name, use signal_events.signal_name.",
+        description: "Signal definitions stored in Postgres: prompt, output fields, model, and current version. Join to signal_events / signal_runs / traces.signal_events on signals.id = signal_id; for just the name, use signal_events.signal_name.",
         columns: &[
             col("id", "UUID", "Unique id of the signal"),
             col("name", "String", "Signal name, unique per project"),
             col("prompt", "String", "Signal definition prompt"),
             col(
-                "structured_output_schema",
+                "fields",
                 "String",
-                "JSON schema the signal's output conforms to",
+                "The signal's output fields, as a JSON list of {name, type, description?, options?}; each event's payload has one key per field",
             ),
             col("metadata", "String", "Signal metadata, as a JSON object"),
             col(

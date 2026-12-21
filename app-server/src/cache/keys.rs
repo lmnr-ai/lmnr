@@ -37,8 +37,10 @@ pub const HOSTED_EVALS_RYSTIC_SANDBOX_CACHE_KEY: &str = "hosted_evals_rystic_san
 /// `hosted_evals_rystic_registrations:{token hash}` → simulator starts made with
 /// the token (counter).
 pub const HOSTED_EVALS_RYSTIC_REGISTRATIONS_CACHE_KEY: &str = "hosted_evals_rystic_registrations";
+/// `signal_triggers_v2:{project_id}` → the project's `Vec<SignalTrigger>`. `_v2` since migration
+/// 0143 rewrote schemas and versions that the old entries still held.
 #[cfg_attr(not(feature = "signals"), allow(dead_code))]
-pub const SIGNAL_TRIGGERS_CACHE_KEY: &str = "signal_triggers";
+pub const SIGNAL_TRIGGERS_CACHE_KEY: &str = "signal_triggers_v2";
 /// `license_state` → the instance's license inputs (`license::Inputs`). Written on
 /// a miss and whenever a key is saved; expires after a minute.
 #[cfg_attr(not(feature = "signals"), allow(dead_code))]

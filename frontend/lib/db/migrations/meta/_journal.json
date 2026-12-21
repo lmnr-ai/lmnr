@@ -1002,6 +1002,27 @@
       "when": 1797332227192,
       "tag": "0142_trace_imports",
       "breakpoints": true
+    },
+    {
+      "idx": 143,
+      "version": "7",
+      "when": 1797596001210,
+      "tag": "0143_signal_fields",
+      "breakpoints": true
+    },
+    {
+      "idx": 144,
+      "version": "7",
+      "when": 1797596002210,
+      "tag": "0144_signal_fields_not_null",
+      "breakpoints": true
+    },
+    {
+      "idx": 145,
+      "version": "7",
+      "when": 1797612778702,
+      "tag": "0145_drop_signal_structured_output_schema",
+      "breakpoints": true
     }
   ]
 }

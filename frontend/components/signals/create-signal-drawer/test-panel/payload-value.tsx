@@ -25,6 +25,15 @@ export default function PayloadValue({ value, field }: { value: unknown; field: 
       );
     case "number":
       return <span className="tabular-nums">{String(value)}</span>;
+    case "score": {
+      const meaning = field.options?.[Number(value)]?.description;
+      return (
+        <span className="text-secondary-foreground">
+          <span className="tabular-nums">{String(value)}</span>
+          {meaning && <span className="text-muted-foreground"> · {meaning}</span>}
+        </span>
+      );
+    }
     case "string":
       return <span className="whitespace-pre-wrap break-words text-secondary-foreground">{String(value)}</span>;
     default:

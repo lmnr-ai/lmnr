@@ -18,8 +18,8 @@ export type ChangedField = { key: string; label: string; before?: string; after:
 
 const CHANGELOG_FIELDS = [
   { key: "name", label: "Name" },
-  { key: "prompt", label: "Prompt" },
-  { key: "structuredOutputSchema", label: "Schema" },
+  { key: "prompt", label: "Instruction" },
+  { key: "fields", label: "Fields" },
   { key: "trigger", label: "Trigger" },
   { key: "filters", label: "Filters" },
   { key: "sampleRate", label: "Sample rate" },

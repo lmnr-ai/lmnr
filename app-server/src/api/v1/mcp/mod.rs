@@ -1020,18 +1020,21 @@ mod tests {
         }
         let create_signal = tool("create_signal");
         let properties = create_signal.input_schema.get("properties").unwrap();
-        for field in [
-            "name",
-            "prompt",
-            "structuredOutput",
-            "trigger",
-            "filters",
-        ] {
+        for field in ["name", "prompt", "fields", "trigger", "filters"] {
             assert!(
                 properties.get(field).is_some(),
                 "create_signal lacks {field}"
             );
         }
+        assert!(
+            properties.get("structuredOutput").is_none(),
+            "create_signal must advertise only `fields`"
+        );
+        assert!(
+            properties["fields"].get("additionalProperties").is_some(),
+            "create_signal takes fields keyed by name: {}",
+            properties["fields"]
+        );
     }
 
     /// Clients on protocols before 2026-07-28 require an object `outputSchema` root.
