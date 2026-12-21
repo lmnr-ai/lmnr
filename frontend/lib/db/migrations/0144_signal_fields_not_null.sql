@@ -251,11 +251,10 @@ BEGIN
   FROM pg_temp.signal_fields_walk(schema -> 'properties', schema -> 'required', '', '')
     WITH ORDINALITY AS t(f, ls, src, ord);
   -- A field whose path is already a valid name keeps it, so its payload key stays the same; a
-  -- renamed field that lands on it takes a suffix instead. Laminar writes a field's explanation
-  -- and evidence under `<name>_explanation` and `<name>_evidence`, so no field keeps those.
+  -- renamed field that lands on it takes a suffix instead.
   SELECT coalesce(array_agg(x ->> 'src'), '{}') INTO kept
   FROM jsonb_array_elements(walked) AS x
-  WHERE x -> 'f' ->> 'name' = x ->> 'src' AND x ->> 'src' !~ '_(explanation|evidence)$';
+  WHERE x -> 'f' ->> 'name' = x ->> 'src';
 
   FOR w IN
     SELECT
@@ -271,7 +270,7 @@ BEGIN
     IF NOT (nm = w.src AND nm = ANY (kept) AND NOT nm = ANY (seen)) THEN
       base := nm;
       i := 2;
-      WHILE nm = ANY (seen) OR nm = ANY (kept) OR nm ~ '_(explanation|evidence)$' LOOP
+      WHILE nm = ANY (seen) OR nm = ANY (kept) LOOP
         nm := base || '_' || i;
         i := i + 1;
       END LOOP;

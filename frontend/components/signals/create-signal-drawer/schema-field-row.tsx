@@ -29,9 +29,11 @@ export default function SchemaFieldRow({
   const {
     control,
     setValue,
-    formState: { errors },
+    formState: { errors, defaultValues },
   } = useFormContext<ManageSignalForm>();
   const type = useWatch({ control, name: `schemaFields.${index}.type` });
+  // A saved signal's fields keep names stored before they were reserved.
+  const storedNames = defaultValues?.id ? (defaultValues.schemaFields ?? []).map((field) => field?.name) : [];
 
   const fieldErrors = errors.schemaFields?.[index];
 
@@ -76,7 +78,7 @@ export default function SchemaFieldRow({
               value: FIELD_NAME_PATTERN,
               message: "Name must be an identifier, or identifiers joined by dots",
             },
-            validate: (name) => !isReservedFieldName(name) || RESERVED_NAME_MESSAGE,
+            validate: (name) => !isReservedFieldName(name) || storedNames.includes(name) || RESERVED_NAME_MESSAGE,
           }}
           render={({ field }) => <Input {...field} placeholder="field_name" className="w-37 shrink-0 text-sm" />}
         />

@@ -77,18 +77,13 @@ INSERT INTO signal_fields_cases VALUES
    "overLimits": []}'
 ),
 (
-  'Laminar''s reserved suffixes, as is, after a rename and nested',
-  '{"type": "object", "required": ["ok", "ok_explanation", "ok_explanation_2", "step evidence", "explanation", "m"],
-   "properties": {
-    "ok": {"type": "boolean"}, "ok_explanation": {"type": "string"}, "ok_explanation_2": {"type": "string"},
-    "step evidence": {"type": "string"}, "explanation": {"type": "string"},
+  'stored names keep Laminar''s reserved suffixes and the old `_lmnr` prefix',
+  '{"type": "object", "required": ["ok", "ok_explanation", "_lmnr_note", "m"], "properties": {
+    "ok": {"type": "boolean"}, "ok_explanation": {"type": "string"}, "_lmnr_note": {"type": "string"},
     "m": {"type": "object", "required": ["x_evidence"], "properties": {"x_evidence": {"type": "string"}}}}}',
-  '{"fields": [{"name": "ok", "type": "boolean"}, {"name": "ok_explanation_3", "type": "string"},
-    {"name": "ok_explanation_2", "type": "string"}, {"name": "step_evidence_2", "type": "string"},
-    {"name": "explanation", "type": "string"}, {"name": "m.x_evidence_2", "type": "string"}],
-   "losses": ["renamed:ok_explanation->ok_explanation_3", "renamed:step evidence->step_evidence",
-     "renamed:step_evidence->step_evidence_2", "flattened:m", "renamed:m.x_evidence->m.x_evidence_2"],
-   "overLimits": []}'
+  '{"fields": [{"name": "ok", "type": "boolean"}, {"name": "ok_explanation", "type": "string"},
+    {"name": "_lmnr_note", "type": "string"}, {"name": "m.x_evidence", "type": "string"}],
+   "losses": ["flattened:m"], "overLimits": []}'
 ),
 (
   'renamed field collides with a valid name, which keeps it',

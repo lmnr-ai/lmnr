@@ -25,9 +25,9 @@ pub const MAX_FIELD_NAME_LEN: usize = 64;
 pub const EXPLANATION_SUFFIX: &str = "_explanation";
 /// The key of a field's evidence, after its name: `<name>_evidence`.
 pub const EVIDENCE_SUFFIX: &str = "_evidence";
-/// Laminar writes these keys next to a field's, so no field name may end with one: a payload
-/// key with one is always Laminar's. Keep in sync with `RESERVED_SUFFIXES` in
-/// `frontend/lib/signals/fields.ts` and migrations 0143/0144.
+/// Laminar writes these keys next to a field's, so no new field name may end with one
+/// ([`new_reserved_name_problems`]). Fields stored before the rule keep their names. Keep in
+/// sync with `RESERVED_SUFFIXES` in `frontend/lib/signals/fields.ts`.
 pub const RESERVED_SUFFIXES: [&str; 2] = [EXPLANATION_SUFFIX, EVIDENCE_SUFFIX];
 
 static FIELD_NAME_RE: LazyLock<Regex> =
@@ -237,8 +237,17 @@ pub fn reserved_name_problem(name: &str) -> String {
     )
 }
 
-/// Every problem with the fields' shape. The size limits are separate ([`limit_problems`]):
-/// signals stored before them may exceed them.
+/// A reserved name ([`is_reserved_name`]) on each field `stored` doesn't already have.
+pub fn new_reserved_name_problems(fields: &[Field], stored: &[Field]) -> Vec<String> {
+    fields
+        .iter()
+        .filter(|f| is_reserved_name(&f.name) && !stored.iter().any(|s| s.name == f.name))
+        .map(|f| reserved_name_problem(&f.name))
+        .collect()
+}
+
+/// Every problem with the fields' shape. The size limits ([`limit_problems`]) and reserved names
+/// ([`new_reserved_name_problems`]) are separate: signals stored before them may break them.
 pub fn check_fields(fields: &[Field]) -> Vec<String> {
     let mut problems = Vec::new();
     if fields.is_empty() {
@@ -252,8 +261,6 @@ pub fn check_fields(fields: &[Field]) -> Vec<String> {
                 "field name \"{name}\" must be an identifier or a dotted path of identifiers \
                  (letters, digits and _, not starting with a digit)"
             ));
-        } else if is_reserved_name(name) {
-            problems.push(reserved_name_problem(name));
         } else if !seen.insert(name.as_str()) {
             problems.push(format!("field \"{name}\" appears twice"));
         }

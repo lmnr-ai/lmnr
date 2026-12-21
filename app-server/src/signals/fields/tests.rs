@@ -91,6 +91,10 @@ fn names_are_identifiers_or_dotted_paths() {
     ] {
         let f = fields(json!([{ "name": good, "type": "string" }]));
         assert!(check_fields(&f).is_empty(), "{good} must be accepted");
+        assert!(
+            new_reserved_name_problems(&f, &[]).is_empty(),
+            "{good} is not reserved"
+        );
     }
     for bad in [
         "1st",
@@ -101,14 +105,42 @@ fn names_are_identifiers_or_dotted_paths() {
         ".a",
         "a.",
         "a.1b",
+    ] {
+        let f = fields(json!([{ "name": bad, "type": "string" }]));
+        assert_eq!(check_fields(&f).len(), 1, "{bad:?} must be rejected");
+    }
+}
+
+#[test]
+fn only_new_fields_take_no_reserved_name() {
+    for reserved in [
         "ok_explanation",
         "ok_evidence",
         "_explanation",
         "a.b_evidence",
     ] {
-        let f = fields(json!([{ "name": bad, "type": "string" }]));
-        assert_eq!(check_fields(&f).len(), 1, "{bad:?} must be rejected");
+        let f = fields(json!([{ "name": reserved, "type": "string" }]));
+        assert!(check_fields(&f).is_empty(), "{reserved} has a valid shape");
+        assert_eq!(
+            new_reserved_name_problems(&f, &[]).len(),
+            1,
+            "{reserved} is new"
+        );
     }
+
+    let stored = fields(json!([
+        { "name": "ok", "type": "boolean" },
+        { "name": "ok_explanation", "type": "string" }
+    ]));
+    let edited = fields(json!([
+        { "name": "ok", "type": "boolean" },
+        { "name": "ok_explanation", "type": "string", "description": "Why" },
+        { "name": "kind_evidence", "type": "string" }
+    ]));
+    assert_eq!(
+        new_reserved_name_problems(&edited, &stored),
+        [reserved_name_problem("kind_evidence")]
+    );
 }
 
 #[test]

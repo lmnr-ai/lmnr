@@ -25,7 +25,12 @@ import {
   signalTriggers,
 } from "@/lib/db/migrations/schema";
 import { Feature, isFeatureEnabled } from "@/lib/features/features";
-import { fieldLimitProblems, type SignalField, SignalFieldsSchema } from "@/lib/signals/fields";
+import {
+  fieldLimitProblems,
+  newReservedNameProblems,
+  type SignalField,
+  SignalFieldsSchema,
+} from "@/lib/signals/fields";
 import {
   readSignalSettings,
   type SignalSettings,
@@ -721,8 +726,8 @@ export async function createSignal(
   } = CreateSignalSchema.parse(input);
   await assertProjectHasSignals(projectId);
 
-  const limitProblems = fieldLimitProblems(fields);
-  if (limitProblems.length > 0) throw fieldLimitError(limitProblems);
+  const fieldProblems = [...fieldLimitProblems(fields), ...newReservedNameProblems(fields)];
+  if (fieldProblems.length > 0) throw fieldLimitError(fieldProblems);
 
   if (requireLlmProfile && llmProfileId === undefined && isFeatureEnabled(Feature.SIGNAL_LLM_PROFILES)) {
     throw llmProfileError("llmProfileId", "Select an LLM profile and a model");
@@ -857,9 +862,13 @@ export async function updateSignal(input: z.infer<typeof UpdateSignalSchema>) {
 
     if (!existing) return undefined;
 
-    // Signals stored before the limits may exceed them; they can still be saved with the same fields.
-    const limitProblems = fieldLimitProblems(fields);
-    if (limitProblems.length > 0 && !isDeepStrictEqual(fields, existing.fields)) throw fieldLimitError(limitProblems);
+    // Signals stored before the limits and reserved names may break them: they can still be saved with the same
+    // fields, and a field they already have keeps its name.
+    const fieldProblems = [
+      ...(isDeepStrictEqual(fields, existing.fields) ? [] : fieldLimitProblems(fields)),
+      ...newReservedNameProblems(fields, existing.fields as SignalField[]),
+    ];
+    if (fieldProblems.length > 0) throw fieldLimitError(fieldProblems);
 
     // Merge over stored metadata so omitted fields keep their values — a PUT
     // without `disabled` must not silently re-enable a deactivated signal.

@@ -12,7 +12,8 @@ export const MAX_SCORE_OPTIONS = 6;
 export const MAX_FIELD_NAME_LEN = 64;
 /**
  * Laminar writes a field's explanation and evidence next to it, under `<name>_explanation` and `<name>_evidence`,
- * so no field name may end with either. Keep in sync with `RESERVED_SUFFIXES` in `fields.rs`.
+ * so no new field name may end with either; fields stored before the rule keep their names. Keep in sync with
+ * `RESERVED_SUFFIXES` in `fields.rs`.
  */
 export const RESERVED_SUFFIXES = ["_explanation", "_evidence"];
 /** An identifier, or a dotted path of them (`metadata.field`): migration 0143 flattened nested schemas that way. */
@@ -70,7 +71,7 @@ export const normalizeFields = (fields: SignalField[]): SignalField[] =>
     }
   });
 
-/** Every problem with the fields' shape. The size limits are separate: older signals may exceed them. */
+/** Every problem with the fields' shape. The size limits and reserved names are separate: older signals may break them. */
 export const fieldShapeProblems = (fields: SignalField[]): string[] => {
   const problems: string[] = [];
   if (fields.length === 0) problems.push("Add at least one field");
@@ -81,8 +82,6 @@ export const fieldShapeProblems = (fields: SignalField[]): string[] => {
       problems.push(
         `Field name "${name}" must be an identifier or a dotted path of identifiers (letters, digits and _, not starting with a digit)`
       );
-    } else if (isReservedFieldName(name)) {
-      problems.push(`Field name "${name}": ${RESERVED_NAME_MESSAGE}`);
     } else if (seen.has(name)) {
       problems.push(`Field "${name}" appears twice`);
     }
@@ -126,7 +125,15 @@ export const fieldLimitProblems = (fields: SignalField[]): string[] => {
   return problems;
 };
 
-/** Normalized fields with a valid shape; callers check `fieldLimitProblems` where the limits apply. */
+/** A reserved name on each field `stored` doesn't already have. */
+export const newReservedNameProblems = (fields: SignalField[], stored: SignalField[] = []): string[] => {
+  const storedNames = new Set(stored.map((field) => field.name));
+  return fields
+    .filter(({ name }) => isReservedFieldName(name) && !storedNames.has(name))
+    .map(({ name }) => `Field name "${name}": ${RESERVED_NAME_MESSAGE}`);
+};
+
+/** Normalized fields with a valid shape; callers check `fieldLimitProblems` and `newReservedNameProblems`. */
 export const SignalFieldsSchema = z
   .array(SignalFieldSchema)
   .transform(normalizeFields)

@@ -466,6 +466,7 @@ fn created_fields_are_checked_for_shape_kind_and_limits() {
     for bad in [
         json!([]),
         json!([{ "name": "1st", "type": "string" }]),
+        json!([{ "name": "ok_explanation", "type": "string" }]),
         explained_score,
         explained_enum,
         explained_boolean,
