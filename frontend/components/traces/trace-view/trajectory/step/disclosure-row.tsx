@@ -1,9 +1,9 @@
-import { type ReactNode, type Ref } from "react";
+import { type ComponentProps, type ReactNode } from "react";
 
 import ExpandIcon from "@/components/traces/trace-view/trajectory/step/expand-toggle";
 import { cn } from "@/lib/utils";
 
-interface DisclosureRowProps {
+interface DisclosureRowProps extends Pick<ComponentProps<"div">, "onMouseEnter" | "onMouseLeave"> {
   /** Turns into a chevron while hovered or open; without one, the chevron always shows. */
   icon?: ReactNode;
   /** What opening shows, e.g. "output", for the toggle's label. */
@@ -14,7 +14,6 @@ interface DisclosureRowProps {
   /** The title line, left to right; `stats` sits at its end. Without one, the opened part takes its place. */
   title: ReactNode;
   stats?: ReactNode;
-  rowRef?: Ref<HTMLDivElement>;
   children?: ReactNode;
 }
 
@@ -27,13 +26,14 @@ export default function DisclosureRow({
   selected = false,
   title,
   stats,
-  rowRef,
   children,
+  ...hoverProps
 }: DisclosureRowProps) {
   return (
     <div
-      ref={rowRef}
+      data-fold-row
       onClick={onToggle}
+      {...hoverProps}
       className={cn(
         // The icons have room of their own, so they start where the model's name above does.
         "group/row flex cursor-pointer gap-1.5 border-t py-1.5 pl-2 pr-3 transition-colors",

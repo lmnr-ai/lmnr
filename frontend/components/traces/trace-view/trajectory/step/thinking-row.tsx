@@ -1,11 +1,11 @@
 import { Lightbulb } from "lucide-react";
-import { useRef } from "react";
 
 import { plainText } from "@/components/traces/trace-view/trajectory/plain-text";
 import DisclosureRow from "@/components/traces/trace-view/trajectory/step/disclosure-row";
 import FullText from "@/components/traces/trace-view/trajectory/step/full-text";
 import ShowLess from "@/components/traces/trace-view/trajectory/step/show-less";
 import { useOpenRow } from "@/components/traces/trace-view/trajectory/use-open-row";
+import { messagePath, useLoadOnHover } from "@/components/traces/trace-view/trajectory/use-opened-content";
 import Markdown from "@/components/traces/trace-view/transcript/markdown";
 import { type TrajectoryLlmItem } from "@/lib/traces/trajectory-view";
 
@@ -17,9 +17,11 @@ interface ThinkingRowProps {
 /** What the model thought before it answered or made its calls, marked by its icon: one line, in full once opened. */
 export default function ThinkingRow({ item, reasoning }: ThinkingRowProps) {
   const [open, toggle] = useOpenRow(`thinking-${item.key}`);
-  const rowRef = useRef<HTMLDivElement>(null);
+  const position = item.isOutput ? undefined : item.position;
+  const hoverProps = useLoadOnHover(...(item.isReasoningPartial ? [messagePath(item.spanId, position)] : []));
   return (
     <DisclosureRow
+      {...hoverProps}
       icon={
         <span className="flex w-4 items-center justify-center text-muted-foreground">
           <Lightbulb size={14} />
@@ -28,7 +30,6 @@ export default function ThinkingRow({ item, reasoning }: ThinkingRowProps) {
       label="thinking"
       open={open}
       onToggle={toggle}
-      rowRef={rowRef}
       // Once open, the text itself starts beside the icon.
       title={
         !open && (
@@ -39,16 +40,11 @@ export default function ThinkingRow({ item, reasoning }: ThinkingRowProps) {
       {open && (
         <div className="text-[13px] text-secondary-foreground/95">
           {item.isReasoningPartial ? (
-            <FullText
-              spanId={item.spanId}
-              position={item.isOutput ? undefined : item.position}
-              part="reasoning"
-              start={reasoning}
-            />
+            <FullText spanId={item.spanId} position={position} part="reasoning" start={reasoning} />
           ) : (
             <Markdown output={reasoning} className="text-inherit [&_*]:!text-[13px]" contentClassName="pb-0" />
           )}
-          <ShowLess rowRef={rowRef} onClose={toggle} />
+          <ShowLess onClose={toggle} />
         </div>
       )}
     </DisclosureRow>

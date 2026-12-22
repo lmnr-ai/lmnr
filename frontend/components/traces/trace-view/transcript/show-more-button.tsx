@@ -1,13 +1,11 @@
 import { ChevronDown, ChevronUp } from "lucide-react";
-import { type MouseEvent, type RefObject } from "react";
+import { type MouseEvent } from "react";
 import { flushSync } from "react-dom";
 
 import { cn } from "@/lib/utils";
 
 interface ShowMoreButtonProps {
   expanded: boolean;
-  /** What the text is a part of and folds into, e.g. a tool's row. Without it, the button alone keeps its place. */
-  rowRef?: RefObject<HTMLElement | null>;
   onToggle: () => void;
 }
 
@@ -19,8 +17,11 @@ const FLASH = "inset 0 0 0 9999px color-mix(in oklab, var(--color-foreground) 12
 const flash = (row: HTMLElement) =>
   row.animate(
     [{ boxShadow: FLASH }, { boxShadow: FLASH, offset: 0.4 }, { boxShadow: "inset 0 0 0 9999px transparent" }],
-    { duration: 900, easing: "ease-out" }
+    { duration: 1500, easing: "ease-out" }
   );
+
+/** What an opened text is a part of and folds into, marked `data-fold-row`: a tool's row, a message's bubble. */
+export const foldRowOf = (element: Element | null) => element?.closest<HTMLElement>("[data-fold-row]");
 
 export const scrollerOf = (element: Element) => {
   let node = element.parentElement;
@@ -31,7 +32,7 @@ export const scrollerOf = (element: Element) => {
 };
 
 /** Unfolds a long text, and folds it again from anywhere in it: it stays on screen while the text is open. */
-export default function ShowMoreButton({ expanded, rowRef, onToggle }: ShowMoreButtonProps) {
+export default function ShowMoreButton({ expanded, onToggle }: ShowMoreButtonProps) {
   const handleClick = (event: MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
     if (!expanded) {
@@ -43,7 +44,7 @@ export default function ShowMoreButton({ expanded, rowRef, onToggle }: ShowMoreB
     // would be left past it and unmount it.
     const button = event.currentTarget;
     const scroller = scrollerOf(button);
-    const row = rowRef?.current ?? button;
+    const row = foldRowOf(button) ?? button;
     const before = row.getBoundingClientRect();
     const height = scroller.scrollHeight;
     flushSync(onToggle);
@@ -57,7 +58,7 @@ export default function ShowMoreButton({ expanded, rowRef, onToggle }: ShowMoreB
     // No further than the list will reach once it knows of the shorter row, or it would jump back.
     const maxScroll = height - (before.height - after.height) - scroller.clientHeight;
     scroller.scrollTop = Math.min(scroller.scrollTop + move, maxScroll);
-    if (rowRef && !isStartSeen) flash(row);
+    if (row !== button && !isStartSeen) flash(row);
   };
 
   return (

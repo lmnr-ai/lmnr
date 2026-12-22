@@ -1,5 +1,5 @@
 import { isPlainObject } from "lodash";
-import { type ReactNode, type RefObject } from "react";
+import { type ReactNode } from "react";
 
 import JsonText from "@/components/traces/trace-view/trajectory/step/json-text";
 import ShowLess from "@/components/traces/trace-view/trajectory/step/show-less";
@@ -10,8 +10,6 @@ import { type TrajectoryToolItem } from "@/lib/traces/trajectory-view";
 
 interface ToolDetailsProps {
   item: TrajectoryToolItem;
-  /** The call's row, which its details fold into. */
-  rowRef: RefObject<HTMLElement | null>;
   onClose: () => void;
 }
 
@@ -52,7 +50,7 @@ const Arguments = ({ args }: { args: unknown }) => {
 };
 
 /** An opened call: all its arguments, and its whole output. */
-export default function ToolDetails({ item, rowRef, onClose }: ToolDetailsProps) {
+export default function ToolDetails({ item, onClose }: ToolDetailsProps) {
   const message = useMessageContent(item.llmSpanId);
   const { data, error, isLoading } = useToolOutput(item);
   const output = data?.output;
@@ -84,7 +82,7 @@ export default function ToolDetails({ item, rowRef, onClose }: ToolDetailsProps)
           )}
         </Section>
       </div>
-      <ShowLess rowRef={rowRef} onClose={onClose} />
+      <ShowLess onClose={onClose} />
     </div>
   );
 }

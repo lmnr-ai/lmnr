@@ -1,31 +1,13 @@
-import {
-  Check,
-  ChevronDown,
-  Eye,
-  EyeOff,
-  LayoutTemplate,
-  List,
-  ListTree,
-  type LucideIcon,
-  PencilIcon,
-  Plus,
-  Route,
-} from "lucide-react";
+import { Check, ChevronDown, Eye, EyeOff, LayoutTemplate, List, PencilIcon, Plus } from "lucide-react";
 import { type MouseEvent, useCallback, useState } from "react";
 
-import { type ViewTab } from "@/components/traces/trace-view/view-toggle";
+import { viewOptions, type ViewTab } from "@/components/traces/trace-view/view-toggle";
 import { Button } from "@/components/ui/button.tsx";
 import { Command, CommandGroup, CommandItem, CommandList, CommandSeparator } from "@/components/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useTemplatePicker } from "@/components/ui/template-renderer/template-picker";
 import { cn } from "@/lib/utils";
-
-const viewOptions: Partial<Record<ViewTab, { icon: LucideIcon; label: string }>> = {
-  tree: { icon: ListTree, label: "Tree" },
-  transcript: { icon: List, label: "Transcript" },
-  trajectory: { icon: Route, label: "Trajectory" },
-};
 
 // Shared CommandGroup heading styles use `**:` (grandchild) selectors, but cmdk
 // renders the heading as a direct child — so defaults don't apply. Override here.

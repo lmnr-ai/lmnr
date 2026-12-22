@@ -1,4 +1,4 @@
-import { type CSSProperties, type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
+import { type CSSProperties, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 import Markdown from "@/components/traces/trace-view/transcript/markdown";
 import ShowMoreButton from "@/components/traces/trace-view/transcript/show-more-button";
@@ -14,8 +14,6 @@ interface CollapsedTextWithMoreProps {
   /** Whether the text is open, when the caller keeps track of it. */
   expanded?: boolean;
   onToggle?: () => void;
-  /** What the text is a part of, for `ShowMoreButton`. */
-  rowRef?: RefObject<HTMLElement | null>;
   /** Shown in place of `text` once open, when `text` is only a part of it. */
   fullText?: ReactNode;
 }
@@ -28,7 +26,6 @@ export function CollapsedTextWithMore({
   plain = false,
   expanded,
   onToggle,
-  rowRef,
   fullText,
 }: CollapsedTextWithMoreProps) {
   const [ownExpanded, setOwnExpanded] = useState(false);
@@ -75,7 +72,7 @@ export function CollapsedTextWithMore({
         )}
       </div>
       {(isOverflowing || isExpanded || !!fullText) && (
-        <ShowMoreButton expanded={isExpanded} rowRef={rowRef} onToggle={toggleExpanded} />
+        <ShowMoreButton expanded={isExpanded} onToggle={toggleExpanded} />
       )}
     </div>
   );

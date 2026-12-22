@@ -73,7 +73,7 @@ export interface TrajectoryToolItem {
   input: string;
   /** For an output's call, its index in that output, to find its arguments by. */
   index?: number;
-  /** For a call that starts a subagent, its title: what the model said it is for, and the kind of agent. */
+  /** What the model said the call is for, and the kind of agent it asked for: the title when it starts a subagent. */
   description?: string;
   agentType?: string;
   /** The provider's id of the call, which its result carries. */
@@ -160,10 +160,8 @@ export const buildTrajectoryItems = (rows: TrajectoryMessageRow[], steps: Trajec
     if (call.spanId) item.spanId = call.spanId;
     if (call.id) item.callId = call.id;
     const { description, subagent_type: agentType } = argsOf(call) ?? {};
-    if (typeof agentType === "string" && agentType) {
-      item.agentType = agentType;
-      if (typeof description === "string" && description) item.description = clip(description, DESCRIPTION_LENGTH);
-    }
+    if (typeof description === "string" && description) item.description = clip(description, DESCRIPTION_LENGTH);
+    if (typeof agentType === "string" && agentType) item.agentType = agentType;
     items.push(item);
   };
 

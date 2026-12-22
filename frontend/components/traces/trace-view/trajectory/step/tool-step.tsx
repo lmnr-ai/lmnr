@@ -1,5 +1,5 @@
 import { Coins } from "lucide-react";
-import { memo, useRef } from "react";
+import { memo } from "react";
 
 import { type ToolRow } from "@/components/traces/trace-view/trajectory/build-steps";
 import DisclosureRow from "@/components/traces/trace-view/trajectory/step/disclosure-row";
@@ -7,6 +7,7 @@ import RowTitle from "@/components/traces/trace-view/trajectory/step/row-title";
 import SpanStats from "@/components/traces/trace-view/trajectory/step/span-stats";
 import ToolDetails from "@/components/traces/trace-view/trajectory/step/tool-details";
 import { useOpenRow } from "@/components/traces/trace-view/trajectory/use-open-row";
+import { messagePath, outputPath, useLoadOnHover } from "@/components/traces/trace-view/trajectory/use-opened-content";
 import { formatTokensCompact } from "@/lib/traces/format";
 import { cn } from "@/lib/utils";
 
@@ -19,14 +20,14 @@ interface ToolStepProps {
 /** A tool call: its name and arguments on one line, and once opened, all of its input and output. */
 function ToolStep({ tool: { item, span }, selected }: ToolStepProps) {
   const [open, toggle] = useOpenRow(`output-${item.key}`);
-  const rowRef = useRef<HTMLDivElement>(null);
+  const hoverProps = useLoadOnHover(messagePath(item.llmSpanId), outputPath(item));
   return (
     <DisclosureRow
+      {...hoverProps}
       label="output"
       open={open}
       onToggle={toggle}
       selected={selected}
-      rowRef={rowRef}
       title={
         <>
           <RowTitle className={cn("shrink-0", span?.status === "error" ? "text-destructive-text" : "text-tool")}>
@@ -51,7 +52,7 @@ function ToolStep({ tool: { item, span }, selected }: ToolStepProps) {
         </>
       }
     >
-      {open && <ToolDetails item={item} rowRef={rowRef} onClose={toggle} />}
+      {open && <ToolDetails item={item} onClose={toggle} />}
     </DisclosureRow>
   );
 }

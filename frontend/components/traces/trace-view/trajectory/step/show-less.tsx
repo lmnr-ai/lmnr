@@ -1,22 +1,21 @@
-import { type RefObject, useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
-import ShowMoreButton, { PINNED_HEIGHT, scrollerOf } from "@/components/traces/trace-view/transcript/show-more-button";
-
-interface ShowLessProps {
-  /** The opened row, which has an arrow to close it at its start. */
-  rowRef: RefObject<HTMLElement | null>;
-  onClose: () => void;
-}
+import ShowMoreButton, {
+  foldRowOf,
+  PINNED_HEIGHT,
+  scrollerOf,
+} from "@/components/traces/trace-view/transcript/show-more-button";
 
 /**
  * Closes an opened row while its arrow is out of reach: scrolled past, in a row taller than the list. The row's end is
  * below the screen when that starts or stops being so, which hides the button's coming and going.
  */
-export default function ShowLess({ rowRef, onClose }: ShowLessProps) {
+export default function ShowLess({ onClose }: { onClose: () => void }) {
+  const ref = useRef<HTMLDivElement>(null);
   const [isOutOfReach, setIsOutOfReach] = useState(false);
 
   useEffect(() => {
-    const row = rowRef.current;
+    const row = foldRowOf(ref.current);
     if (!row) return;
     const update = () => {
       const { top, height } = row.getBoundingClientRect();
@@ -32,7 +31,12 @@ export default function ShowLess({ rowRef, onClose }: ShowLessProps) {
       observer.disconnect();
       document.removeEventListener("scroll", update, { capture: true });
     };
-  }, [rowRef]);
+  }, []);
 
-  return isOutOfReach && <ShowMoreButton expanded rowRef={rowRef} onToggle={onClose} />;
+  return (
+    // No box of its own, which would keep the button from sticking.
+    <div ref={ref} className="contents">
+      {isOutOfReach && <ShowMoreButton expanded onToggle={onClose} />}
+    </div>
+  );
 }

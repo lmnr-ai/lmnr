@@ -1,10 +1,9 @@
-import { useRef } from "react";
-
 import { type LlmRow } from "@/components/traces/trace-view/trajectory/build-steps";
 import FullText from "@/components/traces/trace-view/trajectory/step/full-text";
 import SpanStats from "@/components/traces/trace-view/trajectory/step/span-stats";
 import ThinkingRow from "@/components/traces/trace-view/trajectory/step/thinking-row";
 import { useOpenRow } from "@/components/traces/trace-view/trajectory/use-open-row";
+import { messagePath, useLoadOnHover } from "@/components/traces/trace-view/trajectory/use-opened-content";
 import { CollapsedTextWithMore } from "@/components/traces/trace-view/transcript/collapsed-text-with-more";
 import { getSpanDisplayName } from "@/components/traces/trace-view/utils";
 import { cn } from "@/lib/utils";
@@ -21,7 +20,8 @@ interface LlmRowViewProps {
 /** An LLM call: a line with its model and numbers, which opens it, then its thinking and what it wrote. */
 export default function LlmRowView({ llm: { item, span }, onOpen }: LlmRowViewProps) {
   const [open, toggle] = useOpenRow(item.key);
-  const responseRef = useRef<HTMLDivElement>(null);
+  const position = item.isOutput ? undefined : item.position;
+  const hoverProps = useLoadOnHover(...(item.isPartial ? [messagePath(item.spanId, position)] : []));
   return (
     <>
       <div
@@ -30,7 +30,7 @@ export default function LlmRowView({ llm: { item, span }, onOpen }: LlmRowViewPr
       >
         <span
           className={cn(
-            "min-w-0 truncate text-xs",
+            "min-w-0 truncate text-[13px]",
             span?.status === "error" ? "text-destructive-text" : "text-purple-text"
           )}
         >
@@ -42,24 +42,16 @@ export default function LlmRowView({ llm: { item, span }, onOpen }: LlmRowViewPr
       </div>
       {item.reasoning && <ThinkingRow item={item} reasoning={item.reasoning} />}
       {item.text && (
-        <div ref={responseRef} className="border-t px-3 py-2">
+        <div data-fold-row {...hoverProps} className="border-t px-3 py-2">
           <CollapsedTextWithMore
             text={item.text}
             plain={JSON_START.test(item.text)}
             expanded={open}
             onToggle={toggle}
-            rowRef={responseRef}
             lineHeight={17}
             className="text-foreground"
             fullText={
-              item.isPartial && (
-                <FullText
-                  spanId={item.spanId}
-                  position={item.isOutput ? undefined : item.position}
-                  part="text"
-                  start={item.text}
-                />
-              )
+              item.isPartial && <FullText spanId={item.spanId} position={position} part="text" start={item.text} />
             }
           />
         </div>
