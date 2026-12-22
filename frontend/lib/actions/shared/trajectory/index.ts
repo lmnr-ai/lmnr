@@ -2,6 +2,8 @@ import { eq } from "drizzle-orm";
 import { type z } from "zod/v4";
 
 import { SHARED_ACTOR } from "@/lib/actions/sql";
+import { getMessageContent, GetMessageContentSchema } from "@/lib/actions/traces/message-content";
+import { getToolOutput, GetToolOutputSchema } from "@/lib/actions/traces/tool-output";
 import {
   GetTranscriptTrajectorySchema,
   getTranscriptTrajectory,
@@ -48,13 +50,32 @@ export const getSharedTrajectoryView = async (
   );
 };
 
-/** The trajectory view's rendered text for a shared trace, read like its items. */
+const GetSharedMessageContentSchema = GetMessageContentSchema.omit({ projectId: true });
+
+/** A message of a shared trace in full, read like its items. */
+export const getSharedMessageContent = async (input: z.infer<typeof GetSharedMessageContentSchema>) => {
+  const { traceId, spanId, position } = GetSharedMessageContentSchema.parse(input);
+  return getMessageContent(
+    { projectId: await sharedProjectId(traceId), traceId, spanId, position },
+    { actor: SHARED_ACTOR }
+  );
+};
+
+const GetSharedToolOutputSchema = GetToolOutputSchema.omit({ projectId: true });
+
+/** A tool call's output in a shared trace, read like its items. */
+export const getSharedToolOutput = async (input: z.infer<typeof GetSharedToolOutputSchema>) => {
+  const { traceId, spanId, callId } = GetSharedToolOutputSchema.parse(input);
+  return getToolOutput({ projectId: await sharedProjectId(traceId), traceId, spanId, callId }, { actor: SHARED_ACTOR });
+};
+
 const GetSharedTrajectoryPreviewsSchema = GetTrajectoryPreviewsSchema.omit({ projectId: true });
 
+/** The trajectory view's rendered text for a shared trace, read like its items. */
 export const getSharedTrajectoryPreviews = async (input: z.infer<typeof GetSharedTrajectoryPreviewsSchema>) => {
-  const { traceId, steps } = GetSharedTrajectoryPreviewsSchema.parse(input);
+  const { traceId, steps, promptHashes } = GetSharedTrajectoryPreviewsSchema.parse(input);
   return getTrajectoryPreviews(
-    { projectId: await sharedProjectId(traceId), traceId, steps },
+    { projectId: await sharedProjectId(traceId), traceId, steps, promptHashes },
     { skipGeneration: true, actor: SHARED_ACTOR }
   );
 };

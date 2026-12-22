@@ -1,4 +1,4 @@
-import { isPlainObject, sortBy } from "lodash";
+import { isEqual, isPlainObject, sortBy } from "lodash";
 
 import { tryHeuristicPreview } from "@/lib/actions/spans/previews/heuristic";
 import { processMessages } from "@/lib/spans/process-messages";
@@ -18,6 +18,8 @@ export interface TrajectoryLlmSpan {
   spanId: string;
   name: string;
   startTime: number;
+  /** Inside or around another LLM span, which has the same output. */
+  nested?: boolean;
 }
 
 /** A TOOL span of the trace, for linking the calls an LLM made to the spans that ran them. */
@@ -26,6 +28,8 @@ export interface TrajectoryToolSpan {
   name: string;
   callId?: string;
   startTime: number;
+  /** What the tool ran with, to find its call without an id. */
+  input?: unknown;
 }
 
 export interface TrajectoryToolCall {
@@ -42,7 +46,7 @@ export interface TrajectoryStep {
   /** The output messages as a JSON array: the payload the span's `output_preview` holds. */
   output: string;
   text: string | null;
-  /** The model's thinking, kept only when the output has no text. */
+  /** The model's thinking. */
   reasoning: string | null;
   toolCalls: TrajectoryToolCall[];
 }
@@ -80,6 +84,19 @@ export const tryParse = (json: string): unknown => {
   }
 };
 
+const INPUT_LENGTH = 240;
+
+const startOf = (value: unknown) =>
+  (typeof value === "string" ? value : (JSON.stringify(value) ?? "")).slice(0, INPUT_LENGTH + 1);
+
+/** The start of a call's arguments on one line: a lone one as its value, several as `name: value`. */
+export const argsStart = (call: TrajectoryToolCall): string => {
+  const args = argsOf(call);
+  const values = args ? Object.entries(args) : [["", call.args ?? ""] as const];
+  const text = values.map(([name, value]) => (values.length > 1 ? `${name}: ` : "") + startOf(value)).join(", ");
+  return clip(text.replace(/\s+/g, " ").trim(), INPUT_LENGTH);
+};
+
 /** A lone argument reads as its value, flat arguments as `key: value` pairs; anything nested gets the heuristic. */
 export const argsPreview = (args: unknown): string => {
   if (isPlainObject(args)) {
@@ -96,6 +113,13 @@ export const argsPreview = (args: unknown): string => {
 // in an array its items read as a bare parts list.
 const isResponseObject = (value: unknown) =>
   isPlainObject(value) && (value as { object?: unknown }).object === "response";
+
+/** A span's stored output, a JSON array of messages or a single one, as the rows the trajectory would hold for it. */
+export const outputRowsOf = (spanId: string, output: string): TrajectoryOutputRow[] => {
+  const parsed = output ? tryParse(output) : null;
+  const messages = (Array.isArray(parsed) ? parsed : [parsed]).filter(Boolean);
+  return messages.map((message, position) => ({ spanId, position, message: JSON.stringify(message) }));
+};
 
 /**
  * One step per LLM span with a stored output. A span's messages are parsed together: detection needs the whole payload
@@ -117,28 +141,54 @@ export const parseTrajectorySteps = (rows: TrajectoryOutputRow[]): TrajectorySte
     const parts = messages.flatMap((m) => m.parts ?? []);
     const unparsed = messages.flatMap((m) => (m.parts ? [] : [tryHeuristicPreview(m.raw)]));
     const text = [joinText(parts, "text"), ...unparsed].filter(Boolean).join("\n\n") || null;
-    const reasoning = text ? null : joinText(parts, "reasoning");
     return {
       spanId,
       output: response ? ordered[0].message : `[${ordered.map((r) => r.message).join(",")}]`,
       text,
-      reasoning: reasoning && clip(reasoning, TEXT_LENGTH),
+      reasoning: joinText(parts, "reasoning"),
       toolCalls: parts.flatMap((p) => (p.kind === "tool-call" ? [{ id: p.id, name: p.name, args: p.args }] : [])),
     };
   });
 };
 
-// MCP tools are called as `mcp__<server>__<tool>` (Claude Code, Claude Agent SDK), while their spans carry the bare name.
-const namedLike = (span: TrajectoryToolSpan, name: string) =>
-  span.name === name ||
-  span.name.endsWith(` ${name}`) ||
-  span.name.endsWith(`.${name}`) ||
-  (name.startsWith("mcp__") && name.endsWith(`__${span.name}`));
+const isObject = (value: unknown): value is Record<string, unknown> => isPlainObject(value);
+
+/** A call's arguments as an object; some providers send them as a JSON string. */
+export const argsOf = (call: TrajectoryToolCall): Record<string, unknown> | undefined => {
+  const args = typeof call.args === "string" ? tryParse(call.args) : call.args;
+  return isObject(args) ? args : undefined;
+};
+
+// How the app-server shortens a string in a large input's preview (`traces/large_io.rs`).
+const CUT = /…\[\+\d+ chars\]…/;
+
+const isSame = (ran: unknown, passed: unknown) => {
+  if (typeof ran !== "string" || typeof passed !== "string") return isEqual(ran, passed);
+  const [start, end] = ran.split(CUT);
+  return end === undefined ? ran === passed : passed.startsWith(start) && passed.endsWith(end);
+};
+
+const agree = (input: Record<string, unknown>, args: Record<string, unknown>) => {
+  const shared = Object.keys(input).filter((key) => key in args);
+  return shared.length > 0 && shared.every((key) => isSame(input[key], args[key]));
+};
 
 /**
- * Links each tool call to the TOOL span that ran it: first by call id, then, for the calls left, by the first unused
- * TOOL span with the call's name that started after the calling LLM span. A span whose call id matches no call (some
- * instrumentations mint their own) can still be linked by name. A call that matches nothing stays unlinked.
+ * Whether a TOOL span ran with a call's arguments. A span may leave out some the model passed (Claude Code drops
+ * `description`), so the ones both have decide, or hold them one level down (OpenHands wraps them in `action`). Calls
+ * without arguments match nothing.
+ */
+const ranWith = (input: unknown, call: TrajectoryToolCall) => {
+  const args = argsOf(call);
+  if (!args) return !!call.args && isEqual(input, call.args);
+  if (!isObject(input)) return false;
+  return agree(input, args) || Object.values(input).some((value) => isObject(value) && agree(value, args));
+};
+
+/**
+ * Links each tool call to the TOOL span that ran it: by call id, else to the first unused span that started after the
+ * calling LLM span and ran with the call's arguments. Names never decide: every framework picks its own, and parallel
+ * calls of one tool share theirs. A call that matches nothing stays unlinked rather than guessed.
  */
 export const linkToolCalls = (
   steps: TrajectoryStep[],
@@ -151,22 +201,21 @@ export const linkToolCalls = (
   const byCallId = new Map(spansByTime.flatMap((s) => (s.callId ? [[s.callId, s] as const] : [])));
   const used = new Set<string>();
   const links = new Map<TrajectoryToolCall, string>();
+  const link = (call: TrajectoryToolCall, span: TrajectoryToolSpan | undefined) => {
+    if (!span || used.has(span.spanId)) return;
+    used.add(span.spanId);
+    links.set(call, span.spanId);
+  };
 
-  for (const call of ordered.flatMap((s) => s.toolCalls)) {
-    const span = call.id ? byCallId.get(call.id) : undefined;
-    if (span && !used.has(span.spanId)) {
-      used.add(span.spanId);
-      links.set(call, span.spanId);
-    }
-  }
+  for (const call of ordered.flatMap((s) => s.toolCalls)) if (call.id) link(call, byCallId.get(call.id));
   for (const step of ordered) {
     const after = startTimes.get(step.spanId) ?? -Infinity;
     for (const call of step.toolCalls) {
       if (links.has(call)) continue;
-      const span = spansByTime.find((s) => !used.has(s.spanId) && s.startTime >= after && namedLike(s, call.name));
-      if (!span) continue;
-      used.add(span.spanId);
-      links.set(call, span.spanId);
+      link(
+        call,
+        spansByTime.find((s) => !used.has(s.spanId) && s.startTime >= after && ranWith(s.input, call))
+      );
     }
   }
 
@@ -225,64 +274,40 @@ export const assembleTranscriptTrajectory = (
       if (call.spanId) previews[call.spanId] = args;
       else unlinked.push({ name: call.name, args });
     });
-    if (step.reasoning || unlinked.length > 0) {
-      details[step.spanId] = { reasoning: step.reasoning, toolCalls: unlinked };
+    // The transcript's row shows its text; thinking stands in when there is none.
+    const reasoning = step.text || !step.reasoning ? null : clip(step.reasoning, TEXT_LENGTH);
+    if (reasoning || unlinked.length > 0) {
+      details[step.spanId] = { reasoning, toolCalls: unlinked };
     }
   }
   return { previews, details };
 };
 
-/** One step on screen whose text the trajectory view wants rendered: its output's text, and its calls by index. */
+/** An LLM call's output to render for its row in the trajectory view. */
 export interface TrajectoryPreviewRequest {
   spanId: string;
   /** The LLM span's name, which the preview pipeline keys its cached templates on. */
   name: string;
-  text: boolean;
-  calls: { key: string; index: number; name: string }[];
 }
 
-/** The requested outputs and call arguments as the preview pipeline's spans, named as the transcript names them. */
+/** The requested outputs as the preview pipeline's spans. */
 export const planRequestedPreviews = (steps: TrajectoryStep[], requests: TrajectoryPreviewRequest[]) => {
-  const stepsBySpan = new Map(steps.map((step) => [step.spanId, step]));
-  const rawSpans: { spanId: string; data: string; name: string }[] = [];
-  const spanTypes: Record<string, string> = {};
-  for (const request of requests) {
-    const step = stepsBySpan.get(request.spanId);
-    if (!step) continue;
-    if (request.text && step.text) {
-      rawSpans.push({ spanId: step.spanId, data: step.output, name: request.name });
-      spanTypes[step.spanId] = "LLM";
-    }
-    for (const { key, index, name } of request.calls) {
-      const call = step.toolCalls[index];
-      if (!call) continue;
-      rawSpans.push({ spanId: key, data: JSON.stringify(call.args ?? {}), name });
-      spanTypes[key] = "TOOL";
-    }
-  }
-  return { rawSpans, spanTypes };
+  const names = new Map(requests.map((request) => [request.spanId, request.name]));
+  const rawSpans = steps.flatMap(({ spanId, text, output }) => {
+    const name = names.get(spanId);
+    return text && name !== undefined ? [{ spanId, data: output, name }] : [];
+  });
+  return { rawSpans, spanTypes: Object.fromEntries(rawSpans.map(({ spanId }) => [spanId, "LLM"])) };
 };
 
-/**
- * The requested text, keyed like the trajectory view's items: each call's arguments (rendered, else as parsed), and an
- * output's text only where the render differs from the raw text the items already carry.
- */
+/** The rendered outputs by span, only those the pipeline made something else of than their raw text. */
 export const trajectoryPreviews = (
   steps: TrajectoryStep[],
-  requests: TrajectoryPreviewRequest[],
   rendered: Record<string, string | null>
-): Record<string, string> => {
-  const stepsBySpan = new Map(steps.map((step) => [step.spanId, step]));
-  const previews: Record<string, string> = {};
-  for (const request of requests) {
-    const step = stepsBySpan.get(request.spanId);
-    if (!step) continue;
-    const text = request.text && step.text ? rendered[step.spanId] : null;
-    if (text && step.text && text !== clip(step.text, TEXT_LENGTH)) previews[step.spanId] = text;
-    for (const { key, index } of request.calls) {
-      const call = step.toolCalls[index];
-      if (call) previews[key] = rendered[key] || argsPreview(call.args);
-    }
-  }
-  return previews;
-};
+): Record<string, string> =>
+  Object.fromEntries(
+    steps.flatMap(({ spanId, text }) => {
+      const preview = rendered[spanId];
+      return preview && preview !== text ? [[spanId, preview] as const] : [];
+    })
+  );

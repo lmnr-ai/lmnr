@@ -1,9 +1,11 @@
 import { type VirtualItem } from "@tanstack/react-virtual";
 import { type CSSProperties } from "react";
 
-import { stepSpanIds, type ViewRow } from "@/components/traces/trace-view/trajectory/build-steps";
+import { isRowOfSpan, type ViewRow } from "@/components/traces/trace-view/trajectory/build-steps";
 import Step from "@/components/traces/trace-view/trajectory/step";
+import { ParentCard } from "@/components/traces/trace-view/trajectory/step/block-slice";
 import SubagentRow from "@/components/traces/trace-view/trajectory/subagent";
+import { type OpenMessage } from "@/components/traces/trace-view/trajectory/use-open-message";
 import { cn } from "@/lib/utils";
 
 interface TrajectoryListRowProps {
@@ -12,22 +14,29 @@ interface TrajectoryListRowProps {
   /** An expanded subagent's card, pinned while its steps scroll under it. */
   sticky: boolean;
   collapsed: boolean;
+  /** A subagent's generated name (`useAgentNames`). */
+  agentName: string | null | undefined;
   selectedSpanId?: string;
+  /** The selected span is in this row's block. */
+  blockSelected: boolean;
+  /** In an expanded subagent: the selected span is in the step that started it. */
+  parentSelected: boolean;
   measureElement: (element: Element | null) => void;
-  onSelectSpanId: (spanId: string) => void;
-  onOpenMessage: (spanId: string, position?: number) => void;
+  onOpenMessage: OpenMessage;
   onToggleGroup: (groupId: string) => void;
 }
 
-/** One row of the virtual list: a step or a subagent card, placed where the virtualizer measured it. */
+/** One row of the virtual list: a step or a subagent, placed where the virtualizer measured it. */
 export default function TrajectoryListRow({
   row,
   virtualRow,
   sticky,
   collapsed,
+  agentName,
   selectedSpanId,
+  blockSelected,
+  parentSelected,
   measureElement,
-  onSelectSpanId,
   onOpenMessage,
   onToggleGroup,
 }: TrajectoryListRowProps) {
@@ -37,32 +46,36 @@ export default function TrajectoryListRow({
     ? { position: "sticky", top: 0, background: "var(--color-surface)", zIndex: 10 }
     : { position: "absolute", top: virtualRow.start, zIndex: row.type === "group" ? 1 : 0 };
 
+  const isChild = row.type !== "group" && !!row.groupId;
+
   return (
     <div
       data-index={virtualRow.index}
       ref={measureElement}
       style={{ ...position, left: 0, width: "100%" }}
       className={cn({
-        // A subagent's row lines up with its step's tool rows (step inset, tool indent); its steps hang on a guide
-        // line under the row's icon.
-        "pl-8.5 pt-1.5": row.type === "group",
-        "pl-11.5": row.type === "step" && !!row.groupId,
+        // A subagent's row continues its step's card (same edges); its steps hang on a guide line under its icon.
+        "px-1": row.type === "group",
+        "pl-[26px]": isChild,
       })}
     >
-      {row.type === "step" ? (
+      {isChild && <ParentCard slice={row.parentBlock} isLast={!!row.isLast} selected={parentSelected} />}
+      {row.type === "step" && (
         <Step
           row={row}
-          selectedSpanId={selectedSpanId && stepSpanIds(row).includes(selectedSpanId) ? selectedSpanId : undefined}
-          onSelectSpanId={onSelectSpanId}
+          selectedSpanId={selectedSpanId && isRowOfSpan(row, selectedSpanId) ? selectedSpanId : undefined}
+          blockSelected={blockSelected}
           onOpenMessage={onOpenMessage}
         />
-      ) : (
+      )}
+      {row.type === "group" && (
         <SubagentRow
           row={row}
           collapsed={collapsed}
+          agentName={agentName}
           selected={!!selectedSpanId && row.call?.item.spanId === selectedSpanId}
+          blockSelected={blockSelected}
           onToggleGroup={onToggleGroup}
-          onSelectSpanId={onSelectSpanId}
         />
       )}
     </div>

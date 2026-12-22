@@ -2,19 +2,23 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { type TraceViewSpan } from "@/components/traces/trace-view/store/base";
+import { buildBlocks } from "@/components/traces/trace-view/trajectory/build-blocks";
 import { buildTrajectoryRows, type TrajectoryRow } from "@/components/traces/trace-view/trajectory/build-rows";
 import { buildStepRows, previewRequestsOf, type ViewRow } from "@/components/traces/trace-view/trajectory/build-steps";
+import { findCallResult, toolOutputText } from "@/lib/traces/tool-output";
 import {
   linkToolCalls,
   parseTrajectorySteps,
   type TrajectoryLlmSpan,
   type TrajectoryToolSpan,
 } from "@/lib/traces/trajectory";
+import { buildTrajectoryRequest } from "@/lib/traces/trajectory-request";
 import {
   buildTrajectoryItems,
   type TrajectoryItem,
   type TrajectoryMessageRow,
   withPreviews,
+  withRepeatedOutputs,
 } from "@/lib/traces/trajectory-view";
 
 /** Messages in trajectory order; each gets the next position on its span's side, as if the span saw only these. */
@@ -84,12 +88,34 @@ describe("buildTrajectoryItems", () => {
       ["b", true, "assistant", { role: "assistant", content: [{ type: "text", text: "Found 3 cats" }] }],
     ]);
 
-    assert.deepStrictEqual(itemsOf(rows, [{ spanId: "s1", name: "search", startTime: 5 }]).map(describeItem), [
-      "user@a: Find cats",
-      "llm@a: Searching",
-      "tool@a search->s1",
-      "llm@b: Found 3 cats",
+    assert.deepStrictEqual(
+      itemsOf(rows, [{ spanId: "s1", name: "search", startTime: 5, input: { query: "cats" } }]).map(describeItem),
+      ["user@a: Find cats", "llm@a: Searching", "tool@a search(cats)->s1", "llm@b: Found 3 cats"]
+    );
+  });
+
+  it("keeps thinking next to a response, and marks what a row holds only the start of", () => {
+    const output = (thinking: string, text: string) => ({
+      role: "assistant",
+      content: [
+        { type: "thinking", thinking, signature: "sig" },
+        { type: "text", text },
+      ],
+    });
+    const rows = conversation([
+      ["a", false, "user", { role: "user", content: "u".repeat(5000) }],
+      ["a", true, "assistant", output("Short thought", "Short answer")],
+      ["b", true, "assistant", output("t".repeat(3000), "x".repeat(3000))],
     ]);
+    const items = itemsOf(rows, []).filter((item) => item.kind !== "tool");
+    assert.deepStrictEqual(
+      items.map((item) => [item.text?.length, item.kind === "llm" ? item.reasoning?.length : null, !!item.isPartial]),
+      [
+        [4001, null, true],
+        ["Short answer".length, "Short thought".length, false],
+        [2001, 401, true],
+      ]
+    );
   });
 
   it("reads an OpenAI Responses output stored as the whole response object (OpenAI Agents SDK)", () => {
@@ -114,14 +140,14 @@ describe("buildTrajectoryItems", () => {
     ]);
 
     const toolSpans = [
-      { spanId: "s1", name: "web_search", startTime: 5 },
-      { spanId: "s2", name: "stock_lookup", startTime: 6 },
+      { spanId: "s1", name: "web_search", startTime: 5, input: { query: "NVDA financials" } },
+      { spanId: "s2", name: "stock_lookup", startTime: 6, input: { ticker: "NVDA" } },
     ];
     assert.deepStrictEqual(itemsOf(rows, toolSpans).map(describeItem), [
       "user@a: Analyse NVDA",
       "llm@a: ()",
-      "tool@a web_search->s1",
-      "tool@a stock_lookup->s2",
+      "tool@a web_search(NVDA financials)->s1",
+      "tool@a stock_lookup(NVDA)->s2",
       "llm@b: Buy",
     ]);
   });
@@ -169,8 +195,8 @@ describe("buildTrajectoryItems", () => {
     assert.deepStrictEqual(itemsOf(rows).map(describeItem), [
       "user@a: Weather in Paris and Rome?",
       "llm@a: ()",
-      "tool@a weather",
-      "tool@a weather",
+      "tool@a weather(Paris)",
+      "tool@a weather(Rome)",
       "user@c: Also Oslo",
     ]);
   });
@@ -189,69 +215,45 @@ describe("buildTrajectoryItems", () => {
       "history@a: [",
       'llm@a: "red", "green", "blue"]',
     ]);
-    // Positions count every input message of the span, including ones no longer stored.
+    // Input positions count every input message of the span, including ones no longer stored; an output's is where
+    // the output starts.
     assert.deepStrictEqual(
       items.map((item) => (item.kind === "tool" ? undefined : item.position)),
-      [0, 2, undefined]
+      [0, 2, 0]
     );
   });
 });
 
 describe("withPreviews", () => {
-  it("fills loaded text by item key, settles calls that came back empty, and keeps other items as they are", () => {
+  it("replaces an output's text by its render, and keeps other items as they are", () => {
     const items: TrajectoryItem[] = [
       { kind: "user", key: "u", spanId: "a", text: "Find cats" },
-      { kind: "llm", key: "a", spanId: "a", text: "raw output", reasoning: null, isOutput: true },
-      { kind: "tool", key: "s1", llmSpanId: "a", spanId: "s1", name: "search", index: 0 },
-      { kind: "tool", key: "a#1", llmSpanId: "a", name: "ls", index: 1 },
-      { kind: "tool", key: "a#2", llmSpanId: "a", name: "open", index: 2 },
+      { kind: "llm", key: "a", spanId: "a", text: '{"n":3}', reasoning: null, isOutput: true },
       { kind: "llm", key: "h", spanId: "b", text: "earlier turn", reasoning: null, isOutput: false },
     ];
-    const shown = withPreviews(items, { a: "rendered output", s1: "cats", "a#1": "", h: "not an output" });
+    const shown = withPreviews(items, { a: "3 cats", h: "not an output" });
     assert.deepStrictEqual(
-      shown.map((item) => (item.kind === "tool" ? item.input : item.text)),
-      ["Find cats", "rendered output", "cats", "", undefined, "earlier turn"]
+      shown.map((item) => item.kind !== "tool" && item.text),
+      ["Find cats", "3 cats", "earlier turn"]
     );
     assert.equal(shown[0], items[0]);
-    assert.equal(shown[4], items[4]);
-    assert.equal(shown[5], items[5]);
+    assert.equal(shown[2], items[2]);
   });
 });
 
 describe("previewRequestsOf", () => {
-  it("asks for on-screen outputs' text and calls still without arguments, by LLM span, with the spans' names", () => {
-    const tool = (item: Extract<TrajectoryItem, { kind: "tool" }>) => ({ type: "tool" as const, key: item.key, item });
-    const rows: ViewRow[] = [
-      {
-        type: "step",
-        key: "a",
-        users: [],
-        llm: {
-          type: "llm",
-          key: "a",
-          item: { kind: "llm", key: "a", spanId: "a", text: "hi", reasoning: null, isOutput: true },
-        },
-        tools: [
-          tool({ kind: "tool", key: "s1", llmSpanId: "a", spanId: "s1", name: "search", index: 0 }),
-          tool({ kind: "tool", key: "a#1", llmSpanId: "a", name: "ls", index: 1, input: "done" }),
-        ],
-      },
-      {
-        type: "step",
-        key: "h",
-        users: [],
-        llm: {
-          type: "llm",
-          key: "h",
-          item: { kind: "llm", key: "h", spanId: "b", text: "earlier", reasoning: null, isOutput: false },
-        },
-        tools: [tool({ kind: "tool", key: "h#0", llmSpanId: "b", name: "x", input: "y" })],
-      },
-    ];
-    const names: Record<string, string> = { a: "anthropic.messages", s1: "web_search" };
+  it("asks for structured outputs only, with their spans' names", () => {
+    const step = (key: string, text: string, isOutput = true): ViewRow => ({
+      type: "step",
+      key,
+      users: [],
+      llm: { type: "llm", key, item: { kind: "llm", key, spanId: key, text, reasoning: null, isOutput } },
+      tools: [],
+    });
+    const rows = [step("prose", "Hi"), step("json", '{"n":3}'), step("earlier", '{"n":1}', false)];
     assert.deepStrictEqual(
-      previewRequestsOf(rows, (id) => names[id]),
-      [{ spanId: "a", name: "anthropic.messages", text: true, calls: [{ key: "s1", index: 0, name: "web_search" }] }]
+      previewRequestsOf(rows, (id) => `${id}-span`),
+      [{ spanId: "json", name: "json-span" }]
     );
   });
 });
@@ -342,7 +344,7 @@ describe("buildTrajectoryRows", () => {
       "llm main_2",
     ]);
     assert.deepStrictEqual(
-      rows.flatMap((row) => (row.type !== "group" && row.isLast ? [row.key] : [])),
+      buildStepRows(rows).flatMap((row) => (row.type === "step" && row.isLast ? [row.key] : [])),
       ["sub_2"]
     );
   });
@@ -370,28 +372,10 @@ describe("buildTrajectoryRows", () => {
     assert.ok(rows.map(describeRow).includes("group agent in=explore out=call SubagentHandback"));
   });
 
-  it("moves the spawning call onto the subagent's row and asks for its and the result call's arguments", () => {
-    const pending = items.map((item) =>
-      item.kind === "tool" && item.key === "agent" ? { ...item, input: undefined, index: 0 } : item
-    );
-    const withHandback: TrajectoryItem[] = [
-      ...pending.slice(0, 6),
-      { kind: "llm", key: "sub_2", spanId: "sub_2", text: null, reasoning: null, isOutput: true },
-      { kind: "tool", key: "sub_2#0", llmSpanId: "sub_2", name: "SubagentHandback", index: 0 },
-      pending[7],
-    ];
-    const steps = buildStepRows(buildTrajectoryRows(withHandback, spans, new Set(), new Set()));
-    const step = steps[0];
-    const group = steps[1];
+  it("moves the spawning call out of its step and onto the subagent's row", () => {
+    const [step, group] = buildStepRows(buildTrajectoryRows(items, spans, new Set(), new Set()));
     assert.ok(step.type === "step" && step.tools.length === 0);
     assert.ok(group.type === "group" && group.call?.item.key === "agent");
-    assert.deepStrictEqual(
-      previewRequestsOf([group], () => undefined).map((r) => [r.spanId, r.calls.map((c) => c.key)]),
-      [
-        ["main_1", ["agent"]],
-        ["sub_2", ["sub_2#0"]],
-      ]
-    );
   });
 
   it("drops the spawning step when the call was all a search left of it", () => {
@@ -413,5 +397,187 @@ describe("buildTrajectoryRows", () => {
     assert.deepStrictEqual(buildTrajectoryRows(items, spans, new Set(["main_2"]), new Set()).map(describeRow), [
       "llm main_2",
     ]);
+  });
+});
+
+describe("buildBlocks", () => {
+  const llm = (key: string, text: string | null): TrajectoryRow => ({
+    type: "llm",
+    key,
+    item: { kind: "llm", key, spanId: key, text, reasoning: null, isOutput: true },
+    // A step counts its LLM call only when that span is loaded.
+    span: { spanId: key } as Extract<TrajectoryRow, { type: "llm" }>["span"],
+  });
+  const tool = (key: string, llmSpanId: string): TrajectoryRow => ({
+    type: "tool",
+    key,
+    item: { kind: "tool", key, llmSpanId, spanId: key, name: "Read", input: "a.ts" },
+  });
+  const group = (key: string): TrajectoryRow => ({
+    type: "group",
+    key,
+    toolSpanId: "none",
+    spanIds: new Set(),
+    input: null,
+    output: null,
+    group: { groupId: key } as Extract<TrajectoryRow, { type: "group" }>["group"],
+  });
+  const child = (row: TrajectoryRow, groupId: string) => ({ ...row, groupId }) as TrajectoryRow;
+  const describeBlock = (row: ViewRow) => {
+    const tools = row.type === "step" ? row.tools.map((t) => t.key).join(",") : "";
+    const edges = [row.block?.starts && "starts", row.block?.ends && "ends"].filter(Boolean);
+    return [`${row.key}(${tools}) in ${row.block?.key}`, ...edges].join(" ");
+  };
+
+  it("starts a block at every LLM call, also at one that wrote nothing", () => {
+    const rows = [llm("a", "Looking"), tool("t1", "a"), llm("b", null), tool("t2", "b"), tool("t3", "b")];
+    assert.deepStrictEqual(buildBlocks(buildStepRows(rows)).map(describeBlock), [
+      "a(t1) in a starts ends",
+      "b(t2,t3) in b starts ends",
+    ]);
+  });
+
+  it("keeps a subagent and the calls after it in the block of the LLM call that started them", () => {
+    const rows = [llm("a", null), group("g"), tool("t", "a"), llm("b", null), tool("u", "b")];
+    assert.deepStrictEqual(buildBlocks(buildStepRows(rows)).map(describeBlock), [
+      "a() in a starts",
+      "g() in a",
+      "t(t) in a ends",
+      "b(u) in b starts ends",
+    ]);
+  });
+
+  it("splits a block around the steps of an expanded subagent, which are blocks of their own", () => {
+    const rows = [
+      llm("a", "Looking"),
+      group("g"),
+      child(llm("s1", "Reading"), "g"),
+      child(tool("st", "s1"), "g"),
+      tool("t", "a"),
+      llm("b", null),
+    ];
+    assert.deepStrictEqual(buildBlocks(buildStepRows(rows)).map(describeBlock), [
+      "a() in a starts",
+      "g() in a",
+      "s1(st) in s1 starts ends",
+      "t(t) in a ends",
+      "b() in b starts ends",
+    ]);
+  });
+
+  it("does not put a tool call under another LLM call when a search hid its own", () => {
+    const rows = [llm("a", "Looking"), tool("t1", "a"), tool("t2", "hidden")];
+    assert.deepStrictEqual(buildBlocks(buildStepRows(rows)).map(describeBlock), [
+      "a(t1) in a starts ends",
+      "t2(t2) in t2 starts ends",
+    ]);
+  });
+});
+
+describe("toolOutputText", () => {
+  it("reads text parts as one string and leaves long text alone", () => {
+    const long = "a b ".repeat(1000);
+    assert.strictEqual(toolOutputText(long), long);
+    assert.strictEqual(
+      toolOutputText([
+        { type: "text", text: "one" },
+        { type: "text", text: long },
+      ]),
+      `one\n${long}`
+    );
+    assert.strictEqual(toolOutputText(null), null);
+  });
+
+  it("shows an encoded image as its size", () => {
+    const text = toolOutputText([
+      { type: "text", text: "Took a screenshot" },
+      { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgo".repeat(1000) } },
+    ]);
+    assert.ok(text?.includes("Took a screenshot") && text.includes("<11000 base64 characters>"));
+    assert.ok(text !== null && text.length < 300);
+  });
+});
+
+describe("findCallResult", () => {
+  const anthropic = JSON.stringify({
+    role: "user",
+    content: [
+      { type: "tool_result", tool_use_id: "t1", content: "3 cats" },
+      { type: "tool_result", tool_use_id: "t2", content: [{ type: "text", text: "2 dogs" }] },
+    ],
+  });
+  const openai = JSON.stringify({ role: "tool", tool_call_id: "c1", content: "sunny" });
+
+  it("finds a call's result by its id, in each provider's messages", () => {
+    assert.strictEqual(findCallResult([openai, anthropic], "t2"), "2 dogs");
+    assert.strictEqual(findCallResult([anthropic, openai], "c1"), "sunny");
+  });
+
+  it("is null when a message only mentions the id", () => {
+    assert.strictEqual(findCallResult([JSON.stringify({ role: "user", content: "what did t1 return?" })], "t1"), null);
+  });
+});
+
+describe("withRepeatedOutputs", () => {
+  const row = (spanId: string, message: unknown): TrajectoryMessageRow => ({
+    messageIndex: 0,
+    spanId,
+    isOutput: true,
+    position: 0,
+    role: "assistant",
+    message: JSON.stringify(message),
+  });
+  const llm = (spanId: string, startTime: number) => ({ spanId, name: "llm", startTime });
+  const answer = { role: "assistant", content: "Done." };
+
+  it("puts a lead's answer that repeats its subagent's back where the lead gave it", () => {
+    const rows = [row("lead-1", { role: "assistant", content: "Asking" }), row("sub", answer), row("lead-3", answer)];
+    const spans = [llm("lead-1", 1), llm("sub", 2), llm("lead-2", 3), llm("lead-3", 4)];
+    const all = withRepeatedOutputs(rows, [{ spanId: "lead-2", output: JSON.stringify([answer]) }], spans);
+    assert.deepStrictEqual(
+      all.map((r) => r.spanId),
+      ["lead-1", "sub", "lead-2", "lead-3"]
+    );
+    const items = buildTrajectoryItems(all, linkToolCalls(parseTrajectorySteps(all), spans, []));
+    assert.deepStrictEqual(
+      items.map((item) => item.kind === "llm" && item.text),
+      ["Asking", "Done.", "Done.", "Done."]
+    );
+  });
+
+  it("adds nothing for a span without a stored output", () => {
+    const rows = [row("a", answer)];
+    for (const output of ["", "null", "[]"]) {
+      assert.deepStrictEqual(withRepeatedOutputs(rows, [{ spanId: "b", output }], [llm("a", 1), llm("b", 2)]), rows);
+    }
+  });
+});
+
+describe("buildTrajectoryRequest", () => {
+  const span = (spanId: string, spanType: string, parentSpanId?: string, attributes = {}) =>
+    ({ spanId, spanType, parentSpanId, attributes, name: spanId, startTime: "2026-01-01T00:00:00Z" }) as TraceViewSpan;
+
+  it("takes a spawning call's id from the subagent's spans, and marks LLM spans that wrap another", () => {
+    const spawned = { "lmnr.spawning_subagent.span_id": "agent", "lmnr.spawning_subagent.tool_use_id": "toolu_1" };
+    const { llmSpans, toolSpans } = buildTrajectoryRequest([
+      span("root", "DEFAULT"),
+      span("lead", "LLM", "root"),
+      span("agent", "TOOL", "root"),
+      span("sub", "LLM", "agent", spawned),
+      span("read", "TOOL", "agent", { ...spawned, "gen_ai.tool.call.id": "toolu_2" }),
+      span("chain", "LLM", "root"),
+      span("provider", "LLM", "chain"),
+    ]);
+    assert.deepStrictEqual(
+      toolSpans.map((s) => [s.spanId, s.callId]),
+      [
+        ["agent", "toolu_1"],
+        ["read", "toolu_2"],
+      ]
+    );
+    assert.deepStrictEqual(
+      llmSpans.filter((s) => s.nested).map((s) => s.spanId),
+      ["chain", "provider"]
+    );
   });
 });

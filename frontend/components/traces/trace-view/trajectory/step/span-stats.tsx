@@ -1,7 +1,12 @@
 import { SpanStatsShield } from "@/components/traces/trace-view/span-stats-shield";
 import { type TraceViewListSpan } from "@/components/traces/trace-view/store/base";
 
-export default function SpanStats({ span }: { span?: TraceViewListSpan }) {
+type Stats = Pick<
+  TraceViewListSpan,
+  "startTime" | "endTime" | "inputTokens" | "outputTokens" | "totalCost" | "cacheReadInputTokens"
+>;
+
+export default function SpanStats({ span }: { span?: Stats }) {
   if (!span) return null;
   return (
     <SpanStatsShield

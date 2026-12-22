@@ -4,15 +4,8 @@ import useSWR from "swr";
 
 import { type TraceViewSpan } from "@/components/traces/trace-view/store/base";
 import { fetchApi } from "@/lib/api/fetch-api";
-import { type TrajectoryLlmSpan, type TrajectoryToolSpan, type TranscriptTrajectory } from "@/lib/traces/trajectory";
-
-const startTimeOf = (span: TraceViewSpan) => {
-  const time = Date.parse(span.startTime);
-  return Number.isFinite(time) ? time : 0;
-};
-
-const toolCallId = (span: TraceViewSpan): string | undefined =>
-  span.attributes?.["gen_ai.tool.call.id"] ?? span.attributes?.["ai.toolCall.id"] ?? undefined;
+import { type TranscriptTrajectory } from "@/lib/traces/trajectory";
+import { buildTrajectoryRequest } from "@/lib/traces/trajectory-request";
 
 /**
  * FNV-1a over the span ids the request sends. A trace view search swaps the spans for a subset that can be the same
@@ -33,17 +26,7 @@ const spanSetKey = (spans: { spanId: string }[]) => {
  * trace finishes another one, or a search narrows them).
  */
 export const useTrajectoryRequest = (spans: TraceViewSpan[]) => {
-  const body = useMemo(() => {
-    const llmSpans: TrajectoryLlmSpan[] = [];
-    const toolSpans: TrajectoryToolSpan[] = [];
-    for (const span of spans) {
-      if (span.pending) continue;
-      const base = { spanId: span.spanId, name: span.name, startTime: startTimeOf(span) };
-      if (span.spanType === "LLM" || span.spanType === "CACHED") llmSpans.push(base);
-      else if (span.spanType === "TOOL") toolSpans.push({ ...base, callId: toolCallId(span) });
-    }
-    return { llmSpans, toolSpans };
-  }, [spans]);
+  const body = useMemo(() => buildTrajectoryRequest(spans), [spans]);
   const spanSet = useMemo(() => `${spanSetKey(body.llmSpans)}:${spanSetKey(body.toolSpans)}`, [body]);
   return { body, spanSet };
 };

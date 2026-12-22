@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  argsStart,
   assembleTranscriptTrajectory,
   linkToolCalls,
   parseTrajectorySteps,
@@ -89,54 +90,92 @@ describe("linkToolCalls", () => {
   const step = (spanId: string, ...calls: ReturnType<typeof openAiCall>[]) =>
     parseTrajectorySteps([out(spanId, { role: "assistant", content: null, tool_calls: calls })])[0];
 
-  it("links by call id, else to the next unused TOOL span with the call's name after the LLM call started", () => {
+  const callOf = (id: string, name: string, args: object) => ({
+    id,
+    type: "function",
+    function: { name, arguments: JSON.stringify(args) },
+  });
+  const llm = (spanId: string, startTime: number) => ({ spanId, name: "llm", startTime });
+
+  it("links by call id, whatever the span ran with", () => {
     const steps = linkToolCalls(
-      [step("a", openAiCall("c1", "read"), openAiCall("c2", "read"), openAiCall("c3", "ls"))],
-      [{ spanId: "a", name: "openai.chat", startTime: 100 }],
+      [step("a", callOf("c1", "read", { path: "a.ts" }), callOf("c2", "read", { path: "b.ts" }))],
+      [llm("a", 100)],
       [
-        { spanId: "old-read", name: "read", startTime: 50 },
-        { spanId: "t-ls", name: "execute_tool ls", startTime: 210 },
-        { spanId: "t-read-1", name: "read", startTime: 200 },
-        { spanId: "t-read-2", name: "read", callId: "c2", startTime: 220 },
+        { spanId: "t-2", name: "read", callId: "c2", startTime: 110, input: { path: "a.ts" } },
+        { spanId: "t-1", name: "read", callId: "c1", startTime: 120 },
       ]
     );
-    assert.equal(describeStep(steps[0]), "a: read->t-read-1 read->t-read-2 ls->t-ls");
+    assert.equal(describeStep(steps[0]), "a: read->t-1 read->t-2");
   });
 
-  it("links a TOOL span whose call id matches no call by its name, and leaves a call with no span unlinked", () => {
+  it("tells parallel calls of one tool apart by their arguments, not by which span started first", () => {
+    const read = (id: string, path: string) => callOf(id, "read", { path, description: "Read a file" });
     const steps = linkToolCalls(
-      [step("a", openAiCall("call_1", "search"), openAiCall("call_2", "fetch"))],
-      [{ spanId: "a", name: "openai.chat", startTime: 100 }],
-      [{ spanId: "t-search", name: "search", callId: "toolu_other", startTime: 120 }]
-    );
-    assert.equal(describeStep(steps[0]), "a: search->t-search fetch");
-  });
-
-  it("links an MCP call (`mcp__<server>__<tool>`) to the span named after the bare tool", () => {
-    const steps = linkToolCalls(
-      [step("a", openAiCall("call_1", "mcp__observability__query_sql"), openAiCall("call_2", "query_sql"))],
-      [{ spanId: "a", name: "llm", startTime: 100 }],
+      [step("a", read("c1", "a.ts"), read("c2", "b.ts")), step("b", read("c3", "c.ts"))],
+      [llm("a", 100), llm("b", 101)],
       [
-        { spanId: "t-mcp", name: "query_sql", startTime: 120 },
-        { spanId: "t-local", name: "query_sql", startTime: 130 },
+        // The spans leave out `description`; one recorded no input.
+        { spanId: "t-b", name: "read", startTime: 110, input: { path: "b.ts" } },
+        { spanId: "t-other", name: "read", startTime: 111 },
+        { spanId: "t-a", name: "read", startTime: 112, input: { path: "a.ts" } },
       ]
     );
-    assert.equal(describeStep(steps[0]), "a: mcp__observability__query_sql->t-mcp query_sql->t-local");
+    // `c3` ran with nothing we know of: unlinked, not given the span left over.
+    assert.deepEqual(steps.map(describeStep), ["a: read->t-a read->t-b", "b: read"]);
   });
 
-  it("matches by name in the order the LLM calls started, not the order of their outputs", () => {
+  it("ignores names, and finds arguments the framework wrapped in an object", () => {
     const steps = linkToolCalls(
-      [step("late", openAiCall("x", "read")), step("early", openAiCall("y", "read"))],
+      [step("a", callOf("c1", "task", { prompt: "Check it", subagent_type: "fact_checker" }))],
+      [llm("a", 100)],
       [
-        { spanId: "early", name: "llm", startTime: 100 },
-        { spanId: "late", name: "llm", startTime: 300 },
-      ],
+        {
+          spanId: "t-task",
+          name: "TaskAction",
+          callId: "other-id",
+          startTime: 120,
+          input: { action: { prompt: "Check it", subagent_type: "fact_checker", kind: "TaskAction" } },
+        },
+      ]
+    );
+    assert.equal(describeStep(steps[0]), "a: task->t-task");
+  });
+
+  it("matches a large input that was stored with its middle cut out", () => {
+    const content = `${"a".repeat(50)}${"b".repeat(50)}${"c".repeat(50)}`;
+    const cut = `${"a".repeat(50)}…[+50 chars]…${"c".repeat(50)}`;
+    const steps = linkToolCalls(
+      [step("a", callOf("c1", "write", { path: "x", content }))],
+      [llm("a", 100)],
       [
-        { spanId: "t1", name: "read", startTime: 150 },
-        { spanId: "t2", name: "read", startTime: 350 },
+        { spanId: "t-short", name: "write", startTime: 110, input: { path: "x", content: "other" } },
+        { spanId: "t-cut", name: "write", startTime: 120, input: { path: "x", content: cut } },
+      ]
+    );
+    assert.equal(describeStep(steps[0]), "a: write->t-cut");
+  });
+
+  it("gives the same call made twice its spans in the order the LLM calls started", () => {
+    const steps = linkToolCalls(
+      [step("late", callOf("x", "read", { path: "a" })), step("early", callOf("y", "read", { path: "a" }))],
+      [llm("early", 100), llm("late", 300)],
+      [
+        { spanId: "t0", name: "read", startTime: 50, input: { path: "a" } },
+        { spanId: "t1", name: "read", startTime: 150, input: { path: "a" } },
+        { spanId: "t2", name: "read", startTime: 350, input: { path: "a" } },
       ]
     );
     assert.deepEqual(steps.map(describeStep), ["late: read->t2", "early: read->t1"]);
+  });
+
+  it("does not link calls without arguments: any span without input would fit", () => {
+    const steps = linkToolCalls(
+      [step("a", callOf("c1", "now", {}))],
+      [llm("a", 100)],
+      [{ spanId: "t", name: "now", startTime: 120, input: {} }]
+    );
+    assert.equal(describeStep(steps[0]), "a: now");
   });
 });
 
@@ -200,30 +239,27 @@ describe("transcript previews", () => {
     });
   });
 
-  it("renders only the requested outputs and calls, named as asked, and returns text only where the render changes it", () => {
-    const requests = [
-      {
-        spanId: "a",
-        name: "anthropic.messages",
-        text: true,
-        calls: [{ key: "tool-read", index: 0, name: "read_file" }],
-      },
-      { spanId: "b", name: "anthropic.messages", text: false, calls: [{ key: "b#0", index: 0, name: "ls" }] },
-    ];
-    const { rawSpans, spanTypes } = planRequestedPreviews(steps, requests);
+  it("renders only the requested outputs, and returns those it made something else of", () => {
+    const { rawSpans, spanTypes } = planRequestedPreviews(steps, [
+      { spanId: "a", name: "anthropic.messages" },
+      { spanId: "b", name: "anthropic.messages" },
+    ]);
+    // `b` only made a call: it has no text to render.
     assert.deepEqual(
       rawSpans.map((s) => [s.spanId, s.name, spanTypes[s.spanId]]),
-      [
-        ["a", "anthropic.messages", "LLM"],
-        ["tool-read", "read_file", "TOOL"],
-        ["b#0", "ls", "TOOL"],
-      ]
+      [["a", "anthropic.messages", "LLM"]]
     );
-    assert.deepEqual(trajectoryPreviews(steps, requests, { a: "Reading it.", "tool-read": "src/a.py", "b#0": null }), {
-      "tool-read": "src/a.py",
-      "b#0": "path: src/, all: true",
-    });
-    assert.equal(trajectoryPreviews(steps, requests, { a: "Reading it (rendered)." }).a, "Reading it (rendered).");
+    assert.deepEqual(trajectoryPreviews(steps, { a: "Reading it." }), {});
+    assert.deepEqual(trajectoryPreviews(steps, { a: "Rendered" }), { a: "Rendered" });
+  });
+
+  it("starts a call's arguments on one line, cut short, whatever their size", () => {
+    const start = (args: unknown) => argsStart({ name: "x", args });
+    assert.equal(start({ path: "src/a.py" }), "src/a.py");
+    assert.equal(start({ command: "cd a\n  && ls", timeout: 5 }), "command: cd a && ls, timeout: 5");
+    assert.equal(start('{"q":{"a":[1]}}'), '{"a":[1]}');
+    assert.equal(start({}), "");
+    assert.equal(start({ content: "x".repeat(100000) }).length, 241);
   });
 
   it("falls back to the parsed text when the pipeline renders nothing", () => {

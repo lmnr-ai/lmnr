@@ -11,16 +11,15 @@ import { type TrajectoryPreviewRequest } from "@/lib/traces/trajectory";
 const NO_PREVIEWS: Record<string, string> = {};
 
 /**
- * The trajectory view's rendered text for the steps on screen, batched like the transcript's span previews: `request`
- * queues each output's text and each call's arguments once, sends them after a short debounce, and keeps the results for
- * the trace. A requested call always gets an entry ("" when none came back), so its row stops waiting.
+ * The rendered text of the structured outputs on screen, batched like the transcript's span previews: `request` queues
+ * each output once, sends them after a short debounce, and keeps the results for the trace.
  */
 export const useTrajectoryPreviews = (traceId: string | undefined, isShared = false, debounceMs = 150) => {
   const { projectId } = useParams<{ projectId: string }>();
   const { toast } = useToast();
   // Tagged with its trace, so another trace's text is never shown and switching needs no reset render.
   const [loaded, setLoaded] = useState<{ traceId?: string; previews: Record<string, string> }>({ previews: {} });
-  // Keys requested for this trace (an output's span id for its text, a call's key), and the batch waiting to go.
+  // Spans requested for this trace, and the batch waiting to go.
   const requested = useRef(new Set<string>());
   const queue = useRef(new Map<string, TrajectoryPreviewRequest>());
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -51,7 +50,6 @@ export const useTrajectoryPreviews = (traceId: string | undefined, isShared = fa
       const next = prev.traceId === traceId ? { ...prev.previews } : {};
       for (const request of batch) {
         if (received[request.spanId]) next[request.spanId] = received[request.spanId];
-        for (const call of request.calls) next[call.key] = received[call.key] ?? "";
       }
       return { traceId, previews: next };
     });
@@ -61,18 +59,9 @@ export const useTrajectoryPreviews = (traceId: string | undefined, isShared = fa
     (requests: TrajectoryPreviewRequest[]) => {
       let queued = false;
       for (const request of requests) {
-        const text = request.text && !requested.current.has(request.spanId);
-        const calls = request.calls.filter((call) => !requested.current.has(call.key));
-        if (!text && calls.length === 0) continue;
-        if (text) requested.current.add(request.spanId);
-        for (const call of calls) requested.current.add(call.key);
-        const waiting = queue.current.get(request.spanId);
-        queue.current.set(request.spanId, {
-          spanId: request.spanId,
-          name: request.name,
-          text: text || !!waiting?.text,
-          calls: [...(waiting?.calls ?? []), ...calls],
-        });
+        if (requested.current.has(request.spanId)) continue;
+        requested.current.add(request.spanId);
+        queue.current.set(request.spanId, request);
         queued = true;
       }
       if (!queued) return;

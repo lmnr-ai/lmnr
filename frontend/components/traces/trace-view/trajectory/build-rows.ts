@@ -18,7 +18,6 @@ import {
 interface Placement {
   /** Set on the rows of an expanded subagent group. */
   groupId?: string;
-  isLast?: boolean;
 }
 
 export type TrajectoryRow =
@@ -162,9 +161,7 @@ export const buildTrajectoryRows = (
     if (!children) return;
     rows.push(groupRow(group, children, spansById));
     if (!expandedGroups.has(group.groupId)) return;
-    children.forEach((child, i) =>
-      rows.push(rowOf(child, spansById, { groupId: group.groupId, isLast: i === children.length - 1 }))
-    );
+    for (const child of children) rows.push(rowOf(child, spansById, { groupId: group.groupId }));
   };
 
   const emitted = new Set<string>();

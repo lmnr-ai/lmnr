@@ -1,5 +1,6 @@
 import { z } from "zod/v4";
 
+import { type AgentNamesResult, resolveAgentNames } from "@/lib/actions/spans/previews/agent-names";
 import { type ResolveOptions, resolvePreviews } from "@/lib/actions/spans/previews/resolve";
 import { executeQuery, type SqlActor } from "@/lib/actions/sql";
 import {
@@ -9,12 +10,11 @@ import {
   planRequestedPreviews,
   planTrajectoryPreviews,
   trajectoryPreviews,
-  type TrajectoryLlmSpan,
-  type TrajectoryOutputRow,
   type TrajectoryToolSpan,
   type TranscriptTrajectory,
+  tryParse,
 } from "@/lib/traces/trajectory";
-import { buildTrajectoryItems, type TrajectoryView } from "@/lib/traces/trajectory-view";
+import { buildTrajectoryItems, type TrajectoryView, withRepeatedOutputs } from "@/lib/traces/trajectory-view";
 
 const SpanSchema = z.object({ spanId: z.string(), name: z.string(), startTime: z.number() });
 
@@ -22,7 +22,7 @@ export const GetTranscriptTrajectorySchema = z.object({
   projectId: z.guid(),
   traceId: z.guid(),
   /** The trace's finished LLM / CACHED spans, for their start times and names. */
-  llmSpans: z.array(SpanSchema),
+  llmSpans: z.array(SpanSchema.extend({ nested: z.boolean().optional() })),
   /** The trace's TOOL spans, to link tool calls to. */
   toolSpans: z.array(SpanSchema.extend({ callId: z.string().optional() })),
 });
@@ -38,27 +38,41 @@ const OUTPUTS_QUERY = `
 
 type Options = ResolveOptions & { actor?: SqlActor };
 
-/** Parses the outputs into steps, links their calls to TOOL spans, and renders their text through the preview pipeline. */
-const renderSteps = async (
-  outputs: TrajectoryOutputRow[],
-  llmSpans: TrajectoryLlmSpan[],
-  toolSpans: TrajectoryToolSpan[],
+interface OutputRow {
+  span_id: string;
+  position: number;
+  message: string;
+}
+
+const outputRowOf = (row: OutputRow) => ({
+  spanId: row.span_id,
+  position: Number(row.position),
+  message: row.message,
+});
+
+const TOOL_INPUTS_QUERY = `
+  SELECT span_id, input_preview AS input
+  FROM spans
+  WHERE trace_id = {traceId: UUID} AND span_type = 'TOOL'
+`;
+
+const withInputs = (toolSpans: TrajectoryToolSpan[], rows: { span_id: string; input: string }[]) => {
+  const inputs = new Map(rows.map((row) => [row.span_id, row.input]));
+  return toolSpans.map((span) => {
+    const input = inputs.get(span.spanId);
+    return input ? { ...span, input: tryParse(input) } : span;
+  });
+};
+
+/** Renders planned texts through the span preview pipeline. */
+const renderPreviews = async (
+  { rawSpans, spanTypes }: ReturnType<typeof planTrajectoryPreviews>,
   projectId: string,
-  options: Options
+  { skipGeneration }: Options
 ) => {
-  const steps = linkToolCalls(parseTrajectorySteps(outputs), llmSpans, toolSpans);
-  const { rawSpans, spanTypes } = planTrajectoryPreviews(steps, llmSpans, toolSpans);
-  const rendered =
-    rawSpans.length > 0
-      ? await resolvePreviews(
-          rawSpans,
-          rawSpans.map((s) => s.spanId),
-          spanTypes,
-          projectId,
-          { skipGeneration: options.skipGeneration }
-        )
-      : {};
-  return { steps, rendered };
+  if (rawSpans.length === 0) return {};
+  const spanIds = rawSpans.map((span) => span.spanId);
+  return resolvePreviews(rawSpans, spanIds, spanTypes, projectId, { skipGeneration });
 };
 
 /**
@@ -70,28 +84,27 @@ export const getTranscriptTrajectory = async (
   options: Options = {}
 ): Promise<TranscriptTrajectory> => {
   const { projectId, traceId, llmSpans, toolSpans } = GetTranscriptTrajectorySchema.parse(input);
-  const rows = await executeQuery<{ span_id: string; position: number; message: string }>(
-    { query: OUTPUTS_QUERY, parameters: { traceId }, projectId },
-    { actor: options.actor }
-  );
-  const outputs = rows.map((r) => ({ spanId: r.span_id, position: Number(r.position), message: r.message }));
-  const { steps, rendered } = await renderSteps(outputs, llmSpans, toolSpans, projectId, options);
-  return assembleTranscriptTrajectory(steps, rendered);
+  const [rows, inputRows] = await Promise.all([
+    executeQuery<OutputRow>({ query: OUTPUTS_QUERY, parameters: { traceId }, projectId }, { actor: options.actor }),
+    // Spans with their call's id need no input to be linked.
+    toolSpans.every((span) => span.callId)
+      ? []
+      : executeQuery<{ span_id: string; input: string }>(
+          { query: TOOL_INPUTS_QUERY, parameters: { traceId }, projectId },
+          { actor: options.actor }
+        ),
+  ]);
+  const steps = linkToolCalls(parseTrajectorySteps(rows.map(outputRowOf)), llmSpans, withInputs(toolSpans, inputRows));
+  const plan = planTrajectoryPreviews(steps, llmSpans, toolSpans);
+  return assembleTranscriptTrajectory(steps, await renderPreviews(plan, projectId, options));
 };
 
 export const GetTrajectoryPreviewsSchema = z.object({
   projectId: z.guid(),
   traceId: z.guid(),
-  steps: z
-    .array(
-      z.object({
-        spanId: z.string(),
-        name: z.string(),
-        text: z.boolean(),
-        calls: z.array(z.object({ key: z.string(), index: z.number().int().min(0), name: z.string() })),
-      })
-    )
-    .max(500),
+  steps: z.array(z.object({ spanId: z.string(), name: z.string() })).max(500),
+  /** Subagents to name, by their first LLM span. */
+  promptHashes: z.record(z.string(), z.string()).optional(),
 });
 
 const REQUESTED_OUTPUTS_QUERY = `
@@ -102,16 +115,19 @@ const REQUESTED_OUTPUTS_QUERY = `
 `;
 
 /**
- * The trajectory view's rendered text for the steps on screen (`trajectoryPreviews`). The client names what it wants
- * by the items' keys, so only those outputs are read and nothing is linked again.
+ * The trajectory view's rendered text for the structured outputs on screen (`trajectoryPreviews`), and generated names
+ * for its subagents.
  */
 export const getTrajectoryPreviews = async (
   input: z.infer<typeof GetTrajectoryPreviewsSchema>,
   options: Options = {}
-): Promise<{ previews: Record<string, string> }> => {
-  const { projectId, traceId, steps: requests } = GetTrajectoryPreviewsSchema.parse(input);
-  if (requests.length === 0) return { previews: {} };
-  const rows = await executeQuery<{ span_id: string; position: number; message: string }>(
+): Promise<{ previews: Record<string, string>; agentNames?: AgentNamesResult }> => {
+  const { projectId, traceId, steps: requests, promptHashes } = GetTrajectoryPreviewsSchema.parse(input);
+  const agentNames = promptHashes
+    ? await resolveAgentNames(promptHashes, traceId, projectId, options.skipGeneration)
+    : undefined;
+  if (requests.length === 0) return { previews: {}, agentNames };
+  const rows = await executeQuery<OutputRow>(
     {
       query: REQUESTED_OUTPUTS_QUERY,
       parameters: { traceId, spanIds: [...new Set(requests.map((r) => r.spanId))] },
@@ -119,21 +135,9 @@ export const getTrajectoryPreviews = async (
     },
     { actor: options.actor }
   );
-  const steps = parseTrajectorySteps(
-    rows.map((r) => ({ spanId: r.span_id, position: Number(r.position), message: r.message }))
-  );
-  const { rawSpans, spanTypes } = planRequestedPreviews(steps, requests);
-  const rendered =
-    rawSpans.length > 0
-      ? await resolvePreviews(
-          rawSpans,
-          rawSpans.map((s) => s.spanId),
-          spanTypes,
-          projectId,
-          { skipGeneration: options.skipGeneration }
-        )
-      : {};
-  return { previews: trajectoryPreviews(steps, requests, rendered) };
+  const steps = parseTrajectorySteps(rows.map(outputRowOf));
+  const rendered = await renderPreviews(planRequestedPreviews(steps, requests), projectId, options);
+  return { previews: trajectoryPreviews(steps, rendered), agentNames };
 };
 
 // Bigger messages (a huge file read, an inline image) are not read: the view shows a clipped preview anyway.
@@ -143,7 +147,7 @@ const MAX_MESSAGE_BYTES = 1024 * 1024;
 // drops this trace's outputs where they are resent, so an assistant turn still in a span's input predates the trace
 // (a chat session's earlier turns): that input is kept only after it, unless it is the last input (a prefill). Tool
 // results are only returned to the window, which needs them so the turn before a span's trailing results is not taken
-// for a prefill; the view shows calls without results.
+// for a prefill; an output loads when its call opens (`getToolOutput`).
 const MESSAGES_QUERY = `
   SELECT message_index, span_id, toUInt8(is_output) AS output, position, role, content
   FROM (
@@ -158,6 +162,22 @@ const MESSAGES_QUERY = `
   ORDER BY message_index
 `;
 
+// The size of an output comes from its preview, plus what a large one's says was cut (`…[+N chars]…`): `output` itself
+// would read every large output of the trace.
+const TOOL_SPANS_QUERY = `
+  SELECT span_id, input_preview AS input,
+    length(output_preview)
+      + arraySum(arrayMap(n -> toUInt64(n), extractAll(output_preview, '…[[][+]([0-9]+) chars'))) AS output_length
+  FROM spans
+  WHERE trace_id = {traceId: UUID} AND span_type = 'TOOL'
+`;
+
+const LLM_OUTPUTS_QUERY = `
+  SELECT span_id, output
+  FROM spans
+  WHERE trace_id = {traceId: UUID} AND span_id IN {spanIds: Array(UUID)}
+`;
+
 interface MessageRow {
   message_index: number;
   span_id: string;
@@ -168,31 +188,53 @@ interface MessageRow {
 }
 
 /**
- * The trajectory view's rows: the trace's conversation, with each LLM call's output as raw text and its calls without
- * arguments. Rendering waits on the preview pipeline (sometimes an LLM call), so the client loads that text for the
- * rows on screen through `getTrajectoryPreviews`.
+ * The trajectory view's rows: the trace's conversation, with each LLM call's output as raw text and the start of its
+ * calls' arguments. Rendering waits on the preview pipeline (sometimes an LLM call), so the client loads that text
+ * for the rows on screen through `getTrajectoryPreviews`.
  */
 export const getTrajectoryView = async (
   input: z.infer<typeof GetTranscriptTrajectorySchema>,
   options: { actor?: SqlActor } = {}
 ): Promise<TrajectoryView> => {
   const { projectId, traceId, llmSpans, toolSpans } = GetTranscriptTrajectorySchema.parse(input);
-  const rows = await executeQuery<MessageRow>(
-    { query: MESSAGES_QUERY, parameters: { traceId }, projectId },
-    { actor: options.actor }
+  const [rows, toolRows] = await Promise.all([
+    executeQuery<MessageRow>({ query: MESSAGES_QUERY, parameters: { traceId }, projectId }, { actor: options.actor }),
+    executeQuery<{ span_id: string; input: string; output_length: number }>(
+      { query: TOOL_SPANS_QUERY, parameters: { traceId }, projectId },
+      { actor: options.actor }
+    ),
+  ]);
+  const hasOutput = new Set(rows.flatMap((r) => (Number(r.output) === 1 ? [r.span_id] : [])));
+  const withoutOutput = llmSpans.filter((span) => !span.nested && !hasOutput.has(span.spanId));
+  const repeated =
+    withoutOutput.length > 0
+      ? await executeQuery<{ span_id: string; output: string }>(
+          {
+            query: LLM_OUTPUTS_QUERY,
+            parameters: { traceId, spanIds: withoutOutput.map((span) => span.spanId) },
+            projectId,
+          },
+          { actor: options.actor }
+        )
+      : [];
+  const messages = withRepeatedOutputs(
+    rows.map((r) => ({
+      messageIndex: Number(r.message_index),
+      spanId: r.span_id,
+      isOutput: Number(r.output) === 1,
+      position: Number(r.position),
+      role: r.role,
+      message: r.content,
+    })),
+    repeated.map((r) => ({ spanId: r.span_id, output: r.output })),
+    llmSpans
   );
-  const messages = rows.map((r) => ({
-    messageIndex: Number(r.message_index),
-    spanId: r.span_id,
-    isOutput: Number(r.output) === 1,
-    position: Number(r.position),
-    role: r.role,
-    message: r.content,
-  }));
-  const outputs = rows.flatMap((r) =>
-    Number(r.output) === 1 && r.content !== ""
-      ? [{ spanId: r.span_id, position: Number(r.position), message: r.content }]
-      : []
-  );
-  return { items: buildTrajectoryItems(messages, linkToolCalls(parseTrajectorySteps(outputs), llmSpans, toolSpans)) };
+  const outputs = messages.filter((row) => row.isOutput && row.message !== "");
+  const steps = linkToolCalls(parseTrajectorySteps(outputs), llmSpans, withInputs(toolSpans, toolRows));
+  const items = buildTrajectoryItems(messages, steps);
+  const sizes = new Map(toolRows.map((row) => [row.span_id, Number(row.output_length)]));
+  for (const item of items) {
+    if (item.kind === "tool" && item.spanId) item.outputLength = sizes.get(item.spanId);
+  }
+  return { items };
 };
