@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::mq::{
     MessageQueue, MessageQueueDeliveryTrait, MessageQueueReceiver, MessageQueueReceiverTrait,
-    MessageQueueTrait,
+    MessageQueueTrait, ReplyTo,
 };
 use crate::utils::retry;
 
@@ -36,6 +36,19 @@ pub trait MessageHandler: Send + Sync + 'static {
     /// work as permanently failed. The default drops it silently, which is what
     /// the broker's delivery limit did before retries were delayed.
     async fn on_retries_exhausted(&self, _message: Self::Message) {}
+
+    /// Called before [`Self::handle`] on a message that arrived as a request, so a
+    /// handler that answers later than this delivery can keep the address in the
+    /// message: a republished message carries none. Returns the message serialized
+    /// with it, which is what a delayed retry then republishes. The default leaves
+    /// the message as it came.
+    fn adopt_reply_to(&self, _message: &mut Self::Message, _reply_to: ReplyTo) -> Option<Vec<u8>> {
+        None
+    }
+
+    /// Called before [`Self::handle`] on a delayed retry, for a handler that treats one
+    /// differently. The next retry still republishes the message as it came.
+    fn note_retry(&self, _message: &mut Self::Message) {}
 }
 
 /// Error type for message handlers with requeue control
@@ -109,33 +122,33 @@ impl QueueConfig {
     ///
     /// The prefetch count is determined by looking up an env var based on the queue name:
     /// `{QUEUE_NAME}_PREFETCH_COUNT` (e.g. `OBSERVATIONS_QUEUE_PREFETCH_COUNT`).
-    /// Falls back to DEFAULT_PREFETCH_COUNT (128) if not set.
+    /// Falls back to DEFAULT_PREFETCH_COUNT (128) if not set, or to the queue's own
+    /// default ([`Self::with_default_prefetch_count`]).
     ///
     /// Note: the env var key is derived from the actual RabbitMQ queue name string
-    /// (e.g. `signals_realtime_queue` → `SIGNALS_REALTIME_QUEUE_PREFETCH_COUNT`),
+    /// (e.g. `signals_steps_queue` → `SIGNALS_STEPS_QUEUE_PREFETCH_COUNT`),
     /// which may differ from the Rust constant name.
     pub fn new(
         queue_name: &'static str,
         exchange_name: &'static str,
         routing_key: &'static str,
     ) -> Self {
-        let env_key = format!("{}_PREFETCH_COUNT", queue_name.to_uppercase());
-        let prefetch_count = crate::env::num_with_default(&env_key, DEFAULT_PREFETCH_COUNT);
-
-        log::info!(
-            "Queue '{}' prefetch_count={} (override via {})",
-            queue_name,
-            prefetch_count,
-            env_key,
-        );
-
         Self {
             queue_name,
             exchange_name,
             routing_key,
-            prefetch_count,
+            prefetch_count: resolve_prefetch_count(queue_name, DEFAULT_PREFETCH_COUNT),
             retry: None,
         }
+    }
+
+    /// The prefetch count when the queue's env var is not set, for a queue that
+    /// DEFAULT_PREFETCH_COUNT doesn't fit: message priority only orders what is
+    /// still in the broker, and every buffered message takes the pod's memory.
+    #[cfg_attr(not(feature = "signals"), allow(dead_code))]
+    pub fn with_default_prefetch_count(mut self, default: u16) -> Self {
+        self.prefetch_count = resolve_prefetch_count(self.queue_name, default);
+        self
     }
 
     /// Route this queue's transient failures through a delay queue.
@@ -144,6 +157,14 @@ impl QueueConfig {
         self.retry = Some(retry);
         self
     }
+}
+
+fn prefetch_env_key(queue_name: &str) -> String {
+    format!("{}_PREFETCH_COUNT", queue_name.to_uppercase())
+}
+
+fn resolve_prefetch_count(queue_name: &str, default: u16) -> u16 {
+    crate::env::num_with_default(&prefetch_env_key(queue_name), default)
 }
 
 /// Worker type enumeration
@@ -155,9 +176,7 @@ pub enum WorkerType {
     #[cfg_attr(not(feature = "signals"), allow(dead_code))]
     Clustering,
     #[cfg_attr(not(feature = "signals"), allow(dead_code))]
-    SignalJobRealtime,
-    #[cfg_attr(not(feature = "signals"), allow(dead_code))]
-    SignalJobBackfill,
+    SignalStep,
     #[cfg_attr(not(feature = "signals"), allow(dead_code))]
     SignalAdmission,
     TraceImport,
@@ -175,8 +194,7 @@ impl std::fmt::Display for WorkerType {
             WorkerType::Notifications => write!(f, "notifications"),
             WorkerType::NotificationDeliveries => write!(f, "notification_deliveries"),
             WorkerType::Clustering => write!(f, "clustering"),
-            WorkerType::SignalJobRealtime => write!(f, "signal_job_realtime"),
-            WorkerType::SignalJobBackfill => write!(f, "signal_job_backfill"),
+            WorkerType::SignalStep => write!(f, "signal_step"),
             WorkerType::SignalAdmission => write!(f, "signal_admission"),
             WorkerType::TraceImport => write!(f, "trace_import"),
             WorkerType::InputExtraction => write!(f, "input_extraction"),
@@ -283,8 +301,9 @@ impl<H: MessageHandler> QueueWorker<H> {
             let attempt = delivery.retry_attempt();
             // Read before `data()` consumes the delivery.
             let priority = delivery.priority();
-            let data = delivery.data();
-            let result = self.process_message(&data).await;
+            let reply_to = delivery.reply_to();
+            let mut data = delivery.data();
+            let result = self.process_message(&mut data, reply_to, attempt).await;
 
             match result {
                 Ok(()) => acker.ack().await?,
@@ -403,8 +422,15 @@ impl<H: MessageHandler> QueueWorker<H> {
         .await
     }
 
-    async fn process_message(&self, data: &[u8]) -> Result<(), HandlerError> {
-        let message = serde_json::from_slice::<H::Message>(data).map_err(|e| {
+    /// Leaves in `data` what a retry of the message must republish: the message as
+    /// it came, or with its reply address ([`MessageHandler::adopt_reply_to`]).
+    async fn process_message(
+        &self,
+        data: &mut Vec<u8>,
+        reply_to: Option<ReplyTo>,
+        attempt: u32,
+    ) -> Result<(), HandlerError> {
+        let mut message = serde_json::from_slice::<H::Message>(data).map_err(|e| {
             log::error!(
                 "Queue message deserialization failed. Worker type: {:?}. Worker id: {}. Error: {:?}",
                 self.worker_type,
@@ -414,6 +440,15 @@ impl<H: MessageHandler> QueueWorker<H> {
             // Malformed message - reject without requeue (it won't deserialize on retry)
             HandlerError::permanent(anyhow::anyhow!("Deserialization failed: {}", e))
         })?;
+
+        if let Some(reply_to) = reply_to
+            && let Some(with_reply_to) = self.handler.adopt_reply_to(&mut message, reply_to)
+        {
+            *data = with_reply_to;
+        }
+        if attempt > 0 {
+            self.handler.note_retry(&mut message);
+        }
 
         // Handle the message
         // On success: returns Ok(()) → caller will ack
@@ -448,7 +483,7 @@ impl WorkerPool {
         }
     }
 
-    /// Spawn N workers of a type
+    /// Spawn N workers of a type.
     pub fn spawn<H, F>(
         &self,
         worker_type: WorkerType,
@@ -459,6 +494,13 @@ impl WorkerPool {
         H: MessageHandler,
         F: Fn() -> H + Send + Sync + 'static,
     {
+        log::info!(
+            "Queue '{}' prefetch_count={} (override via {})",
+            config.queue_name,
+            config.prefetch_count,
+            prefetch_env_key(config.queue_name),
+        );
+
         for i in 0..count {
             let handler = handler_factory();
             let worker = Arc::new(QueueWorker::new(
@@ -610,6 +652,136 @@ mod tests {
             TransientOutcome::RequeueNow
         );
         assert_eq!(worker.handler.written_off.load(Ordering::Relaxed), 0);
+    }
+
+    #[derive(Serialize, Deserialize)]
+    struct RequestMessage {
+        id: u32,
+        #[serde(default)]
+        reply_to: Option<ReplyTo>,
+    }
+
+    /// Keeps the reply address in its message, and fails.
+    #[derive(Default)]
+    struct AnsweringHandler {
+        written_off: std::sync::Mutex<Vec<RequestMessage>>,
+    }
+
+    #[async_trait]
+    impl MessageHandler for AnsweringHandler {
+        type Message = RequestMessage;
+
+        async fn handle(&self, message: Self::Message) -> Result<(), HandlerError> {
+            assert!(message.reply_to.is_some(), "handled without the address");
+            Err(HandlerError::transient(anyhow::anyhow!("dependency down")))
+        }
+
+        async fn on_retries_exhausted(&self, message: Self::Message) {
+            self.written_off.lock().unwrap().push(message);
+        }
+
+        fn adopt_reply_to(
+            &self,
+            message: &mut Self::Message,
+            reply_to: ReplyTo,
+        ) -> Option<Vec<u8>> {
+            message.reply_to = Some(reply_to);
+            serde_json::to_vec(message).ok()
+        }
+    }
+
+    fn reply_to() -> ReplyTo {
+        ReplyTo {
+            to: "requester".to_string(),
+            correlation_id: "7".to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_adopted_reply_address_is_in_what_a_retry_republishes() {
+        let worker = QueueWorker::new(
+            WorkerType::Logs,
+            AnsweringHandler::default(),
+            Arc::new(MessageQueue::TokioMpsc(TokioMpscQueue::new())),
+            QueueConfig::new(TEST_QUEUE, TEST_EXCHANGE, TEST_ROUTING_KEY)
+                .with_retry(retry_config(3)),
+            CancellationToken::new(),
+        );
+
+        let mut data = payload();
+        let result = worker.process_message(&mut data, Some(reply_to()), 0).await;
+        assert!(result.is_err_and(|e| e.should_requeue()));
+        let parked: RequestMessage = serde_json::from_slice(&data).unwrap();
+        assert_eq!(parked.reply_to, Some(reply_to()));
+
+        // The retry comes back without properties, and its address with it.
+        let _ = worker.process_message(&mut data, None, 1).await;
+        worker.park_for_retry(&data, 3, None).await;
+        let written_off = worker.handler.written_off.lock().unwrap();
+        assert_eq!(written_off[0].id, 1);
+        assert_eq!(written_off[0].reply_to, Some(reply_to()));
+    }
+
+    #[derive(Serialize, Deserialize)]
+    struct RetryableMessage {
+        #[serde(default)]
+        retried: bool,
+    }
+
+    /// Records whether each message it was handed is a retry.
+    #[derive(Default)]
+    struct RetryAwareHandler {
+        handled: std::sync::Mutex<Vec<bool>>,
+    }
+
+    #[async_trait]
+    impl MessageHandler for RetryAwareHandler {
+        type Message = RetryableMessage;
+
+        async fn handle(&self, message: Self::Message) -> Result<(), HandlerError> {
+            self.handled.lock().unwrap().push(message.retried);
+            Ok(())
+        }
+
+        fn note_retry(&self, message: &mut Self::Message) {
+            message.retried = true;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_handler_is_told_of_a_retry_and_the_payload_is_left_as_it_came() {
+        let worker = QueueWorker::new(
+            WorkerType::Logs,
+            RetryAwareHandler::default(),
+            Arc::new(MessageQueue::TokioMpsc(TokioMpscQueue::new())),
+            QueueConfig::new(TEST_QUEUE, TEST_EXCHANGE, TEST_ROUTING_KEY),
+            CancellationToken::new(),
+        );
+        let payload = serde_json::to_vec(&RetryableMessage { retried: false }).unwrap();
+        let mut data = payload.clone();
+        for attempt in 0..3 {
+            worker
+                .process_message(&mut data, None, attempt)
+                .await
+                .unwrap();
+        }
+        assert_eq!(*worker.handler.handled.lock().unwrap(), [false, true, true]);
+        assert_eq!(data, payload);
+    }
+
+    #[tokio::test]
+    async fn a_handler_that_keeps_no_address_retries_the_message_as_it_came() {
+        let worker = worker(Some(retry_config(3)));
+        let mut data = payload();
+        let _ = worker.process_message(&mut data, Some(reply_to()), 0).await;
+        assert_eq!(data, payload());
+    }
+
+    #[test]
+    fn a_queues_own_prefetch_default_replaces_the_shared_one() {
+        let config = QueueConfig::new(TEST_QUEUE, TEST_EXCHANGE, TEST_ROUTING_KEY);
+        assert_eq!(config.prefetch_count, DEFAULT_PREFETCH_COUNT);
+        assert_eq!(config.with_default_prefetch_count(1).prefetch_count, 1);
     }
 
     /// Handles slowly, so shutdown can land while a message is in progress.

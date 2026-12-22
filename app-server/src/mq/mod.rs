@@ -3,6 +3,8 @@ use lapin::{
     Acker,
     options::{BasicAckOptions, BasicNackOptions, BasicRejectOptions},
 };
+use serde::{Deserialize, Serialize};
+
 pub mod rabbitmq;
 pub mod stream;
 pub mod tokio_mpsc;
@@ -78,6 +80,14 @@ impl MessageQueueAcker {
     }
 }
 
+/// Where the publisher of a request waits for its reply: the `reply_to` and
+/// `correlation_id` its message arrived with.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReplyTo {
+    pub to: String,
+    pub correlation_id: String,
+}
+
 #[enum_dispatch(MessageQueueDelivery)]
 pub trait MessageQueueDeliveryTrait {
     fn acker(&self) -> MessageQueueAcker;
@@ -99,6 +109,11 @@ pub trait MessageQueueDeliveryTrait {
     /// original publish site, and re-deriving it in the worker would need the
     /// concrete message type. See `QueueWorker::park_for_retry`.
     fn priority(&self) -> Option<u8>;
+
+    /// Set on a request ([`rabbitmq::RabbitMQ::send_request`]). Only the delivery the
+    /// publisher sent has it: a republished message, delayed retries included, does
+    /// not. See `MessageHandler::adopt_reply_to`.
+    fn reply_to(&self) -> Option<ReplyTo>;
 }
 
 #[enum_dispatch(MessageQueue)]
@@ -156,6 +171,11 @@ pub trait MessageQueueTrait {
         attempt: u32,
         priority: Option<u8>,
     ) -> anyhow::Result<()>;
+
+    /// Answer a request on the address it came with. A requester that is gone is
+    /// not an error: the broker drops the reply.
+    #[cfg_attr(not(feature = "signals"), allow(dead_code))]
+    async fn publish_reply(&self, message: &[u8], reply_to: &ReplyTo) -> anyhow::Result<()>;
 
     async fn get_receiver(
         &self,

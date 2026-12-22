@@ -54,6 +54,12 @@ pub const MODEL_LARGE: &str = "LLM_MODEL_LARGE";
 /// (queue wait plus the call).
 pub const HTTP_TIMEOUT_SECS: NumEnv<u64> = NumEnv::new("LLM_HTTP_TIMEOUT_SECS", 600);
 
+/// AMQP priority of signals-gateway calls on the flow queue, clamped to the
+/// quorum range 0-31. By default just below every signal run's call, whose lowest is 4
+/// (`signals/private/schedule/`).
+#[cfg_attr(not(feature = "signals"), allow(dead_code))]
+pub const FLOW_GATEWAY_PRIORITY: NumEnv<u8> = NumEnv::new("FLOW_GATEWAY_PRIORITY", 3);
+
 pub const OPENAI_ALLOW_REASONING_WITH_TOOLS: BoolEnv =
     BoolEnv::new("OPENAI_ALLOW_REASONING_WITH_TOOLS", false);
 

@@ -263,6 +263,7 @@ async fn judge(
             }),
             affinity_key: None,
             route: LlmRoute::feature(LlmFeature::AgentVersionSource, Some(project_id)),
+            flow_priority: None,
         };
         let parts = generate(llm_client, &request, step)
             .instrument(root.clone())

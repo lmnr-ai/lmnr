@@ -47,6 +47,11 @@ pub const SIGNAL_TRIGGERS_CACHE_KEY: &str = "signal_triggers_v2";
 pub const LICENSE_STATE_CACHE_KEY: &str = "license_state";
 #[cfg_attr(not(feature = "signals"), allow(dead_code))]
 pub const SIGNAL_TRIGGER_LOCK_CACHE_KEY: &str = "signal_trigger_lock";
+/// `signal_handed_off:{run_id}` → set once admission has handed the run to the
+/// agent, so a redelivered admission batch skips it. Expires after
+/// `SIGNAL_HANDED_OFF_TTL_SECONDS`.
+#[cfg_attr(not(feature = "signals"), allow(dead_code))]
+pub const SIGNAL_HANDED_OFF_CACHE_KEY: &str = "signal_handed_off";
 /// `signal_name:{project_id}:{signal_id}` → the signal's current name. Signal
 /// renames and deletes remove it, here (`signals::service`) and in the
 /// frontend signal actions.
@@ -66,11 +71,21 @@ pub const LLM_PROFILE_CACHE_KEY: &str = "llm_profile";
 /// scope". A replica on that layout reading a v2 `Absent` (this scope has no
 /// row) would skip the global rows, so the two layouts must never share keys.
 pub const LLM_FEATURE_ROUTE_CACHE_KEY: &str = "llm_feature_route_v2";
-/// JSON map `{project_id: runs}` of signal runs waiting for the agent per
-/// project, read through from `signal_runs` with a short TTL. Drives fair-share
-/// demotion on `signals_realtime_queue` (`signals/private/fairness.rs`).
+/// Operator-written kill switch, `skip_signal_project:<project_id>` = `1`: the
+/// step worker drops and acks every message of that project.
 #[cfg_attr(not(feature = "signals"), allow(dead_code))]
-pub const SIGNAL_PROJECT_BACKLOG_CACHE_KEY: &str = "signal_project_backlog";
+pub const SKIP_SIGNAL_PROJECT_CACHE_KEY: &str = "skip_signal_project";
+/// `signals_api_request:<request_id>`, kept alive by an open `POST /v1/signals/run`
+/// request. A Signals API worker drops a run whose key is gone: nobody waits for it.
+#[cfg_attr(not(feature = "signals"), allow(dead_code))]
+pub const SIGNALS_API_REQUEST_CACHE_KEY: &str = "signals_api_request";
+/// JSON map `{project_id: runs}` of the realtime and Signals API runs waiting for a step
+/// worker, copied from `signal_runs` for the whole fleet (`signals/private/schedule/`).
+#[cfg_attr(not(feature = "signals"), allow(dead_code))]
+pub const SIGNAL_SHARED_BACKLOG_CACHE_KEY: &str = "signal_shared_backlog";
+/// Present while the copy above is fresh; whoever takes it next refreshes the copy.
+#[cfg_attr(not(feature = "signals"), allow(dead_code))]
+pub const SIGNAL_SHARED_BACKLOG_REFRESH_LOCK_CACHE_KEY: &str = "signal_shared_backlog_refresh_lock";
 /// Held by the one replica currently running the backfill dispatcher
 /// (`signals/private/dispatch.rs`).
 #[cfg_attr(not(feature = "signals"), allow(dead_code))]

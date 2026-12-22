@@ -202,6 +202,7 @@ impl<'a> DetectionAgent<'a> {
                 }),
                 affinity_key: None,
                 route: LlmRoute::feature(LlmFeature::AgentDetection, Some(self.project_id)),
+                flow_priority: None,
             };
             let parts = self.generate(&request, step).await?;
             let calls: Vec<_> = parts

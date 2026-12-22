@@ -59,6 +59,23 @@ impl Drop for PendingReply {
     }
 }
 
+/// A request published over direct reply-to whose reply has not come yet. Dropping it stops
+/// waiting; a reply that comes later is discarded.
+pub struct PendingRequest {
+    pending: PendingReply,
+    reply: oneshot::Receiver<Vec<u8>>,
+}
+
+impl PendingRequest {
+    /// The reply's body. Errors when the reply channel closes first.
+    pub async fn reply(self) -> anyhow::Result<Vec<u8>> {
+        let Self { pending, reply } = self;
+        let reply = reply.await;
+        drop(pending);
+        reply.map_err(|_| anyhow::anyhow!("the reply channel closed before the reply arrived"))
+    }
+}
+
 pub(super) struct DirectReplyTo {
     connection: Arc<ResilientRabbitConnection>,
     reply_channel: Mutex<Option<Arc<ReplyChannel>>>,
@@ -83,10 +100,23 @@ impl DirectReplyTo {
         priority: u8,
         deadline: Instant,
     ) -> anyhow::Result<Vec<u8>> {
-        let (_pending, reply) = self.publish(queue, payload, priority, deadline).await?;
-        reply
-            .await
-            .map_err(|_| anyhow::anyhow!("the reply channel closed before the reply arrived"))
+        let (pending, reply) = self
+            .publish(queue, payload, priority, Some(deadline))
+            .await?;
+        PendingRequest { pending, reply }.reply().await
+    }
+
+    /// Publishes `payload` like [`Self::request`] and returns once the broker has confirmed it,
+    /// so a caller can have many requests waiting at once. The message never expires: its
+    /// consumer must take every request, stale or not.
+    pub(super) async fn send(
+        &self,
+        queue: &str,
+        payload: &[u8],
+        priority: u8,
+    ) -> anyhow::Result<PendingRequest> {
+        let (pending, reply) = self.publish(queue, payload, priority, None).await?;
+        Ok(PendingRequest { pending, reply })
     }
 
     async fn reply_channel(&self) -> anyhow::Result<Arc<ReplyChannel>> {
@@ -110,13 +140,13 @@ impl DirectReplyTo {
         Ok(reply_channel)
     }
 
-    /// Publishes the request and registers for its reply.
+    /// Publishes the request, expiring at `expires` if set, and registers for its reply.
     async fn publish(
         &self,
         queue: &str,
         payload: &[u8],
         priority: u8,
-        deadline: Instant,
+        expires: Option<Instant>,
     ) -> anyhow::Result<(PendingReply, oneshot::Receiver<Vec<u8>>)> {
         let mut last_error = anyhow::anyhow!("no publish attempted");
         for _ in 0..PUBLISH_ATTEMPTS {
@@ -138,15 +168,18 @@ impl DirectReplyTo {
                 last_error = anyhow::anyhow!("the reply channel closed");
                 continue;
             }
-            let ttl = deadline
-                .saturating_duration_since(Instant::now())
-                .max(Duration::from_millis(1));
-            let properties = BasicProperties::default()
+            let mut properties = BasicProperties::default()
                 .with_delivery_mode(2)
                 .with_priority(priority)
-                .with_expiration(ShortString::from(ttl.as_millis().to_string()))
                 .with_reply_to(ShortString::from(REPLY_TO))
                 .with_correlation_id(ShortString::from(correlation_id));
+            if let Some(expires) = expires {
+                let ttl = expires
+                    .saturating_duration_since(Instant::now())
+                    .max(Duration::from_millis(1));
+                properties =
+                    properties.with_expiration(ShortString::from(ttl.as_millis().to_string()));
+            }
             let confirmed = async {
                 let confirm = channel
                     .channel

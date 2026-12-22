@@ -6,7 +6,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::db::signal_triggers::{self, TriggerPatch, TriggerRow};
-use crate::signals::fields::{self, Field};
+use crate::signals::fields::Field;
 use crate::traces::dedup::canonical_json;
 
 /// No FK from alerts.source_id — delete in application code.
@@ -34,71 +34,22 @@ impl SignalMetadata {
 
 #[cfg_attr(not(feature = "signals"), allow(dead_code))]
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
-#[serde(try_from = "QueuedSignal")]
 pub struct Signal {
-    #[serde(default)]
     pub id: Uuid,
     pub name: String,
     pub prompt: String,
     /// What the evaluator fills in; each step compiles its JSON Schema (`fields::llm_schema`).
+    /// Never give it a serde default: a trigger list cached without `fields` has to fail to
+    /// parse, so that it is read from Postgres again.
     #[sqlx(json)]
     pub fields: Vec<Field>,
-    #[serde(default)]
     #[sqlx(json)]
     pub metadata: SignalMetadata,
-    /// Stamped onto every event and run. `#[serde(default)]` → 0
-    #[serde(default)]
+    /// Stamped onto every event and run.
     pub version: i32,
     /// Both set or both `NULL` (DB CHECK). `None` = env-var `LlmClient` routing.
-    #[serde(default)]
     pub llm_profile_id: Option<Uuid>,
-    #[serde(default)]
     pub llm_model: Option<String>,
-}
-
-/// [`Signal`] as queued messages hold it. Messages queued by an older build carry only
-/// `structured_output_schema`, which that build compiled from fields, so it converts back.
-#[cfg_attr(not(feature = "signals"), allow(dead_code))]
-#[derive(Deserialize)]
-struct QueuedSignal {
-    #[serde(default)]
-    id: Uuid,
-    name: String,
-    prompt: String,
-    #[serde(default)]
-    fields: Option<Vec<Field>>,
-    #[serde(default)]
-    structured_output_schema: Option<Value>,
-    #[serde(default)]
-    metadata: SignalMetadata,
-    #[serde(default)]
-    version: i32,
-    #[serde(default)]
-    llm_profile_id: Option<Uuid>,
-    #[serde(default)]
-    llm_model: Option<String>,
-}
-
-impl TryFrom<QueuedSignal> for Signal {
-    type Error = String;
-
-    fn try_from(queued: QueuedSignal) -> Result<Self, String> {
-        let fields = match (queued.fields, queued.structured_output_schema) {
-            (Some(fields), _) => fields,
-            (None, Some(schema)) => fields::from_json_schema(&schema)?,
-            (None, None) => return Err("missing field `fields`".to_string()),
-        };
-        Ok(Signal {
-            id: queued.id,
-            name: queued.name,
-            prompt: queued.prompt,
-            fields,
-            metadata: queued.metadata,
-            version: queued.version,
-            llm_profile_id: queued.llm_profile_id,
-            llm_model: queued.llm_model,
-        })
-    }
 }
 
 /// Live-trace snapshot — judge plus admission/ops knobs. Alerts stay off this blob.
@@ -783,6 +734,7 @@ pub async fn list_signal_versions(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::signals::fields::FieldKind;
     use serde_json::json;
 
     #[test]
@@ -801,7 +753,7 @@ mod tests {
             prompt: "find issues".to_string(),
             fields: vec![Field {
                 name: "description".to_string(),
-                kind: fields::FieldKind::String,
+                kind: FieldKind::String,
                 description: None,
             }],
             trigger: json!([{
@@ -831,30 +783,26 @@ mod tests {
         );
     }
 
+    /// The trigger cache relies on this: an entry that does not parse is read from Postgres again.
     #[test]
-    fn a_signal_queued_with_only_a_schema_reads_its_fields() {
-        let queued = json!({
-            "name": "s",
-            "prompt": "p",
-            "structured_output_schema": {
-                "type": "object",
-                "properties": {
-                    "kind": { "type": "string", "enum": ["a", "b"], "description": "which" },
-                    "ok": { "type": "boolean" },
-                },
-                "required": ["ok", "kind"],
-            },
-        });
-        let signal: Signal = serde_json::from_value(queued).unwrap();
-        let names: Vec<&str> = signal.fields.iter().map(|f| f.name.as_str()).collect();
-        assert_eq!(names, ["ok", "kind"]);
+    fn a_cached_signal_without_fields_does_not_parse() {
+        let mut cached = serde_json::to_value(Signal {
+            id: Uuid::new_v4(),
+            name: "s".to_string(),
+            prompt: "p".to_string(),
+            fields: vec![],
+            metadata: SignalMetadata::default(),
+            version: 1,
+            llm_profile_id: None,
+            llm_model: None,
+        })
+        .unwrap();
+        assert!(serde_json::from_value::<Signal>(cached.clone()).is_ok());
 
-        let requeued: Signal =
-            serde_json::from_value(serde_json::to_value(&signal).unwrap()).unwrap();
-        assert_eq!(requeued.fields, signal.fields);
-        assert!(serde_json::to_value(&signal).unwrap()["structured_output_schema"].is_null());
-
-        assert!(serde_json::from_value::<Signal>(json!({ "name": "s", "prompt": "p" })).is_err());
+        let fields = cached.as_object_mut().unwrap().remove("fields");
+        assert!(fields.is_some());
+        cached["structured_output_schema"] = json!({ "type": "object", "properties": {} });
+        assert!(serde_json::from_value::<Signal>(cached).is_err());
     }
 
     fn base_definition() -> Value {

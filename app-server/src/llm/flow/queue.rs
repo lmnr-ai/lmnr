@@ -18,6 +18,30 @@ pub const FLOW_REQUESTS_QUEUE: &str = "flow_requests";
 pub(super) struct FlowRequest {
     pub(super) body: serde_json::Value,
     pub(super) deadline_ms: i64,
+    #[serde(default)]
+    pub(super) endpoint: FlowEndpoint,
+}
+
+/// Which model-server endpoint a call goes to. Both run on the same container and share its
+/// engine slots, so they share the queue's priority order and in-flight cap.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlowEndpoint {
+    /// A Chat Completions body, sent with the `flow` route's model.
+    #[default]
+    ChatCompletions,
+    /// A `/v1/decide` body, sent as built: it names its own model.
+    Decide,
+}
+
+impl FlowEndpoint {
+    /// The path after the profile's base URL, which ends in `/v1`.
+    pub(super) fn path(self) -> &'static str {
+        match self {
+            FlowEndpoint::ChatCompletions => "/chat/completions",
+            FlowEndpoint::Decide => "/decide",
+        }
+    }
 }
 
 /// The model server's answer, error statuses included.

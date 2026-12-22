@@ -498,6 +498,7 @@ async fn generate_signal_summary(
         }),
         affinity_key: None,
         route: LlmRoute::feature(LlmFeature::Reports, Some(project_id)),
+        flow_priority: None,
     };
 
     let ModelProvider { model, provider } = llm_client.resolve_model_provider(&request).await;

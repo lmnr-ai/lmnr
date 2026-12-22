@@ -602,6 +602,20 @@ impl LlmClient {
         Ok((client, resolved.labels()))
     }
 
+    /// `feature`'s own route, workspace then global, with no `default` row and no env
+    /// fallback (`LlmProfileStore::resolve_own_route`). For callers that speak a
+    /// protocol of their own to the route's server (the decision model).
+    #[cfg_attr(not(feature = "signals"), allow(dead_code))]
+    pub(crate) async fn resolve_own_route(
+        &self,
+        feature: LlmFeature,
+        project_id: Option<Uuid>,
+    ) -> ProviderResult<Option<profiles::ResolvedFeature>> {
+        self.profile_store()?
+            .resolve_own_route(feature, project_id)
+            .await
+    }
+
     fn profile_store(&self) -> Result<&Arc<profiles::LlmProfileStore>, ProviderError> {
         self.profiles.as_ref().ok_or_else(|| {
             ProviderError::ConfigError(

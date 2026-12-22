@@ -29,6 +29,11 @@ pub struct ProviderRequest {
     /// `default` feature with no workspace scope.
     #[serde(default)]
     pub route: super::features::LlmRoute,
+    /// The call's priority on the flow queue when the route is a `flow` profile;
+    /// other providers ignore it. Signals sets it on every call; `None` is
+    /// `flow::DEFAULT_PRIORITY`. Never serialized.
+    #[serde(skip)]
+    pub flow_priority: Option<u8>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
