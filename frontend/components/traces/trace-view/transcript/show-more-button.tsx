@@ -6,35 +6,58 @@ import { cn } from "@/lib/utils";
 
 interface ShowMoreButtonProps {
   expanded: boolean;
-  /** What is left of the text once folded, when the button goes away with it, e.g. a row's title line. */
-  foldedRef?: RefObject<HTMLElement | null>;
+  /** What the text is a part of and folds into, e.g. a tool's row. Without it, the button alone keeps its place. */
+  rowRef?: RefObject<HTMLElement | null>;
   onToggle: () => void;
 }
 
-const scrollerOf = (element: Element) => {
+// Clear of a header pinned to the top of the list.
+export const PINNED_HEIGHT = 34;
+
+// Neutral: orange is for the selected step, which this must also show on. An inset shadow lies over any background.
+const FLASH = "inset 0 0 0 9999px color-mix(in oklab, var(--color-foreground) 12%, transparent)";
+const flash = (row: HTMLElement) =>
+  row.animate(
+    [{ boxShadow: FLASH }, { boxShadow: FLASH, offset: 0.4 }, { boxShadow: "inset 0 0 0 9999px transparent" }],
+    { duration: 900, easing: "ease-out" }
+  );
+
+export const scrollerOf = (element: Element) => {
   let node = element.parentElement;
   while (node && !(/auto|scroll/.test(getComputedStyle(node).overflowY) && node.scrollHeight > node.clientHeight)) {
     node = node.parentElement;
   }
-  return node ?? document.scrollingElement;
+  return node ?? document.documentElement;
 };
 
 /** Unfolds a long text, and folds it again from anywhere in it: it stays on screen while the text is open. */
-export default function ShowMoreButton({ expanded, foldedRef, onToggle }: ShowMoreButtonProps) {
+export default function ShowMoreButton({ expanded, rowRef, onToggle }: ShowMoreButtonProps) {
   const handleClick = (event: MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
     if (!expanded) {
       onToggle();
       return;
     }
-    // Folds towards the pointer: the button, and all that follows the text, keep their place on screen. Scrolled in the
-    // same frame, before a virtual list re-measures the row, or the list would be left past it and unmount it.
+    // What is on screen of the row stays where it is: its end, with all that follows it, or else its start. With neither,
+    // the start comes to the top. Scrolled in the same frame, before a virtual list re-measures the row, or the list
+    // would be left past it and unmount it.
     const button = event.currentTarget;
     const scroller = scrollerOf(button);
-    const top = button.getBoundingClientRect().top;
+    const row = rowRef?.current ?? button;
+    const before = row.getBoundingClientRect();
+    const height = scroller.scrollHeight;
     flushSync(onToggle);
-    const folded = button.isConnected ? button : foldedRef?.current;
-    if (scroller && folded) scroller.scrollTop += folded.getBoundingClientRect().top - top;
+    if (!row.isConnected) return;
+    const after = row.getBoundingClientRect();
+    const view = scroller.getBoundingClientRect();
+    const minTop = view.top + PINNED_HEIGHT;
+    const isStartSeen = before.top >= minTop;
+    const isEndSeen = before.bottom <= view.bottom;
+    const move = isEndSeen ? after.bottom - before.bottom : after.top - Math.max(before.top, minTop);
+    // No further than the list will reach once it knows of the shorter row, or it would jump back.
+    const maxScroll = height - (before.height - after.height) - scroller.clientHeight;
+    scroller.scrollTop = Math.min(scroller.scrollTop + move, maxScroll);
+    if (rowRef && !isStartSeen) flash(row);
   };
 
   return (

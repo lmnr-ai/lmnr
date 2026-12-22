@@ -112,7 +112,7 @@ describe("buildTrajectoryItems", () => {
       [
         [4001, null, true],
         ["Short answer".length, "Short thought".length, false],
-        [2001, 401, true],
+        [2001, 2001, true],
       ]
     );
   });
@@ -349,7 +349,7 @@ describe("buildTrajectoryRows", () => {
     const handback: TrajectoryItem[] = [
       ...items.slice(0, 6),
       { kind: "llm", key: "sub_2", spanId: "sub_2", text: null, reasoning: null, isOutput: true },
-      { kind: "tool", key: "sub_2#0", llmSpanId: "sub_2", name: "SubagentHandback", index: 0 },
+      { kind: "tool", key: "sub_2#0", llmSpanId: "sub_2", name: "SubagentHandback", input: "", index: 0 },
       items[7],
     ];
     const rows = buildTrajectoryRows(handback, spans, new Set(), new Set());

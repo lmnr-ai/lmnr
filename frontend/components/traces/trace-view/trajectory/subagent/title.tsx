@@ -4,10 +4,6 @@ import RowTitle from "@/components/traces/trace-view/trajectory/step/row-title";
 import { useAgentName } from "@/components/traces/trace-view/trajectory/use-agent-name";
 import { Skeleton } from "@/components/ui/skeleton";
 
-const Detail = ({ children }: { children: string }) => (
-  <span className="min-w-0 truncate text-[13px] text-muted-foreground">{children}</span>
-);
-
 /** What a subagent is: the call's description and agent type, else its generated name and the task it was given. */
 export default function SubagentTitle({ row }: { row: GroupRow }) {
   const agentName = useAgentName(row);
@@ -25,7 +21,7 @@ export default function SubagentTitle({ row }: { row: GroupRow }) {
   return (
     <>
       {agentName ? <RowTitle className="shrink-0">{agentName}</RowTitle> : <Skeleton className="h-3 w-20 shrink-0" />}
-      {task && <Detail>{plainText(task)}</Detail>}
+      {task && <span className="min-w-0 truncate text-[13px] text-muted-foreground">{plainText(task)}</span>}
     </>
   );
 }

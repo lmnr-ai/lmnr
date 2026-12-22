@@ -4,10 +4,9 @@ import { useRef } from "react";
 import { plainText } from "@/components/traces/trace-view/trajectory/plain-text";
 import DisclosureRow from "@/components/traces/trace-view/trajectory/step/disclosure-row";
 import FullText from "@/components/traces/trace-view/trajectory/step/full-text";
-import { isLong } from "@/components/traces/trace-view/trajectory/step/is-long";
+import ShowLess from "@/components/traces/trace-view/trajectory/step/show-less";
 import { useOpenRow } from "@/components/traces/trace-view/trajectory/use-open-row";
 import Markdown from "@/components/traces/trace-view/transcript/markdown";
-import ShowMoreButton from "@/components/traces/trace-view/transcript/show-more-button";
 import { type TrajectoryLlmItem } from "@/lib/traces/trajectory-view";
 
 interface ThinkingRowProps {
@@ -18,18 +17,18 @@ interface ThinkingRowProps {
 /** What the model thought before it answered or made its calls, marked by its icon: one line, in full once opened. */
 export default function ThinkingRow({ item, reasoning }: ThinkingRowProps) {
   const [open, toggle] = useOpenRow(`thinking-${item.key}`);
-  const titleRef = useRef<HTMLDivElement>(null);
+  const rowRef = useRef<HTMLDivElement>(null);
   return (
     <DisclosureRow
       icon={
-        <span className="flex size-5 items-center justify-center text-muted-foreground">
+        <span className="flex w-4 items-center justify-center text-muted-foreground">
           <Lightbulb size={14} />
         </span>
       }
       label="thinking"
       open={open}
       onToggle={toggle}
-      titleRef={titleRef}
+      rowRef={rowRef}
       // Once open, the text itself starts beside the icon.
       title={
         !open && (
@@ -49,7 +48,7 @@ export default function ThinkingRow({ item, reasoning }: ThinkingRowProps) {
           ) : (
             <Markdown output={reasoning} className="text-inherit [&_*]:!text-[13px]" contentClassName="pb-0" />
           )}
-          {isLong(reasoning, "thinking") && <ShowMoreButton expanded foldedRef={titleRef} onToggle={toggle} />}
+          <ShowLess rowRef={rowRef} onClose={toggle} />
         </div>
       )}
     </DisclosureRow>

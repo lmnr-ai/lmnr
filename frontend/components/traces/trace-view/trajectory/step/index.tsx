@@ -28,8 +28,8 @@ function Step({ row, selectedSpanId, blockSelected, onOpenMessage }: StepProps) 
 
   const content = (
     // In a subagent, the card keeps clear of the guide line on its left and of its parent card's edge on its right.
-    <div className={cn("relative flex flex-col gap-2", row.groupId ? "pl-1.5 pr-2.5" : "px-1")}>
-      {block?.starts && <div className="h-2" />}
+    <div className={cn("relative flex flex-col gap-2", row.groupId && "px-1.5")}>
+      {block?.starts && <div className="h-5" />}
       {users.map((user) => (
         <UserMessage key={user.key} user={user} onClick={() => onOpenMessage(user.spanId, user.position)} />
       ))}
@@ -49,7 +49,7 @@ function Step({ row, selectedSpanId, blockSelected, onOpenMessage }: StepProps) 
 const isSameRow = (a: { item: object; span?: object }, b?: { item: object; span?: object }) =>
   a.item === b?.item && a.span === b.span;
 
-/** Every fold, unfold and loaded preview rebuilds the rows; a step whose contents are the same is not drawn again. */
+/** Every fold and unfold rebuilds the rows; a step whose contents are the same is not drawn again. */
 const isSameStep = (a: StepRow, b: StepRow) =>
   a.key === b.key &&
   a.groupId === b.groupId &&

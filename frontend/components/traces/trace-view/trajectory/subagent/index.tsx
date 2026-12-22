@@ -28,10 +28,10 @@ function SubagentRow({ row, collapsed, selected, blockSelected, onToggleGroup }:
   const toggle = () => onToggleGroup(group.groupId);
   return (
     <>
-      {row.block?.starts && <div className="h-4" />}
+      {row.block?.starts && <div className="h-7" />}
       <BlockSlice slice={row.block} selected={blockSelected} expanded={!collapsed}>
         {/* The steps' guide line starts at the icon. */}
-        {!collapsed && <span className="absolute bottom-0 left-[21px] top-7 w-0.5 bg-subagent/60" />}
+        {!collapsed && <span className="absolute bottom-0 left-[15px] top-7 w-0.5 bg-subagent/60" />}
         <DisclosureRow
           icon={<SubagentIcon />}
           label="steps"

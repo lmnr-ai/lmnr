@@ -6,7 +6,6 @@ import Step from "@/components/traces/trace-view/trajectory/step";
 import { ParentCard } from "@/components/traces/trace-view/trajectory/step/block-slice";
 import SubagentRow from "@/components/traces/trace-view/trajectory/subagent";
 import { type OpenMessage } from "@/components/traces/trace-view/trajectory/use-open-message";
-import { cn } from "@/lib/utils";
 
 interface TrajectoryListRowProps {
   row: ViewRow;
@@ -17,8 +16,6 @@ interface TrajectoryListRowProps {
   selectedSpanId?: string;
   /** The selected span is in this row's block. */
   blockSelected: boolean;
-  /** In an expanded subagent: the selected span is in the step that started it. */
-  parentSelected: boolean;
   measureElement: (element: Element | null) => void;
   onOpenMessage: OpenMessage;
   onToggleGroup: (groupId: string) => void;
@@ -32,13 +29,12 @@ export default function TrajectoryListRow({
   collapsed,
   selectedSpanId,
   blockSelected,
-  parentSelected,
   measureElement,
   onOpenMessage,
   onToggleGroup,
 }: TrajectoryListRowProps) {
   // `top`, not a transform: a transformed row breaks the sticky "Show less" inside it. Every row is its own stacking
-  // context, so the icons' z-index stays under a pinned subagent header.
+  // context, so no z-index in it gets over a pinned subagent header.
   const position: CSSProperties = sticky
     ? { position: "sticky", top: 0, background: "var(--color-surface)", zIndex: 10 }
     : { position: "absolute", top: virtualRow.start, zIndex: row.type === "group" ? 1 : 0 };
@@ -50,13 +46,10 @@ export default function TrajectoryListRow({
       data-index={virtualRow.index}
       ref={measureElement}
       style={{ ...position, left: 0, width: "100%" }}
-      className={cn({
-        // A subagent's row continues its step's card (same edges); its steps hang on a guide line under its icon.
-        "px-1": row.type === "group",
-        "pl-[26px]": isChild,
-      })}
+      // A subagent's steps hang on a guide line under its icon.
+      className={isChild ? "pl-4" : undefined}
     >
-      {isChild && <ParentCard slice={row.parentBlock} isLast={!!row.isLast} selected={parentSelected} />}
+      {isChild && <ParentCard slice={row.parentBlock} isLast={!!row.isLast} />}
       {row.type === "step" && (
         <Step
           row={row}

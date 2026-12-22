@@ -1,5 +1,5 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { type CSSProperties, memo, useCallback, useMemo, useRef } from "react";
+import { memo, useCallback, useMemo, useRef } from "react";
 import { shallow } from "zustand/shallow";
 
 import { type TraceViewSpan, useTraceViewBaseStore } from "@/components/traces/trace-view/store/base";
@@ -24,12 +24,6 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { track } from "@/lib/posthog";
 
 const ROW_ESTIMATES: Record<ViewRow["type"], number> = { group: 80, step: 110 };
-
-// Opaque: a pinned subagent header sits over the rows that scroll under it.
-const CARD_COLORS = {
-  "--trajectory-card": "color-mix(in oklab, var(--color-foreground) 2%, var(--color-surface))",
-  "--trajectory-card-nested": "color-mix(in oklab, var(--color-foreground) 4%, var(--color-surface))",
-} as CSSProperties;
 
 /** The trace as a conversation: user messages, each LLM call's output, and the tool calls it made. */
 const Trajectory = ({
@@ -125,12 +119,14 @@ const Trajectory = ({
   return (
     <div
       ref={scrollRef}
-      className="grow h-full w-full styled-scrollbar scrollbar-gutter-stable overflow-x-hidden relative"
-      style={{ overflowY: "auto", overflowX: "hidden", contain: "strict", overflowAnchor: "none", ...CARD_COLORS }}
+      // As far from the sides as the header's content, 8px: on the right, 6px of that is the scrollbar, whose width only
+      // counts without a `scrollbar-color`.
+      className="grow h-full w-full pl-2 pr-0.5 styled-scrollbar [scrollbar-color:auto]! scrollbar-gutter-stable overflow-x-hidden relative"
+      style={{ overflowY: "auto", overflowX: "hidden", contain: "strict", overflowAnchor: "none" }}
     >
       {/* No rows until the scroller is measured (SSR); the placeholder stays inside the ref'd scroller. */}
       {virtualItems.length === 0 ? (
-        <div className="flex flex-col gap-2 w-full px-3 py-2">
+        <div className="flex flex-col gap-2 w-full py-2">
           <Skeleton className="h-6 w-full" />
           <Skeleton className="h-60 w-full" />
         </div>
@@ -148,7 +144,6 @@ const Trajectory = ({
                 collapsed={row.type === "group" && !expandedGroups.has(row.group.groupId)}
                 selectedSpanId={selectedSpanId}
                 blockSelected={!!selectedBlock && row.block?.key === selectedBlock}
-                parentSelected={!!selectedBlock && row.type !== "group" && row.parentBlock?.key === selectedBlock}
                 measureElement={virtualizer.measureElement}
                 onOpenMessage={openMessage}
                 onToggleGroup={handleToggleGroup}

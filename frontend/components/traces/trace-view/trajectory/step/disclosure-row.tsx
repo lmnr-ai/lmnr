@@ -4,8 +4,8 @@ import ExpandIcon from "@/components/traces/trace-view/trajectory/step/expand-to
 import { cn } from "@/lib/utils";
 
 interface DisclosureRowProps {
-  /** Turns into a chevron while hovered or open. */
-  icon: ReactNode;
+  /** Turns into a chevron while hovered or open; without one, the chevron always shows. */
+  icon?: ReactNode;
   /** What opening shows, e.g. "output", for the toggle's label. */
   label: string;
   open: boolean;
@@ -14,7 +14,7 @@ interface DisclosureRowProps {
   /** The title line, left to right; `stats` sits at its end. Without one, the opened part takes its place. */
   title: ReactNode;
   stats?: ReactNode;
-  titleRef?: Ref<HTMLDivElement>;
+  rowRef?: Ref<HTMLDivElement>;
   children?: ReactNode;
 }
 
@@ -27,14 +27,16 @@ export default function DisclosureRow({
   selected = false,
   title,
   stats,
-  titleRef,
+  rowRef,
   children,
 }: DisclosureRowProps) {
   return (
     <div
+      ref={rowRef}
       onClick={onToggle}
       className={cn(
-        "group/row flex cursor-pointer gap-2 border-t px-3 py-1.5 transition-colors",
+        // The icons have room of their own, so they start where the model's name above does.
+        "group/row flex cursor-pointer gap-1.5 border-t py-1.5 pl-2 pr-3 transition-colors",
         // An opened row holds text to read, which must not change shade under the pointer.
         !open && "hover:bg-foreground/[0.04]",
         selected && "bg-primary/10"
@@ -44,7 +46,7 @@ export default function DisclosureRow({
         {icon}
       </ExpandIcon>
       <div className={cn("flex min-w-0 flex-1 flex-col", title && "gap-1")}>
-        <div ref={titleRef} className={cn("flex min-w-0 items-center gap-2", title && "h-5")}>
+        <div className={cn("flex min-w-0 items-center gap-2", title && "h-5")}>
           {title}
           {stats && <div className="ml-auto flex shrink-0 items-center gap-2.5 text-muted-foreground">{stats}</div>}
         </div>

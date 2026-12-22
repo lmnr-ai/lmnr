@@ -3,13 +3,12 @@ import { memo, useRef } from "react";
 
 import { type ToolRow } from "@/components/traces/trace-view/trajectory/build-steps";
 import DisclosureRow from "@/components/traces/trace-view/trajectory/step/disclosure-row";
-import RowIcon from "@/components/traces/trace-view/trajectory/step/row-icon";
 import RowTitle from "@/components/traces/trace-view/trajectory/step/row-title";
 import SpanStats from "@/components/traces/trace-view/trajectory/step/span-stats";
 import ToolDetails from "@/components/traces/trace-view/trajectory/step/tool-details";
 import { useOpenRow } from "@/components/traces/trace-view/trajectory/use-open-row";
 import { formatTokensCompact } from "@/lib/traces/format";
-import { SpanType } from "@/lib/traces/types";
+import { cn } from "@/lib/utils";
 
 interface ToolStepProps {
   tool: ToolRow;
@@ -20,19 +19,20 @@ interface ToolStepProps {
 /** A tool call: its name and arguments on one line, and once opened, all of its input and output. */
 function ToolStep({ tool: { item, span }, selected }: ToolStepProps) {
   const [open, toggle] = useOpenRow(`output-${item.key}`);
-  const titleRef = useRef<HTMLDivElement>(null);
+  const rowRef = useRef<HTMLDivElement>(null);
   return (
     <DisclosureRow
-      icon={<RowIcon type={SpanType.TOOL} status={span?.status} />}
       label="output"
       open={open}
       onToggle={toggle}
       selected={selected}
-      titleRef={titleRef}
+      rowRef={rowRef}
       title={
         <>
-          <RowTitle className="shrink-0">{item.name}</RowTitle>
-          <span className="min-w-0 truncate text-[13px] text-muted-foreground">{item.description ?? item.input}</span>
+          <RowTitle className={cn("shrink-0", span?.status === "error" ? "text-destructive-text" : "text-tool")}>
+            {item.name}
+          </RowTitle>
+          {!open && <span className="min-w-0 truncate text-[13px] text-muted-foreground">{item.input}</span>}
         </>
       }
       stats={
@@ -51,7 +51,7 @@ function ToolStep({ tool: { item, span }, selected }: ToolStepProps) {
         </>
       }
     >
-      {open && <ToolDetails item={item} titleRef={titleRef} onClose={toggle} />}
+      {open && <ToolDetails item={item} rowRef={rowRef} onClose={toggle} />}
     </DisclosureRow>
   );
 }

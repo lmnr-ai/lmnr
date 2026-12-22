@@ -47,7 +47,7 @@ export default function TrajectoryEmptyState({
 export const TrajectoryPlaceholder = () => (
   <div className="flex flex-1 flex-col">
     {times(3, (i) => (
-      <div key={i} className="flex flex-col gap-2 w-full px-3 py-2">
+      <div key={i} className="flex flex-col gap-2 w-full px-2 py-2">
         <Skeleton className="h-6 w-full" />
         <Skeleton className="h-60 w-full" />
       </div>

@@ -1,8 +1,12 @@
 import { type ReactNode } from "react";
 
 import { type BlockSliceInfo } from "@/components/traces/trace-view/trajectory/build-steps";
-import Selection from "@/components/traces/trace-view/trajectory/step/selection";
+import { ElevatedSurface } from "@/components/ui/surface";
 import { cn } from "@/lib/utils";
+
+// The fill and outline of a message in the span view. Opaque: a pinned subagent header sits over the rows that scroll
+// under it.
+const CARD = "border-x bg-linear-to-b from-emphasis-1 to-emphasis-1 dark:from-transparent dark:to-transparent";
 
 interface BlockSliceProps {
   slice?: BlockSliceInfo;
@@ -23,39 +27,33 @@ export default function BlockSlice({
   expanded = false,
   children,
 }: BlockSliceProps) {
-  const starts = !slice || slice.starts;
-  const ends = !slice || (slice.ends && !expanded);
+  const starts = slice?.starts ?? true;
+  const ends = !expanded && (slice?.ends ?? true);
   return (
-    <div
+    <ElevatedSurface
+      offset={inSubagent ? 2 : 1}
       data-block={slice?.key}
       className={cn(
-        "relative flex flex-col border-x",
-        inSubagent ? "bg-(--trajectory-card-nested)" : "bg-(--trajectory-card)",
+        // Clipped to the corners, not hidden: that would unstick "Show less" inside.
+        "relative flex flex-col overflow-clip",
+        CARD,
+        selected && "from-primary/9 to-primary/9 dark:from-primary/6 dark:to-primary/6",
         starts && "rounded-t-lg border-t",
         ends && "rounded-b-lg border-b"
       )}
     >
-      {selected && <Selection starts={starts} ends={ends} />}
       {children}
-    </div>
+    </ElevatedSurface>
   );
 }
 
 interface ParentCardProps {
   slice?: BlockSliceInfo;
   isLast: boolean;
-  /** The selected span is in the step that started the subagent. */
-  selected: boolean;
 }
 
 /** The card behind an expanded subagent's steps: they are part of the step that started the subagent. */
-export function ParentCard({ slice, isLast, selected }: ParentCardProps) {
+export function ParentCard({ slice, isLast }: ParentCardProps) {
   const ends = isLast && !!slice?.ends;
-  return (
-    <div
-      className={cn("absolute inset-x-1 inset-y-0 border-x bg-(--trajectory-card)", ends && "rounded-b-lg border-b")}
-    >
-      {selected && <Selection starts={false} ends={ends} />}
-    </div>
-  );
+  return <ElevatedSurface className={cn("absolute inset-0", CARD, ends && "rounded-b-lg border-b")} />;
 }

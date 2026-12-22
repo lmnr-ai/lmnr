@@ -1,18 +1,17 @@
 import { isPlainObject } from "lodash";
 import { type ReactNode, type RefObject } from "react";
 
-import { isLong } from "@/components/traces/trace-view/trajectory/step/is-long";
 import JsonText from "@/components/traces/trace-view/trajectory/step/json-text";
+import ShowLess from "@/components/traces/trace-view/trajectory/step/show-less";
 import { useMessageContent, useToolOutput } from "@/components/traces/trace-view/trajectory/use-opened-content";
-import ShowMoreButton from "@/components/traces/trace-view/transcript/show-more-button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { formatTokensCompact } from "@/lib/traces/format";
 import { type TrajectoryToolItem } from "@/lib/traces/trajectory-view";
 
 interface ToolDetailsProps {
   item: TrajectoryToolItem;
-  /** The call's title line, which takes the button's place when its details fold. */
-  titleRef: RefObject<HTMLElement | null>;
+  /** The call's row, which its details fold into. */
+  rowRef: RefObject<HTMLElement | null>;
   onClose: () => void;
 }
 
@@ -53,7 +52,7 @@ const Arguments = ({ args }: { args: unknown }) => {
 };
 
 /** An opened call: all its arguments, and its whole output. */
-export default function ToolDetails({ item, titleRef, onClose }: ToolDetailsProps) {
+export default function ToolDetails({ item, rowRef, onClose }: ToolDetailsProps) {
   const message = useMessageContent(item.llmSpanId);
   const { data, error, isLoading } = useToolOutput(item);
   const output = data?.output;
@@ -62,7 +61,8 @@ export default function ToolDetails({ item, titleRef, onClose }: ToolDetailsProp
   const args = loaded ?? item.input;
   const isEmpty = isPlainObject(args) && Object.keys(args as object).length === 0;
   return (
-    <div className="mb-1">
+    // From under the arrow, not the tool's name: as far from the card on the left as on the right.
+    <div className="mb-1 -ml-4.5">
       {/* Darker than whatever card it sits in, in both themes, so it reads as pressed in. */}
       <div className="overflow-clip rounded-md border bg-black/25 light:bg-foreground/[0.05]">
         {args && !isEmpty ? (
@@ -84,9 +84,7 @@ export default function ToolDetails({ item, titleRef, onClose }: ToolDetailsProp
           )}
         </Section>
       </div>
-      {(isLong(output ?? "", "tool") || isLong(valueText(args), "tool")) && (
-        <ShowMoreButton expanded foldedRef={titleRef} onToggle={onClose} />
-      )}
+      <ShowLess rowRef={rowRef} onClose={onClose} />
     </div>
   );
 }

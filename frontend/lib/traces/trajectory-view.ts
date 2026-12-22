@@ -69,11 +69,11 @@ export interface TrajectoryToolItem {
   /** The TOOL span that ran the call. */
   spanId?: string;
   name: string;
-  /** The start of its arguments; all of them load when the call opens. Left out when it has a `description`. */
-  input?: string;
+  /** The start of its arguments; all of them load when the call opens. */
+  input: string;
   /** For an output's call, its index in that output, to find its arguments by. */
   index?: number;
-  /** What the model said the call is for, and the kind of agent it asked for. They title a subagent. */
+  /** For a call that starts a subagent, its title: what the model said it is for, and the kind of agent. */
   description?: string;
   agentType?: string;
   /** The provider's id of the call, which its result carries. */
@@ -89,16 +89,15 @@ export interface TrajectoryView {
 }
 
 const USER_TEXT_LENGTH = 4000;
-const REASONING_LENGTH = 400;
 const DESCRIPTION_LENGTH = 200;
 const TOO_LARGE = "This message is too large to show here. Click to open it.";
 
 /** What a row holds of an LLM call's text and thinking: the start of long ones. */
 const startOfMessage = (text: string | null, reasoning: string | null) => ({
   text: text && clip(text, TEXT_LENGTH),
-  reasoning: reasoning && clip(reasoning, REASONING_LENGTH),
+  reasoning: reasoning && clip(reasoning, TEXT_LENGTH),
   ...(text && text.length > TEXT_LENGTH && { isPartial: true }),
-  ...(reasoning && reasoning.length > REASONING_LENGTH && { isReasoningPartial: true }),
+  ...(reasoning && reasoning.length > TEXT_LENGTH && { isReasoningPartial: true }),
 });
 
 /**
@@ -156,14 +155,15 @@ export const buildTrajectoryItems = (rows: TrajectoryMessageRow[], steps: Trajec
   const items: TrajectoryItem[] = [];
 
   const addCall = (key: string, llmSpanId: string, call: TrajectoryToolCall, index?: number) => {
-    const item: TrajectoryToolItem = { kind: "tool", key, llmSpanId, name: call.name };
+    const item: TrajectoryToolItem = { kind: "tool", key, llmSpanId, name: call.name, input: argsStart(call) };
     if (index !== undefined) item.index = index;
     if (call.spanId) item.spanId = call.spanId;
     if (call.id) item.callId = call.id;
     const { description, subagent_type: agentType } = argsOf(call) ?? {};
-    if (typeof description === "string" && description) item.description = clip(description, DESCRIPTION_LENGTH);
-    else item.input = argsStart(call);
-    if (typeof agentType === "string" && agentType) item.agentType = agentType;
+    if (typeof agentType === "string" && agentType) {
+      item.agentType = agentType;
+      if (typeof description === "string" && description) item.description = clip(description, DESCRIPTION_LENGTH);
+    }
     items.push(item);
   };
 
