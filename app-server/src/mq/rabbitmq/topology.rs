@@ -4,7 +4,7 @@
 //!
 //! The main queues are NOT bound here: `get_receiver` binds each one to its
 //! exchange when a consumer subscribes. Only the consumer-less waiting/retry
-//! delay queues are bound at declare time.
+//! delay queues are bound at declare time, and `signals_steps_queue`.
 
 use futures_util::future::BoxFuture;
 use lapin::{
@@ -42,15 +42,10 @@ use crate::{
         EVENT_CLUSTERING_QUEUE,
     },
     signals::private::queue::{
-        SIGNALS_ADMISSION_EXCHANGE, SIGNALS_ADMISSION_QUEUE, SIGNALS_ADMISSION_RETRY_EXCHANGE,
-        SIGNALS_ADMISSION_RETRY_QUEUE, SIGNALS_ADMISSION_RETRY_ROUTING_KEY,
-        SIGNALS_ADMISSION_ROUTING_KEY, SIGNALS_ADMISSION_WAITING_EXCHANGE,
+        SIGNALS_ADMISSION_EXCHANGE, SIGNALS_ADMISSION_QUEUE, SIGNALS_ADMISSION_WAITING_EXCHANGE,
         SIGNALS_ADMISSION_WAITING_QUEUE, SIGNALS_ADMISSION_WAITING_ROUTING_KEY,
-        SIGNALS_BACKFILL_EXCHANGE, SIGNALS_BACKFILL_QUEUE, SIGNALS_BACKFILL_RETRY_EXCHANGE,
-        SIGNALS_BACKFILL_RETRY_QUEUE, SIGNALS_BACKFILL_RETRY_ROUTING_KEY,
-        SIGNALS_BACKFILL_ROUTING_KEY, SIGNALS_REALTIME_EXCHANGE, SIGNALS_REALTIME_QUEUE,
-        SIGNALS_REALTIME_RETRY_EXCHANGE, SIGNALS_REALTIME_RETRY_QUEUE,
-        SIGNALS_REALTIME_RETRY_ROUTING_KEY, SIGNALS_REALTIME_ROUTING_KEY,
+        SIGNALS_STEPS_EXCHANGE, SIGNALS_STEPS_QUEUE, SIGNALS_STEPS_RETRY_EXCHANGE,
+        SIGNALS_STEPS_RETRY_QUEUE, SIGNALS_STEPS_RETRY_ROUTING_KEY, SIGNALS_STEPS_ROUTING_KEY,
     },
 };
 
@@ -140,34 +135,23 @@ fn add_main_queue(ops: &mut Vec<Op>, main: MainQueue) {
     }
 }
 
-/// The signals agent's queues: main + retry delay queue. Realtime serves
-/// trigger runs and backfill serves job runs, so a large backfill scales on
-/// its own workers and never queues realtime traffic behind it. The admission
-/// gate in front of realtime also has a waiting queue (the settle wait), and
-/// delays and retries on its own queues so that churn stays off the agent's.
+/// The signals agent's queue, with a retry delay queue, and the admission gate's
+/// in front of it. The gate has a waiting queue instead (the settle wait), so
+/// that churn stays off the agent's; it retries transient failures in memory.
 #[cfg(feature = "signals")]
-fn signals_main_queues() -> [MainQueue; 3] {
+fn signals_main_queues() -> [MainQueue; 2] {
     [
         MainQueue {
-            exchange: SIGNALS_REALTIME_EXCHANGE,
-            queue: SIGNALS_REALTIME_QUEUE,
+            exchange: SIGNALS_STEPS_EXCHANGE,
+            queue: SIGNALS_STEPS_QUEUE,
             waiting: None,
             retry: Some(DelayQueue {
-                exchange: SIGNALS_REALTIME_RETRY_EXCHANGE,
-                queue: SIGNALS_REALTIME_RETRY_QUEUE,
-                routing_key: SIGNALS_REALTIME_RETRY_ROUTING_KEY,
-                dead_letter_routing_key: Some(SIGNALS_REALTIME_ROUTING_KEY),
-            }),
-        },
-        MainQueue {
-            exchange: SIGNALS_BACKFILL_EXCHANGE,
-            queue: SIGNALS_BACKFILL_QUEUE,
-            waiting: None,
-            retry: Some(DelayQueue {
-                exchange: SIGNALS_BACKFILL_RETRY_EXCHANGE,
-                queue: SIGNALS_BACKFILL_RETRY_QUEUE,
-                routing_key: SIGNALS_BACKFILL_RETRY_ROUTING_KEY,
-                dead_letter_routing_key: Some(SIGNALS_BACKFILL_ROUTING_KEY),
+                exchange: SIGNALS_STEPS_RETRY_EXCHANGE,
+                queue: SIGNALS_STEPS_RETRY_QUEUE,
+                routing_key: SIGNALS_STEPS_RETRY_ROUTING_KEY,
+                // A Signals API step 0 arrives through the default exchange, on the queue's
+                // name; its retries come back on the key the queue is bound with.
+                dead_letter_routing_key: Some(SIGNALS_STEPS_ROUTING_KEY),
             }),
         },
         MainQueue {
@@ -179,12 +163,7 @@ fn signals_main_queues() -> [MainQueue; 3] {
                 routing_key: SIGNALS_ADMISSION_WAITING_ROUTING_KEY,
                 dead_letter_routing_key: None,
             }),
-            retry: Some(DelayQueue {
-                exchange: SIGNALS_ADMISSION_RETRY_EXCHANGE,
-                queue: SIGNALS_ADMISSION_RETRY_QUEUE,
-                routing_key: SIGNALS_ADMISSION_RETRY_ROUTING_KEY,
-                dead_letter_routing_key: Some(SIGNALS_ADMISSION_ROUTING_KEY),
-            }),
+            retry: None,
         },
     ]
 }
@@ -228,6 +207,14 @@ fn plan() -> Vec<Op> {
         for main in signals_main_queues() {
             add_main_queue(&mut ops, main);
         }
+        // The same binding `get_receiver` makes. Admission and the backfill dispatcher can
+        // publish before the first step worker subscribes, and the broker drops what an
+        // unbound exchange takes.
+        ops.push(Op::Bind {
+            queue: SIGNALS_STEPS_QUEUE,
+            exchange: SIGNALS_STEPS_EXCHANGE,
+            routing_key: SIGNALS_STEPS_ROUTING_KEY,
+        });
     }
 
     // Published to through the default exchange, so it has none of its own.
@@ -315,4 +302,47 @@ pub fn declare_topology(channel: &Channel) -> BoxFuture<'_, anyhow::Result<()>> 
         }
         Ok(())
     })
+}
+
+#[cfg(all(test, feature = "signals"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signals_has_the_steps_and_admission_queues_only() {
+        let ops = plan();
+        let queues: Vec<&str> = ops
+            .iter()
+            .filter_map(|op| match op {
+                Op::Queue { name, .. } if name.starts_with("signals_") => Some(*name),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            queues,
+            [
+                SIGNALS_STEPS_QUEUE,
+                SIGNALS_STEPS_RETRY_QUEUE,
+                SIGNALS_ADMISSION_QUEUE,
+                SIGNALS_ADMISSION_WAITING_QUEUE,
+            ]
+        );
+    }
+
+    /// Without it, what is published before the first step worker subscribes is lost.
+    #[test]
+    fn the_steps_queue_is_bound_after_it_is_declared() {
+        let ops = plan();
+        let declared = ops
+            .iter()
+            .position(|op| matches!(op, Op::Queue { name, .. } if *name == SIGNALS_STEPS_QUEUE));
+        let bound = ops.iter().position(|op| {
+            *op == Op::Bind {
+                queue: SIGNALS_STEPS_QUEUE,
+                exchange: SIGNALS_STEPS_EXCHANGE,
+                routing_key: SIGNALS_STEPS_ROUTING_KEY,
+            }
+        });
+        assert!(declared.is_some() && declared < bound);
+    }
 }

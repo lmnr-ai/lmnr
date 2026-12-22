@@ -17,6 +17,7 @@ impl From<&ProviderRequest> for GenerateContentRequest {
             generation_config,
             affinity_key: _,
             route: _,
+            flow_priority: _,
         } = request;
         GenerateContentRequest {
             contents: contents.iter().map(Into::into).collect(),
@@ -330,6 +331,7 @@ mod tests {
             }),
             affinity_key: Some("key".to_string()),
             route: Default::default(),
+            flow_priority: None,
         };
 
         let wire = serde_json::to_value(GenerateContentRequest::from(&request)).unwrap();

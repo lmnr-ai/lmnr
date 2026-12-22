@@ -183,6 +183,7 @@ fn build_request(signposted_text: &str, project_id: Uuid) -> ProviderRequest {
         // trace until a cohort's regex lands, so it is the recurring cost of
         // the pipeline.
         route: LlmRoute::feature(LlmFeature::InputExtractionDirect, Some(project_id)),
+        flow_priority: None,
     }
 }
 

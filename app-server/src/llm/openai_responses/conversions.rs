@@ -454,6 +454,7 @@ mod tests {
             generation_config: None,
             affinity_key: None,
             route: LlmRoute::default(),
+            flow_priority: None,
         }
     }
 

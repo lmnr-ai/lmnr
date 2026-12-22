@@ -31,6 +31,7 @@ pub async fn probe(profile: &LlmProfile, model: &str) -> ProviderResult<Duration
         }),
         affinity_key: None,
         route: LlmRoute::default(),
+        flow_priority: None,
     };
 
     let started = Instant::now();

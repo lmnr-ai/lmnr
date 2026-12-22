@@ -37,6 +37,10 @@ pub enum LlmFeature {
     /// `flow` profile's call. Resolved with global rows only; must land on a
     /// Chat Completions client that isn't itself a `flow` profile.
     Flow,
+    /// The decision model's `POST /v1/decide`, at the route's profile base URL.
+    /// Only its own rows count (workspace, then global): no `default` row and no env
+    /// provider, since no other model speaks that protocol.
+    SignalsDecisions,
 }
 
 impl LlmFeature {
@@ -59,6 +63,7 @@ impl LlmFeature {
             LlmFeature::Reports => "reports",
             LlmFeature::SignalsGateway => "signals_gateway",
             LlmFeature::Flow => "flow",
+            LlmFeature::SignalsDecisions => "signals_decisions",
         }
     }
 
@@ -78,7 +83,8 @@ impl LlmFeature {
             | LlmFeature::AgentVersionSource
             | LlmFeature::Reports
             | LlmFeature::SignalsGateway
-            | LlmFeature::Flow => ModelSize::Medium,
+            | LlmFeature::Flow
+            | LlmFeature::SignalsDecisions => ModelSize::Medium,
         }
     }
 }
@@ -127,7 +133,7 @@ impl Default for LlmRoute {
 mod tests {
     use super::*;
 
-    const ALL: [LlmFeature; 14] = [
+    const ALL: [LlmFeature; 15] = [
         LlmFeature::Default,
         LlmFeature::Signals,
         LlmFeature::InputExtractionDirect,
@@ -142,6 +148,7 @@ mod tests {
         LlmFeature::Reports,
         LlmFeature::SignalsGateway,
         LlmFeature::Flow,
+        LlmFeature::SignalsDecisions,
     ];
 
     /// The DB key (`as_str`) and the wire form (serde) must be the same string.

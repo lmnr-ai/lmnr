@@ -377,6 +377,7 @@ fn build_request(contents: Vec<ProviderContent>, project_id: Uuid) -> ProviderRe
             LlmFeature::InputExtractionRegexGeneration,
             Some(project_id),
         ),
+        flow_priority: None,
     }
 }
 

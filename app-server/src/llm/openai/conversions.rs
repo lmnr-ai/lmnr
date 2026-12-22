@@ -448,6 +448,7 @@ mod tests {
             generation_config: None,
             affinity_key: None,
             route: LlmRoute::default(),
+            flow_priority: None,
         };
         let body = provider_request_to_openai_body("gpt-5-mini", &req);
         let messages = body["messages"].as_array().unwrap();
@@ -473,6 +474,7 @@ mod tests {
             generation_config: None,
             affinity_key: None,
             route: LlmRoute::default(),
+            flow_priority: None,
         };
         let body = provider_request_to_openai_body("gpt-5", &req);
         let messages = body["messages"].as_array().unwrap();
@@ -507,6 +509,7 @@ mod tests {
             generation_config: None,
             affinity_key: None,
             route: LlmRoute::default(),
+            flow_priority: None,
         };
         let body = provider_request_to_openai_body("gpt-5", &req);
         let tools = body["tools"].as_array().unwrap();
@@ -534,6 +537,7 @@ mod tests {
             }),
             affinity_key: None,
             route: LlmRoute::default(),
+            flow_priority: None,
         };
 
         // No tools: reasoning_effort forwarded.
@@ -565,6 +569,7 @@ mod tests {
             }),
             affinity_key: None,
             route: LlmRoute::default(),
+            flow_priority: None,
         };
         let body = provider_request_to_openai_body("gpt-6-luna", &req);
         assert_eq!(body["response_format"]["type"], "json_schema");
@@ -596,6 +601,7 @@ mod tests {
             }),
             affinity_key: None,
             route: LlmRoute::default(),
+            flow_priority: None,
         };
 
         // Function tools + reasoning_effort 400s on gpt-5 chat/completions, on

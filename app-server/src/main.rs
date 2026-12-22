@@ -55,14 +55,11 @@ use signals::private::{
     SignalWorkerConfig,
     admission::SignalAdmissionHandler,
     queue::{
-        SIGNALS_ADMISSION_EXCHANGE, SIGNALS_ADMISSION_QUEUE, SIGNALS_ADMISSION_RETRY_EXCHANGE,
-        SIGNALS_ADMISSION_RETRY_ROUTING_KEY, SIGNALS_ADMISSION_ROUTING_KEY,
-        SIGNALS_BACKFILL_EXCHANGE, SIGNALS_BACKFILL_QUEUE, SIGNALS_BACKFILL_RETRY_EXCHANGE,
-        SIGNALS_BACKFILL_RETRY_ROUTING_KEY, SIGNALS_BACKFILL_ROUTING_KEY,
-        SIGNALS_REALTIME_EXCHANGE, SIGNALS_REALTIME_QUEUE, SIGNALS_REALTIME_RETRY_EXCHANGE,
-        SIGNALS_REALTIME_RETRY_ROUTING_KEY, SIGNALS_REALTIME_ROUTING_KEY,
+        SIGNALS_ADMISSION_EXCHANGE, SIGNALS_ADMISSION_QUEUE, SIGNALS_ADMISSION_ROUTING_KEY,
+        SIGNALS_STEPS_EXCHANGE, SIGNALS_STEPS_QUEUE, SIGNALS_STEPS_RETRY_EXCHANGE,
+        SIGNALS_STEPS_RETRY_ROUTING_KEY, SIGNALS_STEPS_ROUTING_KEY,
     },
-    realtime::SignalJobRealtimeHandler,
+    steps::SignalStepHandler,
 };
 use tonic::transport::Server;
 use traces::{
@@ -421,10 +418,8 @@ fn main() -> anyhow::Result<()> {
         #[cfg(feature = "signals")]
         {
             queue.register_queue(SIGNALS_ADMISSION_EXCHANGE, SIGNALS_ADMISSION_QUEUE);
-            // ==== 3.8b Signals Realtime message queue ====
-            queue.register_queue(SIGNALS_REALTIME_EXCHANGE, SIGNALS_REALTIME_QUEUE);
-            // ==== 3.8c Signals Backfill message queue ====
-            queue.register_queue(SIGNALS_BACKFILL_EXCHANGE, SIGNALS_BACKFILL_QUEUE);
+            // ==== 3.8b Signals Steps message queue ====
+            queue.register_queue(SIGNALS_STEPS_EXCHANGE, SIGNALS_STEPS_QUEUE);
         }
         // ==== 3.10b Trace imports message queue ====
         // Discovery publishes an import's copy messages to its own queue.
@@ -1397,48 +1392,11 @@ fn main() -> anyhow::Result<()> {
                         }
                     }
 
-                    // Spawn LLM agent workers: one pool per lane (realtime for
-                    // trigger runs, backfill for job runs), same handler, so
-                    // each lane scales independently.
+                    // Spawn LLM agent workers: one pool for the runs of every source.
                     #[cfg(feature = "signals")]
                     if let Some(llm_client) = llm_provider_client.as_ref() {
                         let config = Arc::new(SignalWorkerConfig::from_env());
-                        for (worker_type, num_workers, queue_config) in [
-                            (
-                                WorkerType::SignalJobRealtime,
-                                env::workers::NUM_SIGNAL_JOB_REALTIME.get(),
-                                QueueConfig::new(
-                                    SIGNALS_REALTIME_QUEUE,
-                                    SIGNALS_REALTIME_EXCHANGE,
-                                    SIGNALS_REALTIME_ROUTING_KEY,
-                                )
-                                .with_retry(RetryConfig {
-                                    exchange: SIGNALS_REALTIME_RETRY_EXCHANGE,
-                                    routing_key: SIGNALS_REALTIME_RETRY_ROUTING_KEY,
-                                    delay_ms: env::private::signals::TRANSIENT_RETRY_DELAY_MS
-                                        .get(),
-                                    max_attempts:
-                                        env::private::signals::TRANSIENT_RETRY_MAX_ATTEMPTS.get(),
-                                }),
-                            ),
-                            (
-                                WorkerType::SignalJobBackfill,
-                                env::workers::NUM_SIGNAL_JOB_BACKFILL.get(),
-                                QueueConfig::new(
-                                    SIGNALS_BACKFILL_QUEUE,
-                                    SIGNALS_BACKFILL_EXCHANGE,
-                                    SIGNALS_BACKFILL_ROUTING_KEY,
-                                )
-                                .with_retry(RetryConfig {
-                                    exchange: SIGNALS_BACKFILL_RETRY_EXCHANGE,
-                                    routing_key: SIGNALS_BACKFILL_RETRY_ROUTING_KEY,
-                                    delay_ms: env::private::signals::TRANSIENT_RETRY_DELAY_MS
-                                        .get(),
-                                    max_attempts:
-                                        env::private::signals::TRANSIENT_RETRY_MAX_ATTEMPTS.get(),
-                                }),
-                            ),
-                        ] {
+                        {
                             let db = db_for_consumer.clone();
                             let queue = mq_for_consumer.clone();
                             let clickhouse = clickhouse_for_consumer.clone();
@@ -1446,10 +1404,10 @@ fn main() -> anyhow::Result<()> {
                             let cache = cache_for_consumer.clone();
                             let config = config.clone();
                             worker_pool_clone.spawn(
-                                worker_type,
-                                num_workers,
+                                WorkerType::SignalStep,
+                                env::workers::NUM_SIGNAL_STEP.get(),
                                 move || {
-                                    SignalJobRealtimeHandler::new(
+                                    SignalStepHandler::new(
                                         db.clone(),
                                         cache.clone(),
                                         queue.clone(),
@@ -1458,7 +1416,20 @@ fn main() -> anyhow::Result<()> {
                                         config.clone(),
                                     )
                                 },
-                                queue_config,
+                                QueueConfig::new(
+                                    SIGNALS_STEPS_QUEUE,
+                                    SIGNALS_STEPS_EXCHANGE,
+                                    SIGNALS_STEPS_ROUTING_KEY,
+                                )
+                                .with_default_prefetch_count(1)
+                                .with_retry(RetryConfig {
+                                    exchange: SIGNALS_STEPS_RETRY_EXCHANGE,
+                                    routing_key: SIGNALS_STEPS_RETRY_ROUTING_KEY,
+                                    delay_ms: env::private::signals::TRANSIENT_RETRY_DELAY_MS
+                                        .get(),
+                                    max_attempts:
+                                        env::private::signals::TRANSIENT_RETRY_MAX_ATTEMPTS.get(),
+                                }),
                             );
                         }
                         // Tracked so shutdown waits out a pass in progress.
@@ -1473,12 +1444,12 @@ fn main() -> anyhow::Result<()> {
                         );
                     } else {
                         log::warn!(
-                            "LLM provider not available - skipping realtime and backfill workers"
+                            "LLM provider not available - skipping signal step workers"
                         );
                     }
 
                     // Spawn admission workers (the gate in front of the agent).
-                    // Gated on the LLM client like the realtime workers even
+                    // Gated on the LLM client like the step workers even
                     // though the gate never calls the provider: admitting runs
                     // that nothing can then process would just fill the agent's
                     // queue.
@@ -1501,18 +1472,13 @@ fn main() -> anyhow::Result<()> {
                                     config.clone(),
                                 )
                             },
+                            // Failures retry in memory, then the runs are given up
+                            // on (see `SignalAdmissionHandler`), so no retry queue.
                             QueueConfig::new(
                                 SIGNALS_ADMISSION_QUEUE,
                                 SIGNALS_ADMISSION_EXCHANGE,
                                 SIGNALS_ADMISSION_ROUTING_KEY,
-                            )
-                            .with_retry(RetryConfig {
-                                exchange: SIGNALS_ADMISSION_RETRY_EXCHANGE,
-                                routing_key: SIGNALS_ADMISSION_RETRY_ROUTING_KEY,
-                                delay_ms: env::private::signals::TRANSIENT_RETRY_DELAY_MS.get(),
-                                max_attempts: env::private::signals::TRANSIENT_RETRY_MAX_ATTEMPTS
-                                    .get(),
-                            }),
+                            ),
                         );
                     } else {
                         log::warn!("LLM provider not available - skipping admission workers");
@@ -1977,6 +1943,7 @@ fn main() -> anyhow::Result<()> {
                             .service(api::v1::cli::table_views::delete_view);
                         #[cfg(feature = "signals")]
                         let cli_scope = cli_scope
+                            .service(crate::signals::private::api::routes::run_signals)
                             .service(web::scope("/agent").service(api::v1::cli::agent::agent_chat));
 
                         // Bound (not returned) so the signals-gated Slack scope can be appended before
@@ -2072,8 +2039,8 @@ fn main() -> anyhow::Result<()> {
                             // CLI user-token surface: list_projects takes
                             // CliUserAuth, the rest take CliProjectAuth.
                             .service(cli_scope)
-                            .service(
-                                web::scope("/v1")
+                            .service({
+                                let scope = web::scope("/v1")
                                     .wrap(project_auth.clone())
                                     .service(api::v1::projects::get_current_project)
                                     .service(api::v1::llm_profiles::list_llm_profiles)
@@ -2130,8 +2097,12 @@ fn main() -> anyhow::Result<()> {
                                     .service(api::v1::rollouts::lookup_cache)
                                     .service(api::v1::rollouts::list_blocks)
                                     .service(api::v1::rollouts::add_block)
-                                    .service(api::v1::rollouts::delete),
-                            )
+                                    .service(api::v1::rollouts::delete);
+                                #[cfg(feature = "signals")]
+                                let scope = scope
+                                    .service(crate::signals::private::api::routes::run_signals);
+                                scope
+                            })
                             .service({
                                 // auth on path projects/{project_id} is handled by middleware on Next.js
                                 let scope = web::scope("/api/v1/projects/{project_id}")

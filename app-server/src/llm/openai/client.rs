@@ -67,11 +67,11 @@ impl OpenAIClient {
     }
 
     fn url(&self) -> String {
-        endpoint_url(
-            &self.api_base_url,
-            "/chat/completions",
-            self.api_version.as_deref(),
-        )
+        self.url_of("/chat/completions")
+    }
+
+    fn url_of(&self, path: &str) -> String {
+        endpoint_url(&self.api_base_url, path, self.api_version.as_deref())
     }
 
     /// POSTs a caller-built Chat Completions body as-is and returns the upstream
@@ -82,11 +82,22 @@ impl OpenAIClient {
         body: &serde_json::Value,
         affinity_key: Option<&str>,
     ) -> Result<RawResponse, reqwest::Error> {
+        self.post_raw_to("/chat/completions", body, affinity_key)
+            .await
+    }
+
+    /// [`Self::post_raw`] to another path under the base URL, such as a decision model's `/decide`.
+    pub async fn post_raw_to(
+        &self,
+        path: &str,
+        body: &serde_json::Value,
+        affinity_key: Option<&str>,
+    ) -> Result<RawResponse, reqwest::Error> {
         let response = post_openai_request(
             &self.client,
             self.flavor,
             &self.api_key,
-            &self.url(),
+            &self.url_of(path),
             body,
             self.affinity_header.as_ref().zip(affinity_key),
         )
@@ -172,6 +183,7 @@ mod tests {
             generation_config: None,
             affinity_key: None,
             route: LlmRoute::default(),
+            flow_priority: None,
         };
         let response = client
             .generate_content("my-deployment", &request)
@@ -214,6 +226,7 @@ mod tests {
             generation_config: None,
             affinity_key: affinity_key.map(str::to_string),
             route: LlmRoute::default(),
+            flow_priority: None,
         }
     }
 

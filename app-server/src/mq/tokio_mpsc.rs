@@ -1,6 +1,6 @@
 use super::{
     MessageQueueAcker, MessageQueueDelivery, MessageQueueDeliveryTrait, MessageQueueReceiver,
-    MessageQueueReceiverTrait, MessageQueueTrait,
+    MessageQueueReceiverTrait, MessageQueueTrait, ReplyTo,
 };
 use dashmap::{DashMap, DashSet};
 use std::sync::{
@@ -43,6 +43,11 @@ impl MessageQueueDeliveryTrait for TokioMpscDelivery {
 
     /// An mpsc channel has no ordering to influence, so nothing is ever stamped.
     fn priority(&self) -> Option<u8> {
+        None
+    }
+
+    /// Messages here carry no properties, so requests need RabbitMQ.
+    fn reply_to(&self) -> Option<ReplyTo> {
         None
     }
 }
@@ -171,6 +176,12 @@ impl MessageQueueTrait for TokioMpscQueue {
         Err(anyhow::anyhow!(
             "In-memory queue cannot delay retries (no TTL, no dead-lettering)"
         ))
+    }
+
+    /// Goes to the queue registered under the address on the default exchange, like
+    /// the broker's routing. Errors when there is none; the correlation id is lost.
+    async fn publish_reply(&self, message: &[u8], reply_to: &ReplyTo) -> anyhow::Result<()> {
+        self.send(message, "", &reply_to.to).await
     }
 
     async fn get_receiver(

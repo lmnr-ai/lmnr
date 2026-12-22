@@ -11,12 +11,14 @@ use std::time::Duration;
 
 use super::{
     MessageQueueAcker, MessageQueueDelivery, MessageQueueDeliveryTrait, MessageQueueReceiver,
-    MessageQueueReceiverTrait, MessageQueueTrait,
+    MessageQueueReceiverTrait, MessageQueueTrait, ReplyTo,
 };
 use crate::utils::retry;
 use connection::Binding;
-use properties::{properties, retry_attempt_of, retry_properties};
+use properties::{properties, reply_properties, retry_attempt_of, retry_properties};
 use reply_to::DirectReplyTo;
+#[cfg_attr(not(feature = "signals"), allow(unused_imports))]
+pub use reply_to::PendingRequest;
 
 mod connection;
 #[cfg(test)]
@@ -26,6 +28,7 @@ mod reply_to;
 mod topology;
 
 pub use connection::{Generation, ResilientRabbitConnection};
+pub use properties::reply_to_of;
 pub use topology::declare_topology;
 
 /// `backon` decides retryability from the error value alone, so the publish
@@ -154,6 +157,7 @@ pub struct RabbitMQDelivery {
     delivery_tag: u64,
     retry_attempt: u32,
     priority: Option<u8>,
+    reply_to: Option<ReplyTo>,
 }
 
 impl MessageQueueDeliveryTrait for RabbitMQDelivery {
@@ -175,6 +179,10 @@ impl MessageQueueDeliveryTrait for RabbitMQDelivery {
 
     fn priority(&self) -> Option<u8> {
         self.priority
+    }
+
+    fn reply_to(&self) -> Option<ReplyTo> {
+        self.reply_to.clone()
     }
 }
 
@@ -203,6 +211,7 @@ impl MessageQueueReceiverTrait for RabbitMQReceiver {
                 delivery_tag: delivery.delivery_tag,
                 retry_attempt: retry_attempt_of(&delivery.properties),
                 priority: *delivery.properties.priority(),
+                reply_to: reply_to_of(&delivery.properties),
             })))
         } else {
             None
@@ -246,6 +255,19 @@ impl RabbitMQ {
         self.replies
             .request(queue, payload, priority, deadline)
             .await
+    }
+
+    /// Publishes `payload` to `queue` over direct reply-to and returns without waiting for the
+    /// reply, so one caller can wait on many. The message never expires: the consumer takes
+    /// every request and decides what a stale one comes to.
+    #[cfg_attr(not(feature = "signals"), allow(dead_code))]
+    pub async fn send_request(
+        &self,
+        queue: &str,
+        payload: &[u8],
+        priority: u8,
+    ) -> anyhow::Result<PendingRequest> {
+        self.replies.send(queue, payload, priority).await
     }
 
     /// `None` on producer-only pods.
@@ -382,6 +404,13 @@ impl MessageQueueTrait for RabbitMQ {
             retry_properties(ttl_ms, attempt, priority),
         )
         .await
+    }
+
+    /// The default exchange routes on the address itself, a direct reply-to one or
+    /// a queue's name.
+    async fn publish_reply(&self, message: &[u8], reply_to: &ReplyTo) -> anyhow::Result<()> {
+        self.publish_inner(message, "", &reply_to.to, reply_properties(reply_to))
+            .await
     }
 
     async fn get_receiver(
