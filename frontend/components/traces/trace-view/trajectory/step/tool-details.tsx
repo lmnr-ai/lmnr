@@ -52,15 +52,24 @@ const Arguments = ({ args }: { args: unknown }) => {
 /** An opened call: all its arguments, and its whole output. */
 export default function ToolDetails({ item, onClose }: ToolDetailsProps) {
   const message = useMessageContent(item.llmSpanId);
-  const { data, error, isLoading } = useToolOutput(item);
-  const output = data?.output;
+  const result = useToolOutput(item);
+  const output = result.data?.output;
   const loaded = item.index === undefined ? undefined : message.data?.calls[item.index];
-  // Until the arguments load, or for a call this trace only received, the start of them.
+  // For a call this trace only received, the start of them.
   const args = loaded ?? item.input;
   const isEmpty = isPlainObject(args) && Object.keys(args as object).length === 0;
+  // Both at once: the details come in finished. The placeholder is for a slow load only. Keyed apart, or the details
+  // would take over its element, and with it a fade that has already run.
+  if (message.isLoading || result.isLoading) {
+    return (
+      <div key="loading" className="animate-in fade-in fill-mode-backwards delay-200">
+        <Skeleton className="my-1 h-3 w-60 max-w-[60%]" />
+      </div>
+    );
+  }
   return (
     // From under the arrow, not the tool's name: as far from the card on the left as on the right.
-    <div className="mb-1 -ml-4.5">
+    <div key="details" className="mb-1 -ml-4.5 animate-in fade-in duration-300">
       {/* Darker than whatever card it sits in, in both themes, so it reads as pressed in. */}
       <div className="overflow-clip rounded-md border bg-black/25 light:bg-foreground/[0.05]">
         {args && !isEmpty ? (
@@ -73,12 +82,10 @@ export default function ToolDetails({ item, onClose }: ToolDetailsProps) {
           // About 4 characters per token.
           note={item.outputLength ? `~${formatTokensCompact(Math.ceil(item.outputLength / 4))} tokens` : undefined}
         >
-          {isLoading ? (
-            <Skeleton className="my-1 h-3 w-60 max-w-[60%]" />
+          {output ? (
+            <JsonText text={output} />
           ) : (
-            (output && <JsonText text={output} />) || (
-              <span className="text-muted-foreground">{error ? "Could not load the output." : "No output."}</span>
-            )
+            <span className="text-muted-foreground">{result.error ? "Could not load the output." : "No output."}</span>
           )}
         </Section>
       </div>
