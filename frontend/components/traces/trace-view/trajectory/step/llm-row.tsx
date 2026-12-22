@@ -17,17 +17,19 @@ interface LlmRowViewProps {
   onOpen: () => void;
 }
 
-/** An LLM call: a quiet line with its model and numbers, which opens it, then its thinking and what it wrote. */
+/** An LLM call: a line with its model and numbers, which opens it, then its thinking and what it wrote. */
 export default function LlmRowView({ llm: { item, span }, onOpen }: LlmRowViewProps) {
   const [open, toggle] = useOpenRow(item.key);
   return (
     <>
       <div
         onClick={onOpen}
-        className="flex min-w-0 cursor-pointer items-center gap-2 rounded-t-lg bg-foreground/[0.04] px-3 py-1.5 text-muted-foreground transition-colors hover:text-foreground"
+        className="flex min-w-0 cursor-pointer items-center gap-2 rounded-t-lg bg-foreground/[0.04] px-3 py-1.5 transition-colors hover:bg-foreground/[0.07]"
       >
         <RowIcon type={SpanType.LLM} status={span?.status} />
-        <span className="min-w-0 truncate text-xs">{span ? getSpanDisplayName(span) : "Assistant"}</span>
+        <span className="min-w-0 truncate text-xs text-foreground">
+          {span ? getSpanDisplayName(span) : "Assistant"}
+        </span>
         <div className="ml-auto shrink-0">
           <SpanStats span={span} />
         </div>
