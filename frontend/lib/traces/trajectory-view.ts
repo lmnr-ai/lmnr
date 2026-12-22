@@ -205,13 +205,12 @@ export const buildTrajectoryItems = (rows: TrajectoryMessageRow[], steps: Trajec
   for (const segment of segmentsOf(rows)) {
     const { spanId, isOutput, position, messageIndex, role: storedRole, message } = segment[0];
     if (message === "") {
-      const note = { spanId, position, text: TOO_LARGE };
-      if (isOutput && !stepsBySpan.has(spanId) && !emitted.has(spanId)) {
-        emitted.add(spanId);
-        items.push({ kind: "llm", key: spanId, reasoning: null, isOutput, ...note });
-      } else if (!isOutput && storedRole === "user") {
-        items.push({ kind: "user", key: `${spanId}:${messageIndex}`, ...note });
-      }
+      if (storedRole === "tool" || (isOutput && (stepsBySpan.has(spanId) || emitted.has(spanId)))) continue;
+      if (isOutput) emitted.add(spanId);
+      const note = { key: isOutput ? spanId : `${spanId}:${messageIndex}`, spanId, position, text: TOO_LARGE };
+      items.push(
+        storedRole === "assistant" ? { kind: "llm", reasoning: null, isOutput, ...note } : { kind: "user", ...note }
+      );
       continue;
     }
     if (isOutput) {
