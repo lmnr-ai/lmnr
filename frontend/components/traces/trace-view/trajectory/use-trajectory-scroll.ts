@@ -1,5 +1,5 @@
 import { type Virtualizer } from "@tanstack/react-virtual";
-import { useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { shallow } from "zustand/shallow";
 
 import { type TraceViewSpan, useTraceViewBaseStore } from "@/components/traces/trace-view/store/base";
@@ -11,14 +11,15 @@ import {
 
 const rowTimes = (row: ViewRow, spansById: Map<string, TraceViewSpan>): [string, string] | undefined => {
   if (row.type === "group") return [row.group.startTime, row.group.endTime];
-  const spanId = stepTimeSpanId(row);
-  const span = spanId ? spansById.get(spanId) : undefined;
+  const span = spansById.get(stepTimeSpanId(row) ?? "");
   return span ? [span.startTime, span.endTime] : undefined;
 };
 
 /**
  * Keeps the list and the rest of the trace view in step: scrolls to the selected span's row (or its collapsed group),
- * to a group picked in the timeline, and reports the time range on screen to the timeline.
+ * to a group picked in the timeline, and reports the time range on screen to the timeline. A span clicked in the list
+ * itself (passed to the returned callback) leaves the list where it is: a tool or a subagent selects its caller, whose
+ * row may be off screen.
  */
 export const useTrajectoryScroll = (
   rows: ViewRow[],
@@ -42,9 +43,16 @@ export const useTrajectoryScroll = (
     return index >= 0 ? index : rows.findIndex((row) => row.type === "group" && row.spanIds.has(selectedSpanId));
   }, [rows, selectedSpanId]);
 
+  // Once per selection: the row's index also changes when a subagent above it folds or unfolds.
+  const scrolledToSpanId = useRef<string>(undefined);
+  const clickedSpanId = useRef<string>(undefined);
   useEffect(() => {
-    if (ready && selectedRowIndex >= 0) virtualizer.scrollToIndex(selectedRowIndex, { align: "auto" });
-  }, [selectedRowIndex, virtualizer, ready]);
+    if (!ready || selectedRowIndex < 0 || scrolledToSpanId.current === selectedSpanId) return;
+    scrolledToSpanId.current = selectedSpanId;
+    const isClicked = clickedSpanId.current === selectedSpanId;
+    clickedSpanId.current = undefined;
+    if (!isClicked) virtualizer.scrollToIndex(selectedRowIndex, { align: "auto" });
+  }, [selectedSpanId, selectedRowIndex, virtualizer, ready]);
 
   useEffect(() => {
     if (!scrollToGroupId || !ready) return;
@@ -71,4 +79,8 @@ export const useTrajectoryScroll = (
   }, [items, rows, spansById, scrollOffset, viewportHeight]);
 
   useReportVisibleTimeRange({ start, end, setTimeRange: setScrollTimeRange });
+
+  return useCallback((spanId: string) => {
+    clickedSpanId.current = spanId;
+  }, []);
 };

@@ -1,63 +1,52 @@
-import { Bot, ChevronRight } from "lucide-react";
 import { memo } from "react";
 
-import { SpanStatsShield } from "@/components/traces/trace-view/span-stats-shield";
 import { type GroupRow } from "@/components/traces/trace-view/trajectory/build-steps";
-import LabeledText from "@/components/traces/trace-view/trajectory/subagent/labeled-text";
-import { cn } from "@/lib/utils";
+import { plainText } from "@/components/traces/trace-view/trajectory/plain-text";
+import BlockSlice from "@/components/traces/trace-view/trajectory/step/block-slice";
+import DisclosureRow from "@/components/traces/trace-view/trajectory/step/disclosure-row";
+import SpanStats from "@/components/traces/trace-view/trajectory/step/span-stats";
+import SubagentIcon from "@/components/traces/trace-view/trajectory/subagent/icon";
+import SubagentTitle from "@/components/traces/trace-view/trajectory/subagent/title";
 
 interface SubagentRowProps {
   row: GroupRow;
   collapsed: boolean;
   selected: boolean;
+  /** The selected span is in the block this row is part of. */
+  blockSelected: boolean;
   onToggleGroup: (groupId: string) => void;
-  onSelectSpanId: (spanId: string) => void;
 }
 
 /**
- * A subagent, drawn like the tool call that spawned it: its name and totals, and while folded, its input and result.
- * A click selects the call's span (it holds the result) and folds or unfolds the subagent's steps.
+ * A subagent in place of the call that spawned it, in that call's card: its title, its totals, and while folded its
+ * result. A click unfolds its steps inside the card.
  */
-function SubagentRow({ row, collapsed, selected, onToggleGroup, onSelectSpanId }: SubagentRowProps) {
-  const { group, call } = row;
-  // Calls' arguments load with the previews. Without a spawning call, the task the subagent was given; without text
-  // at the end, the call it ended with (a hand-back tool carries the report).
-  const input = call ? call.item.input : row.input;
-  const output = row.output ?? (row.outputCall ? row.outputCall.input : null);
+function SubagentRow({ row, collapsed, selected, blockSelected, onToggleGroup }: SubagentRowProps) {
+  const { group } = row;
+  // A hand-back tool carries the report of a subagent that ends on a call.
+  const output = row.output ?? row.outputCall?.input;
+  const toggle = () => onToggleGroup(group.groupId);
   return (
-    <div
-      onClick={() => {
-        if (call?.item.spanId) onSelectSpanId(call.item.spanId);
-        onToggleGroup(group.groupId);
-      }}
-      className={cn(
-        "mr-1 flex cursor-pointer flex-col gap-1 rounded-md bg-emphasis-1 px-1.5 py-1.5 transition-colors hover:bg-emphasis-2",
-        selected && "bg-primary/10 hover:bg-primary/15"
-      )}
-    >
-      <div className="flex min-w-0 items-center gap-2">
-        <Bot size={13} className="shrink-0 text-subagent" />
-        <span className="min-w-0 truncate text-[13px]">{group.name}</span>
-        <div className="ml-auto flex shrink-0 items-center gap-1 text-muted-foreground">
-          <SpanStatsShield
-            variant="inline"
-            startTime={group.startTime}
-            endTime={group.endTime}
-            inputTokens={group.inputTokens}
-            outputTokens={group.outputTokens}
-            cost={group.totalCost}
-            cacheReadInputTokens={group.cacheReadInputTokens}
-          />
-          <ChevronRight size={13} className={cn("transition-transform", !collapsed && "rotate-90")} />
-        </div>
-      </div>
-      {collapsed && (
-        <>
-          <LabeledText label="In" text={input} />
-          <LabeledText label="Out" text={output} />
-        </>
-      )}
-    </div>
+    <>
+      {row.block?.starts && <div className="h-7" />}
+      <BlockSlice slice={row.block} selected={blockSelected} expanded={!collapsed}>
+        {/* The steps' guide line starts at the icon. */}
+        {!collapsed && <span className="absolute bottom-0 left-[15px] top-7 w-0.5 bg-subagent/60" />}
+        <DisclosureRow
+          icon={<SubagentIcon />}
+          label="steps"
+          open={!collapsed}
+          onToggle={toggle}
+          selected={selected}
+          title={<SubagentTitle row={row} />}
+          stats={<SpanStats span={group} />}
+        >
+          {collapsed && output && (
+            <p className="line-clamp-2 min-w-0 text-[13px] text-secondary-foreground/95">{plainText(output)}</p>
+          )}
+        </DisclosureRow>
+      </BlockSlice>
+    </>
   );
 }
 

@@ -3,15 +3,17 @@ import { memo, useCallback, useMemo, useRef } from "react";
 import { shallow } from "zustand/shallow";
 
 import { type TraceViewSpan, useTraceViewBaseStore } from "@/components/traces/trace-view/store/base";
+import { buildBlocks } from "@/components/traces/trace-view/trajectory/build-blocks";
 import { buildTrajectoryRows } from "@/components/traces/trace-view/trajectory/build-rows";
-import { buildStepRows, type ViewRow } from "@/components/traces/trace-view/trajectory/build-steps";
+import {
+  buildStepRows,
+  isChildRow,
+  isRowOfSpan,
+  type ViewRow,
+} from "@/components/traces/trace-view/trajectory/build-steps";
 import TrajectoryEmptyState, { TrajectoryPlaceholder } from "@/components/traces/trace-view/trajectory/empty-state";
 import TrajectoryListRow from "@/components/traces/trace-view/trajectory/list-row";
 import { useOpenMessage } from "@/components/traces/trace-view/trajectory/use-open-message";
-import {
-  useOnScreenPreviews,
-  useTrajectoryPreviews,
-} from "@/components/traces/trace-view/trajectory/use-trajectory-previews";
 import { useTrajectoryScroll } from "@/components/traces/trace-view/trajectory/use-trajectory-scroll";
 import {
   useTrackTrajectoryViewed,
@@ -20,10 +22,8 @@ import {
 import { useStickyGroupRange } from "@/components/traces/trace-view/use-sticky-group-range";
 import { Skeleton } from "@/components/ui/skeleton";
 import { track } from "@/lib/posthog";
-import { withPreviews } from "@/lib/traces/trajectory-view";
 
-const ROW_ESTIMATES: Record<ViewRow["type"], number> = { group: 100, step: 180 };
-const isChildRow = (row: ViewRow) => row.type === "step" && !!row.groupId;
+const ROW_ESTIMATES: Record<ViewRow["type"], number> = { group: 80, step: 110 };
 
 /** The trace as a conversation: user messages, each LLM call's output, and the tool calls it made. */
 const Trajectory = ({
@@ -48,15 +48,17 @@ const Trajectory = ({
       shallow
     );
   const { items, error, isLoading, active } = useTrajectoryView(trace?.id, spans, isSpansLoading, isShared);
-  const { previews, request: requestPreviews } = useTrajectoryPreviews(trace?.id, isShared);
-  const shownItems = useMemo(() => (items ? withPreviews(items, previews) : items), [items, previews]);
 
   const spansById = useMemo(() => new Map(spans.map((span) => [span.spanId, span])), [spans]);
-  const rows = useMemo(
-    () => (shownItems ? buildTrajectoryRows(shownItems, spans, visibleSpanIds, expandedGroups) : []),
-    [shownItems, spans, visibleSpanIds, expandedGroups]
+  const viewRows = useMemo(
+    () => (items ? buildBlocks(buildStepRows(buildTrajectoryRows(items, spans, visibleSpanIds, expandedGroups))) : []),
+    [items, spans, visibleSpanIds, expandedGroups]
   );
-  const viewRows = useMemo(() => buildStepRows(rows), [rows]);
+
+  const selectedBlock = useMemo(
+    () => (selectedSpanId ? viewRows.find((row) => isRowOfSpan(row, selectedSpanId))?.block?.key : undefined),
+    [viewRows, selectedSpanId]
+  );
 
   useTrackTrajectoryViewed(trace?.id, items, isShared);
 
@@ -70,30 +72,36 @@ const Trajectory = ({
     getScrollElement: () => scrollRef.current,
     estimateSize: (index) => ROW_ESTIMATES[viewRows[index]?.type ?? "step"],
     getItemKey: (index) => viewRows[index]?.key ?? index,
-    overscan: 20,
+    overscan: 8,
     paddingEnd: 64,
     rangeExtractor,
   });
-  useTrajectoryScroll(viewRows, virtualizer, spansById, !isSpansLoading && !!items);
-
-  useOnScreenPreviews(virtualizer, viewRows, spansById, requestPreviews);
+  const markClicked = useTrajectoryScroll(viewRows, virtualizer, spansById, !isSpansLoading && !!items);
 
   const selectSpanId = useCallback(
     (spanId: string) => {
       const span = spansById.get(spanId);
       if (!span || span.pending) return false;
+      markClicked(spanId);
       onSpanSelect(span);
       return true;
     },
-    [spansById, onSpanSelect]
+    [spansById, onSpanSelect, markClicked]
   );
   const openMessage = useOpenMessage(selectSpanId);
   const handleToggleGroup = useCallback(
     (groupId: string) => {
-      track("traces", "subagent_group_toggled", { expanded: !expandedGroups.has(groupId), view: "trajectory" });
+      const isExpanded = expandedGroups.has(groupId);
+      track("traces", "subagent_group_toggled", { expanded: !isExpanded, view: "trajectory" });
+      // Folded from its pinned header: back to where the header sits, or the list is left past the folded steps.
+      const index = viewRows.findIndex((row) => row.type === "group" && row.group.groupId === groupId);
+      const start = virtualizer.measurementsCache[index]?.start;
+      if (isExpanded && start !== undefined && scrollRef.current && scrollRef.current.scrollTop > start) {
+        scrollRef.current.scrollTop = start;
+      }
       toggleGroup(groupId);
     },
-    [expandedGroups, toggleGroup]
+    [expandedGroups, toggleGroup, viewRows, virtualizer]
   );
 
   const hasLlmCalls = useMemo(() => spans.some((s) => s.spanType === "LLM" || s.spanType === "CACHED"), [spans]);
@@ -105,18 +113,20 @@ const Trajectory = ({
   if (items.length === 0) {
     return <TrajectoryEmptyState message="The messages of this trace are no longer stored." switchTo="tree" />;
   }
-  if (rows.length === 0) return <TrajectoryEmptyState message="No messages match the selected spans." />;
+  if (viewRows.length === 0) return <TrajectoryEmptyState message="No messages match the selected spans." />;
 
   const virtualItems = virtualizer.getVirtualItems();
   return (
     <div
       ref={scrollRef}
-      className="grow h-full w-full styled-scrollbar scrollbar-gutter-stable overflow-x-hidden relative"
+      // As far from the sides as the header's content, 8px: on the right, 6px of that is the scrollbar, whose width only
+      // counts without a `scrollbar-color`.
+      className="grow h-full w-full pl-2 pr-0.5 styled-scrollbar [scrollbar-color:auto]! scrollbar-gutter-stable overflow-x-hidden relative"
       style={{ overflowY: "auto", overflowX: "hidden", contain: "strict", overflowAnchor: "none" }}
     >
       {/* No rows until the scroller is measured (SSR); the placeholder stays inside the ref'd scroller. */}
       {virtualItems.length === 0 ? (
-        <div className="flex flex-col gap-2 w-full px-3 py-2">
+        <div className="flex flex-col gap-2 w-full py-2">
           <Skeleton className="h-6 w-full" />
           <Skeleton className="h-60 w-full" />
         </div>
@@ -133,8 +143,8 @@ const Trajectory = ({
                 sticky={isActiveSticky(virtualRow.index)}
                 collapsed={row.type === "group" && !expandedGroups.has(row.group.groupId)}
                 selectedSpanId={selectedSpanId}
+                blockSelected={!!selectedBlock && row.block?.key === selectedBlock}
                 measureElement={virtualizer.measureElement}
-                onSelectSpanId={selectSpanId}
                 onOpenMessage={openMessage}
                 onToggleGroup={handleToggleGroup}
               />

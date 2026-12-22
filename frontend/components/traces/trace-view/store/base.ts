@@ -142,6 +142,8 @@ interface BaseTraceViewState {
 
   // Transcript mode: IDs of groups the user has expanded
   transcriptExpandedGroups: Set<string>;
+  /** Rows open in the trajectory. Its list unmounts them as they scroll away, so they cannot keep this themselves. */
+  trajectoryOpenRows: Set<string>;
 
   /** One-shot scroll request: timeline click → transcript scrolls to group header. */
   scrollToGroupId: string | null;
@@ -189,6 +191,7 @@ interface BaseTraceViewActions {
   setActiveSignalTabId: (id: string | null) => void;
 
   toggleTranscriptGroup: (groupId: string) => void;
+  toggleTrajectoryRow: (key: string) => void;
   requestScrollToGroup: (groupId: string) => void;
   consumeScrollToGroup: () => void;
   bumpMessageLink: () => void;
@@ -258,6 +261,7 @@ export function createBaseTraceViewSlice<T extends BaseTraceViewStore>(
 
     // Transcript mode: IDs of groups the user has expanded (all collapsed by default)
     transcriptExpandedGroups: new Set<string>(),
+    trajectoryOpenRows: new Set<string>(),
     scrollToGroupId: null,
     messageLinkNonce: 0,
 
@@ -317,6 +321,12 @@ export function createBaseTraceViewSlice<T extends BaseTraceViewStore>(
         next.add(groupId);
       }
       set({ transcriptExpandedGroups: next } as Partial<T>);
+    },
+
+    toggleTrajectoryRow: (key: string) => {
+      const next = new Set(get().trajectoryOpenRows);
+      if (!next.delete(key)) next.add(key);
+      set({ trajectoryOpenRows: next } as Partial<T>);
     },
 
     requestScrollToGroup: (groupId: string) => set({ scrollToGroupId: groupId } as Partial<T>),

@@ -1,7 +1,7 @@
-import { ChevronDown, ChevronUp } from "lucide-react";
-import { type CSSProperties, useLayoutEffect, useRef, useState } from "react";
+import { type CSSProperties, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 import Markdown from "@/components/traces/trace-view/transcript/markdown";
+import ShowMoreButton from "@/components/traces/trace-view/transcript/show-more-button";
 import { cn } from "@/lib/utils";
 
 interface CollapsedTextWithMoreProps {
@@ -11,6 +11,11 @@ interface CollapsedTextWithMoreProps {
   className?: string;
   /** Show the text as written (tool output, code) instead of rendering it as markdown. */
   plain?: boolean;
+  /** Whether the text is open, when the caller keeps track of it. */
+  expanded?: boolean;
+  onToggle?: () => void;
+  /** Shown in place of `text` once open, when `text` is only a part of it. */
+  fullText?: ReactNode;
 }
 
 export function CollapsedTextWithMore({
@@ -19,17 +24,23 @@ export function CollapsedTextWithMore({
   maxLines = 4,
   className,
   plain = false,
+  expanded,
+  onToggle,
+  fullText,
 }: CollapsedTextWithMoreProps) {
-  const [isExpanded, setIsExpanded] = useState(false);
-  const [isOverflowing, setIsOverflowing] = useState(false);
-  const rootRef = useRef<HTMLDivElement>(null);
+  const [ownExpanded, setOwnExpanded] = useState(false);
+  const isExpanded = expanded ?? ownExpanded;
+  const toggleExpanded = onToggle ?? (() => setOwnExpanded(!ownExpanded));
+  // Text that mounts open was opened before a virtual list unmounted it, so it did overflow.
+  const [isOverflowing, setIsOverflowing] = useState(isExpanded);
   const contentRef = useRef<HTMLDivElement>(null);
 
   // Rendered markdown can lay out asynchronously (fonts, mermaid, etc.), so
   // re-measure on every content change rather than only once on mount.
   useLayoutEffect(() => {
     const el = contentRef.current;
-    if (!el) return;
+    // Open text never overflows. What it did while folded still holds, and keeps the button in place as it folds.
+    if (!el || isExpanded) return;
 
     const measure = () => setIsOverflowing(el.scrollHeight > el.clientHeight + 1);
     measure();
@@ -37,7 +48,7 @@ export function CollapsedTextWithMore({
     const resizeObserver = new ResizeObserver(measure);
     resizeObserver.observe(el);
     return () => resizeObserver.disconnect();
-  }, [text, maxLines]);
+  }, [text, maxLines, isExpanded]);
 
   // Whole lines with an ellipsis; the height cap covers blocks line-clamp counts no lines in (code block wrappers).
   const collapsedStyle: CSSProperties = {
@@ -48,9 +59,11 @@ export function CollapsedTextWithMore({
   };
 
   return (
-    <div ref={rootRef} className={cn("text-[13px] text-secondary-foreground/95 break-words", className)}>
+    <div className={cn("text-[13px] text-secondary-foreground/95 break-words", className)}>
       <div ref={contentRef} className="overflow-hidden" style={isExpanded ? undefined : collapsedStyle}>
-        {plain ? (
+        {isExpanded && fullText ? (
+          fullText
+        ) : plain ? (
           <div className="whitespace-pre-wrap font-mono text-xs" style={{ lineHeight: `${lineHeight + 4}px` }}>
             {text}
           </div>
@@ -58,28 +71,8 @@ export function CollapsedTextWithMore({
           <Markdown output={text} className="text-inherit [&_*]:!text-[13px]" contentClassName="pb-0" />
         )}
       </div>
-      {(isOverflowing || isExpanded) && (
-        <button
-          className={cn(
-            "mt-1 flex h-6 cursor-pointer items-center gap-1 rounded-md px-1.5 text-xs text-muted-foreground transition-colors hover:bg-emphasis-2 hover:text-foreground",
-            // Stays on screen while a long message is open, so it can be closed from anywhere in it.
-            isExpanded &&
-              "sticky bottom-2 border bg-surface-up-3 text-secondary-foreground shadow-sm hover:bg-surface-up-4"
-          )}
-          onClick={(e) => {
-            e.stopPropagation();
-            if (isExpanded) {
-              // Two frames: after the list re-measures the shorter row, bring its top back into view.
-              requestAnimationFrame(() =>
-                requestAnimationFrame(() => rootRef.current?.scrollIntoView({ block: "nearest" }))
-              );
-            }
-            setIsExpanded((v) => !v);
-          }}
-        >
-          {isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-          {isExpanded ? "Show less" : "Show more"}
-        </button>
+      {(isOverflowing || isExpanded || !!fullText) && (
+        <ShowMoreButton expanded={isExpanded} onToggle={toggleExpanded} />
       )}
     </div>
   );

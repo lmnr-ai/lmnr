@@ -1,4 +1,13 @@
-import { ChevronDown, Eye, EyeOff, LayoutTemplate, List, ListTree, type LucideIcon, Route } from "lucide-react";
+import {
+  ChevronDown,
+  Eye,
+  EyeOff,
+  LayoutTemplate,
+  List,
+  ListTree,
+  type LucideIcon,
+  StretchHorizontal,
+} from "lucide-react";
 
 import { Button } from "@/components/ui/button.tsx";
 import {
@@ -11,10 +20,10 @@ import { cn } from "@/lib/utils.ts";
 
 export type ViewTab = "tree" | "transcript" | "trajectory" | "custom";
 
-const viewOptions: Record<ViewTab, { icon: LucideIcon; label: string }> = {
+export const viewOptions: Record<ViewTab, { icon: LucideIcon; label: string }> = {
   tree: { icon: ListTree, label: "Tree" },
   transcript: { icon: List, label: "Transcript" },
-  trajectory: { icon: Route, label: "Trajectory" },
+  trajectory: { icon: StretchHorizontal, label: "Trajectory" },
   custom: { icon: LayoutTemplate, label: "Custom" },
 };
 

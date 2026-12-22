@@ -1,13 +1,18 @@
+import { sortBy } from "lodash";
+
 import { tryHeuristicPreview } from "@/lib/actions/spans/previews/heuristic";
 import { processMessages } from "@/lib/spans/process-messages";
 import { canonicalRole, normalizeSpanPayload } from "@/lib/spans/turn";
 import { normalizeMessage, preview, type TurnPart } from "@/lib/spans/turn-parts";
 import {
-  argsPreview,
+  argsOf,
+  argsStart,
   callKey,
   clip,
   joinText,
+  outputRowsOf,
   TEXT_LENGTH,
+  type TrajectoryLlmSpan,
   type TrajectoryStep,
   type TrajectoryToolCall,
   tryParse,
@@ -33,6 +38,8 @@ export interface TrajectoryUserItem {
   /** Index in that span's input, which the span view links as `#input-N`; unset when it is not known. */
   position?: number;
   text: string;
+  /** The text is cut: opening it loads all of it. */
+  isPartial?: boolean;
 }
 
 export interface TrajectoryLlmItem {
@@ -41,15 +48,19 @@ export interface TrajectoryLlmItem {
   spanId: string;
   /** null when the LLM only called tools. */
   text: string | null;
-  /** The model's thinking, kept only when it wrote no text. */
+  /** The start of the model's thinking. */
   reasoning: string | null;
+  /** The text is cut: opening it loads all of it. */
+  isPartial?: boolean;
+  /** The thinking is cut: opening it loads all of it. */
+  isReasoningPartial?: boolean;
   /** False for an assistant turn the trace only received as input, e.g. an earlier turn of its session. */
   isOutput: boolean;
-  /** For an input-side turn: its index in the span's input, as on user items. */
+  /** Its index in the span's input (an input-side turn, as on user items) or where its output starts. */
   position?: number;
 }
 
-/** A tool call; its result is on the TOOL span, so the view does not carry it. */
+/** A tool call, with its result when the trajectory holds one. */
 export interface TrajectoryToolItem {
   kind: "tool";
   key: string;
@@ -58,13 +69,17 @@ export interface TrajectoryToolItem {
   /** The TOOL span that ran the call. */
   spanId?: string;
   name: string;
-  /**
-   * The call's arguments. An output's calls come without them: the previews request renders them (`withPreviews`),
-   * and "" means it returned none. Unset means not loaded yet.
-   */
-  input?: string;
-  /** For an output's call, its index in that output, which the previews request names it by. */
+  /** The start of its arguments; all of them load when the call opens. */
+  input: string;
+  /** For an output's call, its index in that output, to find its arguments by. */
   index?: number;
+  /** What the model said the call is for, and the kind of agent it asked for: the title when it starts a subagent. */
+  description?: string;
+  agentType?: string;
+  /** The provider's id of the call, which its result carries. */
+  callId?: string;
+  /** The size of the TOOL span's output in characters. The output itself loads when the call opens. */
+  outputLength?: number;
 }
 
 export type TrajectoryItem = TrajectoryUserItem | TrajectoryLlmItem | TrajectoryToolItem;
@@ -74,14 +89,55 @@ export interface TrajectoryView {
 }
 
 const USER_TEXT_LENGTH = 4000;
+const DESCRIPTION_LENGTH = 200;
+const TOO_LARGE = "This message is too large to show here. Click to open it.";
+
+/** What a row holds of an LLM call's text and thinking: the start of long ones. */
+const startOfMessage = (text: string | null, reasoning: string | null) => ({
+  text: text && clip(text, TEXT_LENGTH),
+  reasoning: reasoning && clip(reasoning, TEXT_LENGTH),
+  ...(text && text.length > TEXT_LENGTH && { isPartial: true }),
+  ...(reasoning && reasoning.length > TEXT_LENGTH && { isReasoningPartial: true }),
+});
+
+/**
+ * Adds the outputs that repeat an earlier message word for word (a lead passing on its subagent's answer): the
+ * trajectory keeps such a message once, under the span that wrote it first. Each goes before the first message of a
+ * later span.
+ */
+export const withRepeatedOutputs = (
+  rows: TrajectoryMessageRow[],
+  repeated: { spanId: string; output: string }[],
+  llmSpans: TrajectoryLlmSpan[]
+): TrajectoryMessageRow[] => {
+  const startTimes = new Map(llmSpans.map((span) => [span.spanId, span.startTime]));
+  const startOf = (spanId: string) => startTimes.get(spanId) ?? -Infinity;
+  const out = [...rows];
+  for (const { spanId, output } of sortBy(repeated, (r) => startOf(r.spanId))) {
+    const later = out.findIndex((row) => startOf(row.spanId) > startOf(spanId));
+    out.splice(
+      later < 0 ? out.length : later,
+      0,
+      ...outputRowsOf(spanId, output).map((row) => ({
+        ...row,
+        messageIndex: -1,
+        isOutput: true,
+        role: "assistant",
+      }))
+    );
+  }
+  return out;
+};
 
 /** Consecutive messages of one span and side, parsed together: detection needs the whole payload. */
 const segmentsOf = (rows: TrajectoryMessageRow[]) => {
   const segments: TrajectoryMessageRow[][] = [];
   for (const row of rows) {
-    if (row.message === "null" || row.message === "") continue;
+    if (row.message === "null") continue;
     const last = segments.at(-1);
-    if (last && last[0].spanId === row.spanId && last[0].isOutput === row.isOutput) last.push(row);
+    // A message too large to read stands alone.
+    const isRead = row.message !== "" && last?.[0].message !== "";
+    if (last && isRead && last[0].spanId === row.spanId && last[0].isOutput === row.isOutput) last.push(row);
     else segments.push([row]);
   }
   return segments;
@@ -89,22 +145,23 @@ const segmentsOf = (rows: TrajectoryMessageRow[]) => {
 
 /**
  * The trajectory view's rows, in conversation order: user messages, each LLM call's output, and each tool call right
- * after the output that made it. Outputs come from `steps` (calls linked to their TOOL spans) as raw text and their
- * calls without arguments; `withPreviews` fills in the rendered text once the previews request returns. Inputs are what the
- * query keeps of each span's new
- * input: user turns and assistant turns the call was sent (a prefill). Tool results are skipped: spans stored before
- * message roles carry them as `user` messages, so the query's role filter alone does not drop them.
+ * after the output that made it. Outputs come from `steps` (calls linked to their TOOL spans). Inputs are
+ * what the query keeps of each span's new input: user turns and assistant turns the call was sent (a prefill). Tool results are left out, also where they came
+ * in a user message.
  */
 export const buildTrajectoryItems = (rows: TrajectoryMessageRow[], steps: TrajectoryStep[]): TrajectoryItem[] => {
   const stepsBySpan = new Map(steps.map((step) => [step.spanId, step]));
   const emitted = new Set<string>();
   const items: TrajectoryItem[] = [];
 
-  const addCall = (key: string, llmSpanId: string, call: TrajectoryToolCall, input?: string, index?: number) => {
-    const item: TrajectoryToolItem = { kind: "tool", key, llmSpanId, name: call.name };
-    if (input) item.input = input;
+  const addCall = (key: string, llmSpanId: string, call: TrajectoryToolCall, index?: number) => {
+    const item: TrajectoryToolItem = { kind: "tool", key, llmSpanId, name: call.name, input: argsStart(call) };
     if (index !== undefined) item.index = index;
     if (call.spanId) item.spanId = call.spanId;
+    if (call.id) item.callId = call.id;
+    const { description, subagent_type: agentType } = argsOf(call) ?? {};
+    if (typeof description === "string" && description) item.description = clip(description, DESCRIPTION_LENGTH);
+    if (typeof agentType === "string" && agentType) item.agentType = agentType;
     items.push(item);
   };
 
@@ -118,37 +175,55 @@ export const buildTrajectoryItems = (rows: TrajectoryMessageRow[], steps: Trajec
     if (role === "tool") return;
     const text = joinText(parts, "text");
     if (role === "assistant") {
-      const reasoning = text ? null : joinText(parts, "reasoning");
+      const reasoning = joinText(parts, "reasoning");
       const calls = parts.filter((part) => part.kind === "tool-call");
       if (text || reasoning || calls.length > 0) {
         items.push({
           kind: "llm",
           key,
           spanId,
-          text: text && clip(text, TEXT_LENGTH),
-          reasoning: reasoning && clip(reasoning, TEXT_LENGTH),
+          ...startOfMessage(text, reasoning),
           isOutput: false,
           position,
         });
       }
-      calls.forEach((call, i) => addCall(`${key}#${i}`, spanId, call, argsPreview(call.args)));
+      calls.forEach((call, i) => addCall(`${key}#${i}`, spanId, call));
     } else if (text && role !== "system") {
-      items.push({ kind: "user", key, spanId, position, text: clip(text, USER_TEXT_LENGTH) });
+      items.push({
+        kind: "user",
+        key,
+        spanId,
+        position,
+        text: clip(text, USER_TEXT_LENGTH),
+        ...(text.length > USER_TEXT_LENGTH && { isPartial: true }),
+      });
     }
   };
 
   for (const segment of segmentsOf(rows)) {
-    const { spanId, isOutput } = segment[0];
+    const { spanId, isOutput, position, messageIndex, role: storedRole, message } = segment[0];
+    if (message === "") {
+      if (storedRole === "tool" || (isOutput && (stepsBySpan.has(spanId) || emitted.has(spanId)))) continue;
+      if (isOutput) emitted.add(spanId);
+      const note = { key: isOutput ? spanId : `${spanId}:${messageIndex}`, spanId, position, text: TOO_LARGE };
+      items.push(
+        storedRole === "assistant" ? { kind: "llm", reasoning: null, isOutput, ...note } : { kind: "user", ...note }
+      );
+      continue;
+    }
     if (isOutput) {
       const step = stepsBySpan.get(spanId);
       if (!step || emitted.has(spanId)) continue;
       emitted.add(spanId);
-      const text = step.text && clip(step.text, TEXT_LENGTH);
-      items.push({ kind: "llm", key: spanId, spanId, text, reasoning: step.reasoning, isOutput: true });
-      step.toolCalls.forEach((call, i) => {
-        const key = callKey(step, i);
-        addCall(key, spanId, call, undefined, i);
+      items.push({
+        kind: "llm",
+        key: spanId,
+        spanId,
+        ...startOfMessage(step.text, step.reasoning),
+        isOutput: true,
+        position,
       });
+      step.toolCalls.forEach((call, i) => addCall(callKey(step, i), spanId, call, i));
       continue;
     }
 
@@ -168,13 +243,3 @@ export const buildTrajectoryItems = (rows: TrajectoryMessageRow[], steps: Trajec
   }
   return items;
 };
-
-/** The items with the rendered text loaded so far (`trajectoryPreviews`, keyed like the items). Others keep identity. */
-export const withPreviews = (items: TrajectoryItem[], previews: Record<string, string>): TrajectoryItem[] =>
-  items.map((item) => {
-    if (!(item.key in previews)) return item;
-    const text = previews[item.key];
-    if (item.kind === "tool" && item.input === undefined) return { ...item, input: text };
-    if (item.kind === "llm" && item.isOutput && item.text && text && text !== item.text) return { ...item, text };
-    return item;
-  });
