@@ -320,10 +320,6 @@ export const aggregateSpanMetrics = (spans: TraceViewSpan[]): TraceViewSpan[] =>
   }
 
   const calculateMetrics = (spanId: string): AggregatedMetrics | null => {
-    if (metricsCache.has(spanId)) {
-      return metricsCache.get(spanId)!;
-    }
-
     const span = spanMap.get(spanId)!;
     const children = childrenMap.get(spanId) || [];
 
@@ -333,7 +329,7 @@ export const aggregateSpanMetrics = (spans: TraceViewSpan[]): TraceViewSpan[] =>
         const cacheTokens = span.cacheReadInputTokens ?? 0;
         const reasoningTkns = span.reasoningTokens ?? 0;
 
-        const metrics = {
+        return {
           inputTokens: span.inputTokens ?? 0,
           outputTokens: span.outputTokens ?? 0,
           totalCost: cost,
@@ -341,10 +337,7 @@ export const aggregateSpanMetrics = (spans: TraceViewSpan[]): TraceViewSpan[] =>
           reasoningTokens: reasoningTkns,
           hasLLMDescendants: true,
         };
-        metricsCache.set(spanId, metrics);
-        return metrics;
       }
-      metricsCache.set(spanId, null);
       return null;
     }
 
@@ -356,7 +349,7 @@ export const aggregateSpanMetrics = (spans: TraceViewSpan[]): TraceViewSpan[] =>
     let hasLLMDescendants = false;
 
     for (const childId of children) {
-      const childMetrics = calculateMetrics(childId);
+      const childMetrics = metricsCache.get(childId);
       if (childMetrics) {
         inputTokens += childMetrics.inputTokens;
         outputTokens += childMetrics.outputTokens;
@@ -368,7 +361,7 @@ export const aggregateSpanMetrics = (spans: TraceViewSpan[]): TraceViewSpan[] =>
     }
 
     if (hasLLMDescendants) {
-      const metrics = {
+      return {
         inputTokens,
         outputTokens,
         totalCost,
@@ -376,16 +369,37 @@ export const aggregateSpanMetrics = (spans: TraceViewSpan[]): TraceViewSpan[] =>
         reasoningTokens,
         hasLLMDescendants: true,
       };
-      metricsCache.set(spanId, metrics);
-      return metrics;
     }
 
-    metricsCache.set(spanId, null);
     return null;
   };
 
+  // Finish each child before its parent without using a call frame per level.
+  const stack: { id: string; expanded: boolean }[] = [];
+  for (const id of spanMap.keys()) {
+    if (metricsCache.has(id)) continue;
+    stack.push({ id, expanded: false });
+    while (stack.length) {
+      const current = stack.pop()!;
+      if (!current.expanded) {
+        if (metricsCache.has(current.id)) continue;
+        const children = childrenMap.get(current.id);
+        if (children) {
+          // A cycle back to an unfinished span contributes no metrics.
+          metricsCache.set(current.id, null);
+          stack.push({ id: current.id, expanded: true });
+          for (const child of children) {
+            stack.push({ id: child, expanded: false });
+          }
+          continue;
+        }
+      }
+      metricsCache.set(current.id, calculateMetrics(current.id));
+    }
+  }
+
   return spans.map((span) => {
-    const metrics = calculateMetrics(span.spanId);
+    const metrics = metricsCache.get(span.spanId);
     return metrics ? { ...span, aggregatedMetrics: metrics } : span;
   });
 };
