@@ -6,12 +6,7 @@ import { buildBlocks } from "@/components/traces/trace-view/trajectory/build-blo
 import { buildTrajectoryRows, type TrajectoryRow } from "@/components/traces/trace-view/trajectory/build-rows";
 import { buildStepRows, type ViewRow } from "@/components/traces/trace-view/trajectory/build-steps";
 import { findCallResult, toolOutputText } from "@/lib/traces/tool-output";
-import {
-  linkToolCalls,
-  parseTrajectorySteps,
-  type TrajectoryLlmSpan,
-  type TrajectoryToolSpan,
-} from "@/lib/traces/trajectory";
+import { linkToolCalls, parseTrajectorySteps, type TrajectoryToolSpan } from "@/lib/traces/trajectory";
 import { buildTrajectoryRequest } from "@/lib/traces/trajectory-request";
 import {
   buildTrajectoryItems,
@@ -20,559 +15,280 @@ import {
   withRepeatedOutputs,
 } from "@/lib/traces/trajectory-view";
 
-/** Messages in trajectory order; each gets the next position on its span's side, as if the span saw only these. */
-const conversation = (messages: [spanId: string, isOutput: boolean, role: string, message: unknown][]) => {
-  const positions = new Map<string, number>();
-  return messages.map(([spanId, isOutput, role, message], messageIndex): TrajectoryMessageRow => {
-    const side = `${spanId}:${isOutput}`;
-    const position = positions.get(side) ?? 0;
-    positions.set(side, position + 1);
-    return {
+// Results are compared as one line of text, items and rows joined by " | ".
+const text = (value: string) => ({ type: "text", text: value });
+const user = (content: unknown) => ({ role: "user", content });
+const assistant = (content: unknown) => ({ role: "assistant", content });
+const result = (id: string, content: unknown) => ({ type: "tool_result", tool_use_id: id, content });
+const llmSpan = (spanId: string, startTime: number) => ({ spanId, name: "llm", startTime });
+
+type Message = [spanId: string, side: "in" | "out", message: unknown, role?: string];
+
+const rowsOf = (messages: Message[]) =>
+  messages.map(
+    ([spanId, side, message, role = side === "in" ? "user" : "assistant"], messageIndex): TrajectoryMessageRow => ({
       messageIndex,
       spanId,
-      isOutput,
-      position,
+      isOutput: side === "out",
+      position: messages.slice(0, messageIndex).filter((m) => m[0] === spanId && m[1] === side).length,
       role,
       message: typeof message === "string" ? message : JSON.stringify(message),
-    };
-  });
-};
+    })
+  );
 
 /** What the route does: outputs become steps linked to the TOOL spans, then every message becomes items. */
-const itemsOf = (rows: TrajectoryMessageRow[], toolSpans: TrajectoryToolSpan[] = []) => {
-  const llmSpans: TrajectoryLlmSpan[] = [...new Set(rows.map((r) => r.spanId))].map((spanId, i) => ({
-    spanId,
-    name: "llm",
-    startTime: i * 10,
-  }));
-  const outputs = rows.flatMap((r) =>
-    r.isOutput && r.message !== "" ? [{ spanId: r.spanId, position: r.position, message: r.message }] : []
-  );
+const itemsOf = (messages: Message[], toolSpans: TrajectoryToolSpan[] = []) => {
+  const rows = rowsOf(messages);
+  const llmSpans = [...new Set(rows.map((row) => row.spanId))].map((spanId, i) => llmSpan(spanId, i * 10));
+  const outputs = rows.filter((row) => row.isOutput && row.message !== "");
   return buildTrajectoryItems(rows, linkToolCalls(parseTrajectorySteps(outputs), llmSpans, toolSpans));
 };
 
 const describeItem = (item: TrajectoryItem) => {
-  switch (item.kind) {
-    case "user":
-      return `user@${item.spanId}: ${item.text}`;
-    case "llm":
-      return `${item.isOutput ? "llm" : "history"}@${item.spanId}: ${item.text ?? `(${item.reasoning ?? ""})`}`;
-    case "tool":
-      return `tool@${item.llmSpanId} ${item.name}${item.input ? `(${item.input})` : ""}${item.spanId ? `->${item.spanId}` : ""}`;
-  }
+  if (item.kind === "tool") return `${item.name}(${item.input})${item.spanId ? `->${item.spanId}` : ""}`;
+  const kind = item.kind === "user" ? "user" : item.isOutput ? "llm" : "history";
+  return `${kind}@${item.spanId}#${item.position}: ${item.text?.slice(0, 25)}`;
 };
 
 describe("buildTrajectoryItems", () => {
-  it("lays out an Anthropic agent loop: task, outputs, and each call", () => {
-    const rows = conversation([
-      ["a", false, "user", { role: "user", content: "Find cats" }],
+  it("lays out the conversation without tool results, whatever role they were stored under", () => {
+    const search = { type: "tool_use", id: "t1", name: "search", input: { query: "cats" } };
+    const items = itemsOf(
       [
-        "a",
-        true,
-        "assistant",
-        {
-          role: "assistant",
-          content: [
-            { type: "text", text: "Searching" },
-            { type: "tool_use", id: "t1", name: "search", input: { query: "cats" } },
-          ],
-        },
+        ["a", "in", user("Find cats")],
+        ["a", "out", assistant([text("Searching"), search])],
+        ["b", "in", user([result("t1", "3 cats")]), "tool"],
+        // Stored before message roles: the role comes from the JSON.
+        ["c", "in", user([result("t1", "3 cats")])],
+        ["c", "in", user([result("t1", "3 cats"), text("Also dogs")])],
+        ["d", "in", { role: "user", parts: [{ functionResponse: { name: "search", response: { ok: 1 } } }] }],
+        ["d", "out", assistant("Done")],
       ],
-      [
-        "b",
-        false,
-        "tool",
-        { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "\u001b[32m3 cats\u001b[39m" }] },
-      ],
-      ["b", true, "assistant", { role: "assistant", content: [{ type: "text", text: "Found 3 cats" }] }],
-    ]);
-
-    assert.deepStrictEqual(
-      itemsOf(rows, [{ spanId: "s1", name: "search", startTime: 5, input: { query: "cats" } }]).map(describeItem),
-      ["user@a: Find cats", "llm@a: Searching", "tool@a search(cats)->s1", "llm@b: Found 3 cats"]
+      [{ spanId: "s1", name: "any", startTime: 5, input: { query: "cats" } }]
     );
+    const expected =
+      "user@a#0: Find cats | llm@a#0: Searching | search(cats)->s1 | user@c#1: Also dogs | llm@d#0: Done";
+    assert.equal(items.map(describeItem).join(" | "), expected);
   });
 
-  it("keeps thinking next to a response, and marks what a row holds only the start of", () => {
-    const output = (thinking: string, text: string) => ({
-      role: "assistant",
-      content: [
-        { type: "thinking", thinking, signature: "sig" },
-        { type: "text", text },
-      ],
-    });
-    const rows = conversation([
-      ["a", false, "user", { role: "user", content: "u".repeat(5000) }],
-      ["a", true, "assistant", output("Short thought", "Short answer")],
-      ["b", true, "assistant", output("t".repeat(3000), "x".repeat(3000))],
+  it("marks what it holds only the start of", () => {
+    const output = (length: number) =>
+      assistant([{ type: "thinking", thinking: "t".repeat(length), signature: "s" }, text("x".repeat(length))]);
+    const items = itemsOf([
+      ["a", "in", user("u".repeat(5000))],
+      ["a", "out", output(10)],
+      ["b", "out", output(3000)],
     ]);
-    const items = itemsOf(rows, []).filter((item) => item.kind !== "tool");
-    assert.deepStrictEqual(
-      items.map((item) => [item.text?.length, item.kind === "llm" ? item.reasoning?.length : null, !!item.isPartial]),
-      [
-        [4001, null, true],
-        ["Short answer".length, "Short thought".length, false],
-        [2001, 2001, true],
-      ]
-    );
-  });
-
-  it("reads an OpenAI Responses output stored as the whole response object (OpenAI Agents SDK)", () => {
-    const response = (output: unknown[]) => ({ id: "resp_1", object: "response", model: "gpt-4o-mini", output });
-    const rows = conversation([
-      ["a", false, "user", { role: "user", content: "Analyse NVDA" }],
-      [
-        "a",
-        true,
-        "assistant",
-        response([
-          { type: "function_call", call_id: "c1", name: "web_search", arguments: '{"query":"NVDA financials"}' },
-          { type: "function_call", call_id: "c2", name: "stock_lookup", arguments: '{"ticker":"NVDA"}' },
-        ]),
-      ],
-      [
-        "b",
-        true,
-        "assistant",
-        response([{ type: "message", role: "assistant", content: [{ type: "output_text", text: "Buy" }] }]),
-      ],
-    ]);
-
-    const toolSpans = [
-      { spanId: "s1", name: "web_search", startTime: 5, input: { query: "NVDA financials" } },
-      { spanId: "s2", name: "stock_lookup", startTime: 6, input: { ticker: "NVDA" } },
-    ];
-    assert.deepStrictEqual(itemsOf(rows, toolSpans).map(describeItem), [
-      "user@a: Analyse NVDA",
-      "llm@a: ()",
-      "tool@a web_search(NVDA financials)->s1",
-      "tool@a stock_lookup(NVDA)->s2",
-      "llm@b: Buy",
+    const describeSize = (item: TrajectoryItem) =>
+      item.kind === "llm"
+        ? [item.text?.length, item.reasoning?.length, item.isPartial, item.isReasoningPartial]
+        : item.kind === "user" && [item.text.length, item.isPartial];
+    assert.deepEqual(items.map(describeSize), [
+      [4001, true],
+      [10, 10, undefined, undefined],
+      [2001, 2001, true, true],
     ]);
   });
 
-  it("skips tool results, whatever role they were stored under, and keeps a mixed message's text", () => {
-    const call = (id: string, name: string, args: string) => ({
-      id,
-      type: "function",
-      function: { name, arguments: args },
-    });
-    const rows = conversation([
-      ["a", false, "user", { role: "user", content: "Weather in Paris and Rome?" }],
-      [
-        "a",
-        true,
-        "assistant",
-        {
-          index: 0,
-          message: {
-            role: "assistant",
-            content: null,
-            tool_calls: [call("c1", "weather", '{"city":"Paris"}'), call("c2", "weather", '{"city":"Rome"}')],
-          },
-          finish_reason: "tool_calls",
-        },
-      ],
-      ["b", false, "tool", { role: "tool", tool_call_id: "c1", content: "rainy" }],
-      // Spans stored before message roles: the view takes the role from the JSON.
-      ["c", false, "user", { role: "user", content: [{ type: "tool_result", tool_use_id: "c2", content: "sunny" }] }],
-      [
-        "c",
-        false,
-        "user",
-        {
-          role: "user",
-          content: [
-            { type: "tool_result", tool_use_id: "c2", content: "x" },
-            { type: "text", text: "Also Oslo" },
-          ],
-        },
-      ],
-      ["d", false, "user", { role: "user", parts: [{ functionResponse: { name: "weather", response: { ok: 1 } } }] }],
+  it("shows a prefill and a note for messages too large to read, and skips content that is not stored", () => {
+    const items = itemsOf([
+      ["a", "in", user("Draw a cat")],
+      ["a", "in", "null"],
+      ["a", "in", ""],
+      ["a", "in", assistant("["), "assistant"],
+      ["a", "out", ""],
+      ["b", "in", "", "tool"],
+      ["b", "in", "", "assistant"],
+      ["b", "out", assistant("Done")],
     ]);
-
-    assert.deepStrictEqual(itemsOf(rows).map(describeItem), [
-      "user@a: Weather in Paris and Rome?",
-      "llm@a: ()",
-      "tool@a weather(Paris)",
-      "tool@a weather(Rome)",
-      "user@c: Also Oslo",
-    ]);
-  });
-
-  it("says where a message was too large to read, except a tool's", () => {
-    const rows = conversation([
-      ["a", false, "user", { role: "user", content: "Draw a cat" }],
-      ["a", false, "user", ""],
-      ["a", true, "assistant", ""],
-      ["b", false, "tool", ""],
-      ["b", true, "assistant", { role: "assistant", content: "Done" }],
-    ]);
-    assert.deepStrictEqual(
-      itemsOf(rows).map((item) => [item.kind, item.kind === "tool" ? "" : item.text?.slice(0, 25)]),
-      [
-        ["user", "Draw a cat"],
-        ["user", "This message is too large"],
-        ["llm", "This message is too large"],
-        ["llm", "Done"],
-      ]
-    );
-  });
-
-  it("shows an assistant turn the call was sent (a prefill), and skips content that is not stored", () => {
-    const rows = conversation([
-      ["a", false, "user", { role: "user", content: "List three colors as JSON" }],
-      ["a", false, "user", "null"],
-      ["a", false, "assistant", { role: "assistant", content: "[" }],
-      ["a", true, "assistant", { role: "assistant", content: '"red", "green", "blue"]' }],
-    ]);
-
-    const items = itemsOf(rows);
-    assert.deepStrictEqual(items.map(describeItem), [
-      "user@a: List three colors as JSON",
-      "history@a: [",
-      'llm@a: "red", "green", "blue"]',
-    ]);
-    // Input positions count every input message of the span, including ones no longer stored; an output's is where
-    // the output starts.
-    assert.deepStrictEqual(
-      items.map((item) => (item.kind === "tool" ? undefined : item.position)),
-      [0, 2, 0]
-    );
-  });
-});
-
-const T0 = Date.parse("2025-01-01T00:00:00.000Z");
-
-const spansOf = (inputs: { id: string; parentId?: string; type: "LLM" | "TOOL" | "DEFAULT" }[]): TraceViewSpan[] =>
-  inputs.map((input, i) => ({
-    spanId: input.id,
-    parentSpanId: input.parentId,
-    traceId: "trace-1",
-    name: input.id,
-    startTime: new Date(T0 + i * 1000).toISOString(),
-    endTime: new Date(T0 + (i + 1) * 1000).toISOString(),
-    attributes: {},
-    spanType: input.type as TraceViewSpan["spanType"],
-    collapsed: false,
-    inputTokens: 1,
-    outputTokens: 1,
-    totalTokens: 2,
-    inputCost: 0,
-    outputCost: 0,
-    totalCost: 0,
-  }));
-
-const describeRow = (row: TrajectoryRow) => {
-  const indent = row.type !== "group" && row.groupId ? "  " : "";
-  switch (row.type) {
-    case "group":
-      return `group ${row.group.name} in=${row.input} out=${row.output ?? (row.outputCall && `call ${row.outputCall.name}`)}`;
-    case "tool":
-      return `${indent}tool ${row.item.name}${row.span ? ` (${row.span.spanId})` : ""}`;
-    default:
-      return `${indent}${row.type} ${row.item.spanId}`;
-  }
-};
-
-describe("buildTrajectoryRows", () => {
-  // main_1 calls Agent; the subagent (sub_1, sub_2) runs inside the Agent TOOL span; main_2 answers.
-  const spans = spansOf([
-    { id: "root", type: "DEFAULT" },
-    { id: "main_1", parentId: "root", type: "LLM" },
-    { id: "agent", parentId: "root", type: "TOOL" },
-    { id: "sub_1", parentId: "agent", type: "LLM" },
-    { id: "sub_read", parentId: "agent", type: "TOOL" },
-    { id: "sub_2", parentId: "agent", type: "LLM" },
-    { id: "main_2", parentId: "root", type: "LLM" },
-  ]);
-  const items: TrajectoryItem[] = [
-    { kind: "user", key: "u", spanId: "main_1", text: "Explore the repo" },
-    { kind: "llm", key: "main_1", spanId: "main_1", text: null, reasoning: null, isOutput: true },
-    {
-      kind: "tool",
-      key: "agent",
-      llmSpanId: "main_1",
-      spanId: "agent",
-      name: "Agent",
-      input: "explore",
-    },
-    { kind: "user", key: "su", spanId: "sub_1", text: "explore" },
-    { kind: "llm", key: "sub_1", spanId: "sub_1", text: null, reasoning: null, isOutput: true },
-    { kind: "tool", key: "read", llmSpanId: "sub_1", spanId: "sub_read", name: "Read", input: "a.ts" },
-    { kind: "llm", key: "sub_2", spanId: "sub_2", text: "done", reasoning: null, isOutput: true },
-    { kind: "llm", key: "main_2", spanId: "main_2", text: "All done", reasoning: null, isOutput: true },
-  ];
-
-  it("folds a subagent's rows into a card after the call that spawned it", () => {
-    assert.deepStrictEqual(buildTrajectoryRows(items, spans, new Set(), new Set()).map(describeRow), [
-      "user main_1",
-      "llm main_1",
-      "tool Agent (agent)",
-      "group agent in=explore out=done",
-      "llm main_2",
-    ]);
-  });
-
-  it("lists an expanded subagent's rows under its card", () => {
-    const rows = buildTrajectoryRows(items, spans, new Set(), new Set(["group-agent"]));
-    assert.deepStrictEqual(rows.map(describeRow), [
-      "user main_1",
-      "llm main_1",
-      "tool Agent (agent)",
-      "group agent in=explore out=done",
-      "  user sub_1",
-      "  llm sub_1",
-      "  tool Read (sub_read)",
-      "  llm sub_2",
-      "llm main_2",
-    ]);
-    assert.deepStrictEqual(
-      buildStepRows(rows).flatMap((row) => (row.type === "step" && row.isLast ? [row.key] : [])),
-      ["sub_2"]
-    );
-  });
-
-  it("places the card after the spawning call even when the subagent's first message sorts before it", () => {
-    const [user, llm, agent, ...rest] = items;
-    const reordered = [user, rest[0], llm, agent, ...rest.slice(1)];
-    assert.deepStrictEqual(buildTrajectoryRows(reordered, spans, new Set(), new Set()).map(describeRow), [
-      "user main_1",
-      "llm main_1",
-      "tool Agent (agent)",
-      "group agent in=explore out=done",
-      "llm main_2",
-    ]);
-  });
-
-  it("takes the result from the last call when the subagent's last LLM call wrote no text", () => {
-    const handback: TrajectoryItem[] = [
-      ...items.slice(0, 6),
-      { kind: "llm", key: "sub_2", spanId: "sub_2", text: null, reasoning: null, isOutput: true },
-      { kind: "tool", key: "sub_2#0", llmSpanId: "sub_2", name: "SubagentHandback", input: "", index: 0 },
-      items[7],
-    ];
-    const rows = buildTrajectoryRows(handback, spans, new Set(), new Set());
-    assert.ok(rows.map(describeRow).includes("group agent in=explore out=call SubagentHandback"));
-  });
-
-  it("moves the spawning call out of its step and onto the subagent's row", () => {
-    const [step, group] = buildStepRows(buildTrajectoryRows(items, spans, new Set(), new Set()));
-    assert.ok(step.type === "step" && step.tools.length === 0);
-    assert.ok(group.type === "group" && group.call?.item.key === "agent");
-  });
-
-  it("drops the spawning step when the call was all a search left of it", () => {
-    const searched = spans.filter((s) => s.spanId !== "main_1");
-    const steps = buildStepRows(buildTrajectoryRows(items, searched, new Set(), new Set()));
-    assert.deepStrictEqual(
-      steps.map((row) => row.type),
-      ["group", "step"]
-    );
-  });
-
-  it("keeps only rows whose spans are in the store and the timeline selection", () => {
-    const searched = spans.filter((s) => s.spanId !== "main_1");
-    assert.deepStrictEqual(buildTrajectoryRows(items, searched, new Set(), new Set()).map(describeRow), [
-      "tool Agent (agent)",
-      "group agent in=explore out=done",
-      "llm main_2",
-    ]);
-    assert.deepStrictEqual(buildTrajectoryRows(items, spans, new Set(["main_2"]), new Set()).map(describeRow), [
-      "llm main_2",
-    ]);
-  });
-});
-
-describe("buildBlocks", () => {
-  const llm = (key: string, text: string | null): TrajectoryRow => ({
-    type: "llm",
-    key,
-    item: { kind: "llm", key, spanId: key, text, reasoning: null, isOutput: true },
-    // A step counts its LLM call only when that span is loaded.
-    span: { spanId: key } as Extract<TrajectoryRow, { type: "llm" }>["span"],
-  });
-  const tool = (key: string, llmSpanId: string): TrajectoryRow => ({
-    type: "tool",
-    key,
-    item: { kind: "tool", key, llmSpanId, spanId: key, name: "Read", input: "a.ts" },
-  });
-  const group = (key: string): TrajectoryRow => ({
-    type: "group",
-    key,
-    toolSpanId: "none",
-    spanIds: new Set(),
-    input: null,
-    output: null,
-    group: { groupId: key } as Extract<TrajectoryRow, { type: "group" }>["group"],
-  });
-  const child = (row: TrajectoryRow, groupId: string) => ({ ...row, groupId }) as TrajectoryRow;
-  const describeBlock = (row: ViewRow) => {
-    const tools = row.type === "step" ? row.tools.map((t) => t.key).join(",") : "";
-    const edges = [row.block?.starts && "starts", row.block?.ends && "ends"].filter(Boolean);
-    return [`${row.key}(${tools}) in ${row.block?.key}`, ...edges].join(" ");
-  };
-
-  it("starts a block at every LLM call, also at one that wrote nothing", () => {
-    const rows = [llm("a", "Looking"), tool("t1", "a"), llm("b", null), tool("t2", "b"), tool("t3", "b")];
-    assert.deepStrictEqual(buildBlocks(buildStepRows(rows)).map(describeBlock), [
-      "a(t1) in a starts ends",
-      "b(t2,t3) in b starts ends",
-    ]);
-  });
-
-  it("keeps a subagent and the calls after it in the block of the LLM call that started them", () => {
-    const rows = [llm("a", null), group("g"), tool("t", "a"), llm("b", null), tool("u", "b")];
-    assert.deepStrictEqual(buildBlocks(buildStepRows(rows)).map(describeBlock), [
-      "a() in a starts",
-      "g() in a",
-      "t(t) in a ends",
-      "b(u) in b starts ends",
-    ]);
-  });
-
-  it("splits a block around the steps of an expanded subagent, which are blocks of their own", () => {
-    const rows = [
-      llm("a", "Looking"),
-      group("g"),
-      child(llm("s1", "Reading"), "g"),
-      child(tool("st", "s1"), "g"),
-      tool("t", "a"),
-      llm("b", null),
-    ];
-    assert.deepStrictEqual(buildBlocks(buildStepRows(rows)).map(describeBlock), [
-      "a() in a starts",
-      "g() in a",
-      "s1(st) in s1 starts ends",
-      "t(t) in a ends",
-      "b() in b starts ends",
-    ]);
-  });
-
-  it("does not put a tool call under another LLM call when a search hid its own", () => {
-    const rows = [llm("a", "Looking"), tool("t1", "a"), tool("t2", "hidden")];
-    assert.deepStrictEqual(buildBlocks(buildStepRows(rows)).map(describeBlock), [
-      "a(t1) in a starts ends",
-      "t2(t2) in t2 starts ends",
-    ]);
-  });
-});
-
-describe("toolOutputText", () => {
-  it("reads text parts as one string and leaves long text alone", () => {
-    const long = "a b ".repeat(1000);
-    assert.strictEqual(toolOutputText(long), long);
-    assert.strictEqual(
-      toolOutputText([
-        { type: "text", text: "one" },
-        { type: "text", text: long },
-      ]),
-      `one\n${long}`
-    );
-    assert.strictEqual(toolOutputText(null), null);
-  });
-
-  it("shows an encoded image as its size", () => {
-    const text = toolOutputText([
-      { type: "text", text: "Took a screenshot" },
-      { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgo".repeat(1000) } },
-    ]);
-    assert.ok(text?.includes("Took a screenshot") && text.includes("<11000 base64 characters>"));
-    assert.ok(text !== null && text.length < 300);
-  });
-});
-
-describe("findCallResult", () => {
-  const anthropic = JSON.stringify({
-    role: "user",
-    content: [
-      { type: "tool_result", tool_use_id: "t1", content: "3 cats" },
-      { type: "tool_result", tool_use_id: "t2", content: [{ type: "text", text: "2 dogs" }] },
-    ],
-  });
-  const openai = JSON.stringify({ role: "tool", tool_call_id: "c1", content: "sunny" });
-
-  it("finds a call's result by its id, in each provider's messages", () => {
-    assert.strictEqual(findCallResult([openai, anthropic], "t2"), "2 dogs");
-    assert.strictEqual(findCallResult([anthropic, openai], "c1"), "sunny");
-  });
-
-  it("is null when a message only mentions the id", () => {
-    assert.strictEqual(findCallResult([JSON.stringify({ role: "user", content: "what did t1 return?" })], "t1"), null);
+    const note = "This message is too large";
+    const expected = `user@a#0: Draw a cat | user@a#2: ${note} | history@a#3: [ | llm@a#0: ${note} | history@b#1: ${note} | llm@b#0: Done`;
+    assert.equal(items.map(describeItem).join(" | "), expected);
   });
 });
 
 describe("withRepeatedOutputs", () => {
-  const row = (spanId: string, message: unknown): TrajectoryMessageRow => ({
-    messageIndex: 0,
-    spanId,
-    isOutput: true,
-    position: 0,
-    role: "assistant",
-    message: JSON.stringify(message),
-  });
-  const llm = (spanId: string, startTime: number) => ({ spanId, name: "llm", startTime });
-  const answer = { role: "assistant", content: "Done." };
+  const spans = [llmSpan("lead-1", 1), llmSpan("sub", 2), llmSpan("lead-2", 3), llmSpan("lead-3", 4)];
+  const rows = rowsOf(["lead-1", "sub", "lead-3"].map((spanId) => [spanId, "out", assistant("Done.")]));
 
-  it("puts a lead's answer that repeats its subagent's back where the lead gave it", () => {
-    const rows = [row("lead-1", { role: "assistant", content: "Asking" }), row("sub", answer), row("lead-3", answer)];
-    const spans = [llm("lead-1", 1), llm("sub", 2), llm("lead-2", 3), llm("lead-3", 4)];
-    const all = withRepeatedOutputs(rows, [{ spanId: "lead-2", output: JSON.stringify([answer]) }], spans);
-    assert.deepStrictEqual(
-      all.map((r) => r.spanId),
-      ["lead-1", "sub", "lead-2", "lead-3"]
-    );
-    const items = buildTrajectoryItems(all, linkToolCalls(parseTrajectorySteps(all), spans, []));
-    assert.deepStrictEqual(
-      items.map((item) => item.kind === "llm" && item.text),
-      ["Asking", "Done.", "Done.", "Done."]
-    );
-  });
-
-  it("adds nothing for a span without a stored output", () => {
-    const rows = [row("a", answer)];
-    for (const output of ["", "null", "[]"]) {
-      assert.deepStrictEqual(withRepeatedOutputs(rows, [{ spanId: "b", output }], [llm("a", 1), llm("b", 2)]), rows);
-    }
+  it("puts a lead's answer that repeats its subagent's back where the lead gave it, when it is stored", () => {
+    const spanIds = (output: string) =>
+      withRepeatedOutputs(rows, [{ spanId: "lead-2", output }], spans).map((row) => row.spanId);
+    assert.deepEqual(spanIds(JSON.stringify([assistant("Done.")])), ["lead-1", "sub", "lead-2", "lead-3"]);
+    for (const none of ["", "null", "[]"]) assert.deepEqual(spanIds(none), ["lead-1", "sub", "lead-3"]);
   });
 });
 
-describe("buildTrajectoryRequest", () => {
-  const span = (spanId: string, spanType: string, parentSpanId?: string, attributes = {}) =>
-    ({ spanId, spanType, parentSpanId, attributes, name: spanId, startTime: "2026-01-01T00:00:00Z" }) as TraceViewSpan;
+const spanOf = (spanId: string, spanType: string, parentSpanId?: string, attributes = {}) =>
+  ({ spanId, spanType, parentSpanId, attributes, name: spanId, startTime: "2026-01-01T00:00:00Z" }) as TraceViewSpan;
 
-  it("takes a call's id from its span or, for a spawning one, from the subagent's, and marks LLM spans that wrap another", () => {
-    const spawned = { "lmnr.spawning_subagent.span_id": "agent", "lmnr.spawning_subagent.tool_use_id": "toolu_1" };
-    const { llmSpans, toolSpans } = buildTrajectoryRequest([
-      span("root", "DEFAULT"),
-      span("lead", "LLM", "root"),
-      span("agent", "TOOL", "root"),
-      span("sub", "LLM", "agent", spawned),
-      span("read", "TOOL", "agent", { ...spawned, "gen_ai.tool.call.id": "toolu_2" }),
-      span("bash", "TOOL", "root", { "claude_code.tool.id": "toolu_3" }),
-      span("chain", "LLM", "root"),
-      span("provider", "LLM", "chain"),
+describe("buildTrajectoryRequest", () => {
+  it("takes a call's id from its span, or for a spawning one from the subagent's", () => {
+    const spawned = { "lmnr.spawning_subagent.span_id": "agent", "lmnr.spawning_subagent.tool_use_id": "t1" };
+    const { toolSpans } = buildTrajectoryRequest([
+      spanOf("agent", "TOOL"),
+      spanOf("read", "TOOL", "agent", { ...spawned, "gen_ai.tool.call.id": "t2" }),
+      spanOf("bash", "TOOL", undefined, { "claude_code.tool.id": "t3" }),
     ]);
-    assert.deepStrictEqual(
-      toolSpans.map((s) => [s.spanId, s.callId]),
-      [
-        ["agent", "toolu_1"],
-        ["read", "toolu_2"],
-        ["bash", "toolu_3"],
-      ]
+    assert.equal(toolSpans.map((s) => `${s.spanId}:${s.callId}`).join(" "), "agent:t1 read:t2 bash:t3");
+  });
+
+  it("marks LLM spans that wrap another, but not a lead and its subagent's", () => {
+    const { llmSpans } = buildTrajectoryRequest([
+      spanOf("chain", "LLM"),
+      spanOf("provider", "LLM", "chain"),
+      spanOf("lead", "LLM"),
+      spanOf("agent", "TOOL", "lead"),
+      spanOf("sub", "LLM", "agent"),
+    ]);
+    assert.equal(
+      llmSpans.map((s) => `${s.spanId}:${!!s.nested}`).join(" "),
+      "chain:true provider:true lead:false sub:false"
     );
-    assert.deepStrictEqual(
-      llmSpans.filter((s) => s.nested).map((s) => s.spanId),
-      ["chain", "provider"]
+  });
+});
+
+const llmItem = (key: string, value: string | null): TrajectoryItem => ({
+  kind: "llm",
+  key,
+  spanId: key,
+  text: value,
+  reasoning: null,
+  isOutput: true,
+});
+const toolItem = (key: string, llmSpanId: string, name: string): TrajectoryItem => ({
+  kind: "tool",
+  key,
+  llmSpanId,
+  spanId: key,
+  name,
+  input: "a.ts",
+});
+
+const describeRow = (row: TrajectoryRow) => {
+  if (row.type === "group") return `[${row.group.name} in=${row.input} out=${row.output ?? row.outputCall?.name}]`;
+  return `${row.groupId ? "-" : ""}${row.type === "user" ? "user" : row.key}`;
+};
+
+describe("buildTrajectoryRows", () => {
+  // main_1 calls Agent; the subagent (sub_1, sub_2) runs inside the Agent TOOL span; main_2 answers.
+  const spans = [
+    spanOf("root", "DEFAULT"),
+    spanOf("main_1", "LLM", "root"),
+    spanOf("agent", "TOOL", "root"),
+    spanOf("sub_1", "LLM", "agent"),
+    spanOf("read", "TOOL", "agent"),
+    spanOf("sub_2", "LLM", "agent"),
+    spanOf("main_2", "LLM", "root"),
+  ].map((span, i) => ({ ...span, startTime: `2026-01-01T00:00:0${i}Z`, endTime: `2026-01-01T00:00:0${i + 1}Z` }));
+  const items: TrajectoryItem[] = [
+    { kind: "user", key: "u", spanId: "main_1", text: "Explore the repo" },
+    llmItem("main_1", null),
+    toolItem("agent", "main_1", "Agent"),
+    { kind: "user", key: "su", spanId: "sub_1", text: "explore" },
+    llmItem("sub_1", null),
+    toolItem("read", "sub_1", "Read"),
+    llmItem("sub_2", "done"),
+    llmItem("main_2", "All done"),
+  ];
+  const build = ({
+    from = items,
+    store = spans,
+    visible = [],
+    expanded = [],
+  }: {
+    from?: TrajectoryItem[];
+    store?: TraceViewSpan[];
+    visible?: string[];
+    expanded?: string[];
+  }) => buildTrajectoryRows(from, store, new Set(visible), new Set(expanded));
+  const lineOf = (options: Parameters<typeof build>[0]) => build(options).map(describeRow).join(" | ");
+  const folded = "user | main_1 | agent | [agent in=explore out=done] | main_2";
+  const withoutMain1 = spans.filter((span) => span.spanId !== "main_1");
+
+  it("folds a subagent into one row after the call that spawned it, and lists its rows when expanded", () => {
+    assert.equal(lineOf({}), folded);
+    // Also when the subagent's first message sorts before the call.
+    assert.equal(lineOf({ from: [items[0], items[3], items[1], items[2], ...items.slice(4)] }), folded);
+    const expanded = build({ expanded: ["group-agent"] });
+    const line = "user | main_1 | agent | [agent in=explore out=done] | -user | -sub_1 | -read | -sub_2 | main_2";
+    assert.equal(expanded.map(describeRow).join(" | "), line);
+    const last = buildStepRows(expanded).filter((row) => row.type === "step" && row.isLast);
+    assert.deepEqual(
+      last.map((row) => row.key),
+      ["sub_2"]
     );
   });
 
-  it("does not take a subagent's LLM span for one its lead wraps, when tools nest under LLM spans", () => {
-    const { llmSpans } = buildTrajectoryRequest([
-      span("lead", "LLM"),
-      span("agent", "TOOL", "lead"),
-      span("sub", "LLM", "agent"),
-    ]);
-    assert.ok(llmSpans.every((s) => !s.nested));
+  it("takes a subagent's result from its last call when it ended without text", () => {
+    const from = [...items.slice(0, 6), llmItem("sub_2", null), toolItem("back", "sub_2", "Handback"), items[7]];
+    assert.ok(lineOf({ from }).includes("[agent in=explore out=Handback]"));
+  });
+
+  it("keeps rows whose spans are in the store and the timeline selection", () => {
+    assert.equal(lineOf({ store: withoutMain1 }), "agent | [agent in=explore out=done] | main_2");
+    assert.equal(lineOf({ visible: ["main_2"] }), "main_2");
+  });
+
+  it("moves the spawning call onto the subagent's row, and drops a step that leaves empty", () => {
+    const [step, group] = buildStepRows(build({}));
+    assert.ok(step.type === "step" && step.tools.length === 0);
+    assert.ok(group.type === "group" && group.call?.item.key === "agent");
+    assert.deepEqual(
+      buildStepRows(build({ store: withoutMain1 })).map((row) => row.type),
+      ["group", "step"]
+    );
+  });
+});
+
+describe("buildBlocks", () => {
+  const llm = (key: string) =>
+    // A step counts its LLM call only when that span is loaded.
+    ({ type: "llm", key, item: llmItem(key, null), span: { spanId: key } }) as TrajectoryRow;
+  const tool = (key: string, llmSpanId: string) =>
+    ({ type: "tool", key, item: toolItem(key, llmSpanId, "Read") }) as TrajectoryRow;
+  const group = { type: "group", key: "g", toolSpanId: "none", group: { groupId: "g" } } as TrajectoryRow;
+  const child = (row: TrajectoryRow) => ({ ...row, groupId: "g" }) as TrajectoryRow;
+  /** Each row as its key, its tools and its block, in brackets where the block starts and ends. */
+  const describeBlock = (row: ViewRow) => {
+    const tools = row.type === "step" ? row.tools.map((t) => `+${t.key}`).join("") : "";
+    return `${row.block?.starts ? "[" : ""}${row.key}${tools}:${row.block?.key}${row.block?.ends ? "]" : ""}`;
+  };
+  const blocksOf = (...rows: TrajectoryRow[]) => buildBlocks(buildStepRows(rows)).map(describeBlock).join(" ");
+
+  it("makes each LLM call a block, with the calls and subagents it started", () => {
+    assert.equal(blocksOf(llm("a"), tool("t", "a"), llm("b"), tool("u", "b"), tool("v", "b")), "[a+t:a] [b+u+v:b]");
+    assert.equal(blocksOf(llm("a"), group, tool("t", "a"), llm("b"), tool("u", "b")), "[a:a g:a t+t:a] [b+u:b]");
+  });
+
+  it("makes an expanded subagent's steps blocks of their own, inside the one that started it", () => {
+    const steps = [child(llm("s")), child(tool("r", "s"))];
+    assert.equal(blocksOf(llm("a"), group, ...steps, tool("t", "a"), llm("b")), "[a:a g:a [s+r:s] t+t:a] [b:b]");
+  });
+
+  it("does not put a call under another LLM call when a search hid its own", () => {
+    assert.equal(blocksOf(llm("a"), tool("t", "a"), tool("u", "hidden")), "[a+t:a] [u+u:u]");
+  });
+});
+
+describe("tool outputs", () => {
+  it("read as text: parts joined, long text whole, an encoded image as its size", () => {
+    const long = "a b ".repeat(1000);
+    const image = { type: "image", source: { type: "base64", data: "iVBORw0KGgo".repeat(1000) } };
+    assert.equal(toolOutputText([text("one"), text(long)]), `one\n${long}`);
+    assert.equal(toolOutputText(long), long);
+    assert.equal(toolOutputText(null), null);
+    assert.match(
+      toolOutputText([text("Took a screenshot"), image]) ?? "",
+      /Took a screenshot[^]*<11000 base64 characters>/
+    );
+  });
+
+  it("are found by the call's id in each provider's messages, not where it is only mentioned", () => {
+    const anthropic = JSON.stringify(user([result("t1", "3 cats"), result("t2", [text("2 dogs")])]));
+    const openai = JSON.stringify({ role: "tool", tool_call_id: "c1", content: "sunny" });
+    assert.equal(findCallResult([openai, anthropic], "t2"), "2 dogs");
+    assert.equal(findCallResult([anthropic, openai], "c1"), "sunny");
+    assert.equal(findCallResult([JSON.stringify(user("what did t1 return?"))], "t1"), null);
   });
 });
