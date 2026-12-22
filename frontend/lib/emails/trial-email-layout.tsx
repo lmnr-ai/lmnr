@@ -1,5 +1,5 @@
-import { Head, Html, Img, Preview, Section, Text } from "@react-email/components";
 import type { CSSProperties, ReactNode } from "react";
+import { Head, Html, Img, Preview, Section, Text } from "react-email";
 
 import { TIER_RETENTION } from "@/lib/billing/retention";
 import { TIERS } from "@/lib/billing/tiers";
