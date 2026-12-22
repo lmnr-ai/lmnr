@@ -35,6 +35,7 @@ export const enumValues = {
   status: ["success", "error"],
   signal_run_status: ["PENDING", "PROCESSING", "COMPLETED", "FAILED", "UNKNOWN"],
   signal_run_mode: ["BATCH", "REALTIME", "UNKNOWN"],
+  signal_run_source: ["REALTIME", "BACKFILL", "API", "LEGACY_GATEWAY"],
   trajectory_role: ["system", "user", "assistant", "tool", "tool_definitions", "other"],
 } as const satisfies Record<string, readonly string[]>;
 
@@ -426,8 +427,14 @@ const tableSchemas: Record<string, TableSchema> = {
         name: "mode",
         type: "String",
         enumType: "signal_run_mode",
+        description: "Legacy: 'REALTIME' on every new run, 'BATCH' only on older rows. Use source to tell runs apart",
+      },
+      {
+        name: "source",
+        type: "String",
+        enumType: "signal_run_source",
         description:
-          "Legacy: 'REALTIME' on every new run, 'BATCH' only on older rows. Backfill runs are the ones with a non-nil job_id",
+          "Where the run comes from: 'REALTIME' (a trigger fired on a trace), 'BACKFILL' (a backfill job), 'API' (the Signals API; nil trace_id, and nil signal_id for inline signals), 'LEGACY_GATEWAY' (a self-hosted instance's call through the signals gateway)",
       },
       { name: "event_id", type: "UUID", description: "Unique identifier for the event" },
       { name: "error_message", type: "String", description: "Error message if the run failed" },

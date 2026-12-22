@@ -967,6 +967,7 @@ impl TableRegistry {
             "input_tokens",
             "cache_read_tokens",
             "output_tokens",
+            "source",
         ];
 
         let signal_events_columns = [
