@@ -14,8 +14,6 @@ interface TrajectoryListRowProps {
   /** An expanded subagent's card, pinned while its steps scroll under it. */
   sticky: boolean;
   collapsed: boolean;
-  /** A subagent's generated name (`useAgentNames`). */
-  agentName: string | null | undefined;
   selectedSpanId?: string;
   /** The selected span is in this row's block. */
   blockSelected: boolean;
@@ -32,7 +30,6 @@ export default function TrajectoryListRow({
   virtualRow,
   sticky,
   collapsed,
-  agentName,
   selectedSpanId,
   blockSelected,
   parentSelected,
@@ -72,7 +69,6 @@ export default function TrajectoryListRow({
         <SubagentRow
           row={row}
           collapsed={collapsed}
-          agentName={agentName}
           selected={!!selectedSpanId && row.call?.item.spanId === selectedSpanId}
           blockSelected={blockSelected}
           onToggleGroup={onToggleGroup}

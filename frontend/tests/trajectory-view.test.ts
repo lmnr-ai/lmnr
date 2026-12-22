@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 import { type TraceViewSpan } from "@/components/traces/trace-view/store/base";
 import { buildBlocks } from "@/components/traces/trace-view/trajectory/build-blocks";
 import { buildTrajectoryRows, type TrajectoryRow } from "@/components/traces/trace-view/trajectory/build-rows";
-import { buildStepRows, previewRequestsOf, type ViewRow } from "@/components/traces/trace-view/trajectory/build-steps";
+import { buildStepRows, type ViewRow } from "@/components/traces/trace-view/trajectory/build-steps";
 import { findCallResult, toolOutputText } from "@/lib/traces/tool-output";
 import {
   linkToolCalls,
@@ -17,7 +17,6 @@ import {
   buildTrajectoryItems,
   type TrajectoryItem,
   type TrajectoryMessageRow,
-  withPreviews,
   withRepeatedOutputs,
 } from "@/lib/traces/trajectory-view";
 
@@ -220,40 +219,6 @@ describe("buildTrajectoryItems", () => {
     assert.deepStrictEqual(
       items.map((item) => (item.kind === "tool" ? undefined : item.position)),
       [0, 2, 0]
-    );
-  });
-});
-
-describe("withPreviews", () => {
-  it("replaces an output's text by its render, and keeps other items as they are", () => {
-    const items: TrajectoryItem[] = [
-      { kind: "user", key: "u", spanId: "a", text: "Find cats" },
-      { kind: "llm", key: "a", spanId: "a", text: '{"n":3}', reasoning: null, isOutput: true },
-      { kind: "llm", key: "h", spanId: "b", text: "earlier turn", reasoning: null, isOutput: false },
-    ];
-    const shown = withPreviews(items, { a: "3 cats", h: "not an output" });
-    assert.deepStrictEqual(
-      shown.map((item) => item.kind !== "tool" && item.text),
-      ["Find cats", "3 cats", "earlier turn"]
-    );
-    assert.equal(shown[0], items[0]);
-    assert.equal(shown[2], items[2]);
-  });
-});
-
-describe("previewRequestsOf", () => {
-  it("asks for structured outputs only, with their spans' names", () => {
-    const step = (key: string, text: string, isOutput = true): ViewRow => ({
-      type: "step",
-      key,
-      users: [],
-      llm: { type: "llm", key, item: { kind: "llm", key, spanId: key, text, reasoning: null, isOutput } },
-      tools: [],
-    });
-    const rows = [step("prose", "Hi"), step("json", '{"n":3}'), step("earlier", '{"n":1}', false)];
-    assert.deepStrictEqual(
-      previewRequestsOf(rows, (id) => `${id}-span`),
-      [{ spanId: "json", name: "json-span" }]
     );
   });
 });

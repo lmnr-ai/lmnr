@@ -7,8 +7,6 @@ import { getToolOutput, GetToolOutputSchema } from "@/lib/actions/traces/tool-ou
 import {
   GetTranscriptTrajectorySchema,
   getTranscriptTrajectory,
-  getTrajectoryPreviews,
-  GetTrajectoryPreviewsSchema,
   getTrajectoryView,
 } from "@/lib/actions/traces/trajectory";
 import { NotFoundError } from "@/lib/api/errors";
@@ -67,15 +65,4 @@ const GetSharedToolOutputSchema = GetToolOutputSchema.omit({ projectId: true });
 export const getSharedToolOutput = async (input: z.infer<typeof GetSharedToolOutputSchema>) => {
   const { traceId, spanId, callId } = GetSharedToolOutputSchema.parse(input);
   return getToolOutput({ projectId: await sharedProjectId(traceId), traceId, spanId, callId }, { actor: SHARED_ACTOR });
-};
-
-const GetSharedTrajectoryPreviewsSchema = GetTrajectoryPreviewsSchema.omit({ projectId: true });
-
-/** The trajectory view's rendered text for a shared trace, read like its items. */
-export const getSharedTrajectoryPreviews = async (input: z.infer<typeof GetSharedTrajectoryPreviewsSchema>) => {
-  const { traceId, steps, promptHashes } = GetSharedTrajectoryPreviewsSchema.parse(input);
-  return getTrajectoryPreviews(
-    { projectId: await sharedProjectId(traceId), traceId, steps, promptHashes },
-    { skipGeneration: true, actor: SHARED_ACTOR }
-  );
 };

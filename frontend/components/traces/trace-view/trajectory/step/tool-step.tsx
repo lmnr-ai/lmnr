@@ -7,7 +7,7 @@ import RowIcon from "@/components/traces/trace-view/trajectory/step/row-icon";
 import RowTitle from "@/components/traces/trace-view/trajectory/step/row-title";
 import SpanStats from "@/components/traces/trace-view/trajectory/step/span-stats";
 import ToolDetails from "@/components/traces/trace-view/trajectory/step/tool-details";
-import { useKeptToggle } from "@/components/traces/trace-view/use-kept-toggle";
+import { useOpenRow } from "@/components/traces/trace-view/trajectory/use-open-row";
 import { getSpanDisplayName } from "@/components/traces/trace-view/utils";
 import { formatTokensCompact } from "@/lib/traces/format";
 import { SpanType } from "@/lib/traces/types";
@@ -20,7 +20,7 @@ interface ToolStepProps {
 
 /** A tool call: its name and arguments on one line, and once opened, all of its input and output. */
 function ToolStep({ tool: { item, span }, selected }: ToolStepProps) {
-  const [open, toggle] = useKeptToggle(`output-${item.key}`);
+  const [open, toggle] = useOpenRow(`output-${item.key}`);
   const titleRef = useRef<HTMLDivElement>(null);
   return (
     <DisclosureRow

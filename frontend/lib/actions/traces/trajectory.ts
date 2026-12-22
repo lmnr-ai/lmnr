@@ -1,15 +1,12 @@
 import { z } from "zod/v4";
 
-import { type AgentNamesResult, resolveAgentNames } from "@/lib/actions/spans/previews/agent-names";
 import { type ResolveOptions, resolvePreviews } from "@/lib/actions/spans/previews/resolve";
 import { executeQuery, type SqlActor } from "@/lib/actions/sql";
 import {
   assembleTranscriptTrajectory,
   linkToolCalls,
   parseTrajectorySteps,
-  planRequestedPreviews,
   planTrajectoryPreviews,
-  trajectoryPreviews,
   type TrajectoryToolSpan,
   type TranscriptTrajectory,
   tryParse,
@@ -38,18 +35,6 @@ const OUTPUTS_QUERY = `
 
 type Options = ResolveOptions & { actor?: SqlActor };
 
-interface OutputRow {
-  span_id: string;
-  position: number;
-  message: string;
-}
-
-const outputRowOf = (row: OutputRow) => ({
-  spanId: row.span_id,
-  position: Number(row.position),
-  message: row.message,
-});
-
 const TOOL_INPUTS_QUERY = `
   SELECT span_id, input_preview AS input
   FROM spans
@@ -64,17 +49,6 @@ const withInputs = (toolSpans: TrajectoryToolSpan[], rows: { span_id: string; in
   });
 };
 
-/** Renders planned texts through the span preview pipeline. */
-const renderPreviews = async (
-  { rawSpans, spanTypes }: ReturnType<typeof planTrajectoryPreviews>,
-  projectId: string,
-  { skipGeneration }: Options
-) => {
-  if (rawSpans.length === 0) return {};
-  const spanIds = rawSpans.map((span) => span.spanId);
-  return resolvePreviews(rawSpans, spanIds, spanTypes, projectId, { skipGeneration });
-};
-
 /**
  * The transcript's row previews from the trajectory: each LLM call's output and each tool call's arguments, rendered
  * by the same pipeline as span previews. Spans it does not cover keep the span previews.
@@ -85,7 +59,10 @@ export const getTranscriptTrajectory = async (
 ): Promise<TranscriptTrajectory> => {
   const { projectId, traceId, llmSpans, toolSpans } = GetTranscriptTrajectorySchema.parse(input);
   const [rows, inputRows] = await Promise.all([
-    executeQuery<OutputRow>({ query: OUTPUTS_QUERY, parameters: { traceId }, projectId }, { actor: options.actor }),
+    executeQuery<{ span_id: string; position: number; message: string }>(
+      { query: OUTPUTS_QUERY, parameters: { traceId }, projectId },
+      { actor: options.actor }
+    ),
     // Spans with their call's id need no input to be linked.
     toolSpans.every((span) => span.callId)
       ? []
@@ -94,50 +71,15 @@ export const getTranscriptTrajectory = async (
           { actor: options.actor }
         ),
   ]);
-  const steps = linkToolCalls(parseTrajectorySteps(rows.map(outputRowOf)), llmSpans, withInputs(toolSpans, inputRows));
-  const plan = planTrajectoryPreviews(steps, llmSpans, toolSpans);
-  return assembleTranscriptTrajectory(steps, await renderPreviews(plan, projectId, options));
-};
-
-export const GetTrajectoryPreviewsSchema = z.object({
-  projectId: z.guid(),
-  traceId: z.guid(),
-  steps: z.array(z.object({ spanId: z.string(), name: z.string() })).max(500),
-  /** Subagents to name, by their first LLM span. */
-  promptHashes: z.record(z.string(), z.string()).optional(),
-});
-
-const REQUESTED_OUTPUTS_QUERY = `
-  SELECT span_id, position, message
-  FROM trajectory_messages
-  WHERE trace_id = {traceId: UUID} AND is_output AND role = 'assistant' AND span_id IN {spanIds: Array(UUID)}
-  ORDER BY message_index
-`;
-
-/**
- * The trajectory view's rendered text for the structured outputs on screen (`trajectoryPreviews`), and generated names
- * for its subagents.
- */
-export const getTrajectoryPreviews = async (
-  input: z.infer<typeof GetTrajectoryPreviewsSchema>,
-  options: Options = {}
-): Promise<{ previews: Record<string, string>; agentNames?: AgentNamesResult }> => {
-  const { projectId, traceId, steps: requests, promptHashes } = GetTrajectoryPreviewsSchema.parse(input);
-  const agentNames = promptHashes
-    ? await resolveAgentNames(promptHashes, traceId, projectId, options.skipGeneration)
-    : undefined;
-  if (requests.length === 0) return { previews: {}, agentNames };
-  const rows = await executeQuery<OutputRow>(
-    {
-      query: REQUESTED_OUTPUTS_QUERY,
-      parameters: { traceId, spanIds: [...new Set(requests.map((r) => r.spanId))] },
-      projectId,
-    },
-    { actor: options.actor }
-  );
-  const steps = parseTrajectorySteps(rows.map(outputRowOf));
-  const rendered = await renderPreviews(planRequestedPreviews(steps, requests), projectId, options);
-  return { previews: trajectoryPreviews(steps, rendered), agentNames };
+  const outputs = rows.map((r) => ({ spanId: r.span_id, position: Number(r.position), message: r.message }));
+  const steps = linkToolCalls(parseTrajectorySteps(outputs), llmSpans, withInputs(toolSpans, inputRows));
+  const { rawSpans, spanTypes } = planTrajectoryPreviews(steps, llmSpans, toolSpans);
+  const spanIds = rawSpans.map((span) => span.spanId);
+  const rendered =
+    rawSpans.length > 0
+      ? await resolvePreviews(rawSpans, spanIds, spanTypes, projectId, { skipGeneration: options.skipGeneration })
+      : {};
+  return assembleTranscriptTrajectory(steps, rendered);
 };
 
 // Bigger messages (a huge file read, an inline image) are not read: the view shows a clipped preview anyway.
@@ -188,9 +130,8 @@ interface MessageRow {
 }
 
 /**
- * The trajectory view's rows: the trace's conversation, with each LLM call's output as raw text and the start of its
- * calls' arguments. Rendering waits on the preview pipeline (sometimes an LLM call), so the client loads that text
- * for the rows on screen through `getTrajectoryPreviews`.
+ * The trajectory view's rows: the trace's conversation, with the start of each LLM call's output and of its calls'
+ * arguments. Nothing here waits on the preview pipeline, which sometimes calls an LLM.
  */
 export const getTrajectoryView = async (
   input: z.infer<typeof GetTranscriptTrajectorySchema>,

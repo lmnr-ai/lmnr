@@ -50,7 +50,7 @@ export interface TrajectoryLlmItem {
   text: string | null;
   /** The start of the model's thinking. */
   reasoning: string | null;
-  /** The text is cut, or rendered from a structured answer: opening it loads the original. */
+  /** The text is cut: opening it loads all of it. */
   isPartial?: boolean;
   /** The thinking is cut: opening it loads all of it. */
   isReasoningPartial?: boolean;
@@ -143,9 +143,8 @@ const segmentsOf = (rows: TrajectoryMessageRow[]) => {
 
 /**
  * The trajectory view's rows, in conversation order: user messages, each LLM call's output, and each tool call right
- * after the output that made it. Outputs come from `steps` (calls linked to their TOOL spans) as raw text;
- * `withPreviews` replaces it once the previews request returns. Inputs are what the query keeps of each span's new
- * input: user turns and assistant turns the call was sent (a prefill). Tool results are left out, also where they came
+ * after the output that made it. Outputs come from `steps` (calls linked to their TOOL spans). Inputs are
+ * what the query keeps of each span's new input: user turns and assistant turns the call was sent (a prefill). Tool results are left out, also where they came
  * in a user message.
  */
 export const buildTrajectoryItems = (rows: TrajectoryMessageRow[], steps: TrajectoryStep[]): TrajectoryItem[] => {
@@ -234,14 +233,3 @@ export const buildTrajectoryItems = (rows: TrajectoryMessageRow[], steps: Trajec
   }
   return items;
 };
-
-/** The items with the rendered text loaded so far (`trajectoryPreviews`, keyed like the items). Others keep identity. */
-export const withPreviews = (items: TrajectoryItem[], previews: Record<string, string>): TrajectoryItem[] =>
-  items.map((item) => {
-    if (!(item.key in previews)) return item;
-    const text = previews[item.key];
-    if (item.kind === "llm" && item.isOutput && item.text && text && text !== item.text) {
-      return { ...item, text, isPartial: true };
-    }
-    return item;
-  });

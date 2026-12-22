@@ -1,20 +1,16 @@
 import { type GroupRow } from "@/components/traces/trace-view/trajectory/build-steps";
 import { plainText } from "@/components/traces/trace-view/trajectory/plain-text";
 import RowTitle from "@/components/traces/trace-view/trajectory/step/row-title";
+import { useAgentName } from "@/components/traces/trace-view/trajectory/use-agent-name";
 import { Skeleton } from "@/components/ui/skeleton";
-
-interface SubagentTitleProps {
-  row: GroupRow;
-  /** The name made from its system prompt: undefined while it loads, null without one. */
-  agentName: string | null | undefined;
-}
 
 const Detail = ({ children }: { children: string }) => (
   <span className="min-w-0 truncate text-[13px] text-muted-foreground">{children}</span>
 );
 
 /** What a subagent is: the call's description and agent type, else its generated name and the task it was given. */
-export default function SubagentTitle({ row, agentName }: SubagentTitleProps) {
+export default function SubagentTitle({ row }: { row: GroupRow }) {
+  const agentName = useAgentName(row);
   const { description, agentType } = row.call?.item ?? {};
   if (description) {
     return (

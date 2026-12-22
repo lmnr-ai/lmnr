@@ -6,16 +6,20 @@ import { type MessageContent } from "@/lib/actions/traces/message-content";
 import { HEAVY_READ_SWR_OPTIONS, swrFetcher } from "@/lib/api/fetch-api";
 import { type TrajectoryToolItem } from "@/lib/traces/trajectory-view";
 
-/** Loads a part of the open trace that its rows only carry the start or the size of. */
-const useOpenedContent = <T>(path: "message" | "output", params: Record<string, string | number | undefined>) => {
-  // The shared page has no project in its URL; its route finds the project from the share.
+/** The open trace's API. The shared page has no project in its URL; its routes find the project from the share. */
+export const useTraceUrl = () => {
   const { projectId } = useParams<{ projectId?: string }>();
   const traceId = useTraceViewBaseStore((state) => state.trace?.id);
-  const base = projectId ? `/api/projects/${projectId}` : "/api/shared";
+  return traceId && `${projectId ? `/api/projects/${projectId}` : "/api/shared"}/traces/${traceId}`;
+};
+
+/** Loads what a row only carries the start or the size of. */
+const useOpenedContent = <T>(path: "message" | "output", params: Record<string, string | number | undefined>) => {
+  const url = useTraceUrl();
   const query = new URLSearchParams(
     Object.entries(params).flatMap(([name, value]) => (value === undefined ? [] : [[name, String(value)]]))
   );
-  return useSWR<T, Error>(traceId ? `${base}/traces/${traceId}/trajectory/${path}?${query}` : null, swrFetcher, {
+  return useSWR<T, Error>(url ? `${url}/trajectory/${path}?${query}` : null, swrFetcher, {
     ...HEAVY_READ_SWR_OPTIONS,
     revalidateIfStale: false,
   });

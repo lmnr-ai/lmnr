@@ -1,5 +1,4 @@
 import { type TrajectoryRow } from "@/components/traces/trace-view/trajectory/build-rows";
-import { type TrajectoryPreviewRequest } from "@/lib/traces/trajectory";
 import { type TrajectoryUserItem } from "@/lib/traces/trajectory-view";
 
 export type LlmRow = Extract<TrajectoryRow, { type: "llm" }>;
@@ -114,17 +113,3 @@ export const isRowOfSpan = (row: ViewRow, spanId: string) =>
 /** The span whose time a step stands for on the timeline. */
 export const stepTimeSpanId = (row: StepRow) =>
   row.llm?.item.spanId ?? row.tools[0]?.item.spanId ?? row.tools[0]?.item.llmSpanId ?? row.users[0]?.spanId;
-
-/**
- * The outputs among the given steps to render for their rows. Only structured answers: the pipeline returns prose as it
- * is. Names are the spans' names, which the pipeline keys its cached templates on.
- */
-export const previewRequestsOf = (
-  rows: ViewRow[],
-  nameOf: (spanId: string) => string | undefined
-): TrajectoryPreviewRequest[] =>
-  rows.flatMap((row) => {
-    const llm = row.type === "step" ? row.llm?.item : undefined;
-    if (!llm?.isOutput || !llm.text || !/^\s*[[{]/.test(llm.text)) return [];
-    return [{ spanId: llm.spanId, name: nameOf(llm.spanId) ?? "" }];
-  });

@@ -3,9 +3,13 @@ import FullText from "@/components/traces/trace-view/trajectory/step/full-text";
 import RowIcon from "@/components/traces/trace-view/trajectory/step/row-icon";
 import SpanStats from "@/components/traces/trace-view/trajectory/step/span-stats";
 import ThinkingRow from "@/components/traces/trace-view/trajectory/step/thinking-row";
+import { useOpenRow } from "@/components/traces/trace-view/trajectory/use-open-row";
 import { CollapsedTextWithMore } from "@/components/traces/trace-view/transcript/collapsed-text-with-more";
 import { getSpanDisplayName } from "@/components/traces/trace-view/utils";
 import { SpanType } from "@/lib/traces/types";
+
+// Not a lone `[`: prose may start with a markdown link.
+const JSON_START = /^\s*(\{|\[\s*[[{"])/;
 
 interface LlmRowViewProps {
   llm: LlmRow;
@@ -15,6 +19,7 @@ interface LlmRowViewProps {
 
 /** An LLM call: a quiet line with its model and numbers, which opens it, then its thinking and what it wrote. */
 export default function LlmRowView({ llm: { item, span }, onOpen }: LlmRowViewProps) {
+  const [open, toggle] = useOpenRow(item.key);
   return (
     <>
       <div
@@ -32,7 +37,9 @@ export default function LlmRowView({ llm: { item, span }, onOpen }: LlmRowViewPr
         <div className="border-t px-3 py-2">
           <CollapsedTextWithMore
             text={item.text}
-            keptKey={item.key}
+            plain={JSON_START.test(item.text)}
+            expanded={open}
+            onToggle={toggle}
             lineHeight={17}
             className="text-foreground"
             fullText={

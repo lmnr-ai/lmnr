@@ -31,6 +31,8 @@ export type TrajectoryRow =
       /** The TOOL span of the call that spawned the subagent. */
       toolSpanId: string;
       spanIds: Set<string>;
+      /** Of its system prompt, which names it when its call has no description. */
+      promptHash?: string;
       /** The subagent's first user message and its result, for the collapsed card. */
       input: string | null;
       output: string | null;
@@ -101,6 +103,7 @@ const groupRow = (
     key: group.groupId,
     toolSpanId: group.toolSpanId,
     spanIds: new Set(group.spanIds),
+    promptHash: llms[0]?.attributes?.["lmnr.span.prompt_hash"],
     input: items.find((item) => item.kind === "user")?.text ?? null,
     output: last?.text || null,
     outputCall,

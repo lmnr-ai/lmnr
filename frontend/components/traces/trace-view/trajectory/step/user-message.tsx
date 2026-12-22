@@ -1,9 +1,11 @@
 import FullText from "@/components/traces/trace-view/trajectory/step/full-text";
+import { useOpenRow } from "@/components/traces/trace-view/trajectory/use-open-row";
 import { CollapsedTextWithMore } from "@/components/traces/trace-view/transcript/collapsed-text-with-more";
 import { type TrajectoryUserItem } from "@/lib/traces/trajectory-view";
 
 /** What was sent to the agent, as a bubble on the right; the agent's own steps are on the left. */
 export default function UserMessage({ user, onClick }: { user: TrajectoryUserItem; onClick: () => void }) {
+  const [open, toggle] = useOpenRow(user.key);
   return (
     <div className="flex justify-end pl-12 pr-1.5">
       <div
@@ -12,7 +14,8 @@ export default function UserMessage({ user, onClick }: { user: TrajectoryUserIte
       >
         <CollapsedTextWithMore
           text={user.text}
-          keptKey={user.key}
+          expanded={open}
+          onToggle={toggle}
           lineHeight={17}
           maxLines={4}
           fullText={

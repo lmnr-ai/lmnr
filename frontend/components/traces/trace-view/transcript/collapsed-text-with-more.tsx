@@ -2,7 +2,6 @@ import { type CSSProperties, type ReactNode, useLayoutEffect, useRef, useState }
 
 import Markdown from "@/components/traces/trace-view/transcript/markdown";
 import ShowMoreButton from "@/components/traces/trace-view/transcript/show-more-button";
-import { useKeptToggle } from "@/components/traces/trace-view/use-kept-toggle";
 import { cn } from "@/lib/utils";
 
 interface CollapsedTextWithMoreProps {
@@ -12,8 +11,9 @@ interface CollapsedTextWithMoreProps {
   className?: string;
   /** Show the text as written (tool output, code) instead of rendering it as markdown. */
   plain?: boolean;
-  /** Keeps the text open while a virtual list unmounts it (`useKeptToggle`). */
-  keptKey?: string;
+  /** Whether the text is open, when the caller keeps track of it. */
+  expanded?: boolean;
+  onToggle?: () => void;
   /** Shown in place of `text` once open, when `text` is only a part of it. */
   fullText?: ReactNode;
 }
@@ -24,10 +24,13 @@ export function CollapsedTextWithMore({
   maxLines = 4,
   className,
   plain = false,
-  keptKey,
+  expanded,
+  onToggle,
   fullText,
 }: CollapsedTextWithMoreProps) {
-  const [isExpanded, toggleExpanded] = useKeptToggle(keptKey);
+  const [ownExpanded, setOwnExpanded] = useState(false);
+  const isExpanded = expanded ?? ownExpanded;
+  const toggleExpanded = onToggle ?? (() => setOwnExpanded(!ownExpanded));
   // Text that mounts open was opened before a virtual list unmounted it, so it did overflow.
   const [isOverflowing, setIsOverflowing] = useState(isExpanded);
   const contentRef = useRef<HTMLDivElement>(null);

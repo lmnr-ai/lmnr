@@ -11,7 +11,6 @@ import SubagentTitle from "@/components/traces/trace-view/trajectory/subagent/ti
 interface SubagentRowProps {
   row: GroupRow;
   collapsed: boolean;
-  agentName: string | null | undefined;
   selected: boolean;
   /** The selected span is in the block this row is part of. */
   blockSelected: boolean;
@@ -22,7 +21,7 @@ interface SubagentRowProps {
  * A subagent in place of the call that spawned it, in that call's card: its title, its totals, and while folded its
  * result. A click unfolds its steps inside the card.
  */
-function SubagentRow({ row, collapsed, agentName, selected, blockSelected, onToggleGroup }: SubagentRowProps) {
+function SubagentRow({ row, collapsed, selected, blockSelected, onToggleGroup }: SubagentRowProps) {
   const { group } = row;
   // A hand-back tool carries the report of a subagent that ends on a call.
   const output = row.output ?? row.outputCall?.input;
@@ -39,7 +38,7 @@ function SubagentRow({ row, collapsed, agentName, selected, blockSelected, onTog
           open={!collapsed}
           onToggle={toggle}
           selected={selected}
-          title={<SubagentTitle row={row} agentName={agentName} />}
+          title={<SubagentTitle row={row} />}
           stats={<SpanStats span={group} />}
         >
           {collapsed && output && (

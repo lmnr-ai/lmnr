@@ -5,9 +5,9 @@ import { plainText } from "@/components/traces/trace-view/trajectory/plain-text"
 import DisclosureRow from "@/components/traces/trace-view/trajectory/step/disclosure-row";
 import FullText from "@/components/traces/trace-view/trajectory/step/full-text";
 import { isLong } from "@/components/traces/trace-view/trajectory/step/is-long";
+import { useOpenRow } from "@/components/traces/trace-view/trajectory/use-open-row";
 import Markdown from "@/components/traces/trace-view/transcript/markdown";
 import ShowMoreButton from "@/components/traces/trace-view/transcript/show-more-button";
-import { useKeptToggle } from "@/components/traces/trace-view/use-kept-toggle";
 import { type TrajectoryLlmItem } from "@/lib/traces/trajectory-view";
 
 interface ThinkingRowProps {
@@ -17,7 +17,7 @@ interface ThinkingRowProps {
 
 /** What the model thought before it answered or made its calls, marked by its icon: one line, in full once opened. */
 export default function ThinkingRow({ item, reasoning }: ThinkingRowProps) {
-  const [open, toggle] = useKeptToggle(`thinking-${item.key}`);
+  const [open, toggle] = useOpenRow(`thinking-${item.key}`);
   const titleRef = useRef<HTMLDivElement>(null);
   return (
     <DisclosureRow

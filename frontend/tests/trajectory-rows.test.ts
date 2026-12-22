@@ -6,9 +6,7 @@ import {
   assembleTranscriptTrajectory,
   linkToolCalls,
   parseTrajectorySteps,
-  planRequestedPreviews,
   planTrajectoryPreviews,
-  trajectoryPreviews,
   type TrajectoryOutputRow,
   type TrajectoryStep,
 } from "@/lib/traces/trajectory";
@@ -237,20 +235,6 @@ describe("transcript previews", () => {
       b: { reasoning: null, toolCalls: [{ name: "ls", args: "path: src/, all: true" }] },
       c: { reasoning: "Nothing to click.", toolCalls: [{ name: "scroll", args: "{}" }] },
     });
-  });
-
-  it("renders only the requested outputs, and returns those it made something else of", () => {
-    const { rawSpans, spanTypes } = planRequestedPreviews(steps, [
-      { spanId: "a", name: "anthropic.messages" },
-      { spanId: "b", name: "anthropic.messages" },
-    ]);
-    // `b` only made a call: it has no text to render.
-    assert.deepEqual(
-      rawSpans.map((s) => [s.spanId, s.name, spanTypes[s.spanId]]),
-      [["a", "anthropic.messages", "LLM"]]
-    );
-    assert.deepEqual(trajectoryPreviews(steps, { a: "Reading it." }), {});
-    assert.deepEqual(trajectoryPreviews(steps, { a: "Rendered" }), { a: "Rendered" });
   });
 
   it("starts a call's arguments on one line, cut short, whatever their size", () => {

@@ -1,28 +1,27 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { type CSSProperties, memo, useCallback, useMemo, useRef, useState } from "react";
+import { type CSSProperties, memo, useCallback, useMemo, useRef } from "react";
 import { shallow } from "zustand/shallow";
 
 import { type TraceViewSpan, useTraceViewBaseStore } from "@/components/traces/trace-view/store/base";
-import { isChildRow, isRowOfSpan, type ViewRow } from "@/components/traces/trace-view/trajectory/build-steps";
+import { buildBlocks } from "@/components/traces/trace-view/trajectory/build-blocks";
+import { buildTrajectoryRows } from "@/components/traces/trace-view/trajectory/build-rows";
+import {
+  buildStepRows,
+  isChildRow,
+  isRowOfSpan,
+  type ViewRow,
+} from "@/components/traces/trace-view/trajectory/build-steps";
 import TrajectoryEmptyState, { TrajectoryPlaceholder } from "@/components/traces/trace-view/trajectory/empty-state";
 import TrajectoryListRow from "@/components/traces/trace-view/trajectory/list-row";
-import { useAgentNames } from "@/components/traces/trace-view/trajectory/use-agent-names";
 import { useOpenMessage } from "@/components/traces/trace-view/trajectory/use-open-message";
-import {
-  useOnScreenPreviews,
-  useTrajectoryPreviews,
-} from "@/components/traces/trace-view/trajectory/use-trajectory-previews";
-import { useTrajectoryRows } from "@/components/traces/trace-view/trajectory/use-trajectory-rows";
 import { useTrajectoryScroll } from "@/components/traces/trace-view/trajectory/use-trajectory-scroll";
 import {
   useTrackTrajectoryViewed,
   useTrajectoryView,
 } from "@/components/traces/trace-view/trajectory/use-trajectory-view";
-import { KeptTogglesContext } from "@/components/traces/trace-view/use-kept-toggle";
 import { useStickyGroupRange } from "@/components/traces/trace-view/use-sticky-group-range";
 import { Skeleton } from "@/components/ui/skeleton";
 import { track } from "@/lib/posthog";
-import { withPreviews } from "@/lib/traces/trajectory-view";
 
 const ROW_ESTIMATES: Record<ViewRow["type"], number> = { group: 80, step: 110 };
 
@@ -54,13 +53,13 @@ const Trajectory = ({
       }),
       shallow
     );
-  const [keptToggles] = useState(() => new Map<string, boolean>());
   const { items, error, isLoading, active } = useTrajectoryView(trace?.id, spans, isSpansLoading, isShared);
-  const { previews, request: requestPreviews } = useTrajectoryPreviews(trace?.id, isShared);
-  const shownItems = useMemo(() => (items ? withPreviews(items, previews) : items), [items, previews]);
 
   const spansById = useMemo(() => new Map(spans.map((span) => [span.spanId, span])), [spans]);
-  const viewRows = useTrajectoryRows(shownItems, spans, visibleSpanIds, expandedGroups);
+  const viewRows = useMemo(
+    () => (items ? buildBlocks(buildStepRows(buildTrajectoryRows(items, spans, visibleSpanIds, expandedGroups))) : []),
+    [items, spans, visibleSpanIds, expandedGroups]
+  );
 
   const selectedBlock = useMemo(
     () => (selectedSpanId ? viewRows.find((row) => isRowOfSpan(row, selectedSpanId))?.block?.key : undefined),
@@ -84,9 +83,6 @@ const Trajectory = ({
     rangeExtractor,
   });
   const markClicked = useTrajectoryScroll(viewRows, virtualizer, spansById, !isSpansLoading && !!items);
-
-  useOnScreenPreviews(virtualizer, viewRows, spansById, requestPreviews);
-  const agentNameOf = useAgentNames(trace?.id, viewRows, spansById, isShared);
 
   const selectSpanId = useCallback(
     (spanId: string) => {
@@ -127,44 +123,41 @@ const Trajectory = ({
 
   const virtualItems = virtualizer.getVirtualItems();
   return (
-    <KeptTogglesContext.Provider value={keptToggles}>
-      <div
-        ref={scrollRef}
-        className="grow h-full w-full styled-scrollbar scrollbar-gutter-stable overflow-x-hidden relative"
-        style={{ overflowY: "auto", overflowX: "hidden", contain: "strict", overflowAnchor: "none", ...CARD_COLORS }}
-      >
-        {/* No rows until the scroller is measured (SSR); the placeholder stays inside the ref'd scroller. */}
-        {virtualItems.length === 0 ? (
-          <div className="flex flex-col gap-2 w-full px-3 py-2">
-            <Skeleton className="h-6 w-full" />
-            <Skeleton className="h-60 w-full" />
-          </div>
-        ) : (
-          <div style={{ height: virtualizer.getTotalSize(), width: "100%", position: "relative" }}>
-            {virtualItems.map((virtualRow) => {
-              const row = viewRows[virtualRow.index];
-              if (!row) return null;
-              return (
-                <TrajectoryListRow
-                  key={virtualRow.key}
-                  row={row}
-                  virtualRow={virtualRow}
-                  sticky={isActiveSticky(virtualRow.index)}
-                  collapsed={row.type === "group" && !expandedGroups.has(row.group.groupId)}
-                  agentName={agentNameOf(row)}
-                  selectedSpanId={selectedSpanId}
-                  blockSelected={!!selectedBlock && row.block?.key === selectedBlock}
-                  parentSelected={!!selectedBlock && row.type !== "group" && row.parentBlock?.key === selectedBlock}
-                  measureElement={virtualizer.measureElement}
-                  onOpenMessage={openMessage}
-                  onToggleGroup={handleToggleGroup}
-                />
-              );
-            })}
-          </div>
-        )}
-      </div>
-    </KeptTogglesContext.Provider>
+    <div
+      ref={scrollRef}
+      className="grow h-full w-full styled-scrollbar scrollbar-gutter-stable overflow-x-hidden relative"
+      style={{ overflowY: "auto", overflowX: "hidden", contain: "strict", overflowAnchor: "none", ...CARD_COLORS }}
+    >
+      {/* No rows until the scroller is measured (SSR); the placeholder stays inside the ref'd scroller. */}
+      {virtualItems.length === 0 ? (
+        <div className="flex flex-col gap-2 w-full px-3 py-2">
+          <Skeleton className="h-6 w-full" />
+          <Skeleton className="h-60 w-full" />
+        </div>
+      ) : (
+        <div style={{ height: virtualizer.getTotalSize(), width: "100%", position: "relative" }}>
+          {virtualItems.map((virtualRow) => {
+            const row = viewRows[virtualRow.index];
+            if (!row) return null;
+            return (
+              <TrajectoryListRow
+                key={virtualRow.key}
+                row={row}
+                virtualRow={virtualRow}
+                sticky={isActiveSticky(virtualRow.index)}
+                collapsed={row.type === "group" && !expandedGroups.has(row.group.groupId)}
+                selectedSpanId={selectedSpanId}
+                blockSelected={!!selectedBlock && row.block?.key === selectedBlock}
+                parentSelected={!!selectedBlock && row.type !== "group" && row.parentBlock?.key === selectedBlock}
+                measureElement={virtualizer.measureElement}
+                onOpenMessage={openMessage}
+                onToggleGroup={handleToggleGroup}
+              />
+            );
+          })}
+        </div>
+      )}
+    </div>
   );
 };
 

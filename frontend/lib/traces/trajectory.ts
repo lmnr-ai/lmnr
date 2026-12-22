@@ -282,32 +282,3 @@ export const assembleTranscriptTrajectory = (
   }
   return { previews, details };
 };
-
-/** An LLM call's output to render for its row in the trajectory view. */
-export interface TrajectoryPreviewRequest {
-  spanId: string;
-  /** The LLM span's name, which the preview pipeline keys its cached templates on. */
-  name: string;
-}
-
-/** The requested outputs as the preview pipeline's spans. */
-export const planRequestedPreviews = (steps: TrajectoryStep[], requests: TrajectoryPreviewRequest[]) => {
-  const names = new Map(requests.map((request) => [request.spanId, request.name]));
-  const rawSpans = steps.flatMap(({ spanId, text, output }) => {
-    const name = names.get(spanId);
-    return text && name !== undefined ? [{ spanId, data: output, name }] : [];
-  });
-  return { rawSpans, spanTypes: Object.fromEntries(rawSpans.map(({ spanId }) => [spanId, "LLM"])) };
-};
-
-/** The rendered outputs by span, only those the pipeline made something else of than their raw text. */
-export const trajectoryPreviews = (
-  steps: TrajectoryStep[],
-  rendered: Record<string, string | null>
-): Record<string, string> =>
-  Object.fromEntries(
-    steps.flatMap(({ spanId, text }) => {
-      const preview = rendered[spanId];
-      return preview && preview !== text ? [[spanId, preview] as const] : [];
-    })
-  );
