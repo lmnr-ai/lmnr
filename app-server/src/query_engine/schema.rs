@@ -69,6 +69,10 @@ const ENUMS: &[(&str, &[&str])] = &[
         &["PENDING", "PROCESSING", "COMPLETED", "FAILED", "UNKNOWN"],
     ),
     ("signal_run_mode", &["BATCH", "REALTIME", "UNKNOWN"]),
+    (
+        "signal_run_source",
+        &["REALTIME", "BACKFILL", "API", "LEGACY_GATEWAY"],
+    ),
 ];
 
 /// Every column holding a big stringified payload ends its description with the same sentence:
@@ -591,7 +595,12 @@ const TABLES: &[Table] = &[
             col(
                 "mode",
                 "String (enum signal_run_mode)",
-                "Legacy: 'REALTIME' on every new run, 'BATCH' only on older rows. Backfill runs are the ones with a non-nil job_id",
+                "Legacy: 'REALTIME' on every new run, 'BATCH' only on older rows. Use source to tell runs apart",
+            ),
+            col(
+                "source",
+                "String (enum signal_run_source)",
+                "Where the run comes from: 'REALTIME' (a trigger fired on a trace), 'BACKFILL' (a backfill job), 'API' (the Signals API; nil trace_id, and nil signal_id for inline signals), 'LEGACY_GATEWAY' (a self-hosted instance's call through the signals gateway)",
             ),
             col("event_id", "UUID", "Id of the produced event"),
             col("error_message", "String", "Error message if the run failed"),
