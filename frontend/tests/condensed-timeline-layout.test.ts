@@ -54,4 +54,19 @@ describe("transformSpansToCondensedTimeline", () => {
     assert.deepEqual(new Set(childRows), new Set([1]));
     assert.equal(timeline.totalRows, 2);
   });
+
+  it("checks earlier occupants when siblings arrive out of time order", () => {
+    const timeline = transformSpansToCondensedTimeline([
+      makeSpan({ spanId: "root", startMs: 0, endMs: 100 }),
+      makeSpan({ spanId: "late", parentSpanId: "root", startMs: 80, endMs: 90 }),
+      makeSpan({ spanId: "early", parentSpanId: "root", startMs: 10, endMs: 20 }),
+      makeSpan({ spanId: "overlap", parentSpanId: "root", startMs: 85, endMs: 95 }),
+      makeSpan({ spanId: "adjacent", parentSpanId: "root", startMs: 90, endMs: 100 }),
+    ]);
+
+    assert.deepEqual(
+      timeline.spans.map(({ row }) => row),
+      [0, 1, 1, 2, 1]
+    );
+  });
 });
