@@ -134,7 +134,7 @@ const STRUCTURED_FIELD_NAMES: ReadonlySet<string> = new Set([
 
 // True when an object looks like a flat key→value map (e.g. locale codes to
 // translations) rather than a structured response with known fields.
-export const isDictionaryLike = (obj: Record<string, unknown>): boolean => {
+const isDictionaryLike = (obj: Record<string, unknown>): boolean => {
   const keys = Object.keys(obj);
   if (keys.length < 3) return false;
   if (keys.some((k) => STRUCTURED_FIELD_NAMES.has(k))) return false;
@@ -143,11 +143,28 @@ export const isDictionaryLike = (obj: Record<string, unknown>): boolean => {
   return keys.every((k) => typeof obj[k] === firstType);
 };
 
+const ARGUMENT_KEYS: ReadonlySet<string> = new Set([
+  "input",
+  "arguments",
+  "args",
+  "params",
+  "parameters",
+  "action_input",
+  "body",
+]);
+
+/**
+ * Whether an object's keys are data rather than fields. Never for the payload itself (no `parentKey`) or a tool's
+ * arguments. The cache key and the decision candidates share it, so a cached field was picked for the same fields.
+ */
+export const isDictionary = (obj: Record<string, unknown>, parentKey?: string): boolean =>
+  parentKey !== undefined && !ARGUMENT_KEYS.has(parentKey) && isDictionaryLike(obj);
+
 // ---------------------------------------------------------------------------
 // Structural fingerprinting (cache key basis)
 // ---------------------------------------------------------------------------
 
-const describeShape = (value: unknown): string => {
+const describeShape = (value: unknown, parentKey?: string): string => {
   if (isNil(value)) return "null";
   if (isString(value)) return "string";
   if (typeof value === "number") return "number";
@@ -155,15 +172,15 @@ const describeShape = (value: unknown): string => {
 
   if (Array.isArray(value)) {
     if (isEmpty(value)) return "[]";
-    const uniqueShapes = [...new Set(value.map(describeShape))].sort();
+    const uniqueShapes = [...new Set(value.map((item) => describeShape(item, parentKey)))].sort();
     return uniqueShapes.length === 1 ? `[]${uniqueShapes[0]}` : `[](${uniqueShapes.join("|")})`;
   }
   if (isPlainObject(value)) {
     const obj = value as Record<string, unknown>;
-    if (isDictionaryLike(obj)) return `{*:${describeShape(obj[Object.keys(obj)[0]])}}`;
+    if (isDictionary(obj, parentKey)) return `{*:${describeShape(obj[Object.keys(obj)[0]])}}`;
     const entries = Object.keys(obj)
       .sort()
-      .map((key) => `${key}:${describeShape(obj[key])}`);
+      .map((key) => `${key}:${describeShape(obj[key], key)}`);
     return `{${entries.join(",")}}`;
   }
   return "unknown";

@@ -4,7 +4,7 @@ import { experimental_decide } from "ai";
 import { chunk, isPlainObject, isString, mapValues } from "lodash";
 
 import { DESCRIPTIVE_KEYS } from "./heuristic";
-import { isDictionaryLike, isOpaqueString, METADATA_KEYS } from "./utils";
+import { isDictionary, isOpaqueString, METADATA_KEYS } from "./utils";
 
 export type PreviewVariant = "generic" | "llm_tool_only";
 
@@ -16,16 +16,6 @@ const MAX_QUESTIONS = 1000;
 const SAMPLE_CHARS = 80;
 // Mustache splits names on "." and stops at whitespace and braces.
 const MUSTACHE_NAME = /^[\w-]+$/;
-// A tool's arguments are a struct whatever their keys look like; only other nested maps can be dictionaries.
-const ARGUMENT_KEYS: ReadonlySet<string> = new Set([
-  "input",
-  "arguments",
-  "args",
-  "params",
-  "parameters",
-  "action_input",
-  "body",
-]);
 // Like metadata, nothing under provider bookkeeping is a preview.
 const SKIPPED_KEYS: ReadonlySet<string> = new Set([
   ...METADATA_KEYS,
@@ -72,7 +62,7 @@ export interface PreviewDecision {
  */
 export const previewCandidates = (data: unknown): PreviewCandidate[] => {
   const out: PreviewCandidate[] = [];
-  const walk = (value: unknown, path: string) => {
+  const walk = (value: unknown, path: string, parentKey?: string) => {
     if (isString(value)) {
       const sample = value.replace(/\s+/g, " ").trim();
       if (path && sample && !NULL_TEXT.test(sample) && !isOpaqueString(sample)) {
@@ -81,14 +71,14 @@ export const previewCandidates = (data: unknown): PreviewCandidate[] => {
       return;
     }
     if (Array.isArray(value)) {
-      walk(value[0], `${path}.0`);
+      walk(value[0], `${path}.0`, parentKey);
       return;
     }
     if (!isPlainObject(value)) return;
     const obj = value as Record<string, unknown>;
-    if (path !== "" && !ARGUMENT_KEYS.has(lastKey(path)) && isDictionaryLike(obj)) return;
+    if (isDictionary(obj, parentKey)) return;
     for (const [key, child] of Object.entries(obj)) {
-      if (MUSTACHE_NAME.test(key) && !SKIPPED_KEYS.has(key)) walk(child, path ? `${path}.${key}` : key);
+      if (MUSTACHE_NAME.test(key) && !SKIPPED_KEYS.has(key)) walk(child, path ? `${path}.${key}` : key, key);
     }
   };
   walk(Array.isArray(data) ? data[0] : data, "");
