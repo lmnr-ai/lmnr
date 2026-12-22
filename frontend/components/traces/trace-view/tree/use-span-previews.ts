@@ -1,0 +1,62 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import { type TraceViewTrace } from "@/components/traces/trace-view/store/base";
+import { fetchSpanPreviewsForTrace } from "@/components/traces/trace-view/transcript/fetch-span-previews";
+import { useToast } from "@/lib/hooks/use-toast";
+
+const DEBOUNCE_MS = 150;
+
+interface SpanPreviewsParams {
+  projectId?: string;
+  trace?: TraceViewTrace;
+  /** The spans on screen. Each is asked for once, batched behind a debounce. */
+  spanIds: string[];
+  spanTypes: Record<string, string>;
+  isShared: boolean;
+}
+
+/** Previews of the spans on screen, by span id: null without one, missing while it loads. */
+export const useSpanPreviews = ({ projectId, trace, spanIds, spanTypes, isShared }: SpanPreviewsParams) => {
+  const { toast } = useToast();
+  const [previews, setPreviews] = useState<Record<string, string | null>>({});
+  const requested = useRef(new Set<string>());
+  const pending = useRef(new Set<string>());
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+
+  const load = useCallback(async () => {
+    if (!trace) return;
+    const batch = [...pending.current];
+    pending.current.clear();
+    let loaded: Record<string, string | null> = {};
+    try {
+      const { id: traceId, startTime, endTime } = trace;
+      const result = await fetchSpanPreviewsForTrace({
+        projectId,
+        traceId,
+        startTime,
+        endTime,
+        spanIds: batch,
+        spanTypes,
+        isShared,
+      });
+      loaded = result.previews;
+    } catch (error) {
+      const description = error instanceof Error ? error.message : "Failed to fetch span previews.";
+      toast({ variant: "destructive", title: "Error", description });
+    }
+    setPreviews((prev) => ({ ...prev, ...Object.fromEntries(batch.map((id) => [id, loaded[id] ?? null])) }));
+  }, [projectId, trace, spanTypes, isShared, toast]);
+
+  useEffect(() => {
+    const added = spanIds.filter((id) => !requested.current.has(id));
+    for (const id of added) {
+      requested.current.add(id);
+      pending.current.add(id);
+    }
+    if (pending.current.size === 0) return;
+    clearTimeout(timer.current);
+    timer.current = setTimeout(load, DEBOUNCE_MS);
+  }, [spanIds, load]);
+
+  return previews;
+};

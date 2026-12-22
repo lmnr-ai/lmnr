@@ -107,8 +107,6 @@ const createTraceViewStore = (options?: {
           if (!persistedState || typeof persistedState !== "object") return persistedState as TraceViewStore;
           const s = persistedState as Record<string, unknown>;
 
-          if (version < 1) s.tab = "transcript";
-
           if (version < 2) {
             const trace = s.tracePanelWidth;
             const span = s.spanPanelWidth;
@@ -126,7 +124,7 @@ const createTraceViewStore = (options?: {
           return persistedState as TraceViewStore;
         },
         partialize: (state) => {
-          const persistentTabs = ["tree", "transcript", "trajectory", "custom"] as const;
+          const persistentTabs = ["tree", "trajectory", "custom"] as const;
           const tabToPersist = persistentTabs.includes(state.tab as any) ? state.tab : undefined;
 
           return {
@@ -138,7 +136,7 @@ const createTraceViewStore = (options?: {
         },
         merge: (persistedState, currentState) => {
           const persisted = (persistedState ?? {}) as Record<string, unknown>;
-          const validTabs = ["tree", "transcript", "trajectory", "custom"] as const;
+          const validTabs = ["tree", "trajectory", "custom"] as const;
           const tab =
             persisted.tab && validTabs.includes(persisted.tab as (typeof validTabs)[number])
               ? (persisted.tab as TraceViewStore["tab"])

@@ -114,8 +114,8 @@ describe("the trajectory shows every message format the same", () => {
       const outputs = outputRowsOf("a", JSON.stringify(output));
       const steps = linkToolCalls(
         parseTrajectorySteps(outputs),
-        [{ spanId: "a", name: "llm", startTime: 0 }],
-        [{ spanId: "tool", name: "any name", startTime: 1, input: ARGS }]
+        [{ spanId: "a", startTime: 0 }],
+        [{ spanId: "tool", startTime: 1, input: ARGS }]
       );
       const rows = [
         { spanId: "a", position: 0, message: JSON.stringify(input), isOutput: false, role: "user" },

@@ -20,7 +20,7 @@ const text = (value: string) => ({ type: "text", text: value });
 const user = (content: unknown) => ({ role: "user", content });
 const assistant = (content: unknown) => ({ role: "assistant", content });
 const result = (id: string, content: unknown) => ({ type: "tool_result", tool_use_id: id, content });
-const llmSpan = (spanId: string, startTime: number) => ({ spanId, name: "llm", startTime });
+const llmSpan = (spanId: string, startTime: number) => ({ spanId, startTime });
 
 type Message = [spanId: string, side: "in" | "out", message: unknown, role?: string];
 
@@ -64,7 +64,7 @@ describe("buildTrajectoryItems", () => {
         ["d", "in", { role: "user", parts: [{ functionResponse: { name: "search", response: { ok: 1 } } }] }],
         ["d", "out", assistant("Done")],
       ],
-      [{ spanId: "s1", name: "any", startTime: 5, input: { query: "cats" } }]
+      [{ spanId: "s1", startTime: 5, input: { query: "cats" } }]
     );
     const expected =
       "user@a#0: Find cats | llm@a#0: Searching | search(cats)->s1 | user@c#1: Also dogs | llm@d#0: Done";
