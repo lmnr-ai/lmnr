@@ -1,4 +1,4 @@
-import { isEqual, isPlainObject, sortBy } from "lodash";
+import { groupBy, isEqual, isPlainObject, sortBy } from "lodash";
 
 import { tryHeuristicPreview } from "@/lib/actions/spans/previews/heuristic";
 import { processMessages } from "@/lib/spans/process-messages";
@@ -198,7 +198,8 @@ export const linkToolCalls = (
   const startTimes = new Map(llmSpans.map((s) => [s.spanId, s.startTime]));
   const ordered = sortBy(steps, (s) => startTimes.get(s.spanId) ?? Infinity);
   const spansByTime = sortBy(toolSpans, (s) => s.startTime);
-  const byCallId = new Map(spansByTime.flatMap((s) => (s.callId ? [[s.callId, s] as const] : [])));
+  // Lists: a trace sent twice has two calls and two spans per id.
+  const byCallId = groupBy(spansByTime, (s) => s.callId);
   const used = new Set<string>();
   const links = new Map<TrajectoryToolCall, string>();
   const link = (call: TrajectoryToolCall, span: TrajectoryToolSpan | undefined) => {
@@ -207,7 +208,7 @@ export const linkToolCalls = (
     links.set(call, span.spanId);
   };
 
-  for (const call of ordered.flatMap((s) => s.toolCalls)) if (call.id) link(call, byCallId.get(call.id));
+  for (const call of ordered.flatMap((s) => s.toolCalls)) if (call.id) link(call, byCallId[call.id]?.shift());
   for (const step of ordered) {
     const after = startTimes.get(step.spanId) ?? -Infinity;
     for (const call of step.toolCalls) {

@@ -200,6 +200,25 @@ describe("buildTrajectoryItems", () => {
     ]);
   });
 
+  it("says where a message was too large to read, except a tool's", () => {
+    const rows = conversation([
+      ["a", false, "user", { role: "user", content: "Draw a cat" }],
+      ["a", false, "user", ""],
+      ["a", true, "assistant", ""],
+      ["b", false, "tool", ""],
+      ["b", true, "assistant", { role: "assistant", content: "Done" }],
+    ]);
+    assert.deepStrictEqual(
+      itemsOf(rows).map((item) => [item.kind, item.kind === "tool" ? "" : item.text?.slice(0, 25)]),
+      [
+        ["user", "Draw a cat"],
+        ["user", "This message is too large"],
+        ["llm", "This message is too large"],
+        ["llm", "Done"],
+      ]
+    );
+  });
+
   it("shows an assistant turn the call was sent (a prefill), and skips content that is not stored", () => {
     const rows = conversation([
       ["a", false, "user", { role: "user", content: "List three colors as JSON" }],
@@ -522,7 +541,7 @@ describe("buildTrajectoryRequest", () => {
   const span = (spanId: string, spanType: string, parentSpanId?: string, attributes = {}) =>
     ({ spanId, spanType, parentSpanId, attributes, name: spanId, startTime: "2026-01-01T00:00:00Z" }) as TraceViewSpan;
 
-  it("takes a spawning call's id from the subagent's spans, and marks LLM spans that wrap another", () => {
+  it("takes a call's id from its span or, for a spawning one, from the subagent's, and marks LLM spans that wrap another", () => {
     const spawned = { "lmnr.spawning_subagent.span_id": "agent", "lmnr.spawning_subagent.tool_use_id": "toolu_1" };
     const { llmSpans, toolSpans } = buildTrajectoryRequest([
       span("root", "DEFAULT"),
@@ -530,6 +549,7 @@ describe("buildTrajectoryRequest", () => {
       span("agent", "TOOL", "root"),
       span("sub", "LLM", "agent", spawned),
       span("read", "TOOL", "agent", { ...spawned, "gen_ai.tool.call.id": "toolu_2" }),
+      span("bash", "TOOL", "root", { "claude_code.tool.id": "toolu_3" }),
       span("chain", "LLM", "root"),
       span("provider", "LLM", "chain"),
     ]);
@@ -538,11 +558,21 @@ describe("buildTrajectoryRequest", () => {
       [
         ["agent", "toolu_1"],
         ["read", "toolu_2"],
+        ["bash", "toolu_3"],
       ]
     );
     assert.deepStrictEqual(
       llmSpans.filter((s) => s.nested).map((s) => s.spanId),
       ["chain", "provider"]
     );
+  });
+
+  it("does not take a subagent's LLM span for one its lead wraps, when tools nest under LLM spans", () => {
+    const { llmSpans } = buildTrajectoryRequest([
+      span("lead", "LLM"),
+      span("agent", "TOOL", "lead"),
+      span("sub", "LLM", "agent"),
+    ]);
+    assert.ok(llmSpans.every((s) => !s.nested));
   });
 });

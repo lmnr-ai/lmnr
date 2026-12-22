@@ -118,6 +118,7 @@ const TRACE_VIEW_ATTRIBUTE_KEYS = [
   // Links the trajectory's tool calls to their TOOL spans.
   "gen_ai.tool.call.id",
   "ai.toolCall.id",
+  "claude_code.tool.id",
   // On every span of a subagent (Claude Code, OpenCode): the call that started it and the TOOL span that ran it.
   "lmnr.spawning_subagent.tool_use_id",
   "lmnr.spawning_subagent.span_id",

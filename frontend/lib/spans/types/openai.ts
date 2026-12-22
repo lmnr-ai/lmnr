@@ -57,6 +57,8 @@ const OpenAIComputerCallOutputMessageSchema = z.object({
 
 const OpenAIAssistantMessageSchema = z.object({
   role: z.literal("assistant"),
+  /** The model's thinking, from LiteLLM and other OpenAI-compatible proxies. */
+  reasoning_content: z.string().nullish(),
   audio: z
     .object({
       id: z.string(),

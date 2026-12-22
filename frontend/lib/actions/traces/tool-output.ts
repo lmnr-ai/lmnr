@@ -9,8 +9,11 @@ export const GetToolOutputSchema = z.object({
   traceId: z.guid(),
   /** The call's TOOL span. */
   spanId: z.guid().optional(),
-  /** The call's id, for a call with no TOOL span, or one that recorded no output. */
-  callId: z.string().min(1).max(512).optional(),
+  /**
+   * The call's id, for a call with no TOOL span, or one that recorded no output. Can be long: LiteLLM puts Gemini's
+   * thought signature in it.
+   */
+  callId: z.string().min(1).max(8192).optional(),
 });
 
 const SPAN_OUTPUT_QUERY = `

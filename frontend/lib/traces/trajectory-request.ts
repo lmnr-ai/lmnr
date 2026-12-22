@@ -18,15 +18,18 @@ const spawningCallIds = (spans: TraceViewSpan[]) =>
     })
   );
 
-/** LLM spans inside or around another one: a framework's span and the provider call it wraps have the same output. */
+/**
+ * LLM spans inside or around another one: a framework's span and the provider call it wraps have the same output. One
+ * below a tool is a subagent's, not a wrapped call.
+ */
 const nestedLlmIds = (spans: TraceViewSpan[]) => {
   const byId = new Map(spans.map((span) => [span.spanId, span]));
   const nested = new Set<string>();
   for (const span of spans) {
     if (!isLlm(span)) continue;
     let parent = byId.get(span.parentSpanId ?? "");
-    while (parent && !isLlm(parent)) parent = byId.get(parent.parentSpanId ?? "");
-    if (parent) nested.add(span.spanId).add(parent.spanId);
+    while (parent && !isLlm(parent) && parent.spanType !== "TOOL") parent = byId.get(parent.parentSpanId ?? "");
+    if (parent && isLlm(parent)) nested.add(span.spanId).add(parent.spanId);
   }
   return nested;
 };
@@ -45,6 +48,7 @@ export const buildTrajectoryRequest = (spans: TraceViewSpan[]) => {
       const callId: string | undefined =
         span.attributes?.["gen_ai.tool.call.id"] ??
         span.attributes?.["ai.toolCall.id"] ??
+        span.attributes?.["claude_code.tool.id"] ??
         spawning.get(span.spanId) ??
         undefined;
       toolSpans.push({ ...base, callId });

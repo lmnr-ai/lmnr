@@ -107,6 +107,18 @@ describe("linkToolCalls", () => {
     assert.equal(describeStep(steps[0]), "a: read->t-1 read->t-2");
   });
 
+  it("links both copies of a call when the trace was sent twice", () => {
+    const steps = linkToolCalls(
+      [step("a", callOf("c1", "read", {})), step("a2", callOf("c1", "read", {}))],
+      [llm("a", 100), llm("a2", 100)],
+      [
+        { spanId: "t-1", name: "read", callId: "c1", startTime: 99 },
+        { spanId: "t-2", name: "read", callId: "c1", startTime: 99 },
+      ]
+    );
+    assert.deepEqual(steps.map(describeStep), ["a: read->t-1", "a2: read->t-2"]);
+  });
+
   it("tells parallel calls of one tool apart by their arguments, not by which span started first", () => {
     const read = (id: string, path: string) => callOf(id, "read", { path, description: "Read a file" });
     const steps = linkToolCalls(

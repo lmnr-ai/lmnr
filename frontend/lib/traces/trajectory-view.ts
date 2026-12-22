@@ -91,6 +91,7 @@ export interface TrajectoryView {
 const USER_TEXT_LENGTH = 4000;
 const REASONING_LENGTH = 400;
 const DESCRIPTION_LENGTH = 200;
+const TOO_LARGE = "This message is too large to show here. Click to open it.";
 
 /** What a row holds of an LLM call's text and thinking: the start of long ones. */
 const startOfMessage = (text: string | null, reasoning: string | null) => ({
@@ -133,9 +134,11 @@ export const withRepeatedOutputs = (
 const segmentsOf = (rows: TrajectoryMessageRow[]) => {
   const segments: TrajectoryMessageRow[][] = [];
   for (const row of rows) {
-    if (row.message === "null" || row.message === "") continue;
+    if (row.message === "null") continue;
     const last = segments.at(-1);
-    if (last && last[0].spanId === row.spanId && last[0].isOutput === row.isOutput) last.push(row);
+    // A message too large to read stands alone.
+    const isRead = row.message !== "" && last?.[0].message !== "";
+    if (last && isRead && last[0].spanId === row.spanId && last[0].isOutput === row.isOutput) last.push(row);
     else segments.push([row]);
   }
   return segments;
@@ -200,7 +203,17 @@ export const buildTrajectoryItems = (rows: TrajectoryMessageRow[], steps: Trajec
   };
 
   for (const segment of segmentsOf(rows)) {
-    const { spanId, isOutput } = segment[0];
+    const { spanId, isOutput, position, messageIndex, role: storedRole, message } = segment[0];
+    if (message === "") {
+      const note = { spanId, position, text: TOO_LARGE };
+      if (isOutput && !stepsBySpan.has(spanId) && !emitted.has(spanId)) {
+        emitted.add(spanId);
+        items.push({ kind: "llm", key: spanId, reasoning: null, isOutput, ...note });
+      } else if (!isOutput && storedRole === "user") {
+        items.push({ kind: "user", key: `${spanId}:${messageIndex}`, ...note });
+      }
+      continue;
+    }
     if (isOutput) {
       const step = stepsBySpan.get(spanId);
       if (!step || emitted.has(spanId)) continue;
@@ -211,7 +224,7 @@ export const buildTrajectoryItems = (rows: TrajectoryMessageRow[], steps: Trajec
         spanId,
         ...startOfMessage(step.text, step.reasoning),
         isOutput: true,
-        position: segment[0].position,
+        position,
       });
       step.toolCalls.forEach((call, i) => addCall(callKey(step, i), spanId, call, i));
       continue;

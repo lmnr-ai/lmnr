@@ -8,7 +8,6 @@ import RowTitle from "@/components/traces/trace-view/trajectory/step/row-title";
 import SpanStats from "@/components/traces/trace-view/trajectory/step/span-stats";
 import ToolDetails from "@/components/traces/trace-view/trajectory/step/tool-details";
 import { useOpenRow } from "@/components/traces/trace-view/trajectory/use-open-row";
-import { getSpanDisplayName } from "@/components/traces/trace-view/utils";
 import { formatTokensCompact } from "@/lib/traces/format";
 import { SpanType } from "@/lib/traces/types";
 
@@ -32,7 +31,7 @@ function ToolStep({ tool: { item, span }, selected }: ToolStepProps) {
       titleRef={titleRef}
       title={
         <>
-          <RowTitle className="shrink-0">{span ? getSpanDisplayName(span) : item.name}</RowTitle>
+          <RowTitle className="shrink-0">{item.name}</RowTitle>
           <span className="min-w-0 truncate text-[13px] text-muted-foreground">{item.description ?? item.input}</span>
         </>
       }

@@ -83,8 +83,8 @@ const openai = (m: MessageOf<"openai">): Parts => {
   switch (m.role) {
     case "tool":
       return [{ kind: "tool-result", id: m.tool_call_id, output: resultOutput(m.content) }];
-    case "assistant":
-      return withCalls(
+    case "assistant": {
+      const parts = withCalls(
         textOnly(m.content),
         (m.tool_calls ?? []).map((tc) => ({
           kind: "tool-call",
@@ -93,6 +93,8 @@ const openai = (m: MessageOf<"openai">): Parts => {
           args: parseArgs(tc.function.arguments),
         }))
       );
+      return parts && m.reasoning_content ? [{ kind: "reasoning", text: m.reasoning_content }, ...parts] : parts;
+    }
     case "computer_call_output":
       return null;
     default:

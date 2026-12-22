@@ -63,13 +63,10 @@ export const getTranscriptTrajectory = async (
       { query: OUTPUTS_QUERY, parameters: { traceId }, projectId },
       { actor: options.actor }
     ),
-    // Spans with their call's id need no input to be linked.
-    toolSpans.every((span) => span.callId)
-      ? []
-      : executeQuery<{ span_id: string; input: string }>(
-          { query: TOOL_INPUTS_QUERY, parameters: { traceId }, projectId },
-          { actor: options.actor }
-        ),
+    executeQuery<{ span_id: string; input: string }>(
+      { query: TOOL_INPUTS_QUERY, parameters: { traceId }, projectId },
+      { actor: options.actor }
+    ),
   ]);
   const outputs = rows.map((r) => ({ spanId: r.span_id, position: Number(r.position), message: r.message }));
   const steps = linkToolCalls(parseTrajectorySteps(outputs), llmSpans, withInputs(toolSpans, inputRows));
@@ -82,7 +79,7 @@ export const getTranscriptTrajectory = async (
   return assembleTranscriptTrajectory(steps, rendered);
 };
 
-// Bigger messages (a huge file read, an inline image) are not read: the view shows a clipped preview anyway.
+// Bigger messages (an inline image, a huge file) are not read: the view only says that they are there.
 const MAX_MESSAGE_BYTES = 1024 * 1024;
 
 // Everything but system prompts and tool definitions; `other` covers inputs only their content can classify. The view
