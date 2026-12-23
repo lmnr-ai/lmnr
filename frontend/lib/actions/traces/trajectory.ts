@@ -45,12 +45,9 @@ const MESSAGES_QUERY = `
   ORDER BY message_index
 `;
 
-// The size of an output comes from its preview, plus what a large one's says was cut (`…[+N chars]…`): `output` itself
-// would read every large output of the trace.
+// For `linkToolCalls`, not for display.
 const TOOL_SPANS_QUERY = `
-  SELECT span_id, input_preview AS input,
-    length(output_preview)
-      + arraySum(arrayMap(n -> toUInt64(n), extractAll(output_preview, '…[[][+]([0-9]+) chars'))) AS output_length
+  SELECT span_id, input_preview AS input
   FROM spans
   WHERE trace_id = {traceId: UUID} AND span_type = 'TOOL'
 `;
@@ -81,7 +78,7 @@ export const getTrajectoryView = async (
   const { projectId, traceId, llmSpans, toolSpans } = GetTrajectoryViewSchema.parse(input);
   const [rows, toolRows] = await Promise.all([
     executeQuery<MessageRow>({ query: MESSAGES_QUERY, parameters: { traceId }, projectId }, { actor: options.actor }),
-    executeQuery<{ span_id: string; input: string; output_length: number }>(
+    executeQuery<{ span_id: string; input: string }>(
       { query: TOOL_SPANS_QUERY, parameters: { traceId }, projectId },
       { actor: options.actor }
     ),
@@ -113,10 +110,5 @@ export const getTrajectoryView = async (
   );
   const outputs = messages.filter((row) => row.isOutput && row.message !== "");
   const steps = linkToolCalls(parseTrajectorySteps(outputs), llmSpans, withInputs(toolSpans, toolRows));
-  const items = buildTrajectoryItems(messages, steps);
-  const sizes = new Map(toolRows.map((row) => [row.span_id, Number(row.output_length)]));
-  for (const item of items) {
-    if (item.kind === "tool" && item.spanId) item.outputLength = sizes.get(item.spanId);
-  }
-  return { items };
+  return { items: buildTrajectoryItems(messages, steps) };
 };
