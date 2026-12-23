@@ -64,7 +64,6 @@ export default function ShowMoreButton({ expanded, onToggle }: ShowMoreButtonPro
   return (
     <button
       type="button"
-      aria-expanded={expanded}
       className={cn(
         "mt-1 flex h-6 w-fit cursor-pointer items-center gap-1 rounded-md px-1.5 text-xs text-muted-foreground transition-colors hover:bg-emphasis-2 hover:text-foreground",
         expanded && "sticky bottom-2 border bg-surface-up-3 text-secondary-foreground shadow-sm hover:bg-surface-up-4"

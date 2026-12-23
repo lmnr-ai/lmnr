@@ -1,4 +1,4 @@
-import { type MouseEvent, type ReactNode } from "react";
+import { type ReactNode } from "react";
 
 import ExpandIcon from "@/components/traces/trace-view/trajectory/step/expand-toggle";
 import { cn } from "@/lib/utils";
@@ -17,10 +17,6 @@ interface DisclosureRowProps {
   children?: ReactNode;
 }
 
-/** Clicks meant for the text: a link or button in it, or one so long that it has its "Show less". */
-const isForText = ({ target, currentTarget }: MouseEvent<HTMLElement>) =>
-  !!(target as Element).closest("a, button") || !!currentTarget.querySelector("button[aria-expanded=true]");
-
 /** A one-line row of a step that opens in place, like the rows of a message in the span view. */
 export default function DisclosureRow({
   icon,
@@ -35,10 +31,7 @@ export default function DisclosureRow({
   return (
     <div
       data-fold-row
-      onClick={(event) => {
-        // A drag that selected text ends in a click too, wherever in the row that is. The arrow's own always count.
-        if ((event.target as Element).closest("button") || !window.getSelection()?.toString()) onToggle();
-      }}
+      onClick={onToggle}
       className={cn(
         // The icons have room of their own, so they start where the model's name above does.
         "group/row flex cursor-pointer gap-1.5 border-t py-1.5 pl-2 pr-3 transition-colors",
@@ -56,13 +49,8 @@ export default function DisclosureRow({
           {stats && <div className="ml-auto flex shrink-0 items-center gap-2.5 text-muted-foreground">{stats}</div>}
         </div>
         {children && (
-          // Any other click is the row's, unless the title line is still there for it.
-          <div
-            onClick={(event) => {
-              if ((open && title) || isForText(event)) event.stopPropagation();
-            }}
-            className={cn(open && title && "cursor-text")}
-          >
+          // Clicks stay in the opened part, so its text can be selected without closing it.
+          <div onClick={(event) => event.stopPropagation()} className="cursor-text">
             {children}
           </div>
         )}
