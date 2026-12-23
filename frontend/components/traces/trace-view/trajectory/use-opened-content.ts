@@ -1,4 +1,5 @@
 import { useParams } from "next/navigation";
+import { useEffect, useEffectEvent } from "react";
 import useSWR from "swr";
 
 import { useTraceViewBaseStore } from "@/components/traces/trace-view/store/base";
@@ -29,6 +30,13 @@ const useOpenedContent = <T>(path: "message" | "output", params: Record<string, 
 export const useMessageContent = (spanId: string, position?: number) =>
   useOpenedContent<MessageContent>("message", { spanId, position });
 
-/** A call's output. */
-export const useToolOutput = ({ spanId, callId }: TrajectoryToolItem) =>
-  useOpenedContent<{ output: string | null }>("output", { spanId, callId });
+/** A call's output, null while it has none. */
+export const useToolOutput = (item: TrajectoryToolItem) => {
+  const result = useOpenedContent<{ output: string | null }>("output", { spanId: item.spanId, callId: item.callId });
+  const lookAgain = useEffectEvent(() => {
+    if (result.data?.output === null) void result.mutate();
+  });
+  // A live trace's rows load again as it goes on, each time as new items: the call may have finished since.
+  useEffect(() => lookAgain(), [item]);
+  return result;
+};
