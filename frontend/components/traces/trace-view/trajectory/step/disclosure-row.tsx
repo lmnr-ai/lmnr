@@ -1,4 +1,4 @@
-import { type ReactNode } from "react";
+import { type MouseEvent, type ReactNode } from "react";
 
 import ExpandIcon from "@/components/traces/trace-view/trajectory/step/expand-toggle";
 import { cn } from "@/lib/utils";
@@ -16,6 +16,12 @@ interface DisclosureRowProps {
   stats?: ReactNode;
   children?: ReactNode;
 }
+
+/** Clicks meant for the text: selecting it, a link or button in it, or reading one so long that it has its "Show less". */
+const isForText = ({ target, currentTarget }: MouseEvent<HTMLElement>) =>
+  !!window.getSelection()?.toString() ||
+  !!(target as Element).closest("a, button") ||
+  !!currentTarget.querySelector("button[aria-expanded=true]");
 
 /** A one-line row of a step that opens in place, like the rows of a message in the span view. */
 export default function DisclosureRow({
@@ -49,8 +55,13 @@ export default function DisclosureRow({
           {stats && <div className="ml-auto flex shrink-0 items-center gap-2.5 text-muted-foreground">{stats}</div>}
         </div>
         {children && (
-          // Clicks stay in the opened part, so its text can be selected without closing it.
-          <div onClick={(event) => event.stopPropagation()} className="cursor-text">
+          // Any other click is the row's, unless the title line is still there for it.
+          <div
+            onClick={(event) => {
+              if ((open && title) || isForText(event)) event.stopPropagation();
+            }}
+            className={cn(open && title && "cursor-text")}
+          >
             {children}
           </div>
         )}
