@@ -13,7 +13,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::{DateTime, TimeZone, Utc};
 use serde_json::{Value, json};
-use sqlx::PgPool;
+use sqlx::postgres::PgPoolOptions;
 use uuid::Uuid;
 
 use crate::{
@@ -102,10 +102,13 @@ struct Harness {
 
 impl Harness {
     async fn new() -> Self {
-        // Never connected: every DB read in this pipeline is served from the
-        // seeded cache, and no aggregation carries `rollout.session_id`.
+        // Never connected. Reads that miss the seeded cache (the license and
+        // signal triggers, with `signals` on) fail fast instead of after 30s.
         let db = Arc::new(DB {
-            pool: PgPool::connect_lazy("postgres://127.0.0.1:1/unused").unwrap(),
+            pool: PgPoolOptions::new()
+                .acquire_timeout(Duration::from_millis(100))
+                .connect_lazy("postgres://127.0.0.1:1/unused")
+                .unwrap(),
         });
         let cache = Arc::new(Cache::InMemory(InMemoryCache::new(Some(100_000))));
         let queue = Arc::new(MessageQueue::TokioMpsc(TokioMpscQueue::new()));
