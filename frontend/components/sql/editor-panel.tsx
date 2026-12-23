@@ -2,7 +2,7 @@
 
 import { AlertCircle, ChartArea, FileJson2, Loader2, TableProperties } from "lucide-react";
 import { useParams } from "next/navigation";
-import { type ReactNode, useCallback, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { useHotkeys } from "react-hotkeys-hook";
 import { useDefaultLayout } from "react-resizable-panels";
 
@@ -38,6 +38,8 @@ interface SqlRequest {
   mayAnalyze: boolean;
   /** Cancel was pressed before the stream named the analysis: cancel it once named. */
   cancelPending: boolean;
+  /** Another query was opened: the request only sends its pending cancel, the panel ignores it. */
+  hidden: boolean;
 }
 
 export default function EditorPanel() {
@@ -167,6 +169,7 @@ export default function EditorPanel() {
         controller,
         mayAnalyze: mode === "run" || callsSignal(query),
         cancelPending: false,
+        hidden: false,
       };
       requestRef.current = request;
       // An aborted request's preview is partial: never shown as this request's result.
@@ -224,25 +227,29 @@ export default function EditorPanel() {
 
         const stream = isAnalysisStream(response) ? response.body : null;
         // The previous query's rows must not show under this analysis' bar.
-        if (stream) setResults(null);
+        if (stream && !request.hidden) setResults(null);
         const data = stream
           ? await followAnalysis(stream, {
               onProgress: (progress) => {
-                setAnalysis(progress);
+                if (!request.hidden) setAnalysis(progress);
                 if (request.cancelPending) {
                   request.cancelPending = false;
                   void cancelAnalysis(progress.id);
+                  if (request.hidden) controller.abort();
                 }
               },
               onPreview: (rows) => {
+                if (request.hidden) return;
                 previewShownRef.current = true;
                 setResults(rows);
                 setResultsTemplateId(template?.id ?? null);
                 setResultsQuery(query);
               },
               onUnfinished: (status) =>
+                !request.hidden &&
                 toast({ title: `Analysis ${status}`, description: "Questions without an answer read as null." }),
               onUnanswerable: (runs) =>
+                !request.hidden &&
                 toast({
                   title: `${runs} ${runs === 1 ? "run" : "runs"} found nothing to analyze`,
                   description:
@@ -250,6 +257,7 @@ export default function EditorPanel() {
                 }),
             })
           : await response.json();
+        if (request.hidden) return;
 
         previewShownRef.current = false;
         setResults(Array.isArray(data) ? data : []);
@@ -259,6 +267,11 @@ export default function EditorPanel() {
       } catch (err) {
         // An aborted body read can surface as a parse error, not an `AbortError`.
         if (controller.signal.aborted) {
+          return;
+        }
+        if (request.hidden) {
+          const description = err instanceof Error ? err.message : undefined;
+          toast({ title: "Couldn't cancel the analysis", description, variant: "destructive" });
           return;
         }
 
@@ -286,6 +299,26 @@ export default function EditorPanel() {
   );
 
   const executeQuery = useCallback(() => runQuery("plan"), [runQuery]);
+
+  // The panel stays mounted across queries: a request's rows, progress and errors belong to the
+  // query it ran. Declared before the resume hook, which must see the old request gone.
+  const templateId = template?.id;
+  useEffect(() => {
+    const request = requestRef.current;
+    if (!request) return;
+    // Aborting would drop a pending cancel: that request lives on hidden until it is sent.
+    if (request.cancelPending) request.hidden = true;
+    else {
+      request.controller.abort();
+      requestRef.current = null;
+    }
+    if (previewShownRef.current) {
+      previewShownRef.current = false;
+      setResults(null);
+    }
+    setIsLoading(false);
+    setAnalysis(null);
+  }, [templateId]);
 
   useResumeAnalysis({
     projectId: String(projectId),
