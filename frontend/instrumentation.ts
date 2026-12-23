@@ -187,6 +187,19 @@ export async function register() {
           },
           layout: "direct",
         },
+        // Saved answers to `signal(question, type)` (migration 100). The query
+        // engine rewrites each `signal()` call into a lookup here, so queries
+        // without one never touch it. DIRECT so an answer reads as soon as a
+        // worker writes it.
+        {
+          name: "trace_answers_dict",
+          keyColumns: ["answer_key String", "trace_id UUID"],
+          attrColumns: ["value Nullable(String)"],
+          source: {
+            query: "SELECT answer_key, trace_id, value FROM trace_answers FINAL",
+          },
+          layout: "direct",
+        },
       ];
 
       const ensureContentDicts = async () => {

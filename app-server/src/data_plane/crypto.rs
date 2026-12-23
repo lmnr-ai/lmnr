@@ -4,22 +4,24 @@ use chacha20poly1305::{
     aead::{Aead, Generate, KeyInit, Payload},
 };
 
-/// Get the encryption key from the AEAD_SECRET_KEY environment variable
-fn cipher_from_env() -> Result<XChaCha20Poly1305> {
+/// The 32-byte key in the AEAD_SECRET_KEY environment variable.
+pub fn key_from_env() -> Result<[u8; 32]> {
     let key_hex = std::env::var(crate::env::secrets::AEAD_SECRET_KEY)
         .map_err(|_| anyhow!("AEAD_SECRET_KEY environment variable not set"))?;
 
     let key_bytes = hex::decode(&key_hex)
         .map_err(|e| anyhow!("Failed to decode AEAD_SECRET_KEY from hex: {}", e))?;
 
-    let key = Key::try_from(&key_bytes[..]).map_err(|_| {
+    <[u8; 32]>::try_from(&key_bytes[..]).map_err(|_| {
         anyhow!(
             "AEAD_SECRET_KEY must be 32 bytes (64 hex characters), got {} bytes",
             key_bytes.len()
         )
-    })?;
+    })
+}
 
-    Ok(XChaCha20Poly1305::new(&key))
+fn cipher_from_env() -> Result<XChaCha20Poly1305> {
+    Ok(XChaCha20Poly1305::new(&Key::from(key_from_env()?)))
 }
 
 /// Whether `AEAD_SECRET_KEY` is set and decodes to a 32-byte key.

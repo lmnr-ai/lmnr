@@ -7,18 +7,28 @@ import { useHotkeys } from "react-hotkeys-hook";
 import { useDefaultLayout } from "react-resizable-panels";
 
 import ChartBuilder from "@/components/chart-builder";
+import AnalysisConfirmDialog from "@/components/sql/analysis-confirm-dialog";
+import AnalysisPreviewBar from "@/components/sql/analysis-preview-bar";
 import { isParameterUnset } from "@/components/sql/parameters";
 import ParametersBar from "@/components/sql/parameters-bar";
 import QueryActions from "@/components/sql/query-actions";
 import ResultsTable from "@/components/sql/results-table";
 import { useSqlEditorStore } from "@/components/sql/sql-editor-store";
 import TemplateEditor from "@/components/sql/template-editor";
+import { useResumeAnalysis } from "@/components/sql/use-resume-analysis";
 import ContentRenderer from "@/components/ui/content-renderer/index";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { ElevatedSurface } from "@/components/ui/surface";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/lib/hooks/use-toast";
 import { track } from "@/lib/posthog";
+import {
+  type AnalysisProgress as Progressed,
+  type AnalysisRequired,
+  followAnalysis,
+  isAnalysisRequired,
+  isAnalysisStream,
+} from "@/lib/sql/analysis-stream";
 
 export default function EditorPanel() {
   const { projectId } = useParams();
@@ -33,6 +43,11 @@ export default function EditorPanel() {
   const [error, setError] = useState<string | null>(null);
   // Set by a placeholder click, or by a run blocked on a missing value; opens that chip's input.
   const [focusedParameter, setFocusedParameter] = useState<string | null>(null);
+  // A query with `signal()` that has traces left to analyze, waiting for the user to accept the cost.
+  const [pendingAnalysis, setPendingAnalysis] = useState<AnalysisRequired | null>(null);
+  const [analysis, setAnalysis] = useState<Progressed | null>(null);
+  // The results are a running analysis' preview: rows answered so far, the rest null.
+  const previewing = isLoading && analysis !== null;
   // Set only when the editor opened it, so closing drops the caret back where the click landed.
   const returnEditorFocusRef = useRef<(() => void) | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -67,6 +82,11 @@ export default function EditorPanel() {
   }, []);
 
   const cancelQuery = useCallback(() => {
+    // The stream stays open: it ends with the rows answered so far.
+    if (analysis) {
+      void fetch(`/api/projects/${projectId}/sql/analyses/${analysis.id}/cancel`, { method: "POST" });
+      return;
+    }
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
       abortControllerRef.current = null;
@@ -75,89 +95,134 @@ export default function EditorPanel() {
         title: "Query cancelled.",
       });
     }
-  }, [toast]);
+  }, [toast, analysis, projectId]);
 
-  const executeQuery = useCallback(async () => {
-    const query = template?.query?.trim();
-    if (!query) {
-      toast({
-        title: "No query to execute",
-        description: "Please enter a SQL query first.",
-        variant: "destructive",
-      });
-      return;
-    }
-
-    // ClickHouse would answer `Code: 456, Substitution 'x' is not set`, naming nothing actionable.
-    const unset = parameters.filter(isParameterUnset);
-    if (unset.length > 0) {
-      const names = unset.map((parameter) => parameter.name);
-      toast({
-        title: names.length === 1 ? `${names[0]} has no value` : `${names.length} parameters have no value`,
-        description: `Set ${names.join(", ")} before running the query.`,
-        variant: "destructive",
-      });
-      // The toast names all of them; open the first so there's somewhere to start typing.
-      setFocusedParameter(names[0]);
-      return;
-    }
-
-    // Running is an explicit checkpoint — persist whatever the debounce is still holding.
-    void flushQuerySave();
-
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-    }
-
-    const controller = new AbortController();
-    abortControllerRef.current = controller;
-    setIsLoading(true);
-    setError(null);
-
-    try {
-      const parameters = getFormattedParameters();
-      const response = await fetch(`/api/projects/${projectId}/sql`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ query, parameters }),
-        signal: controller.signal,
-      });
-
-      if (!response.ok) {
-        let error;
-        try {
-          const data = await response.json();
-          error = data?.error;
-        } catch {
-          try {
-            error = await response.text();
-          } catch {
-            error = response.statusText !== "" ? response.statusText : "Failed to execute query";
-          }
-        }
-        throw new Error(error);
-      }
-
-      const data = await response.json();
-
-      setResults(Array.isArray(data) ? data : []);
-      setResultsTemplateId(template?.id ?? null);
-      setResultsQuery(query);
-      track("sql_editor", "query_executed");
-    } catch (err) {
-      if (err instanceof Error && err.name === "AbortError") {
+  const runQuery = useCallback(
+    async (mode: "plan" | "run") => {
+      const query = template?.query?.trim();
+      if (!query) {
+        toast({
+          title: "No query to execute",
+          description: "Please enter a SQL query first.",
+          variant: "destructive",
+        });
         return;
       }
 
-      setError(err instanceof Error ? err.message : "An unexpected error occurred while executing the query.");
-      setResults([]);
-    } finally {
-      if (abortControllerRef.current === controller) {
-        abortControllerRef.current = null;
-        setIsLoading(false);
+      // ClickHouse would answer `Code: 456, Substitution 'x' is not set`, naming nothing actionable.
+      const unset = parameters.filter(isParameterUnset);
+      if (unset.length > 0) {
+        const names = unset.map((parameter) => parameter.name);
+        toast({
+          title: names.length === 1 ? `${names[0]} has no value` : `${names.length} parameters have no value`,
+          description: `Set ${names.join(", ")} before running the query.`,
+          variant: "destructive",
+        });
+        // The toast names all of them; open the first so there's somewhere to start typing.
+        setFocusedParameter(names[0]);
+        return;
       }
-    }
-  }, [projectId, template?.query, template?.id, toast, parameters, getFormattedParameters, flushQuerySave]);
+
+      // Running is an explicit checkpoint — persist whatever the debounce is still holding.
+      void flushQuerySave();
+
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+      setIsLoading(true);
+      setError(null);
+      setAnalysis(null);
+
+      try {
+        const parameters = getFormattedParameters();
+        const response = await fetch(`/api/projects/${projectId}/sql`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ query, parameters, signalAnalysis: mode }),
+          signal: controller.signal,
+        });
+
+        if (response.status === 409) {
+          const body = await response.json().catch(() => null);
+          if (isAnalysisRequired(body)) {
+            setPendingAnalysis(body);
+            return;
+          }
+          throw new Error(body?.error ?? "Failed to execute query");
+        }
+
+        if (!response.ok) {
+          let error;
+          try {
+            const data = await response.json();
+            error = data?.error;
+          } catch {
+            try {
+              error = await response.text();
+            } catch {
+              error = response.statusText !== "" ? response.statusText : "Failed to execute query";
+            }
+          }
+          throw new Error(error);
+        }
+
+        const stream = isAnalysisStream(response) ? response.body : null;
+        // The previous query's rows must not show under this analysis' bar.
+        if (stream) setResults(null);
+        const data = stream
+          ? await followAnalysis(stream, {
+              onProgress: setAnalysis,
+              onPreview: (rows) => {
+                setResults(rows);
+                setResultsTemplateId(template?.id ?? null);
+                setResultsQuery(query);
+              },
+              onUnfinished: (status) =>
+                toast({ title: `Analysis ${status}`, description: "Questions without an answer read as null." }),
+              onUnanswerable: (runs) =>
+                toast({
+                  title: `${runs} ${runs === 1 ? "run" : "runs"} found nothing to analyze`,
+                  description:
+                    "A trace with no LLM calls can't be analyzed. Its answers read as null and are not retried.",
+                }),
+            })
+          : await response.json();
+
+        setResults(Array.isArray(data) ? data : []);
+        setResultsTemplateId(template?.id ?? null);
+        setResultsQuery(query);
+        track("sql_editor", "query_executed");
+      } catch (err) {
+        if (err instanceof Error && err.name === "AbortError") {
+          return;
+        }
+
+        setError(err instanceof Error ? err.message : "An unexpected error occurred while executing the query.");
+        setResults([]);
+      } finally {
+        if (abortControllerRef.current === controller) {
+          abortControllerRef.current = null;
+          setIsLoading(false);
+          setAnalysis(null);
+        }
+      }
+    },
+    [projectId, template?.query, template?.id, toast, parameters, getFormattedParameters, flushQuerySave]
+  );
+
+  const executeQuery = useCallback(() => runQuery("plan"), [runQuery]);
+
+  useResumeAnalysis({
+    projectId: String(projectId),
+    templateId: template?.id,
+    getQuery: () => template?.query,
+    getParameters: getFormattedParameters,
+    resume: executeQuery,
+    isBusy: () => abortControllerRef.current !== null,
+  });
 
   useHotkeys("meta+enter,ctrl+enter", executeQuery, {
     enableOnFormTags: ["input"],
@@ -174,7 +239,15 @@ export default function EditorPanel() {
       default: ReactNode;
       loadingText?: string;
     }) => {
-      if (isLoading) {
+      if (previewing && results === null) {
+        return (
+          <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
+            The rows show here as traces are analyzed.
+          </div>
+        );
+      }
+
+      if (isLoading && !previewing) {
         return (
           <div className="flex flex-1 flex-col items-center justify-center gap-2 text-muted-foreground">
             <Loader2 className="size-5 animate-spin" />
@@ -199,14 +272,16 @@ export default function EditorPanel() {
       if (results !== null && results.length === 0) {
         return (
           <div className="flex w-full flex-1 items-center justify-center text-sm text-muted-foreground">
-            Query executed successfully but returned no results
+            {previewing
+              ? "No rows yet. The results update as traces are analyzed."
+              : "Query executed successfully but returned no results"}
           </div>
         );
       }
 
       return defaultContent;
     },
-    [isLoading, error, hasResults, results]
+    [isLoading, error, hasResults, results, previewing]
   );
 
   const emptyState = (icon: ReactNode, text: string) => (
@@ -218,6 +293,14 @@ export default function EditorPanel() {
 
   return (
     <ElevatedSurface className="flex h-full min-h-0 w-full flex-col overflow-hidden rounded-xl border">
+      <AnalysisConfirmDialog
+        pending={pendingAnalysis}
+        onCancel={() => setPendingAnalysis(null)}
+        onConfirm={() => {
+          setPendingAnalysis(null);
+          void runQuery("run");
+        }}
+      />
       <ResizablePanelGroup
         id="sql-editor-panels"
         orientation="vertical"
@@ -231,7 +314,8 @@ export default function EditorPanel() {
               <QueryActions
                 query={template?.query || ""}
                 templateId={template?.id}
-                results={results}
+                // Exports to a dataset or queue write these rows, so not a preview's partial ones.
+                results={previewing ? null : results}
                 isLoading={isLoading}
                 onRun={executeQuery}
                 onCancel={cancelQuery}
@@ -259,9 +343,10 @@ export default function EditorPanel() {
                   <span>Chart</span>
                 </TabsTrigger>
               </TabsList>
-              {results !== null && !isLoading && !error && (
+              {results !== null && (!isLoading || previewing) && !error && (
                 <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">
                   {results.length} {results.length === 1 ? "row" : "rows"}
+                  {previewing && " so far"}
                 </span>
               )}
               {/* Right-anchored so the row count appearing after a run doesn't shift the chips. */}
@@ -274,6 +359,8 @@ export default function EditorPanel() {
                 onFocusedParameterHandled={handleParameterEditClosed}
               />
             </div>
+
+            {analysis && previewing && <AnalysisPreviewBar progress={analysis} onCancel={cancelQuery} />}
 
             <TabsContent asChild value="table">
               <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -312,7 +399,14 @@ export default function EditorPanel() {
             <TabsContent asChild value="chart">
               <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
                 {renderContent({
-                  success: (
+                  // Not from a preview: its unanswered nulls type a bool or number column as a string,
+                  // and the chart's saved axes would be replaced for good.
+                  success: previewing ? (
+                    emptyState(
+                      <ChartArea className="size-5 opacity-60" />,
+                      "The chart is drawn when the analysis finishes."
+                    )
+                  ) : (
                     <ChartBuilder
                       query={resultsQuery}
                       data={results || []}

@@ -2,6 +2,7 @@
 //! native Rust query validation and JSON↔SQL conversion built on `sqlparser`.
 
 pub mod schema;
+pub mod signal;
 pub mod types;
 pub mod validator;
 

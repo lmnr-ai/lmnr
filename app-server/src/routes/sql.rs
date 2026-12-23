@@ -1,6 +1,6 @@
 use std::{collections::HashMap, sync::Arc};
 
-use actix_web::{HttpResponse, post, web};
+use actix_web::{HttpRequest, HttpResponse, post, web};
 use opentelemetry::{
     KeyValue, global,
     trace::{Span as OtelSpanTrait, Tracer, mark_span_as_active},
@@ -18,6 +18,10 @@ use crate::{
 };
 
 use super::ResponseResult;
+#[cfg(feature = "signals")]
+use crate::signals::private::sql_analysis::routes::{
+    AnalysisMode, SqlContext, handle_signal_analysis,
+};
 
 /// `actor` is mandatory: this route is only reachable from the frontend
 /// server, which always knows who is reading. A missing actor is a bug in a
@@ -29,6 +33,11 @@ pub struct SqlQueryRequest {
     #[serde(default)]
     pub parameters: HashMap<String, Value>,
     pub actor: Actor,
+    /// What a query that calls `signal()` does. Only the SQL editor sends it; without it, as
+    /// from dashboards and custom columns, `signal()` is refused.
+    #[cfg(feature = "signals")]
+    #[serde(default)]
+    pub signal_analysis: Option<AnalysisMode>,
 }
 
 /// The validated SQL embeds the policy, so validation needs the actor too
@@ -81,6 +90,7 @@ pub struct JsonToSqlResponse {
 
 #[post("sql/query")]
 pub async fn execute_sql_query(
+    #[cfg_attr(not(feature = "signals"), allow(unused_variables))] http_req: HttpRequest,
     req: web::Json<SqlQueryRequest>,
     path: web::Path<Uuid>,
     clickhouse_ro: web::Data<Option<Arc<ClickhouseReadonlyClient>>>,
@@ -93,6 +103,8 @@ pub async fn execute_sql_query(
         query,
         parameters,
         actor,
+        #[cfg(feature = "signals")]
+        signal_analysis,
     } = req.into_inner();
 
     let tracer = global::tracer("app-server");
@@ -110,6 +122,25 @@ pub async fn execute_sql_query(
 
     match clickhouse_ro.as_ref() {
         Some(ro_client) => {
+            #[cfg(feature = "signals")]
+            {
+                let ctx = SqlContext {
+                    project_id,
+                    query: query.clone(),
+                    parameters: parameters.clone(),
+                    policy: policy.clone(),
+                    source: SqlQuerySource::Internal,
+                    clickhouse_ro: ro_client.clone(),
+                    query_engine: query_engine.get_ref().clone(),
+                    db: db.clone(),
+                    cache: cache.clone(),
+                };
+                if let Some(response) =
+                    handle_signal_analysis(&http_req, ctx, signal_analysis).await?
+                {
+                    return Ok(response);
+                }
+            }
             match sql::run_sql_query(
                 query,
                 project_id,
@@ -230,5 +261,22 @@ pub async fn json_to_sql(
             };
             Ok(HttpResponse::Ok().json(response))
         }
+    }
+}
+
+#[cfg(all(test, feature = "signals"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_queries_send_no_mode_unless_the_editor_asks() {
+        let request: SqlQueryRequest =
+            serde_json::from_str(r#"{"query": "SELECT 1", "actor": {"type": "shared"}}"#).unwrap();
+        assert_eq!(request.signal_analysis, None);
+        let request: SqlQueryRequest = serde_json::from_str(
+            r#"{"query": "SELECT 1", "actor": {"type": "shared"}, "signalAnalysis": "run"}"#,
+        )
+        .unwrap();
+        assert_eq!(request.signal_analysis, Some(AnalysisMode::Run));
     }
 }
