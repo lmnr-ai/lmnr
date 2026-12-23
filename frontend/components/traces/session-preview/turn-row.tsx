@@ -25,7 +25,7 @@ function TurnRow({ trace, current, onSelect }: TurnRowProps) {
       onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), onSelect(trace.id))}
       className={cn(
         "flex w-full cursor-pointer flex-col gap-1 border-l-2 px-3 py-2 text-left text-xs",
-        // Same selected treatment as the trace view's transcript and tree.
+        // Same selected treatment as the trace view's tree.
         current ? "border-l-primary bg-primary/15 hover:bg-primary/20" : "border-l-transparent hover:bg-emphasis-0.5"
       )}
     >

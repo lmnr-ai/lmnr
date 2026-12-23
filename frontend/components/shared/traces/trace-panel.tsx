@@ -10,7 +10,6 @@ import CondensedTimeline from "@/components/traces/trace-view/condensed-timeline
 import LangGraphView from "@/components/traces/trace-view/lang-graph-view";
 import { type TraceViewSpan, type TraceViewTrace, useTraceViewStore } from "@/components/traces/trace-view/store";
 import Trajectory from "@/components/traces/trace-view/trajectory";
-import Transcript from "@/components/traces/trace-view/transcript";
 import Tree from "@/components/traces/trace-view/tree";
 import { useTraceViewTab } from "@/components/traces/trace-view/use-trace-view-tab";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
@@ -22,7 +21,7 @@ interface TracePanelProps {
   spans: TraceViewSpan[];
   onClose?: () => void;
   onSpanSelect: (span?: TraceViewSpan) => void;
-  // Shorter timeline for small embeds (blog), so the tree/transcript gets the room.
+  // Shorter timeline for small embeds (blog), so the view gets the room.
   isCompactTimeline?: boolean;
 }
 
@@ -99,8 +98,6 @@ export default function TracePanel({ trace, spans, onClose, onSpanSelect, isComp
           <div className="flex flex-1 h-full overflow-hidden relative">
             {tab === "tree" ? (
               <Tree onSpanSelect={onSpanSelect} isShared />
-            ) : tab === "transcript" ? (
-              <Transcript onSpanSelect={onSpanSelect} isShared />
             ) : (
               // Any other persisted tab ("custom" isn't available here) falls back to the trajectory.
               <Trajectory onSpanSelect={onSpanSelect} isShared />

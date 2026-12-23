@@ -42,7 +42,7 @@ export const buildTrajectoryRequest = (spans: TraceViewSpan[]) => {
   const toolSpans: TrajectoryToolSpan[] = [];
   for (const span of spans) {
     if (span.pending) continue;
-    const base = { spanId: span.spanId, name: span.name, startTime: startTimeOf(span) };
+    const base = { spanId: span.spanId, startTime: startTimeOf(span) };
     if (isLlm(span)) llmSpans.push(nested.has(span.spanId) ? { ...base, nested: true } : base);
     else if (span.spanType === "TOOL") {
       const callId: string | undefined =

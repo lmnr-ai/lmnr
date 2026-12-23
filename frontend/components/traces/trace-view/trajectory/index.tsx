@@ -42,8 +42,8 @@ const Trajectory = ({
         isSpansLoading: state.isSpansLoading,
         selectedSpanId: state.selectedSpan?.spanId,
         visibleSpanIds: state.condensedTimelineVisibleSpanIds,
-        expandedGroups: state.transcriptExpandedGroups,
-        toggleGroup: state.toggleTranscriptGroup,
+        expandedGroups: state.expandedGroups,
+        toggleGroup: state.toggleGroup,
       }),
       shallow
     );
@@ -107,11 +107,11 @@ const Trajectory = ({
   const hasLlmCalls = useMemo(() => spans.some((s) => s.spanType === "LLM" || s.spanType === "CACHED"), [spans]);
   if (!trace || isSpansLoading || isLoading) return <TrajectoryPlaceholder />;
   if (spans.length === 0) return <TrajectoryEmptyState message="No spans found." />;
-  if (!hasLlmCalls) return <TrajectoryEmptyState message="This trace has no LLM calls." switchTo="tree" />;
-  if (!active) return <TrajectoryEmptyState message="No LLM call has finished yet." switchTo="transcript" />;
-  if (error || !items) return <TrajectoryEmptyState message="Could not load the trajectory." switchTo="transcript" />;
+  if (!hasLlmCalls) return <TrajectoryEmptyState message="This trace has no LLM calls." hasTree />;
+  if (!active) return <TrajectoryEmptyState message="No LLM call has finished yet." hasTree />;
+  if (error || !items) return <TrajectoryEmptyState message="Could not load the trajectory." hasTree />;
   if (items.length === 0) {
-    return <TrajectoryEmptyState message="The messages of this trace are no longer stored." switchTo="tree" />;
+    return <TrajectoryEmptyState message="The messages of this trace are no longer stored." hasTree />;
   }
   if (viewRows.length === 0) return <TrajectoryEmptyState message="No messages match the selected spans." />;
 

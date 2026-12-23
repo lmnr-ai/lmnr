@@ -103,7 +103,7 @@ export const resolveSpanTokenDetails = (
   reasoningTokens: Number(row.reasoningTokens) || Number(attributes["gen_ai.usage.reasoning_tokens"]) || 0,
 });
 
-// Subset of attribute keys actually consumed by the trace-view transcript/tree.
+// Subset of attribute keys actually consumed by the trace-view trajectory/tree.
 // Used to avoid pulling the full `attributes` JSON blob (which can be huge for
 // LLM spans) when rendering the spans list. The full attributes are still
 // fetched by the single-span endpoint (see getSpan) used by span-view.

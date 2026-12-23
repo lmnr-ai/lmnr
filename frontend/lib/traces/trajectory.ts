@@ -3,7 +3,7 @@ import { isEqual, isPlainObject, sortBy } from "lodash";
 import { tryHeuristicPreview } from "@/lib/actions/spans/previews/heuristic";
 import { processMessages } from "@/lib/spans/process-messages";
 import { normalizeSpanPayload } from "@/lib/spans/turn";
-import { normalizeMessage, preview, type TurnPart } from "@/lib/spans/turn-parts";
+import { normalizeMessage, type TurnPart } from "@/lib/spans/turn-parts";
 
 /** A message an LLM call produced, as `trajectory_messages` returns it. */
 export interface TrajectoryOutputRow {
@@ -16,7 +16,6 @@ export interface TrajectoryOutputRow {
 
 export interface TrajectoryLlmSpan {
   spanId: string;
-  name: string;
   startTime: number;
   /** Inside or around another LLM span, which has the same output. */
   nested?: boolean;
@@ -25,7 +24,6 @@ export interface TrajectoryLlmSpan {
 /** A TOOL span of the trace, for linking the calls an LLM made to the spans that ran them. */
 export interface TrajectoryToolSpan {
   spanId: string;
-  name: string;
   callId?: string;
   startTime: number;
   /** What the tool ran with, to find its call without an id. */
@@ -43,28 +41,10 @@ export interface TrajectoryToolCall {
 /** One LLM call's output. */
 export interface TrajectoryStep {
   spanId: string;
-  /** The output messages as a JSON array: the payload the span's `output_preview` holds. */
-  output: string;
   text: string | null;
   /** The model's thinking. */
   reasoning: string | null;
   toolCalls: TrajectoryToolCall[];
-}
-
-/** What an LLM row shows under its output: its thinking, and the calls no TOOL span ran. */
-export interface TrajectoryStepDetails {
-  reasoning: string | null;
-  toolCalls: { name: string; args: string }[];
-}
-
-/** What the transcript reads from the trajectory instead of the spans. */
-export interface TranscriptTrajectory {
-  /**
-   * Row previews by span id: each LLM span with an output in the trajectory ("" when it only called tools), and each
-   * TOOL span that ran one of its calls (the call's arguments).
-   */
-  previews: Record<string, string>;
-  details: Record<string, TrajectoryStepDetails>;
 }
 
 export const TEXT_LENGTH = 2000;
@@ -95,18 +75,6 @@ export const argsStart = (call: TrajectoryToolCall): string => {
   const values = args ? Object.entries(args) : [["", call.args ?? ""] as const];
   const text = values.map(([name, value]) => (values.length > 1 ? `${name}: ` : "") + startOf(value)).join(", ");
   return clip(text.replace(/\s+/g, " ").trim(), INPUT_LENGTH);
-};
-
-/** A lone argument reads as its value, flat arguments as `key: value` pairs; anything nested gets the heuristic. */
-export const argsPreview = (args: unknown): string => {
-  if (isPlainObject(args)) {
-    const entries = Object.entries(args as Record<string, unknown>);
-    if (entries.length === 1 && typeof entries[0][1] === "string") return preview(entries[0][1]);
-    if (entries.length > 0 && entries.every(([, v]) => v === null || typeof v !== "object")) {
-      return preview(entries.map(([k, v]) => `${k}: ${v}`).join(", "));
-    }
-  }
-  return tryHeuristicPreview(args) ?? preview(args);
 };
 
 // The OpenAI Agents SDK stores a Responses output as the whole response, which the parsers recognize only on its own:
@@ -143,7 +111,6 @@ export const parseTrajectorySteps = (rows: TrajectoryOutputRow[]): TrajectorySte
     const text = [joinText(parts, "text"), ...unparsed].filter(Boolean).join("\n\n") || null;
     return {
       spanId,
-      output: response ? ordered[0].message : `[${ordered.map((r) => r.message).join(",")}]`,
       text,
       reasoning: joinText(parts, "reasoning"),
       toolCalls: parts.flatMap((p) => (p.kind === "tool-call" ? [{ id: p.id, name: p.name, args: p.args }] : [])),
@@ -224,62 +191,4 @@ export const linkToolCalls = (
     ...step,
     toolCalls: step.toolCalls.map((call) => ({ ...call, spanId: links.get(call) })),
   }));
-};
-
-export const callKey = (step: TrajectoryStep, index: number) =>
-  step.toolCalls[index].spanId ?? `${step.spanId}#${index}`;
-
-/**
- * What to run through the span preview pipeline (`resolvePreviews`), keyed like its span ids: each output with text
- * as an LLM span, and each tool call's arguments as a TOOL span, named as the transcript names them so the cached
- * rendering keys carry over. A call without its TOOL span gets a key of its own.
- */
-export const planTrajectoryPreviews = (
-  steps: TrajectoryStep[],
-  llmSpans: TrajectoryLlmSpan[],
-  toolSpans: TrajectoryToolSpan[]
-) => {
-  const llmNames = new Map(llmSpans.map((s) => [s.spanId, s.name]));
-  const toolNames = new Map(toolSpans.map((s) => [s.spanId, s.name]));
-  const rawSpans: { spanId: string; data: string; name: string }[] = [];
-  const spanTypes: Record<string, string> = {};
-
-  for (const step of steps) {
-    if (step.text) {
-      rawSpans.push({ spanId: step.spanId, data: step.output, name: llmNames.get(step.spanId) ?? "" });
-      spanTypes[step.spanId] = "LLM";
-    }
-    step.toolCalls.forEach((call, index) => {
-      const key = callKey(step, index);
-      const name = (call.spanId && toolNames.get(call.spanId)) || call.name;
-      rawSpans.push({ spanId: key, data: JSON.stringify(call.args ?? {}), name });
-      spanTypes[key] = "TOOL";
-    });
-  }
-  return { rawSpans, spanTypes };
-};
-
-/** The transcript's previews and step details, from the pipeline's renders where it produced one. */
-export const assembleTranscriptTrajectory = (
-  steps: TrajectoryStep[],
-  rendered: Record<string, string | null>
-): TranscriptTrajectory => {
-  const previews: TranscriptTrajectory["previews"] = {};
-  const details: TranscriptTrajectory["details"] = {};
-
-  for (const step of steps) {
-    previews[step.spanId] = step.text ? rendered[step.spanId] || clip(step.text, TEXT_LENGTH) : "";
-    const unlinked: TrajectoryStepDetails["toolCalls"] = [];
-    step.toolCalls.forEach((call, index) => {
-      const args = rendered[callKey(step, index)] || argsPreview(call.args);
-      if (call.spanId) previews[call.spanId] = args;
-      else unlinked.push({ name: call.name, args });
-    });
-    // The transcript's row shows its text; thinking stands in when there is none.
-    const reasoning = step.text || !step.reasoning ? null : clip(step.reasoning, TEXT_LENGTH);
-    if (reasoning || unlinked.length > 0) {
-      details[step.spanId] = { reasoning, toolCalls: unlinked };
-    }
-  }
-  return { previews, details };
 };
