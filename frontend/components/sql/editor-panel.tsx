@@ -32,6 +32,9 @@ import {
   isAnalysisStream,
 } from "@/lib/sql/analysis-stream";
 
+// The stream names its analysis in its first line; a request silent this long after Cancel has stalled.
+const CANCEL_WAIT_MS = 15_000;
+
 interface SqlRequest {
   controller: AbortController;
   /** It may start or attach to an analysis that aborting it would leave running. */
@@ -117,9 +120,25 @@ export default function EditorPanel() {
     // A `run` request starts its analysis before the stream names it, and a `plan` one may attach
     // to a running one; aborting either leaves the analysis running. Keep following it instead:
     // the analysis is cancelled once named, and any other answer is dropped.
+    // A second Cancel, or a stream that stays silent, stops waiting so the editor is never stuck.
     if (request.mayAnalyze) {
+      const stopWaiting = () => {
+        if (!request.cancelPending) return;
+        request.cancelPending = false;
+        request.controller.abort();
+        toast({
+          title: "Stopped waiting for the analysis",
+          description: "If it started, it keeps running: run the query again to follow or cancel it.",
+          variant: "destructive",
+        });
+      };
+      if (request.cancelPending) {
+        stopWaiting();
+        return;
+      }
       request.cancelPending = true;
-      toast({ title: "Cancelling…" });
+      setTimeout(stopWaiting, CANCEL_WAIT_MS);
+      toast({ title: "Cancelling…", description: "Press Cancel again to stop waiting." });
       return;
     }
     request.controller.abort();
