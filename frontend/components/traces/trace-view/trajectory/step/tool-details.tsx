@@ -5,7 +5,6 @@ import JsonText from "@/components/traces/trace-view/trajectory/step/json-text";
 import ShowLess from "@/components/traces/trace-view/trajectory/step/show-less";
 import { useMessageContent, useToolOutput } from "@/components/traces/trace-view/trajectory/use-opened-content";
 import { Skeleton } from "@/components/ui/skeleton";
-import { formatTokensCompact } from "@/lib/traces/format";
 import { type TrajectoryToolItem } from "@/lib/traces/trajectory-view";
 
 interface ToolDetailsProps {
@@ -17,17 +16,13 @@ const valueText = (value: unknown) => (typeof value === "string" ? value : (JSON
 
 interface SectionProps {
   label: string;
-  note?: string;
   children: ReactNode;
 }
 
 /** The input or the output of an opened call, under a title of its own. */
-const Section = ({ label, note, children }: SectionProps) => (
+const Section = ({ label, children }: SectionProps) => (
   <div className="border-t first:border-t-0">
-    <div className="flex items-center justify-between border-b bg-foreground/[0.04] px-3 py-1 text-xs">
-      <span className="font-medium text-foreground">{label}</span>
-      {note && <span className="tabular-nums text-muted-foreground">{note}</span>}
-    </div>
+    <div className="border-b bg-foreground/[0.04] px-3 py-1 text-xs font-medium text-foreground">{label}</div>
     <div className="whitespace-pre-wrap break-words px-3 py-2 font-mono text-xs leading-[21px] text-secondary-foreground/95">
       {children}
     </div>
@@ -77,11 +72,7 @@ export default function ToolDetails({ item, onClose }: ToolDetailsProps) {
             <Arguments args={args} />
           </Section>
         ) : null}
-        <Section
-          label="Output"
-          // About 4 characters per token.
-          note={item.outputLength ? `~${formatTokensCompact(Math.ceil(item.outputLength / 4))} tokens` : undefined}
-        >
+        <Section label="Output">
           {output ? (
             <JsonText text={output} />
           ) : (

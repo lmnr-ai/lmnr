@@ -77,8 +77,6 @@ export interface TrajectoryToolItem {
   agentType?: string;
   /** The provider's id of the call, which its result carries. */
   callId?: string;
-  /** The size of the TOOL span's output in characters. The output itself loads when the call opens. */
-  outputLength?: number;
 }
 
 export type TrajectoryItem = TrajectoryUserItem | TrajectoryLlmItem | TrajectoryToolItem;
