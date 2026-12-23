@@ -6,8 +6,6 @@ import { shallow } from "zustand/shallow";
 import { TraceStatsShields } from "@/components/traces/stats-shields";
 import LangGraphViewTrigger from "@/components/traces/trace-view/lang-graph-view-trigger";
 import { type TraceViewSpan, type TraceViewTrace, useTraceViewStore } from "@/components/traces/trace-view/store";
-import SwitchToTree from "@/components/traces/trace-view/transcript/switch-to-tree";
-import { useTraceViewTab } from "@/components/traces/trace-view/use-trace-view-tab";
 import ViewDropdown from "@/components/traces/trace-view/view-dropdown";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -24,7 +22,6 @@ const PILL_ACTIVE = "text-primary-text hover:text-primary-text";
 
 // Flat, left-aligned strip that wraps on narrow widths; no right-anchored group.
 export default function StatsRow({ trace, spans, hasLangGraph, className }: StatsRowProps) {
-  const [tab] = useTraceViewTab();
   const {
     traceSignals,
     signalsPanelOpen,
@@ -54,8 +51,7 @@ export default function StatsRow({ trace, spans, hasLangGraph, className }: Stat
 
   return (
     <div className={cn("flex flex-wrap items-center gap-2 border-b px-2 pb-2 overflow-hidden", className)}>
-      <ViewDropdown tabs={["trajectory", "transcript", "tree"]} />
-      {tab === "transcript" && <SwitchToTree isShared />}
+      <ViewDropdown tabs={["trajectory", "tree"]} />
       <TraceStatsShields className="min-w-0 overflow-hidden" trace={trace} spans={spans} />
       {traceSignals.length > 0 && (
         <Button

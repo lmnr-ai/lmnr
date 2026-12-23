@@ -3,7 +3,7 @@ import { useEffect, useRef } from "react";
 import useSWR from "swr";
 
 import { type TraceViewSpan } from "@/components/traces/trace-view/store/base";
-import { useTrajectoryRequest } from "@/components/traces/trace-view/transcript/use-transcript-trajectory";
+import { useTrajectoryRequest } from "@/components/traces/trace-view/trajectory/use-trajectory-request";
 import { fetchApi } from "@/lib/api/fetch-api";
 import { track } from "@/lib/posthog";
 import { type TrajectoryItem, type TrajectoryView } from "@/lib/traces/trajectory-view";

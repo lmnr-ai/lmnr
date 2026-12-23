@@ -5,7 +5,7 @@ import { useTraceUrl } from "@/components/traces/trace-view/trajectory/use-opene
 import { fetchApi, HEAVY_READ_SWR_OPTIONS } from "@/lib/api/fetch-api";
 
 /**
- * A name for a subagent whose call has no description, made from its system prompt as in the transcript: undefined
+ * A name for a subagent whose call has no description, made from its system prompt: undefined
  * while it loads, null without one. Subagents with the same prompt share the request.
  */
 export const useAgentName = ({ call, promptHash, group }: GroupRow) => {

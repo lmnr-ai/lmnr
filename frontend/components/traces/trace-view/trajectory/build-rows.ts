@@ -126,7 +126,7 @@ const groupRow = (
 
 /**
  * The trajectory's rows for the spans on screen. A row stays while one of its spans is in the store (a search narrows
- * them) and in the timeline selection. Rows of a subagent (`computeSubagentGroups`, as in the transcript) fold into one
+ * them) and in the timeline selection. Rows of a subagent (`computeSubagentGroups`) fold into one
  * card, expanded per `expandedGroups`: right after the call that spawned it, else at the position of its first row.
  */
 export const buildTrajectoryRows = (

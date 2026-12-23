@@ -1,20 +1,24 @@
-import { parseAsStringLiteral, useQueryState } from "nuqs";
+import { createParser, parseAsStringLiteral, useQueryState } from "nuqs";
 import { useCallback, useState } from "react";
 import { shallow } from "zustand/shallow";
 
 import { type BaseTraceViewStore, useTraceViewBaseStore, useUrlState } from "@/components/traces/trace-view/store/base";
 
 export type TraceViewTab = BaseTraceViewStore["tab"];
-const TRACE_VIEW_TABS = ["tree", "transcript", "trajectory", "custom"] as const satisfies readonly TraceViewTab[];
+const TRACE_VIEW_TABS = ["tree", "trajectory", "custom"] as const satisfies readonly TraceViewTab[];
 
 // Not `view`: the traces page already uses it for traces/spans/sessions.
 export const TRACE_VIEW_PARAM = "traceView";
 
-const traceViewParser = parseAsStringLiteral(TRACE_VIEW_TABS).withOptions({ history: "replace", scroll: false });
+const traceViewParser = createParser<TraceViewTab>({
+  // The trajectory took the transcript's place, also in links to it.
+  parse: (value) => (value === "transcript" ? "trajectory" : parseAsStringLiteral(TRACE_VIEW_TABS).parse(value)),
+  serialize: String,
+}).withOptions({ history: "replace", scroll: false });
 
 /**
- * Tree / Transcript / Trajectory / Custom. `?traceView` wins over the remembered (persisted) choice, so links open the view they
- * were copied from; picking a view writes both.
+ * Trajectory / Tree / Custom. `?traceView` wins over the remembered (persisted) choice, so links open the view they were
+ * copied from; picking a view writes both.
  */
 export const useTraceViewTab = () => {
   const syncUrl = useUrlState();
