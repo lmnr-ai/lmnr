@@ -129,11 +129,11 @@ export default function EditorPanel() {
     // the analysis once named, drops any other answer, and gives up if the stream stays silent.
     if (request.mayAnalyze) {
       request.detached = true;
-      // Bounds how long new requests wait on it, even if the cancel itself hangs.
+      // Bounds how long new requests wait for the stream to name the analysis. Once the cancel is
+      // sent they wait for it to land: released earlier, one could attach to what it stops.
       request.giveUp = setTimeout(() => {
         request.controller.abort();
         request.settle();
-        if (request.cancelling) return;
         toast({
           title: "Couldn't cancel the analysis",
           description: "The server didn't name it in time. If it started, run the query again to follow or cancel it.",
@@ -197,15 +197,17 @@ export default function EditorPanel() {
       setError(null);
       setAnalysis(null);
 
+      // Read now, with the query: the wait below must not pick up values edited after Run.
+      const formattedParameters = getFormattedParameters();
+
       try {
         await settlingRef.current;
         if (controller.signal.aborted) return;
         request.mayAnalyze = mode === "run" || callsSignal(query);
-        const parameters = getFormattedParameters();
         const response = await fetch(`/api/projects/${projectId}/sql`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ query, parameters, signalAnalysis: mode }),
+          body: JSON.stringify({ query, parameters: formattedParameters, signalAnalysis: mode }),
           signal: controller.signal,
         });
 
@@ -249,7 +251,10 @@ export default function EditorPanel() {
           ? await followAnalysis(stream, {
               onProgress: (progress) => {
                 if (request.detached) {
-                  request.cancelling ??= cancelAnalysis(progress.id).finally(() => controller.abort());
+                  if (!request.cancelling) {
+                    clearTimeout(request.giveUp);
+                    request.cancelling = cancelAnalysis(progress.id).finally(() => controller.abort());
+                  }
                   return;
                 }
                 setAnalysis(progress);
