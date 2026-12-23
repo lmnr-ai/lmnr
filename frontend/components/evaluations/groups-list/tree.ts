@@ -1,4 +1,4 @@
-import { addDays, addHours, format, isValid, parse, parseISO, startOfDay } from "date-fns";
+import { addDays, addHours, format, isValid, parse, parseISO, startOfDay, subMilliseconds } from "date-fns";
 
 import { compareDaysDesc, OLDER_SECTION } from "@/lib/evaluation/days";
 
@@ -190,16 +190,6 @@ const parseDayParam = (day: string): Date | null => {
   return isValid(date) ? date : null;
 };
 
-/**
- * The sidebar section a URL `day` maps to in this browser's time zone: the local day holding the
- * window's midpoint, i.e. the one it mostly overlaps when the link came from another time zone.
- */
-export const dayParamToSectionKey = (day: string, now: Date = new Date()): string | null => {
-  if (day === OLDER_SECTION) return OLDER_SECTION;
-  const date = parseDayParam(day);
-  return date ? toSectionKey(toDayKey(addHours(date, 12)), now) : null;
-};
-
 export type DayRange = { startTime?: string; endTime: string };
 
 /**
@@ -211,4 +201,32 @@ export const dayRange = (day: string | null, now: Date = new Date()): DayRange |
   const date = day ? parseDayParam(day) : null;
   if (!date) return null;
   return { startTime: date.toISOString(), endTime: addDays(date, 1).toISOString() };
+};
+
+/**
+ * The sidebar section showing `groupId` for a URL `day`. A window shared from another time zone overlaps
+ * two local days, so it is the one with the group's runs from that window, or the one holding the
+ * window's midpoint (the larger overlap) when both or neither have any.
+ */
+export const selectedSectionKey = (
+  sections: DaySection[],
+  groupId: string,
+  day: string,
+  now: Date = new Date()
+): string | null => {
+  if (day === OLDER_SECTION) return OLDER_SECTION;
+  const start = parseDayParam(day);
+  if (!start) return null;
+  const end = addDays(start, 1);
+  const keyAt = (date: Date) => toSectionKey(toDayKey(date), now);
+  const midpoint = keyAt(addHours(start, 12));
+
+  // A section's latest run is all we know about its times: before the window rules the section out;
+  // after it, earlier runs may still be inside, so a section whose latest run is inside wins.
+  const candidates = [midpoint, keyAt(start), keyAt(subMilliseconds(end, 1))].flatMap((key) => {
+    const item = sections.find((s) => s.day === key)?.items.find((i) => i.groupId === groupId);
+    const last = item && new Date(item.lastEvaluationCreatedAt);
+    return last && last >= start ? [{ key, last }] : [];
+  });
+  return (candidates.find((c) => c.last < end) ?? candidates[0])?.key ?? midpoint;
 };

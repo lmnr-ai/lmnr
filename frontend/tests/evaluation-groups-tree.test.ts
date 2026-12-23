@@ -4,11 +4,11 @@ import { describe, it } from "node:test";
 import {
   buildDaySections,
   buildGroupTree,
-  dayParamToSectionKey,
   dayRange,
   filterGroups,
   formatDayLabel,
   recentDayStarts,
+  selectedSectionKey,
   splitGroupPath,
   toDayParam,
   toSectionKey,
@@ -219,11 +219,11 @@ describe("evaluation groups by day", () => {
     const param = toDayParam("2026-12-06");
     assert.equal(param, new Date(2026, 11, 6).toISOString());
     assert.deepEqual(dayRange(param, now), dayRange("2026-12-06", now));
-    assert.equal(dayParamToSectionKey(param, now), "2026-12-06");
+    assert.equal(selectedSectionKey([], "a", param, now), "2026-12-06");
     assert.equal(toDayParam(OLDER_SECTION), OLDER_SECTION);
-    assert.equal(dayParamToSectionKey(OLDER_SECTION, now), OLDER_SECTION);
-    assert.equal(dayParamToSectionKey(toDayParam("2026-11-20"), now), OLDER_SECTION);
-    assert.equal(dayParamToSectionKey("garbage", now), null);
+    assert.equal(selectedSectionKey([], "a", OLDER_SECTION, now), OLDER_SECTION);
+    assert.equal(selectedSectionKey([], "a", toDayParam("2026-11-20"), now), OLDER_SECTION);
+    assert.equal(selectedSectionKey([], "a", "garbage", now), null);
   });
 
   it("scopes a day shared from another time zone to the sender's window", () => {
@@ -233,8 +233,31 @@ describe("evaluation groups by day", () => {
       startTime: start,
       endTime: new Date(2026, 11, 7, 9).toISOString(),
     });
-    assert.equal(dayParamToSectionKey(start, now), "2026-12-06");
+    assert.equal(selectedSectionKey([], "a", start, now), "2026-12-06");
     // Starting 23h into the receiver's Dec 5, the window is almost all of their Dec 6.
-    assert.equal(dayParamToSectionKey(new Date(2026, 11, 5, 23).toISOString(), now), "2026-12-06");
+    assert.equal(selectedSectionKey([], "a", new Date(2026, 11, 5, 23).toISOString(), now), "2026-12-06");
+  });
+
+  it("selects the section holding the group's runs from a window that spans two local days", () => {
+    // 8h into Dec 6 through 8h into Dec 7: the midpoint is on Dec 6.
+    const start = new Date(2026, 11, 6, 8).toISOString();
+    const at = (day: number, hour: number) => ({
+      day: `2026-12-0${day}`,
+      lastEvaluationCreatedAt: new Date(2026, 11, day, hour).toISOString(),
+      runCount: 1,
+    });
+    const select = (...days: ReturnType<typeof at>[]) =>
+      selectedSectionKey(buildDaySections([{ ...group("a", [["2026-12-07", 1]]), days }], now), "a", start, now);
+
+    assert.equal(select(at(6, 10)), "2026-12-06");
+    assert.equal(select(at(7, 3)), "2026-12-07");
+    assert.equal(select(at(7, 3), at(6, 10)), "2026-12-06");
+    // Dec 6 runs all before the window.
+    assert.equal(select(at(7, 3), at(6, 2)), "2026-12-07");
+    // Dec 7's latest run is past the window, but earlier ones may be in it.
+    assert.equal(select(at(7, 12)), "2026-12-07");
+    // No runs that can be in the window.
+    assert.equal(select(at(6, 2)), "2026-12-06");
+    assert.equal(select(), "2026-12-06");
   });
 });

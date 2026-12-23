@@ -22,9 +22,9 @@ import {
 import {
   buildDaySections,
   buildGroupTree,
-  dayParamToSectionKey,
   filterGroups,
   type GroupTreeOptions,
+  selectedSectionKey,
   toDayParam,
   toSectionKey,
 } from "./tree";
@@ -79,21 +79,6 @@ export default function GroupsList() {
     [setSelection]
   );
 
-  const isSearching = search.trim() !== "";
-  const ctx = useMemo<Omit<GroupTreeContext, "sectionKey" | "day">>(() => {
-    // A day from another time zone (shared link) matches the local section it starts in; an explicit
-    // old day matches the group under Older.
-    const matches = (sel: Selection, id: string, d: string | null) =>
-      id === sel.groupId && (!isDateSectioned || (!!sel.day && d === dayParamToSectionKey(sel.day, today)));
-    return {
-      isSelected: (id, d) => matches({ groupId, day }, id, d),
-      isRevealed: (id, d) => !!landing && matches(landing, id, d),
-      isExpanded: (key, byDefault) => isSearching || (expandedOverrides.get(key) ?? byDefault),
-      setExpanded: (key, expanded) => setExpandedOverrides((prev) => new Map(prev).set(key, expanded)),
-      onSelect,
-    };
-  }, [isDateSectioned, groupId, day, today, landing, isSearching, expandedOverrides, onSelect]);
-
   const filtered = useMemo(() => filterGroups(groups ?? [], search), [groups, search]);
   const treeOptions = useMemo<GroupTreeOptions>(() => ({ sortBy: settings.sortBy, nested }), [settings.sortBy, nested]);
   const sections = useMemo(
@@ -104,6 +89,23 @@ export default function GroupsList() {
     () => (isDateSectioned ? [] : buildGroupTree(filtered, treeOptions)),
     [isDateSectioned, filtered, treeOptions]
   );
+
+  const isSearching = search.trim() !== "";
+  const ctx = useMemo<Omit<GroupTreeContext, "sectionKey" | "day">>(() => {
+    const matcher = (sel: Selection | null) => {
+      const section =
+        isDateSectioned && sel?.groupId && sel.day ? selectedSectionKey(sections, sel.groupId, sel.day, today) : null;
+      return (id: string, d: string | null) =>
+        id === sel?.groupId && (!isDateSectioned || (section !== null && d === section));
+    };
+    return {
+      isSelected: matcher({ groupId, day }),
+      isRevealed: matcher(landing),
+      isExpanded: (key, byDefault) => isSearching || (expandedOverrides.get(key) ?? byDefault),
+      setExpanded: (key, expanded) => setExpandedOverrides((prev) => new Map(prev).set(key, expanded)),
+      onSelect,
+    };
+  }, [isDateSectioned, sections, groupId, day, today, landing, isSearching, expandedOverrides, onSelect]);
 
   return (
     <div className="flex h-full w-full min-w-0 flex-col gap-2 overflow-hidden">
