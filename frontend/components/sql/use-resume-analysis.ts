@@ -13,6 +13,8 @@ interface ResumeAnalysisOptions {
   resume: () => void;
   /** A query is already running, so there is nothing to resume into. */
   isBusy: () => boolean;
+  /** Runs started on the page: one started after the lookup supersedes it. */
+  getRunCount: () => number;
 }
 
 /**
@@ -28,15 +30,28 @@ export const useResumeAnalysis = ({
   getParameters,
   resume,
   isBusy,
+  getRunCount,
 }: ResumeAnalysisOptions) => {
   // Effect events read the latest query and callbacks, so only opening another query looks again.
-  const lookup = useEffectEvent(() => ({ query: getQuery()?.trim(), parameters: getParameters() }));
-  const resumeIfIdle = useEffectEvent(() => {
-    if (!isBusy()) resume();
+  const snapshot = useEffectEvent(() => ({
+    query: getQuery()?.trim(),
+    parameters: getParameters(),
+    runs: getRunCount(),
+  }));
+  // Resumes only the query that was looked up: an edit, or a run started meanwhile, means the
+  // user moved on, and `resume` runs whatever the editor holds now.
+  const resumeIfUnchanged = useEffectEvent((looked: ReturnType<typeof snapshot>) => {
+    const now = snapshot();
+    const unchanged =
+      now.query === looked.query &&
+      now.runs === looked.runs &&
+      JSON.stringify(now.parameters) === JSON.stringify(looked.parameters);
+    if (unchanged && !isBusy()) resume();
   });
 
   useEffect(() => {
-    const { query, parameters } = lookup();
+    const looked = snapshot();
+    const { query, parameters } = looked;
     if (!templateId || !query || !CALLS_SIGNAL.test(query)) return;
     const controller = new AbortController();
     void fetchApi<{ analysis: { id: string } | null }>(`/api/projects/${projectId}/sql/analyses/running`, {
@@ -47,7 +62,7 @@ export const useResumeAnalysis = ({
     })
       // A failed lookup only means nothing resumes: Run still attaches.
       .then(({ data }) => {
-        if (data?.analysis && !controller.signal.aborted) resumeIfIdle();
+        if (data?.analysis && !controller.signal.aborted) resumeIfUnchanged(looked);
       })
       .catch(() => undefined);
     return () => controller.abort();

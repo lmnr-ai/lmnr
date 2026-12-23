@@ -207,7 +207,7 @@ pub fn parse_call(f: &Function) -> Result<Question, String> {
         return Err(USAGE.to_string());
     };
     let text = string_literal(question).ok_or_else(|| USAGE.to_string())?;
-    if text.trim().is_empty() || text.len() > MAX_QUESTION_LEN {
+    if text.trim().is_empty() || text.chars().count() > MAX_QUESTION_LEN {
         return Err(format!(
             "signal() questions must be 1 to {MAX_QUESTION_LEN} characters"
         ));

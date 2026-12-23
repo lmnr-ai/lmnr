@@ -3837,6 +3837,17 @@ fn test_a_generated_column_name_counts_as_an_answer() {
     );
 }
 
+/// The limit is in characters, as the error says, not UTF-8 bytes.
+#[test]
+fn test_a_signal_question_is_limited_in_characters() {
+    let ask =
+        |question: &str| validate(&format!("SELECT signal('{question}', 'bool') FROM traces"));
+    // 2,000 characters, 4,000 bytes.
+    assert!(ask(&"é".repeat(2_000)).is_ok());
+    let err = ask(&"é".repeat(2_001)).unwrap_err();
+    assert!(err.contains("1 to 2000 characters"), "{err}");
+}
+
 #[test]
 fn test_a_generated_column_name_names_one_column() {
     for query in [

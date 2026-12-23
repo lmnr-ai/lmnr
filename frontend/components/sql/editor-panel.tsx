@@ -51,6 +51,11 @@ export default function EditorPanel() {
   // Set only when the editor opened it, so closing drops the caret back where the click landed.
   const returnEditorFocusRef = useRef<(() => void) | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  // The mode of the request in flight, and whether Cancel was pressed before its analysis was named.
+  const requestModeRef = useRef<"plan" | "run" | null>(null);
+  const cancelOnStartRef = useRef(false);
+  // Runs started on this page, so a resume found before one doesn't fire after it.
+  const runsRef = useRef(0);
   const { toast } = useToast();
 
   const { template, getFormattedParameters, parameters, parameterConflicts, onChange, flushQuerySave } =
@@ -81,10 +86,22 @@ export default function EditorPanel() {
     return returnFocus !== null;
   }, []);
 
+  const cancelAnalysis = useCallback(
+    (id: string) => void fetch(`/api/projects/${projectId}/sql/analyses/${id}/cancel`, { method: "POST" }),
+    [projectId]
+  );
+
   const cancelQuery = useCallback(() => {
     // The stream stays open: it ends with the rows answered so far.
     if (analysis) {
-      void fetch(`/api/projects/${projectId}/sql/analyses/${analysis.id}/cancel`, { method: "POST" });
+      cancelAnalysis(analysis.id);
+      return;
+    }
+    // A `run` request starts its analysis before the stream names it, and aborting the request
+    // would leave it running: keep the stream and cancel the analysis once it is named.
+    if (requestModeRef.current === "run" && abortControllerRef.current) {
+      cancelOnStartRef.current = true;
+      toast({ title: "Cancelling the analysis…" });
       return;
     }
     if (abortControllerRef.current) {
@@ -95,7 +112,7 @@ export default function EditorPanel() {
         title: "Query cancelled.",
       });
     }
-  }, [toast, analysis, projectId]);
+  }, [toast, analysis, cancelAnalysis]);
 
   const runQuery = useCallback(
     async (mode: "plan" | "run") => {
@@ -132,6 +149,9 @@ export default function EditorPanel() {
 
       const controller = new AbortController();
       abortControllerRef.current = controller;
+      requestModeRef.current = mode;
+      cancelOnStartRef.current = false;
+      runsRef.current += 1;
       setIsLoading(true);
       setError(null);
       setAnalysis(null);
@@ -174,7 +194,13 @@ export default function EditorPanel() {
         if (stream) setResults(null);
         const data = stream
           ? await followAnalysis(stream, {
-              onProgress: setAnalysis,
+              onProgress: (progress) => {
+                setAnalysis(progress);
+                if (cancelOnStartRef.current) {
+                  cancelOnStartRef.current = false;
+                  cancelAnalysis(progress.id);
+                }
+              },
               onPreview: (rows) => {
                 setResults(rows);
                 setResultsTemplateId(template?.id ?? null);
@@ -210,7 +236,16 @@ export default function EditorPanel() {
         }
       }
     },
-    [projectId, template?.query, template?.id, toast, parameters, getFormattedParameters, flushQuerySave]
+    [
+      projectId,
+      template?.query,
+      template?.id,
+      toast,
+      parameters,
+      getFormattedParameters,
+      flushQuerySave,
+      cancelAnalysis,
+    ]
   );
 
   const executeQuery = useCallback(() => runQuery("plan"), [runQuery]);
@@ -222,6 +257,7 @@ export default function EditorPanel() {
     getParameters: getFormattedParameters,
     resume: executeQuery,
     isBusy: () => abortControllerRef.current !== null,
+    getRunCount: () => runsRef.current,
   });
 
   useHotkeys("meta+enter,ctrl+enter", executeQuery, {
