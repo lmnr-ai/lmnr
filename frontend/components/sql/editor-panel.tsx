@@ -34,6 +34,7 @@ import {
 
 interface SqlRequest {
   controller: AbortController;
+  mode: "plan" | "run";
   query: string;
   parameters: Record<string, unknown>;
 }
@@ -123,6 +124,12 @@ export default function EditorPanel() {
     }
     const request = requestRef.current;
     if (!request) return;
+    // The server creates a `run`'s analysis only after it has found the pending traces, which
+    // can take seconds, and aborting doesn't stop it: wait for the stream to name it.
+    if (request.mode === "run") {
+      toast({ title: "The analysis is starting", description: "Cancel it once its progress shows." });
+      return;
+    }
     request.controller.abort();
     requestRef.current = null;
     setIsLoading(false);
@@ -162,7 +169,7 @@ export default function EditorPanel() {
       requestRef.current?.controller.abort();
 
       const controller = new AbortController();
-      const request: SqlRequest = { controller, query, parameters: getFormattedParameters() };
+      const request: SqlRequest = { controller, mode, query, parameters: getFormattedParameters() };
       requestRef.current = request;
       // An aborted request's preview is partial: never shown as this request's result.
       if (previewShownRef.current) {
