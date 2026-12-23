@@ -32,7 +32,8 @@ import {
   isAnalysisStream,
 } from "@/lib/sql/analysis-stream";
 
-// The stream names its analysis in its first line; a cancelled request silent this long has stalled.
+// The stream names its analysis in its first line, and a cancel is one quick update: either taking
+// this long has stalled.
 const CANCEL_WAIT_MS = 15_000;
 
 interface SqlRequest {
@@ -111,7 +112,11 @@ export default function EditorPanel() {
   // The stream stays open either way: it ends `cancelled`, or keeps showing a cancel that failed.
   const cancelAnalysis = useCallback(
     async (id: string) => {
-      const { error } = await fetchApi(`/api/projects/${projectId}/sql/analyses/${id}/cancel`, { method: "POST" });
+      // Bounded: new runs wait for a detached request's cancel to land.
+      const { error } = await fetchApi(`/api/projects/${projectId}/sql/analyses/${id}/cancel`, {
+        method: "POST",
+        signal: AbortSignal.timeout(CANCEL_WAIT_MS),
+      });
       if (error !== null) toast({ title: "Couldn't cancel the analysis", description: error, variant: "destructive" });
     },
     [projectId, toast]
