@@ -142,6 +142,7 @@ const nextConfig: NextConfig = {
         pathname: "/a/**",
       },
     ],
+    unoptimized: true, // remove dependency on sharp, serve pictures unoptimized
   },
 
   // react-pdf's pdfjs reaches for the optional native `canvas` module: stub it out of the
