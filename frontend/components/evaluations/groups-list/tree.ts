@@ -158,6 +158,10 @@ export const buildDaySections = (groups: EvaluationGroup[], now: Date = new Date
           prev && prev.lastEvaluationCreatedAt > d.lastEvaluationCreatedAt
             ? prev.lastEvaluationCreatedAt
             : d.lastEvaluationCreatedAt,
+        firstEvaluationCreatedAt:
+          prev && prev.firstEvaluationCreatedAt < d.firstEvaluationCreatedAt
+            ? prev.firstEvaluationCreatedAt
+            : d.firstEvaluationCreatedAt,
         runCount: (prev?.runCount ?? 0) + d.runCount,
       });
       bySection.set(key, items);
@@ -221,12 +225,11 @@ export const selectedSectionKey = (
   const keyAt = (date: Date) => toSectionKey(toDayKey(date), now);
   const midpoint = keyAt(addHours(start, 12));
 
-  // A section's latest run is all we know about its times: before the window rules the section out;
-  // after it, earlier runs may still be inside, so a section whose latest run is inside wins.
-  const candidates = [midpoint, keyAt(start), keyAt(subMilliseconds(end, 1))].flatMap((key) => {
+  // The window covers the end of the earlier day and the start of the later one, so the group's first and
+  // last run in a section are enough to tell whether any of them is inside.
+  const hasRunsInWindow = (key: string) => {
     const item = sections.find((s) => s.day === key)?.items.find((i) => i.groupId === groupId);
-    const last = item && new Date(item.lastEvaluationCreatedAt);
-    return last && last >= start ? [{ key, last }] : [];
-  });
-  return (candidates.find((c) => c.last < end) ?? candidates[0])?.key ?? midpoint;
+    return !!item && new Date(item.firstEvaluationCreatedAt) < end && new Date(item.lastEvaluationCreatedAt) >= start;
+  };
+  return [midpoint, keyAt(start), keyAt(subMilliseconds(end, 1))].find(hasRunsInWindow) ?? midpoint;
 };

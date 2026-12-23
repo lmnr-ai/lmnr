@@ -6,6 +6,7 @@ export type { EvaluationGroup, EvaluationGroupDay };
 export type GroupItem = {
   groupId: string;
   lastEvaluationCreatedAt: string;
+  firstEvaluationCreatedAt: string;
   runCount: number;
 };
 

@@ -286,7 +286,12 @@ export async function getEvaluationGroups(input: z.input<typeof GetEvaluationGro
     const last = toIso(row.lastEvaluationCreatedAt);
     const first = toIso(row.firstEvaluationCreatedAt);
     const group = groups.get(row.groupId);
-    const dayBucket = { day: row.day, lastEvaluationCreatedAt: last, runCount: row.runCount };
+    const dayBucket = {
+      day: row.day,
+      lastEvaluationCreatedAt: last,
+      firstEvaluationCreatedAt: first,
+      runCount: row.runCount,
+    };
     if (!group) {
       groups.set(row.groupId, {
         groupId: row.groupId,

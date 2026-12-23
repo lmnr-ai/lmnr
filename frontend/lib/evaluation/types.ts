@@ -19,6 +19,7 @@ export type EvaluationGroupDay = {
   /** `YYYY-MM-DD` in the browser's time zone (the day's start instant on the wire), or `OLDER_SECTION`. */
   day: string;
   lastEvaluationCreatedAt: string;
+  firstEvaluationCreatedAt: string;
   runCount: number;
 };
 

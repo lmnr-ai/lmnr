@@ -19,6 +19,7 @@ import { OLDER_SECTION } from "@/lib/evaluation/days";
 const item = (groupId: string, lastEvaluationCreatedAt: string, runCount = 1) => ({
   groupId,
   lastEvaluationCreatedAt,
+  firstEvaluationCreatedAt: lastEvaluationCreatedAt,
   runCount,
 });
 
@@ -117,7 +118,12 @@ describe("evaluation groups by day", () => {
     lastEvaluationCreatedAt: `${days[0][0]}T10:00:00.000Z`,
     firstEvaluationCreatedAt: `${days[days.length - 1][0]}T10:00:00.000Z`,
     runCount: days.reduce((sum, [, n]) => sum + n, 0),
-    days: days.map(([day, runCount]) => ({ day, lastEvaluationCreatedAt: `${day}T10:00:00.000Z`, runCount })),
+    days: days.map(([day, runCount]) => ({
+      day,
+      lastEvaluationCreatedAt: `${day}T10:00:00.000Z`,
+      firstEvaluationCreatedAt: `${day}T10:00:00.000Z`,
+      runCount,
+    })),
   });
 
   it("keeps the recent days separate and merges earlier ones into Older", () => {
@@ -175,8 +181,18 @@ describe("evaluation groups by day", () => {
           firstEvaluationCreatedAt: "2026-12-06T10:00:00.000Z",
           runCount: 3,
           days: [
-            { day: "2026-12-07", lastEvaluationCreatedAt: "2026-12-07T10:00:00.000Z", runCount: 2 },
-            { day: "2026-12-06", lastEvaluationCreatedAt: "2026-12-06T10:00:00.000Z", runCount: 1 },
+            {
+              day: "2026-12-07",
+              lastEvaluationCreatedAt: "2026-12-07T10:00:00.000Z",
+              firstEvaluationCreatedAt: "2026-12-07T10:00:00.000Z",
+              runCount: 2,
+            },
+            {
+              day: "2026-12-06",
+              lastEvaluationCreatedAt: "2026-12-06T10:00:00.000Z",
+              firstEvaluationCreatedAt: "2026-12-06T10:00:00.000Z",
+              runCount: 1,
+            },
           ],
         },
         {
@@ -184,7 +200,14 @@ describe("evaluation groups by day", () => {
           lastEvaluationCreatedAt: "2026-12-06T12:00:00.000Z",
           firstEvaluationCreatedAt: "2026-12-06T12:00:00.000Z",
           runCount: 1,
-          days: [{ day: "2026-12-06", lastEvaluationCreatedAt: "2026-12-06T12:00:00.000Z", runCount: 1 }],
+          days: [
+            {
+              day: "2026-12-06",
+              lastEvaluationCreatedAt: "2026-12-06T12:00:00.000Z",
+              firstEvaluationCreatedAt: "2026-12-06T12:00:00.000Z",
+              runCount: 1,
+            },
+          ],
         },
       ],
       now
@@ -241,23 +264,35 @@ describe("evaluation groups by day", () => {
   it("selects the section holding the group's runs from a window that spans two local days", () => {
     // 8h into Dec 6 through 8h into Dec 7: the midpoint is on Dec 6.
     const start = new Date(2026, 11, 6, 8).toISOString();
-    const at = (day: number, hour: number) => ({
-      day: `2026-12-0${day}`,
-      lastEvaluationCreatedAt: new Date(2026, 11, day, hour).toISOString(),
-      runCount: 1,
-    });
-    const select = (...days: ReturnType<typeof at>[]) =>
-      selectedSectionKey(buildDaySections([{ ...group("a", [["2026-12-07", 1]]), days }], now), "a", start, now);
+    const at = (day: number, ...hours: number[]) => {
+      const times = hours.map((hour) => new Date(2026, 11, day, hour).toISOString());
+      return {
+        day: `2026-12-0${day}`,
+        lastEvaluationCreatedAt: times[times.length - 1],
+        firstEvaluationCreatedAt: times[0],
+        runCount: times.length,
+      };
+    };
+    const selectFrom = (from: string, ...days: ReturnType<typeof at>[]) =>
+      selectedSectionKey(buildDaySections([{ ...group("a", [["2026-12-07", 1]]), days }], now), "a", from, now);
+    const select = (...days: ReturnType<typeof at>[]) => selectFrom(start, ...days);
 
     assert.equal(select(at(6, 10)), "2026-12-06");
     assert.equal(select(at(7, 3)), "2026-12-07");
     assert.equal(select(at(7, 3), at(6, 10)), "2026-12-06");
     // Dec 6 runs all before the window.
     assert.equal(select(at(7, 3), at(6, 2)), "2026-12-07");
-    // Dec 7's latest run is past the window, but earlier ones may be in it.
-    assert.equal(select(at(7, 12)), "2026-12-07");
-    // No runs that can be in the window.
-    assert.equal(select(at(6, 2)), "2026-12-06");
+    // Dec 7 runs on both sides of the window's end.
+    assert.equal(select(at(7, 3, 12), at(6, 2)), "2026-12-07");
+    // No runs in the window.
+    assert.equal(select(at(7, 12), at(6, 2)), "2026-12-06");
     assert.equal(select(), "2026-12-06");
+
+    // 16h into Dec 5 through 16h into Dec 6: the midpoint is on Dec 6, the later day.
+    const late = new Date(2026, 11, 5, 16).toISOString();
+    // Dec 6 has runs in the window and after it, so it wins over Dec 5.
+    assert.equal(selectFrom(late, at(6, 10, 20), at(5, 18)), "2026-12-06");
+    // Dec 6 runs all after the window.
+    assert.equal(selectFrom(late, at(6, 20), at(5, 18)), "2026-12-05");
   });
 });
