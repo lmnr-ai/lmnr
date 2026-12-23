@@ -23,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::{
-    mq::{MessageQueue, MessageQueueDeliveryTrait},
+    mq::{MessageQueue, MessageQueueDeliveryTrait, encoding},
     worker::{HandlerError, MessageHandler, QueueConfig, QueueWorker, RetryConfig, WorkerType},
 };
 
@@ -303,12 +303,13 @@ impl MessageHandler for FailsFirst {
 
     fn adopt_reply_to(&self, message: &mut Request, reply_to: ReplyTo) -> Option<Vec<u8>> {
         message.reply_to = Some(reply_to);
-        serde_json::to_vec(message).ok()
+        encoding::compress(&serde_json::to_vec(message).ok()?).ok()
     }
 }
 
 /// A request's reply address survives a delayed retry: the parked message is a republish
-/// without the request's properties, so its body must carry the address.
+/// without the request's properties, so its body must carry the address. The requests are
+/// plain and the retries compressed, so one queue carries both.
 #[tokio::test]
 #[ignore]
 async fn a_request_is_answered_after_a_delayed_retry() {

@@ -5,6 +5,7 @@ use lapin::{
 };
 use serde::{Deserialize, Serialize};
 
+pub mod encoding;
 pub mod rabbitmq;
 pub mod stream;
 pub mod tokio_mpsc;
