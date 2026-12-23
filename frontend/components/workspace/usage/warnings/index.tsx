@@ -11,6 +11,9 @@ import { swrFetcher } from "@/lib/api/fetch-api";
 import SurfaceCard from "../surface-card";
 import WarningChip, { AddWarningPopover } from "./warning-row";
 
+export const WARNINGS_DESCRIPTION =
+  "Get an email when total usage this billing cycle reaches a threshold. Thresholds count from zero, including usage covered by your plan.";
+
 interface WarningsSettingsProps {
   workspaceId: string;
 }
@@ -40,11 +43,7 @@ export default function WarningsSettings({ workspaceId }: WarningsSettingsProps)
 
   return (
     <SettingsSection>
-      <SettingsSectionHeader
-        size="sm"
-        title="Email warnings"
-        description="Get an email when total usage this billing cycle reaches a threshold. Thresholds count from zero, including usage covered by your plan."
-      />
+      <SettingsSectionHeader size="sm" title="Email warnings" description={WARNINGS_DESCRIPTION} />
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <SurfaceCard title="Data ingestion">
           <div className="flex flex-wrap items-center gap-2">
