@@ -192,6 +192,3 @@ export const linkToolCalls = (
     toolCalls: step.toolCalls.map((call) => ({ ...call, spanId: links.get(call) })),
   }));
 };
-
-export const callKey = (step: TrajectoryStep, index: number) =>
-  step.toolCalls[index].spanId ?? `${step.spanId}#${index}`;

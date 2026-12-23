@@ -118,8 +118,8 @@ const createTraceViewStore = (options?: {
             delete s.chatPanelWidth;
           }
 
-          // The trajectory became the default view; everyone lands on it once.
-          if (version < 3) s.tab = "trajectory";
+          // The trajectory took the transcript's place as the default view; a tree or a custom view stays.
+          if (version < 3 && s.tab === "transcript") s.tab = "trajectory";
 
           return persistedState as TraceViewStore;
         },

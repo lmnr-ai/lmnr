@@ -7,7 +7,6 @@ import { normalizeMessage, preview, type TurnPart } from "@/lib/spans/turn-parts
 import {
   argsOf,
   argsStart,
-  callKey,
   clip,
   joinText,
   outputRowsOf,
@@ -201,11 +200,11 @@ export const buildTrajectoryItems = (rows: TrajectoryMessageRow[], steps: Trajec
   };
 
   for (const segment of segmentsOf(rows)) {
-    const { spanId, isOutput, position, messageIndex, role: storedRole, message } = segment[0];
+    const { spanId, isOutput, position, role: storedRole, message } = segment[0];
     if (message === "") {
       if (storedRole === "tool" || (isOutput && (stepsBySpan.has(spanId) || emitted.has(spanId)))) continue;
       if (isOutput) emitted.add(spanId);
-      const note = { key: isOutput ? spanId : `${spanId}:${messageIndex}`, spanId, position, text: TOO_LARGE };
+      const note = { key: isOutput ? spanId : `${spanId}:${position}`, spanId, position, text: TOO_LARGE };
       items.push(
         storedRole === "assistant" ? { kind: "llm", reasoning: null, isOutput, ...note } : { kind: "user", ...note }
       );
@@ -223,7 +222,7 @@ export const buildTrajectoryItems = (rows: TrajectoryMessageRow[], steps: Trajec
         isOutput: true,
         position,
       });
-      step.toolCalls.forEach((call, i) => addCall(callKey(step, i), spanId, call, i));
+      step.toolCalls.forEach((call, i) => addCall(`${spanId}#${i}`, spanId, call, i));
       continue;
     }
 
@@ -232,7 +231,8 @@ export const buildTrajectoryItems = (rows: TrajectoryMessageRow[], steps: Trajec
     const aligned = parsed.messages.length === segment.length;
     parsed.messages.forEach((raw, i) => {
       const row = segment[aligned ? i : 0];
-      const key = aligned ? `${spanId}:${row.messageIndex}` : `${spanId}:${row.messageIndex}:${i}`;
+      // By its place in the span, not in the trace: a live trace gets earlier messages late.
+      const key = aligned ? `${spanId}:${row.position}` : `${spanId}:${row.position}:${i}`;
       const normalized = normalizeMessage(parsed, i);
       const role = aligned && row.role !== "other" ? row.role : canonicalRole(normalized?.role);
       const position = aligned ? row.position : undefined;

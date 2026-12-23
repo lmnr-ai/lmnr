@@ -46,7 +46,7 @@
 - A subagent's title is its call's `description` and `subagent_type`; without a description, a name generated from its system prompt (`useAgentName`, through `spans/previews`, one request per prompt) and the task.
 - Tool outputs load when their call opens (`useToolOutput`, `getToolOutput`): from the TOOL span, else, for a call without one or with an empty output, from the message that carries its call id. The rows only carry `outputLength`, worked out from `output_preview`.
 - Input and earlier-assistant rows open their message: select the span, then write `#input-<position>` + `spanTab=content` (`useOpenMessage`). `SpanTurn` reads the hash only on mount, so the hosts key `SpanView` by `messageLinkNonce` too, which the click bumps (a same-span click would not remount).
-- Making it the default bumped the persisted store to version 3, which resets every saved `tab` to `trajectory` once.
+- Making it the default bumped the persisted store to version 3, which moves a saved `transcript` tab to `trajectory`. A saved `tree` or `custom` stays.
 
 ## Signal event span links
 

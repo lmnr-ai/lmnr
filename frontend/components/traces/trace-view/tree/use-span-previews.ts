@@ -29,12 +29,13 @@ export const useSpanPreviews = ({ projectId, trace, spanIds, spanTypes, isShared
     pending.current.clear();
     let loaded: Record<string, string | null> = {};
     try {
-      const { id: traceId, startTime, endTime } = trace;
+      const { id: traceId, startTime } = trace;
       const result = await fetchSpanPreviewsForTrace({
         projectId,
         traceId,
         startTime,
-        endTime,
+        // A live trace can already show spans past the end it was loaded with.
+        endTime: new Date(Math.max(Date.parse(trace.endTime), Date.now())).toISOString(),
         spanIds: batch,
         spanTypes,
         isShared,
