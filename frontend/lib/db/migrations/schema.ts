@@ -1733,6 +1733,60 @@ export const traceImportItems = pgTable(
   ]
 );
 
+export const sqlAnalyses = pgTable(
+  "sql_analyses",
+  {
+    id: uuid().defaultRandom().primaryKey().notNull(),
+    projectId: uuid("project_id").notNull(),
+    query: text().notNull(),
+    queryHash: text("query_hash").notNull(),
+    status: text().default("running").notNull(),
+    totalRuns: integer("total_runs").default(0).notNull(),
+    doneRuns: integer("done_runs").default(0).notNull(),
+    failedRuns: integer("failed_runs").default(0).notNull(),
+    unanswerableRuns: integer("unanswerable_runs").default(0).notNull(),
+    deadline: timestamp({ withTimezone: true, mode: "string" }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+    finishedAt: timestamp("finished_at", { withTimezone: true, mode: "string" }),
+  },
+  (table) => [
+    index("sql_analyses_project_id_query_hash_idx").using(
+      "btree",
+      table.projectId.asc().nullsLast().op("uuid_ops"),
+      table.queryHash.asc().nullsLast().op("text_ops")
+    ),
+    index("sql_analyses_project_id_created_at_idx").using(
+      "btree",
+      table.projectId.asc().nullsLast().op("uuid_ops"),
+      table.createdAt.desc().nullsFirst().op("timestamptz_ops")
+    ),
+    foreignKey({
+      columns: [table.projectId],
+      foreignColumns: [projects.id],
+      name: "sql_analyses_project_id_fkey",
+    }).onDelete("cascade"),
+  ]
+);
+
+export const sqlAnalysisRuns = pgTable(
+  "sql_analysis_runs",
+  {
+    analysisId: uuid("analysis_id").notNull(),
+    runId: uuid("run_id").notNull(),
+    outcome: text().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.analysisId, table.runId], name: "sql_analysis_runs_pkey" }),
+    foreignKey({
+      columns: [table.analysisId],
+      foreignColumns: [sqlAnalyses.id],
+      name: "sql_analysis_runs_analysis_id_fkey",
+    }).onDelete("cascade"),
+  ]
+);
+
 export const playgrounds = pgTable(
   "playgrounds",
   {

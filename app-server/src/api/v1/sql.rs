@@ -10,6 +10,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+#[cfg(feature = "signals")]
+use crate::signals::private::sql_analysis::routes::{
+    AnalysisMode, SqlContext, handle_signal_analysis,
+};
 use crate::{
     access_policy::{self, Actor},
     audit,
@@ -77,6 +81,12 @@ pub struct SqlQueryRequest {
     pub query: String,
     #[serde(default)]
     pub parameters: HashMap<String, Value>,
+    /// What a query that calls `signal()` does with traces it has no answers for: `plan`
+    /// (default) answers `409 analysis_required` with the counts, `run` analyzes them, and
+    /// `skip` reads only the saved answers.
+    #[cfg(feature = "signals")]
+    #[serde(default = "AnalysisMode::plan")]
+    pub signal_analysis: AnalysisMode,
 }
 
 #[derive(Serialize)]
@@ -144,7 +154,12 @@ pub async fn handle_sql_query(
         }
     }
 
-    let SqlQueryRequest { query, parameters } = req.into_inner();
+    let SqlQueryRequest {
+        query,
+        parameters,
+        #[cfg(feature = "signals")]
+        signal_analysis,
+    } = req.into_inner();
 
     let tracer = global::tracer("tracer");
     let span = tracer.start("api_sql_query");
@@ -157,6 +172,25 @@ pub async fn handle_sql_query(
 
     match clickhouse_ro.as_ref() {
         Some(ro_client) => {
+            #[cfg(feature = "signals")]
+            {
+                let ctx = SqlContext {
+                    project_id,
+                    query: query.clone(),
+                    parameters: parameters.clone(),
+                    policy: policy.clone(),
+                    source: SqlQuerySource::Public,
+                    clickhouse_ro: ro_client.clone(),
+                    query_engine: query_engine.get_ref().clone(),
+                    db: db.clone(),
+                    cache: cache.clone(),
+                };
+                if let Some(response) =
+                    handle_signal_analysis(http_req, ctx, Some(signal_analysis)).await?
+                {
+                    return Ok(response);
+                }
+            }
             match sql::run_sql_query(
                 query,
                 project_id,
@@ -178,5 +212,35 @@ pub async fn handle_sql_query(
             }
         }
         None => Err(anyhow::anyhow!("ClickHouse read-only client is not configured.").into()),
+    }
+}
+
+#[cfg(all(test, feature = "signals"))]
+mod tests {
+    use super::*;
+
+    fn mode(body: &str) -> AnalysisMode {
+        serde_json::from_str::<SqlQueryRequest>(body)
+            .unwrap()
+            .signal_analysis
+    }
+
+    #[test]
+    fn a_caller_that_did_not_choose_gets_the_plan() {
+        assert_eq!(mode(r#"{"query": "SELECT 1"}"#), AnalysisMode::Plan);
+        assert_eq!(
+            mode(r#"{"query": "SELECT 1", "signalAnalysis": "skip"}"#),
+            AnalysisMode::Skip
+        );
+        assert_eq!(
+            mode(r#"{"query": "SELECT 1", "signalAnalysis": "run"}"#),
+            AnalysisMode::Run
+        );
+        assert!(
+            serde_json::from_str::<SqlQueryRequest>(
+                r#"{"query": "SELECT 1", "signalAnalysis": "yes"}"#
+            )
+            .is_err()
+        );
     }
 }

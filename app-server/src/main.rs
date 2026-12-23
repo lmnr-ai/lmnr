@@ -60,6 +60,7 @@ use signals::private::{
         SIGNALS_STEPS_RETRY_ROUTING_KEY, SIGNALS_STEPS_ROUTING_KEY,
     },
     steps::SignalStepHandler,
+    sql_analysis,
 };
 use tonic::transport::Server;
 use traces::{
@@ -235,7 +236,8 @@ fn main() -> anyhow::Result<()> {
             &runtime_handle,
         );
 
-    // Unset is fine (only LLM profiles, the data plane and Slack need it); malformed is not.
+    // Unset is fine (only LLM profiles, the data plane, Slack and `signal()` in SQL need it);
+    // malformed is not.
     if std::env::var(env::secrets::AEAD_SECRET_KEY).is_ok()
         && let Err(e) = data_plane::crypto::check_key()
     {
@@ -1884,14 +1886,20 @@ fn main() -> anyhow::Result<()> {
                             .wrap(cli_auth.clone())
                             .service(api::v1::cli::list_projects)
                             .service(api::v1::cli::resolve_project)
-                            .service(
-                                web::scope("/sql")
+                            .service({
+                                let scope = web::scope("/sql")
                                     .wrap(actix_web::middleware::from_fn(
                                         posthog::usage::sql_query_usage,
                                     ))
                                     .service(api::v1::cli::sql::execute_sql_query)
-                                    .service(api::v1::cli::sql::get_sql_schema),
-                            )
+                                    .service(api::v1::cli::sql::get_sql_schema);
+                                #[cfg(feature = "signals")]
+                                let scope = scope
+                                    .service(sql_analysis::routes::api_list_analyses)
+                                    .service(sql_analysis::routes::api_get_analysis)
+                                    .service(sql_analysis::routes::api_cancel_analysis);
+                                scope
+                            })
                             .service(web::scope("/tag").service(api::v1::cli::tag::tag_trace))
                             .service(api::v1::cli::datasets::create_dataset)
                             .service(api::v1::cli::datasets::get_datasets)
@@ -2013,14 +2021,20 @@ fn main() -> anyhow::Result<()> {
                                         web::route().to(api::v1::mcp::method_not_allowed),
                                     ),
                             )
-                            .service(
-                                web::scope("/v1/sql")
+                            .service({
+                                let scope = web::scope("/v1/sql")
                                     .wrap(project_auth.clone())
                                     .wrap(actix_web::middleware::from_fn(
                                         posthog::usage::sql_query_usage,
                                     ))
-                                    .service(api::v1::sql::execute_sql_query),
-                            )
+                                    .service(api::v1::sql::execute_sql_query);
+                                #[cfg(feature = "signals")]
+                                let scope = scope
+                                    .service(sql_analysis::routes::api_list_analyses)
+                                    .service(sql_analysis::routes::api_get_analysis)
+                                    .service(sql_analysis::routes::api_cancel_analysis);
+                                scope
+                            })
                             // Trial-token auth (`hosted_evals::rystic`), so outside the
                             // project-key `/v1` scope below.
                             .service(
@@ -2121,6 +2135,10 @@ fn main() -> anyhow::Result<()> {
                                     .service(trace_imports::routes::cancel_trace_import);
                                 #[cfg(feature = "signals")]
                                 let scope = scope
+                                    .service(sql_analysis::routes::list_project_analyses)
+                                    .service(sql_analysis::routes::get_project_analysis)
+                                    .service(sql_analysis::routes::cancel_project_analysis)
+                                    .service(sql_analysis::routes::running_project_analysis)
                                     .service(crate::signals::private::routes::submit_signal_job)
                                     .service(crate::signals::private::routes::test_signal)
                                     .service(crate::signals::private::routes::eval_signal)

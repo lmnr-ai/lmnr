@@ -57,6 +57,9 @@ pub enum Feature {
     /// API, CLI and MCP usage events to PostHog (`src/posthog/`). Gated on
     /// `POSTHOG_TELEMETRY` (default false; Laminar Cloud only).
     PostHog,
+    /// `signal()` in SQL and the analyses that answer it. Laminar Cloud only,
+    /// behind `SQL_SIGNAL_ENABLED` (default false), in builds with Signals.
+    SqlSignal,
 }
 
 pub fn is_feature_enabled(feature: Feature) -> bool {
@@ -116,6 +119,11 @@ pub fn is_feature_enabled(feature: Feature) -> bool {
             std::env::var(env::hosted_evals::DAYTONA_API_KEY).is_ok_and(|s| !s.is_empty())
         }
         Feature::PostHog => env::posthog::ENABLED.get(),
+        Feature::SqlSignal => {
+            cfg!(feature = "signals")
+                && env::connections::LAMINAR_CLOUD.get()
+                && env::sql::SIGNAL_ENABLED.get()
+        }
     }
 }
 

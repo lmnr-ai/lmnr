@@ -1023,6 +1023,13 @@
       "when": 1797612778702,
       "tag": "0145_drop_signal_structured_output_schema",
       "breakpoints": true
+    },
+    {
+      "idx": 146,
+      "version": "7",
+      "when": 1797612779702,
+      "tag": "0146_sql_analyses",
+      "breakpoints": true
     }
   ]
 }

@@ -71,7 +71,7 @@ const ENUMS: &[(&str, &[&str])] = &[
     ("signal_run_mode", &["BATCH", "REALTIME", "UNKNOWN"]),
     (
         "signal_run_source",
-        &["REALTIME", "BACKFILL", "API", "LEGACY_GATEWAY"],
+        &["REALTIME", "BACKFILL", "API", "SQL_ANALYSIS", "LEGACY_GATEWAY"],
     ),
 ];
 
@@ -600,7 +600,7 @@ const TABLES: &[Table] = &[
             col(
                 "source",
                 "String (enum signal_run_source)",
-                "Where the run comes from: 'REALTIME' (a trigger fired on a trace), 'BACKFILL' (a backfill job), 'API' (the Signals API; nil trace_id, and nil signal_id for inline signals), 'LEGACY_GATEWAY' (a self-hosted instance's call through the signals gateway)",
+                "Where the run comes from: 'REALTIME' (a trigger fired on a trace), 'BACKFILL' (a backfill job), 'API' (the Signals API; nil trace_id, and nil signal_id for inline signals), 'SQL_ANALYSIS' (a signal() question in a SQL query; nil signal_id), 'LEGACY_GATEWAY' (a self-hosted instance's call through the signals gateway)",
             ),
             col("event_id", "UUID", "Id of the produced event"),
             col("error_message", "String", "Error message if the run failed"),

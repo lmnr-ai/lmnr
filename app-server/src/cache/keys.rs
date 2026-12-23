@@ -86,6 +86,10 @@ pub const SIGNAL_SHARED_BACKLOG_CACHE_KEY: &str = "signal_shared_backlog";
 /// Present while the copy above is fresh; whoever takes it next refreshes the copy.
 #[cfg_attr(not(feature = "signals"), allow(dead_code))]
 pub const SIGNAL_SHARED_BACKLOG_REFRESH_LOCK_CACHE_KEY: &str = "signal_shared_backlog_refresh_lock";
+/// `sql_analysis_cancelled:<analysis_id>`, set when a SQL analysis is cancelled, until its
+/// deadline. A step worker drops that analysis' runs.
+#[cfg_attr(not(feature = "signals"), allow(dead_code))]
+pub const SQL_ANALYSIS_CANCELLED_CACHE_KEY: &str = "sql_analysis_cancelled";
 /// Held by the one replica currently running the backfill dispatcher
 /// (`signals/private/dispatch.rs`).
 #[cfg_attr(not(feature = "signals"), allow(dead_code))]

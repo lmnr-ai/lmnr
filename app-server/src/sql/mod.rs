@@ -129,6 +129,21 @@ impl ClickhouseReadonlyClient {
             .query(&escape_bind_markers(sql))
             .with_setting("query_id", tenant_query_id(project_id))
     }
+
+    /// This client, but ClickHouse cancels a query once its future is dropped, for a caller
+    /// that drops queries it no longer needs (the SQL-analysis stream). ClickHouse does that
+    /// only with BOTH settings, `readonly` above 0 included; `2` still lets the per-query
+    /// settings through, `1` would reject them. Not the default: the check probes the client
+    /// socket on every progress callback, and actix-web never drops a plain request's handler.
+    #[cfg_attr(not(feature = "signals"), allow(dead_code))]
+    pub fn cancelled_on_drop(&self) -> Self {
+        Self(
+            self.0
+                .clone()
+                .with_setting("readonly", "2")
+                .with_setting("cancel_http_readonly_queries_on_client_close", "1"),
+        )
+    }
 }
 
 /// The row policies read the tenant back as the first 36 characters of

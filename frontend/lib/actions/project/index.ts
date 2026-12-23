@@ -157,6 +157,7 @@ async function deleteProjectDataFromClickHouse(
     "default.old_unpartitioned_signal_event_clusters",
     "default.signal_runs",
     "default.signal_run_messages",
+    "default.trace_answers",
     // Dropped by backfill-signal-clusters.ts once it finishes; the filter below
     // keeps it from reporting a failure after that.
     "default.events_to_clusters",

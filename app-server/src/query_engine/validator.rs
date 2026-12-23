@@ -14,14 +14,18 @@ use std::ops::ControlFlow;
 use sqlparser::ast::{
     BinaryOperator, Cte, CteAsMaterialized, Expr, Function, FunctionArg, FunctionArgExpr,
     FunctionArgumentList, FunctionArguments, Ident, InTarget, JoinOperator, ObjectName,
-    ObjectNamePart, Query, Select, SelectItem, SetExpr, Statement, TableAlias, TableFactor,
-    TableFunctionArgs, TableWithJoins, Value, ValueWithSpan, Visit, VisitMut, Visitor, VisitorMut,
+    ObjectNamePart, OrderBy, OrderByExpr, OrderByKind, OrderByOptions, Query, Select, SelectItem,
+    SetExpr, Statement, TableAlias, TableFactor, TableFunctionArgs, TableWithJoins, Value,
+    ValueWithSpan, Visit, VisitMut, Visitor, VisitorMut,
 };
 use sqlparser::dialect::{ClickHouseDialect, Dialect};
 use sqlparser::keywords::Keyword;
 use sqlparser::parser::{Parser, ParserError};
 use sqlparser::tokenizer::{Span, Token, TokenWithSpan, Tokenizer, Whitespace};
 use uuid::Uuid;
+
+use super::signal::{self, AnswerSecret};
+use crate::features::{Feature, is_feature_enabled};
 
 const VIEW_VERSION: &str = "v0";
 /// `spans` and `traces` moved to `_v1` views when they gained the `policy`
@@ -265,7 +269,7 @@ fn is_blocked_function(name: &str) -> bool {
 /// Scan an expression subtree for any blocked function call (used by the
 /// json_to_sql raw-expression validator). Returns the blocked name if found.
 pub fn find_blocked_function_in_expr(expr: &Expr) -> Option<String> {
-    let mut scan = BlockedScanner { blocked: None };
+    let mut scan = BlockedScanner::default();
     let _ = expr.visit(&mut scan);
     scan.blocked
 }
@@ -482,7 +486,7 @@ fn parse_group_by_alias(parser: &mut Parser, expr: &Expr) -> Result<Expr, Parser
     })
 }
 
-fn function_call(name: &str, args: Vec<Expr>) -> Expr {
+pub(crate) fn function_call(name: &str, args: Vec<Expr>) -> Expr {
     Expr::Function(Function {
         name: ObjectName(vec![ObjectNamePart::Identifier(Ident::new(name))]),
         uses_odbc_syntax: false,
@@ -688,7 +692,7 @@ fn with_expr_alias(cte: &Cte) -> Option<&Expr> {
 /// The statement as SQL. sqlparser prints every CTE as `name AS (query)`, so each
 /// expression alias is printed as a marked, emptied CTE and then replaced by
 /// `<expr> AS <name>`.
-fn statement_sql(statement: &mut Statement) -> String {
+pub(crate) fn statement_sql(statement: &mut Statement) -> String {
     let mut marker = ExprAliasMarker {
         prefix: format!("__lmnr_expr_alias_{}_", Uuid::new_v4().simple()),
         items: Vec::new(),
@@ -1201,6 +1205,9 @@ pub struct ValidatedQuery {
 #[derive(Clone)]
 pub struct QueryValidator {
     registry: TableRegistry,
+    /// What `signal()` answers are keyed with; `None` where `Feature::SqlSignal` is off (or
+    /// `AEAD_SECRET_KEY` is missing), and then `signal()` can't be used at all.
+    answers: Option<&'static AnswerSecret>,
 }
 
 impl Default for QueryValidator {
@@ -1213,6 +1220,17 @@ impl QueryValidator {
     pub fn new() -> Self {
         Self {
             registry: TableRegistry::new(),
+            answers: is_feature_enabled(Feature::SqlSignal)
+                .then(AnswerSecret::get)
+                .flatten(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_sql_signal(self, sql_signal: bool) -> Self {
+        Self {
+            answers: sql_signal.then(AnswerSecret::for_tests),
+            ..self
         }
     }
 
@@ -1254,6 +1272,30 @@ impl QueryValidator {
 
         let tables = self.validate_tables_and_columns(&statement, &array_join_operands)?;
 
+        let mut answer_keys = HashSet::new();
+        if let Statement::Query(query) = &statement
+            && signal::count_calls(query) > 0
+        {
+            let answers = self
+                .answers
+                .ok_or("signal() is not available on this deployment")?;
+            signal::find_analysis(query)?;
+            let project_id = Uuid::parse_str(project_id)
+                .map_err(|_| "signal() needs a project id".to_string())?;
+            let mut signals = SignalRewriter {
+                answers,
+                project_id,
+                answer_keys: HashSet::new(),
+                scopes: Vec::new(),
+                error: None,
+            };
+            let _ = VisitMut::visit(&mut statement, &mut signals);
+            if let Some(e) = signals.error {
+                return Err(e);
+            }
+            answer_keys = signals.answer_keys;
+        }
+
         let cte_names = collect_cte_names(&statement);
         let mut rewriter = ViewRewriter {
             registry: &self.registry,
@@ -1279,7 +1321,7 @@ impl QueryValidator {
         // may have been introduced. Checked structurally, never by source span:
         // the rewriter synthesizes nodes whose spans can collide with the
         // user's, which once let an `ARRAY JOIN` exemption hide a `FROM spans`.
-        self.validate_post_rewrite(&executed, project_id, &tables)?;
+        self.validate_post_rewrite(&executed, project_id, &tables, &answer_keys)?;
 
         Ok(ValidatedQuery {
             query,
@@ -1312,8 +1354,13 @@ impl QueryValidator {
         statement: &Statement,
         project_id: &str,
         tables: &BTreeSet<String>,
+        answer_keys: &HashSet<String>,
     ) -> Result<(), String> {
-        let mut scan = BlockedScanner { blocked: None };
+        // The rewriter's `signal()` lookups are the only dictionary reads allowed through.
+        let mut scan = BlockedScanner {
+            blocked: None,
+            answer_keys: Some(answer_keys),
+        };
         let _ = statement.visit(&mut scan);
         if let Some(name) = scan.blocked {
             return Err(format!("Function '{name}' is not allowed"));
@@ -1342,7 +1389,7 @@ impl QueryValidator {
         // Block dangerous functions / table functions that can access external
         // resources. They appear either as call expressions or as relation
         // names (table functions like remote / s3 / mysql).
-        let mut scan = BlockedScanner { blocked: None };
+        let mut scan = BlockedScanner::default();
         let _ = statement.visit(&mut scan);
         if let Some(name) = scan.blocked {
             return Err(format!("Function '{name}' is not allowed"));
@@ -1729,17 +1776,25 @@ fn collect_array_join_operands(
     }
 }
 
-struct BlockedScanner {
+#[derive(Default)]
+struct BlockedScanner<'a> {
     blocked: Option<String>,
+    /// Set only on the rewritten statement: the answer keys the `signal()` rewrite used, whose
+    /// lookups (`signal::answer_lookup`) pass. A user-written one is caught before the rewrite.
+    answer_keys: Option<&'a HashSet<String>>,
 }
 
-impl Visitor for BlockedScanner {
+impl Visitor for BlockedScanner<'_> {
     type Break = ();
 
     fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
         if let Expr::Function(f) = expr {
             let name = relation_table_name(&f.name);
-            if is_blocked_function(&name) {
+            let answer_lookup = name == "dictgetornull"
+                && self
+                    .answer_keys
+                    .is_some_and(|keys| signal::is_answer_lookup(f, keys));
+            if is_blocked_function(&name) && !answer_lookup {
                 self.blocked = Some(name);
                 return ControlFlow::Break(());
             }
@@ -1973,6 +2028,142 @@ impl Visitor for PostRewriteChecker<'_> {
             ));
             return ControlFlow::Break(());
         }
+        ControlFlow::Continue(())
+    }
+}
+
+/// Rewrites each `signal(question, type)` call into its saved-answer lookup
+/// (`signal::answer_lookup`), keyed by the project's answer key for the question and the trace
+/// id of the query it is in. Runs after `signal::find_analysis` checked where the calls are,
+/// and before `ViewRewriter`, while `traces` still has its written name.
+struct SignalRewriter {
+    answers: &'static AnswerSecret,
+    project_id: Uuid,
+    /// Every answer key used: the post-rewrite scan lets only these lookups through.
+    answer_keys: HashSet<String>,
+    /// One entry per enclosing query.
+    scopes: Vec<SignalScope>,
+    error: Option<String>,
+}
+
+struct SignalScope {
+    /// The qualifier of the query's `traces` relation, when that is its only relation.
+    qualifier: Option<Ident>,
+    /// The query looks up an answer.
+    rewrote: bool,
+}
+
+/// Ends the `ORDER BY` of a query that looks up answers and has a `LIMIT` with the trace id,
+/// so the limit picks the same traces every time it runs: a SQL analysis analyzes the traces
+/// its selection picks, and the user's query must read those back.
+fn order_by_trace_id(query: &mut Query, qualifier: &Ident) {
+    if query.limit_clause.is_none() {
+        return;
+    }
+    let trace_id = OrderByExpr {
+        expr: Expr::CompoundIdentifier(vec![qualifier.clone(), Ident::new("id")]),
+        options: OrderByOptions {
+            sort: None,
+            nulls_first: None,
+        },
+        with_fill: None,
+    };
+    match &mut query.order_by {
+        Some(OrderBy {
+            kind: OrderByKind::Expressions(exprs),
+            ..
+        }) => exprs.push(trace_id),
+        // `ORDER BY ALL` takes no more keys.
+        Some(_) => {}
+        None => {
+            query.order_by = Some(OrderBy {
+                kind: OrderByKind::Expressions(vec![trace_id]),
+                interpolate: None,
+            })
+        }
+    }
+}
+
+/// Names each column that has a `signal()` call and no alias after its SQL text as written,
+/// the name ClickHouse gives an unaliased expression. Without it the column would be named
+/// after the rewritten lookup, answer key included. Runs on every query level before its calls
+/// are rewritten: an outer `SELECT *` shows a subquery's names.
+fn alias_signal_columns(body: &mut SetExpr) {
+    match body {
+        SetExpr::Select(select) => {
+            for item in &mut select.projection {
+                if let SelectItem::UnnamedExpr(expr) = item
+                    && signal::count_calls(expr) > 0
+                {
+                    let alias = Ident::with_quote('`', signal::column_name(expr));
+                    *item = SelectItem::ExprWithAlias {
+                        expr: expr.clone(),
+                        alias,
+                    };
+                }
+            }
+        }
+        SetExpr::SetOperation { left, right, .. } => {
+            alias_signal_columns(left);
+            alias_signal_columns(right);
+        }
+        _ => {}
+    }
+}
+
+impl VisitorMut for SignalRewriter {
+    type Break = ();
+
+    fn pre_visit_query(&mut self, query: &mut Query) -> ControlFlow<()> {
+        self.scopes.push(SignalScope {
+            qualifier: signal::traces_qualifier(query),
+            rewrote: false,
+        });
+        alias_signal_columns(&mut query.body);
+        ControlFlow::Continue(())
+    }
+
+    fn post_visit_query(&mut self, query: &mut Query) -> ControlFlow<()> {
+        if let Some(SignalScope {
+            qualifier: Some(qualifier),
+            rewrote: true,
+        }) = self.scopes.pop()
+        {
+            order_by_trace_id(query, &qualifier);
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn post_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<()> {
+        let Expr::Function(f) = expr else {
+            return ControlFlow::Continue(());
+        };
+        let Some(lookup) = signal::lookup_of(f) else {
+            return ControlFlow::Continue(());
+        };
+        let Some(SignalScope {
+            qualifier: Some(qualifier),
+            rewrote,
+        }) = self.scopes.last_mut()
+        else {
+            self.error = Some(
+                "signal() can only be used in a query that reads FROM traces, with no joins"
+                    .to_string(),
+            );
+            return ControlFlow::Break(());
+        };
+        *rewrote = true;
+        let question = match signal::parse_call(f) {
+            Ok(question) => question,
+            Err(e) => {
+                self.error = Some(e);
+                return ControlFlow::Break(());
+            }
+        };
+        let trace_id = Expr::CompoundIdentifier(vec![qualifier.clone(), Ident::new("id")]);
+        let answer_key = self.answers.key(self.project_id, &question);
+        *expr = signal::answer_lookup(lookup, &question, &answer_key, trace_id);
+        self.answer_keys.insert(answer_key);
         ControlFlow::Continue(())
     }
 }
@@ -2689,7 +2880,7 @@ const PRINT_PARSE_MISMATCH: &str = "Query contains syntax that cannot be safely 
 /// reject the literal and identifier forms we cannot print safely, then
 /// re-parse the output and require the exact AST that passed validation.
 /// Returns the SQL and the statement re-parsed from it.
-fn print_for_clickhouse(statement: &Statement) -> Result<(String, Statement), String> {
+pub(crate) fn print_for_clickhouse(statement: &Statement) -> Result<(String, Statement), String> {
     let mut printable = statement.clone();
     let mut escaper = LiteralEscaper { error: None };
     let _ = VisitMut::visit(&mut printable, &mut escaper);
@@ -2717,7 +2908,7 @@ fn print_for_clickhouse(statement: &Statement) -> Result<(String, Statement), St
 /// Turn `$$…$$` / `$tag$…$tag$` heredocs into ordinary strings so they print
 /// through the escaping path. ClickHouse applies no escapes inside a heredoc,
 /// so the value is the string's content as-is.
-fn normalize_heredocs(statement: &mut Statement) {
+pub(crate) fn normalize_heredocs(statement: &mut Statement) {
     struct HeredocNormalizer;
     impl VisitorMut for HeredocNormalizer {
         type Break = ();
