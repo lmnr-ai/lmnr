@@ -83,7 +83,8 @@ export function useBatchedSpanPreviews(
     if (trace.startTime && trace.endTime) {
       const params = convertToTimeParameters({
         startTime: new Date(new Date(trace.startTime).getTime() - 1000).toISOString(),
-        endTime: new Date(new Date(trace.endTime).getTime() + 1000).toISOString(),
+        // A live trace can already show spans past the end it was loaded with.
+        endTime: new Date(Math.max(Date.parse(trace.endTime), Date.now()) + 1000).toISOString(),
       });
       body.startDate = params.start_time;
       body.endDate = params.end_time;

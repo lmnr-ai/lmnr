@@ -50,7 +50,7 @@ export default function DisclosureRow({
         </div>
         {children && (
           // Clicks stay in the opened part, so its text can be selected without closing it.
-          <div onClick={(event) => event.stopPropagation()} className="cursor-text">
+          <div onClick={open ? (event) => event.stopPropagation() : undefined} className={cn(open && "cursor-text")}>
             {children}
           </div>
         )}
