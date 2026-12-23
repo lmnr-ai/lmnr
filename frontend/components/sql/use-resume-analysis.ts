@@ -1,8 +1,7 @@
 import { useEffect, useEffectEvent } from "react";
 
 import { fetchApi } from "@/lib/api/fetch-api";
-
-const CALLS_SIGNAL = /\bsignal\s*\(/i;
+import { callsSignal } from "@/lib/sql/analysis-stream";
 
 interface ResumeAnalysisOptions {
   projectId: string;
@@ -52,7 +51,7 @@ export const useResumeAnalysis = ({
   useEffect(() => {
     const looked = snapshot();
     const { query, parameters } = looked;
-    if (!templateId || !query || !CALLS_SIGNAL.test(query)) return;
+    if (!templateId || !query || !callsSignal(query)) return;
     const controller = new AbortController();
     void fetchApi<{ analysis: { id: string } | null }>(`/api/projects/${projectId}/sql/analyses/running`, {
       method: "POST",

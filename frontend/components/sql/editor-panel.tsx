@@ -25,6 +25,7 @@ import { track } from "@/lib/posthog";
 import {
   type AnalysisProgress as Progressed,
   type AnalysisRequired,
+  callsSignal,
   followAnalysis,
   isAnalysisRequired,
   isAnalysisStream,
@@ -51,9 +52,11 @@ export default function EditorPanel() {
   // Set only when the editor opened it, so closing drops the caret back where the click landed.
   const returnEditorFocusRef = useRef<(() => void) | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
-  // The mode of the request in flight, and whether Cancel was pressed before its analysis was named.
-  const requestModeRef = useRef<"plan" | "run" | null>(null);
+  // The request in flight may start or attach to an analysis, and Cancel was pressed before it was named.
+  const mayAnalyzeRef = useRef(false);
   const cancelOnStartRef = useRef(false);
+  // `results` hold a preview's partial rows, which must never outlive their request.
+  const previewShownRef = useRef(false);
   // Runs started on this page, so a resume found before one doesn't fire after it.
   const runsRef = useRef(0);
   const { toast } = useToast();
@@ -97,11 +100,12 @@ export default function EditorPanel() {
       cancelAnalysis(analysis.id);
       return;
     }
-    // A `run` request starts its analysis before the stream names it, and aborting the request
-    // would leave it running: keep the stream and cancel the analysis once it is named.
-    if (requestModeRef.current === "run" && abortControllerRef.current) {
+    // A `run` request starts its analysis before the stream names it, and a `plan` one may attach
+    // to a running one; aborting either leaves the analysis running. Keep the request: a stream
+    // names the analysis to cancel, and any other answer is dropped.
+    if (mayAnalyzeRef.current && abortControllerRef.current) {
       cancelOnStartRef.current = true;
-      toast({ title: "Cancelling the analysis…" });
+      toast({ title: "Cancelling…" });
       return;
     }
     if (abortControllerRef.current) {
@@ -149,8 +153,13 @@ export default function EditorPanel() {
 
       const controller = new AbortController();
       abortControllerRef.current = controller;
-      requestModeRef.current = mode;
+      mayAnalyzeRef.current = mode === "run" || callsSignal(query);
       cancelOnStartRef.current = false;
+      // An aborted request's preview is partial: never shown as this request's result.
+      if (previewShownRef.current) {
+        previewShownRef.current = false;
+        setResults(null);
+      }
       runsRef.current += 1;
       setIsLoading(true);
       setError(null);
@@ -164,6 +173,13 @@ export default function EditorPanel() {
           body: JSON.stringify({ query, parameters, signalAnalysis: mode }),
           signal: controller.signal,
         });
+
+        if (cancelOnStartRef.current && !isAnalysisStream(response)) {
+          cancelOnStartRef.current = false;
+          void response.body?.cancel();
+          toast({ title: "Query cancelled." });
+          return;
+        }
 
         if (response.status === 409) {
           const body = await response.json().catch(() => null);
@@ -202,6 +218,7 @@ export default function EditorPanel() {
                 }
               },
               onPreview: (rows) => {
+                previewShownRef.current = true;
                 setResults(rows);
                 setResultsTemplateId(template?.id ?? null);
                 setResultsQuery(query);
@@ -217,6 +234,7 @@ export default function EditorPanel() {
             })
           : await response.json();
 
+        previewShownRef.current = false;
         setResults(Array.isArray(data) ? data : []);
         setResultsTemplateId(template?.id ?? null);
         setResultsQuery(query);
@@ -227,6 +245,7 @@ export default function EditorPanel() {
         }
 
         setError(err instanceof Error ? err.message : "An unexpected error occurred while executing the query.");
+        previewShownRef.current = false;
         setResults([]);
       } finally {
         if (abortControllerRef.current === controller) {
