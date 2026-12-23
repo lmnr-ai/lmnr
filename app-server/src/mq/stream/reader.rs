@@ -106,9 +106,9 @@ use tokio::task::{AbortHandle, JoinHandle};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::encoding;
 use super::topology::StreamEnvironment;
 use crate::env;
+use crate::mq::encoding;
 use crate::utils::retry;
 use crate::worker::HandlerError;
 
@@ -470,7 +470,7 @@ impl<H: StreamBatchHandler> StreamReader<H> {
 
             // Bodies are decoded per the record's `lmnr.encoding` property
             // (absent = plain JSON), so pre-compression records and compressed
-            // ones interleave freely — see `encoding.rs`.
+            // ones interleave freely — see `mq/encoding.rs`.
             let encoding_property = delivery
                 .message()
                 .application_properties()

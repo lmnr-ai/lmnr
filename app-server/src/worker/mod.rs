@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::mq::{
     MessageQueue, MessageQueueDeliveryTrait, MessageQueueReceiver, MessageQueueReceiverTrait,
-    MessageQueueTrait, ReplyTo,
+    MessageQueueTrait, ReplyTo, encoding,
 };
 use crate::utils::retry;
 
@@ -40,8 +40,8 @@ pub trait MessageHandler: Send + Sync + 'static {
     /// Called before [`Self::handle`] on a message that arrived as a request, so a
     /// handler that answers later than this delivery can keep the address in the
     /// message: a republished message carries none. Returns the message serialized
-    /// with it, which is what a delayed retry then republishes. The default leaves
-    /// the message as it came.
+    /// with it, plain or compressed ([`encoding::compress`]), which is what a delayed
+    /// retry then republishes. The default leaves the message as it came.
     fn adopt_reply_to(&self, _message: &mut Self::Message, _reply_to: ReplyTo) -> Option<Vec<u8>> {
         None
     }
@@ -355,7 +355,7 @@ impl<H: MessageHandler> QueueWorker<H> {
             );
             // Deserialization already succeeded once for this message, or it
             // would have failed permanently instead of transiently.
-            if let Ok(message) = serde_json::from_slice::<H::Message>(data) {
+            if let Ok(message) = parse_message::<H::Message>(data) {
                 self.handler.on_retries_exhausted(message).await;
             }
             return TransientOutcome::Drop;
@@ -430,7 +430,7 @@ impl<H: MessageHandler> QueueWorker<H> {
         reply_to: Option<ReplyTo>,
         attempt: u32,
     ) -> Result<(), HandlerError> {
-        let mut message = serde_json::from_slice::<H::Message>(data).map_err(|e| {
+        let mut message = parse_message::<H::Message>(data).map_err(|e| {
             log::error!(
                 "Queue message deserialization failed. Worker type: {:?}. Worker id: {}. Error: {:?}",
                 self.worker_type,
@@ -463,6 +463,12 @@ impl<H: MessageHandler> QueueWorker<H> {
             e
         })
     }
+}
+
+/// The decompressed body is freed on return, not held for as long as the handler runs.
+fn parse_message<M: DeserializeOwned>(data: &[u8]) -> anyhow::Result<M> {
+    let body = encoding::decode_detected(data)?;
+    Ok(serde_json::from_slice(&body)?)
 }
 
 /// Worker pool - simple spawning and tracking
@@ -720,6 +726,34 @@ mod tests {
         let written_off = worker.handler.written_off.lock().unwrap();
         assert_eq!(written_off[0].id, 1);
         assert_eq!(written_off[0].reply_to, Some(reply_to()));
+    }
+
+    /// What a retry republishes is `data`, so a body left as it came stays compressed.
+    #[tokio::test]
+    async fn a_compressed_message_is_handled_and_retried_as_it_came() {
+        let worker = worker(Some(retry_config(3)));
+        let compressed = encoding::compress(&payload()).unwrap();
+        let mut data = compressed.clone();
+
+        let result = worker.process_message(&mut data, None, 0).await;
+        assert!(result.is_err_and(|e| e.should_requeue()));
+        assert_eq!(data, compressed);
+
+        assert_eq!(
+            worker.park_for_retry(&data, 3, None).await,
+            TransientOutcome::Drop
+        );
+        assert_eq!(worker.handler.written_off.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn a_corrupt_compressed_message_is_rejected_for_good() {
+        let worker = worker(Some(retry_config(3)));
+        let mut data = encoding::compress(&payload()).unwrap();
+        data.pop();
+
+        let result = worker.process_message(&mut data, None, 0).await;
+        assert!(result.is_err_and(|e| !e.should_requeue()));
     }
 
     #[derive(Serialize, Deserialize)]
