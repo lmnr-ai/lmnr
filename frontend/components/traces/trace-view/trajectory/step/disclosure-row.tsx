@@ -17,11 +17,9 @@ interface DisclosureRowProps {
   children?: ReactNode;
 }
 
-/** Clicks meant for the text: selecting it, a link or button in it, or reading one so long that it has its "Show less". */
+/** Clicks meant for the text: a link or button in it, or one so long that it has its "Show less". */
 const isForText = ({ target, currentTarget }: MouseEvent<HTMLElement>) =>
-  !!window.getSelection()?.toString() ||
-  !!(target as Element).closest("a, button") ||
-  !!currentTarget.querySelector("button[aria-expanded=true]");
+  !!(target as Element).closest("a, button") || !!currentTarget.querySelector("button[aria-expanded=true]");
 
 /** A one-line row of a step that opens in place, like the rows of a message in the span view. */
 export default function DisclosureRow({
@@ -37,7 +35,10 @@ export default function DisclosureRow({
   return (
     <div
       data-fold-row
-      onClick={onToggle}
+      onClick={(event) => {
+        // A drag that selected text ends in a click too, wherever in the row that is. The arrow's own always count.
+        if ((event.target as Element).closest("button") || !window.getSelection()?.toString()) onToggle();
+      }}
       className={cn(
         // The icons have room of their own, so they start where the model's name above does.
         "group/row flex cursor-pointer gap-1.5 border-t py-1.5 pl-2 pr-3 transition-colors",
