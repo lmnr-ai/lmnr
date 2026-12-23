@@ -276,7 +276,8 @@ export default function EditorPanel() {
   useResumeAnalysis({
     projectId: String(projectId),
     templateId: template?.id,
-    getQuery: () => template?.query,
+    // Trimmed like the query Run sends: the lookup matches on the exact text.
+    getQuery: () => template?.query?.trim(),
     getParameters: getFormattedParameters,
     resume: executeQuery,
     isBusy: () => requestRef.current !== null,
