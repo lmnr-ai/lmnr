@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { type TraceViewTrace } from "@/components/traces/trace-view/store/base";
 import { fetchSpanPreviewsForTrace } from "@/components/traces/trace-view/transcript/fetch-span-previews";
@@ -23,7 +23,7 @@ export const useSpanPreviews = ({ projectId, trace, spanIds, spanTypes, isShared
   const pending = useRef(new Set<string>());
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
-  const load = useCallback(async () => {
+  const load = useEffectEvent(async () => {
     if (!trace) return;
     const batch = [...pending.current];
     pending.current.clear();
@@ -45,18 +45,20 @@ export const useSpanPreviews = ({ projectId, trace, spanIds, spanTypes, isShared
       toast({ variant: "destructive", title: "Error", description });
     }
     setPreviews((prev) => ({ ...prev, ...Object.fromEntries(batch.map((id) => [id, loaded[id] ?? null])) }));
-  }, [projectId, trace, spanTypes, isShared, toast]);
+  });
 
+  const hasTrace = !!trace;
   useEffect(() => {
     const added = spanIds.filter((id) => !requested.current.has(id));
+    // Only new spans restart the wait: a live trace re-renders all the time.
+    if (!hasTrace || added.length === 0) return;
     for (const id of added) {
       requested.current.add(id);
       pending.current.add(id);
     }
-    if (pending.current.size === 0) return;
     clearTimeout(timer.current);
-    timer.current = setTimeout(load, DEBOUNCE_MS);
-  }, [spanIds, load]);
+    timer.current = setTimeout(() => void load(), DEBOUNCE_MS);
+  }, [spanIds, hasTrace]);
 
   return previews;
 };

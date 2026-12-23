@@ -1,4 +1,4 @@
-import { parseAsStringLiteral, useQueryState } from "nuqs";
+import { createParser, parseAsStringLiteral, useQueryState } from "nuqs";
 import { useCallback, useState } from "react";
 import { shallow } from "zustand/shallow";
 
@@ -10,7 +10,11 @@ const TRACE_VIEW_TABS = ["tree", "trajectory", "custom"] as const satisfies read
 // Not `view`: the traces page already uses it for traces/spans/sessions.
 export const TRACE_VIEW_PARAM = "traceView";
 
-const traceViewParser = parseAsStringLiteral(TRACE_VIEW_TABS).withOptions({ history: "replace", scroll: false });
+const traceViewParser = createParser<TraceViewTab>({
+  // The trajectory took the transcript's place, also in links to it.
+  parse: (value) => (value === "transcript" ? "trajectory" : parseAsStringLiteral(TRACE_VIEW_TABS).parse(value)),
+  serialize: String,
+}).withOptions({ history: "replace", scroll: false });
 
 /**
  * Trajectory / Tree / Custom. `?traceView` wins over the remembered (persisted) choice, so links open the view they were
