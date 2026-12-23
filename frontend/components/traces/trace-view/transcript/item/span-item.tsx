@@ -1,5 +1,5 @@
 import { X } from "lucide-react";
-import { memo, type ReactNode } from "react";
+import { memo } from "react";
 
 import { NoSpanTooltip } from "@/components/traces/no-span-tooltip";
 import { SnippetPreview } from "@/components/traces/snippet-preview";
@@ -89,11 +89,9 @@ interface SpanItemProps {
   onSpanSelect: (span: TraceViewListSpan) => void;
   isSelected: boolean;
   className?: string;
-  /** Rendered under the output preview, e.g. the trajectory's tool calls. */
-  children?: ReactNode;
 }
 
-function SpanItemInner({ span, output, onSpanSelect, isSelected, className, children }: SpanItemProps) {
+function SpanItemInner({ span, output, onSpanSelect, isSelected, className }: SpanItemProps) {
   // Replayed spans are tagged CACHED by the SDK (shared spec §9).
   const isCached = span.spanType === "CACHED";
 
@@ -169,7 +167,6 @@ function SpanItemInner({ span, output, onSpanSelect, isSelected, className, chil
         {!isPending && (isLLMType || hasSnippet) && (
           <LLMOutputPreview span={span} previewText={previewText} isLoading={isLoadingOutput} />
         )}
-        {children}
       </div>
     </div>
   );
@@ -181,8 +178,7 @@ function areSpanItemPropsEqual(prev: SpanItemProps, next: SpanItemProps) {
     prev.output === next.output &&
     prev.isSelected === next.isSelected &&
     prev.className === next.className &&
-    prev.onSpanSelect === next.onSpanSelect &&
-    prev.children === next.children
+    prev.onSpanSelect === next.onSpanSelect
   );
 }
 

@@ -2,7 +2,7 @@ import { GanttChart } from "lucide-react";
 import { shallow } from "zustand/shallow";
 
 import Metadata from "@/components/traces/trace-view/metadata";
-import ViewToggle, { type ViewTab } from "@/components/traces/trace-view/view-toggle";
+import ViewToggle from "@/components/traces/trace-view/view-toggle";
 import { Button } from "@/components/ui/button";
 import { type Feature, track } from "@/lib/posthog";
 import { type TraceRow } from "@/lib/traces/types";
@@ -51,9 +51,7 @@ export default function TraceControlBar({ trace, analyticsFeature = "sessions" }
     toggleTimelineOpen(trace.id);
   };
 
-  const handleTabChange = (next: ViewTab) => {
-    // Session surfaces only offer tree/transcript (ViewToggle default tabs).
-    if (next === "custom") return;
+  const handleTabChange = (next: "tree" | "transcript") => {
     if (next !== mode) {
       track(analyticsFeature, "view_switched", { from: mode, to: next, traceId: trace.id });
     }

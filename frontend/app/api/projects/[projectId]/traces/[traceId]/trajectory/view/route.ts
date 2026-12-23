@@ -1,4 +1,4 @@
-import { getTranscriptTrajectory } from "@/lib/actions/traces/trajectory";
+import { getTrajectoryView } from "@/lib/actions/traces/trajectory";
 import { apiHandler } from "@/lib/api/api-handler";
 import { handlerNoAudit } from "@/lib/audit";
 
@@ -7,6 +7,6 @@ export const POST = handlerNoAudit(
   apiHandler<{ projectId: string; traceId: string }>(async (req, ctx) => {
     const { projectId, traceId } = await ctx.params;
     const body = await req.json();
-    return Response.json(await getTranscriptTrajectory({ ...body, projectId, traceId }));
+    return Response.json(await getTrajectoryView({ ...body, projectId, traceId }));
   })
 );

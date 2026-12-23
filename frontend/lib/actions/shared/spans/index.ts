@@ -25,12 +25,7 @@ export const getSharedSpans = async (input: z.infer<typeof GetSharedTraceSchema>
     throw new Error("No shared trace found.");
   }
 
-  const spans = await executeQuery<
-    Omit<TraceViewSpan, "attributes" | "events"> & {
-      attributes: string;
-      events: { timestamp: number; name: string; attributes: string }[];
-    }
-  >(
+  const spans = await executeQuery<Omit<TraceViewSpan, "attributes"> & { attributes: string }>(
     {
       query: `
       SELECT
@@ -50,9 +45,7 @@ export const getSharedSpans = async (input: z.infer<typeof GetSharedTraceSchema>
         trace_id as traceId,
         status,
         ${buildTraceViewAttributesExpression()},
-        path,
-        model,
-        events
+        model
       FROM spans
       WHERE trace_id = {traceId: UUID}
       ORDER BY start_time ASC
@@ -78,11 +71,6 @@ export const getSharedSpans = async (input: z.infer<typeof GetSharedTraceSchema>
       attributes: parsedAttributes,
       ...resolveSpanTokenDetails(span, parsedAttributes),
       parentSpanId: span.parentSpanId === "00000000-0000-0000-0000-000000000000" ? undefined : span.parentSpanId,
-      events: (span.events || []).map((event) => ({
-        timestamp: event.timestamp,
-        name: event.name,
-        attributes: tryParseJson(event.attributes) || {},
-      })),
     };
   });
 

@@ -7,9 +7,8 @@ import { type SchemaField } from "@/components/signals/utils";
 import { SPAN_KEYS } from "@/lib/lang-graph/types";
 import { type SpanType } from "@/lib/traces/types";
 
-import type { TraceViewSpan, TranscriptListEntry } from "./types";
+import type { TraceViewSpan } from "./types";
 import {
-  buildTranscriptListEntries,
   computePathInfoMap,
   computeSubagentGroups,
   type CondensedSubagentGroup,
@@ -23,13 +22,7 @@ export const MAX_ZOOM = 25;
 export const MIN_ZOOM = 1;
 export const ZOOM_INCREMENT = 0.5;
 
-export type {
-  TraceViewListSpan,
-  TraceViewSpan,
-  TranscriptGroupInput,
-  TranscriptGroupSpan,
-  TranscriptListGroup,
-} from "./types";
+export type { TraceViewListSpan, TraceViewSpan, TranscriptListGroup } from "./types";
 
 export type TraceViewTrace = {
   id: string;
@@ -94,7 +87,7 @@ interface BaseTraceViewState {
   langGraph: boolean;
   sessionTime?: number;
   sessionStartTime?: number;
-  tab: "tree" | "transcript" | "custom";
+  tab: "tree" | "trajectory" | "custom";
   hasBrowserSession: boolean;
   showTreeContent: boolean;
   condensedTimelineEnabled: boolean;
@@ -103,7 +96,7 @@ interface BaseTraceViewState {
   isCostHeatmapVisible: boolean;
 
   // Absolute ms time range covered by rows currently visible in the active
-  // transcript/tree virtualizer. Drives the scroll indicator in the condensed
+  // trajectory/tree virtualizer. Drives the scroll indicator in the condensed
   // timeline. Undefined when no view is reporting.
   scrollStartTime?: number;
   scrollEndTime?: number;
@@ -141,11 +134,16 @@ interface BaseTraceViewState {
   /** The page reopens this trace and its span from the URL, so views keep tabs and message links there. */
   urlState: boolean;
 
-  // Transcript mode: IDs of groups the user has expanded
-  transcriptExpandedGroups: Set<string>;
+  /** Subagents unfolded in the trajectory, by group id; the timeline follows them. */
+  expandedGroups: Set<string>;
+  /** Rows open in the trajectory. Its list unmounts them as they scroll away, so they cannot keep this themselves. */
+  trajectoryOpenRows: Set<string>;
 
-  /** One-shot scroll request: timeline click → transcript scrolls to group header. */
+  /** One-shot scroll request: timeline click → trajectory scrolls to group header. */
   scrollToGroupId: string | null;
+
+  /** Keys the span view: bumped after a view writes a message link (`#input-N`), so it remounts and lands there. */
+  messageLinkNonce: number;
 }
 
 interface BaseTraceViewActions {
@@ -186,14 +184,15 @@ interface BaseTraceViewActions {
   setIsTraceSignalsLoading: (loading: boolean) => void;
   setActiveSignalTabId: (id: string | null) => void;
 
-  toggleTranscriptGroup: (groupId: string) => void;
+  toggleGroup: (groupId: string) => void;
+  toggleTrajectoryRow: (key: string) => void;
   requestScrollToGroup: (groupId: string) => void;
   consumeScrollToGroup: () => void;
+  bumpMessageLink: () => void;
 
   getTreeSpans: () => TreeSpan[];
   getCondensedTimelineData: () => CondensedTimelineData;
   getCondensedSubagentGroups: () => CondensedSubagentGroup[];
-  getTranscriptListData: () => TranscriptListEntry[];
   getHasLangGraph: () => boolean;
 }
 
@@ -222,7 +221,7 @@ export function createBaseTraceViewSlice<T extends BaseTraceViewStore>(
     browserSession: options?.initialTrace?.hasBrowserSession || false,
     sessionTime: undefined,
     sessionStartTime: undefined,
-    tab: "transcript",
+    tab: "trajectory",
     langGraph: false,
     hasBrowserSession: options?.initialTrace?.hasBrowserSession || false,
     showTreeContent: true,
@@ -253,9 +252,10 @@ export function createBaseTraceViewSlice<T extends BaseTraceViewStore>(
     isAlwaysSelectSpan: options?.isAlwaysSelectSpan ?? false,
     urlState: options?.urlState ?? false,
 
-    // Transcript mode: IDs of groups the user has expanded (all collapsed by default)
-    transcriptExpandedGroups: new Set<string>(),
+    expandedGroups: new Set<string>(),
+    trajectoryOpenRows: new Set<string>(),
     scrollToGroupId: null,
+    messageLinkNonce: 0,
 
     setHasBrowserSession: (hasBrowserSession: boolean) => set({ hasBrowserSession } as Partial<T>),
     setIsResizing: (isResizing: boolean) => set({ isResizing } as Partial<T>),
@@ -298,24 +298,22 @@ export function createBaseTraceViewSlice<T extends BaseTraceViewStore>(
       const pathInfoMap = computePathInfoMap(filteredSpans);
       return transformSpansToTree(filteredSpans, pathInfoMap);
     },
-    getTranscriptListData: () => {
-      const { spans, condensedTimelineVisibleSpanIds } = get();
-      return buildTranscriptListEntries(spans, condensedTimelineVisibleSpanIds);
-    },
     getCondensedSubagentGroups: () => computeSubagentGroups(get().spans),
 
-    toggleTranscriptGroup: (groupId: string) => {
-      const prev = get().transcriptExpandedGroups;
-      const next = new Set(prev);
-      if (next.has(groupId)) {
-        next.delete(groupId);
-      } else {
-        next.add(groupId);
-      }
-      set({ transcriptExpandedGroups: next } as Partial<T>);
+    toggleGroup: (groupId: string) => {
+      const next = new Set(get().expandedGroups);
+      if (!next.delete(groupId)) next.add(groupId);
+      set({ expandedGroups: next } as Partial<T>);
+    },
+
+    toggleTrajectoryRow: (key: string) => {
+      const next = new Set(get().trajectoryOpenRows);
+      if (!next.delete(key)) next.add(key);
+      set({ trajectoryOpenRows: next } as Partial<T>);
     },
 
     requestScrollToGroup: (groupId: string) => set({ scrollToGroupId: groupId } as Partial<T>),
+    bumpMessageLink: () => set({ messageLinkNonce: get().messageLinkNonce + 1 } as Partial<T>),
     consumeScrollToGroup: () => {
       if (get().scrollToGroupId !== null) set({ scrollToGroupId: null } as Partial<T>);
     },

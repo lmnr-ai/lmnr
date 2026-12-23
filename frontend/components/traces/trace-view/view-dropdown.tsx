@@ -2,17 +2,17 @@ import { shallow } from "zustand/shallow";
 
 import { useTraceViewBaseStore } from "@/components/traces/trace-view/store/base";
 import TemplateViewToggle from "@/components/traces/trace-view/template-view-toggle";
-import { useTraceViewTab } from "@/components/traces/trace-view/use-trace-view-tab";
-import ViewToggle, { type ViewTab } from "@/components/traces/trace-view/view-toggle";
+import { type TraceViewTab, useTraceViewTab } from "@/components/traces/trace-view/use-trace-view-tab";
+import ViewToggle from "@/components/traces/trace-view/view-toggle";
 import { track } from "@/lib/posthog";
 
 interface ViewDropdownProps {
-  /** Tabs offered in the dropdown. The shared trace page passes tree/transcript
-   *  only — Custom needs authenticated render-data access it doesn't have. */
-  tabs?: ViewTab[];
+  /** Tabs offered in the dropdown. The shared trace page leaves out Custom, which
+   *  needs authenticated render-data access it doesn't have. */
+  tabs?: TraceViewTab[];
 }
 
-export default function ViewDropdown({ tabs = ["tree", "transcript", "custom"] }: ViewDropdownProps) {
+export default function ViewDropdown({ tabs = ["trajectory", "tree", "custom"] }: ViewDropdownProps) {
   const [tab, setTab] = useTraceViewTab();
   const { showTreeContent, setShowTreeContent } = useTraceViewBaseStore(
     (state) => ({
@@ -24,7 +24,7 @@ export default function ViewDropdown({ tabs = ["tree", "transcript", "custom"] }
 
   const contentVisible = showTreeContent ?? true;
 
-  const handleTabChange = (next: ViewTab) => {
+  const handleTabChange = (next: TraceViewTab) => {
     if (next !== tab) {
       track("traces", "view_switched", { from: tab, to: next });
     }

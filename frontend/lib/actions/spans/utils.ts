@@ -103,7 +103,7 @@ export const resolveSpanTokenDetails = (
   reasoningTokens: Number(row.reasoningTokens) || Number(attributes["gen_ai.usage.reasoning_tokens"]) || 0,
 });
 
-// Subset of attribute keys actually consumed by the trace-view transcript/tree.
+// Subset of attribute keys actually consumed by the trace-view trajectory/tree.
 // Used to avoid pulling the full `attributes` JSON blob (which can be huge for
 // LLM spans) when rendering the spans list. The full attributes are still
 // fetched by the single-span endpoint (see getSpan) used by span-view.
@@ -118,6 +118,10 @@ const TRACE_VIEW_ATTRIBUTE_KEYS = [
   // Links the trajectory's tool calls to their TOOL spans.
   "gen_ai.tool.call.id",
   "ai.toolCall.id",
+  "claude_code.tool.id",
+  // On every span of a subagent (Claude Code, OpenCode): the call that started it and the TOOL span that ran it.
+  "lmnr.spawning_subagent.tool_use_id",
+  "lmnr.spawning_subagent.span_id",
   // Fallback for spans ingested before the dedicated columns existed.
   "gen_ai.usage.cache_read_input_tokens",
   "gen_ai.usage.reasoning_tokens",
@@ -272,11 +276,8 @@ const applyParentRewiring = (
   }
   return span.parentSpanId === "00000000-0000-0000-0000-000000000000" ? undefined : span.parentSpanId;
 };
-export const transformSpanWithEvents = (
-  span: Omit<TraceViewSpan, "attributes" | "events"> & {
-    attributes: string;
-    events?: { timestamp: number; name: string; attributes: string }[];
-  },
+export const transformSpan = (
+  span: Omit<TraceViewSpan, "attributes"> & { attributes: string },
   parentRewiring: Map<string, string | undefined>
 ): TraceViewSpan => {
   const parsedAttributes = tryParseJson(span.attributes) || {};
@@ -287,11 +288,6 @@ export const transformSpanWithEvents = (
     ...resolveSpanTokenDetails(span, parsedAttributes),
     parentSpanId: applyParentRewiring(span, parentRewiring),
     name: span.name,
-    events: (span.events || []).map((event) => ({
-      timestamp: event.timestamp,
-      name: event.name,
-      attributes: tryParseJson(event.attributes) || {},
-    })),
     collapsed: false,
   };
 };

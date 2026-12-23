@@ -1,4 +1,4 @@
-import { getSharedTranscriptTrajectory } from "@/lib/actions/shared/trajectory";
+import { getSharedTrajectoryView } from "@/lib/actions/shared/trajectory";
 import { apiHandler } from "@/lib/api/api-handler";
 import { handlerNoAudit } from "@/lib/audit";
 
@@ -7,6 +7,6 @@ export const POST = handlerNoAudit(
   apiHandler<{ traceId: string }>(async (req, ctx) => {
     const { traceId } = await ctx.params;
     const body = await req.json();
-    return Response.json(await getSharedTranscriptTrajectory({ ...body, traceId }));
+    return Response.json(await getSharedTrajectoryView({ ...body, traceId }));
   })
 );

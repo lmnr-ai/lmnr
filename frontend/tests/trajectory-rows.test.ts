@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
-  assembleTranscriptTrajectory,
+  argsStart,
   linkToolCalls,
   parseTrajectorySteps,
-  planTrajectoryPreviews,
   type TrajectoryOutputRow,
   type TrajectoryStep,
+  type TrajectoryToolSpan,
 } from "@/lib/traces/trajectory";
 
 const out = (spanId: string, message: unknown, position = 0): TrajectoryOutputRow => ({
@@ -42,13 +42,12 @@ describe("parseTrajectorySteps", () => {
     assert.deepEqual(step.toolCalls[0], { id: "c1", name: "search", args: { query: "cats" } });
   });
 
-  it("keeps an output's messages in span order and as stored", () => {
+  it("keeps an output's messages in span order", () => {
     const [step] = parseTrajectorySteps([
       out("a", { role: "assistant", content: "second" }, 1),
       out("a", { role: "assistant", content: "first" }, 0),
     ]);
     assert.equal(step.text, "first\n\nsecond");
-    assert.equal(step.output, '[{"role":"assistant","content":"first"},{"role":"assistant","content":"second"}]');
   });
 
   it("keeps the thinking of a call that only called tools, and drops empty thinking", () => {
@@ -84,110 +83,81 @@ describe("parseTrajectorySteps", () => {
 });
 
 describe("linkToolCalls", () => {
-  const step = (spanId: string, ...calls: ReturnType<typeof openAiCall>[]) =>
-    parseTrajectorySteps([out(spanId, { role: "assistant", content: null, tool_calls: calls })])[0];
+  type Call = [id: string, name: string, args: object];
 
-  it("links by call id, else to the next unused TOOL span with the call's name after the LLM call started", () => {
-    const steps = linkToolCalls(
-      [step("a", openAiCall("c1", "read"), openAiCall("c2", "read"), openAiCall("c3", "ls"))],
-      [{ spanId: "a", name: "openai.chat", startTime: 100 }],
+  /** Links the calls of LLM spans, given with their start times, to tool spans, and describes each LLM span's. */
+  const link = (llms: [spanId: string, startTime: number, ...Call[]][], tools: Partial<TrajectoryToolSpan>[]) =>
+    linkToolCalls(
+      llms.flatMap(([spanId, , ...calls]) => {
+        const toolCalls = calls.map(([id, name, args]) => openAiCall(id, name, JSON.stringify(args)));
+        return parseTrajectorySteps([out(spanId, { role: "assistant", content: null, tool_calls: toolCalls })]);
+      }),
+      llms.map(([spanId, startTime]) => ({ spanId, startTime })),
+      tools.map((tool, i) => ({ spanId: `t${i + 1}`, startTime: 110, ...tool }))
+    )
+      .map(describeStep)
+      .join(" | ");
+  const read = (id: string, path: string): Call => [id, "read", { path, description: "Read a file" }];
+
+  it("links by call id, whatever the span ran with, also when the trace was sent twice", () => {
+    const tools = [{ callId: "c2", input: { path: "a" } }, { callId: "c1" }];
+    assert.equal(link([["a", 100, read("c1", "a"), read("c2", "b")]], tools), "a: read->t2 read->t1");
+    const copies = link(
       [
-        { spanId: "old-read", name: "read", startTime: 50 },
-        { spanId: "t-ls", name: "execute_tool ls", startTime: 210 },
-        { spanId: "t-read-1", name: "read", startTime: 200 },
-        { spanId: "t-read-2", name: "read", callId: "c2", startTime: 220 },
-      ]
-    );
-    assert.equal(describeStep(steps[0]), "a: read->t-read-1 read->t-read-2 ls->t-ls");
-  });
-
-  it("links a TOOL span whose call id matches no call by its name, and leaves a call with no span unlinked", () => {
-    const steps = linkToolCalls(
-      [step("a", openAiCall("call_1", "search"), openAiCall("call_2", "fetch"))],
-      [{ spanId: "a", name: "openai.chat", startTime: 100 }],
-      [{ spanId: "t-search", name: "search", callId: "toolu_other", startTime: 120 }]
-    );
-    assert.equal(describeStep(steps[0]), "a: search->t-search fetch");
-  });
-
-  it("matches by name in the order the LLM calls started, not the order of their outputs", () => {
-    const steps = linkToolCalls(
-      [step("late", openAiCall("x", "read")), step("early", openAiCall("y", "read"))],
-      [
-        { spanId: "early", name: "llm", startTime: 100 },
-        { spanId: "late", name: "llm", startTime: 300 },
+        ["a", 100, ["c1", "now", {}]],
+        ["a2", 100, ["c1", "now", {}]],
       ],
       [
-        { spanId: "t1", name: "read", startTime: 150 },
-        { spanId: "t2", name: "read", startTime: 350 },
+        { callId: "c1", startTime: 99 },
+        { callId: "c1", startTime: 99 },
       ]
     );
-    assert.deepEqual(steps.map(describeStep), ["late: read->t2", "early: read->t1"]);
+    assert.equal(copies, "a: now->t1 | a2: now->t2");
+  });
+
+  it("else links by the arguments a span shares with the call, never by name or order alone", () => {
+    // The spans leave out `description`; one recorded no input. `c3` ran with nothing we know of.
+    const tools = [{ input: { path: "b" } }, {}, { input: { path: "a" } }];
+    const calls = link(
+      [
+        ["a", 100, read("c1", "a"), read("c2", "b")],
+        ["b", 101, read("c3", "c")],
+      ],
+      tools
+    );
+    assert.equal(calls, "a: read->t3 read->t1 | b: read");
+    // Any span without input would fit a call without arguments.
+    assert.equal(link([["a", 100, ["c1", "now", {}]]], [{ input: {} }]), "a: now");
+  });
+
+  it("finds arguments wrapped in an object, and ones stored with their middle cut out", () => {
+    const wrapped = { callId: "other-id", input: { action: { path: "a", kind: "ReadAction" } } };
+    assert.equal(link([["a", 100, read("c1", "a")]], [wrapped]), "a: read->t1");
+    const [a, b, c] = ["a", "b", "c"].map((letter) => letter.repeat(50));
+    const tools = [{ input: { content: "other" } }, { input: { content: `${a}…[+50 chars]…${c}` } }];
+    assert.equal(link([["a", 100, ["c1", "write", { content: a + b + c }]]], tools), "a: write->t2");
+  });
+
+  it("gives a call made twice its spans in the order the LLM calls started, none from before them", () => {
+    const tools = [50, 150, 160].map((startTime) => ({ startTime, input: { path: "a" } }));
+    const calls = link(
+      [
+        ["late", 120, read("x", "a")],
+        ["early", 100, read("y", "a")],
+      ],
+      tools
+    );
+    assert.equal(calls, "late: read->t3 | early: read->t2");
   });
 });
 
-describe("transcript previews", () => {
-  const steps = linkToolCalls(
-    parseTrajectorySteps([
-      out("a", {
-        role: "assistant",
-        content: [
-          { type: "text", text: "Reading it." },
-          { type: "tool_use", id: "t1", name: "read_file", input: { path: "src/a.py" } },
-        ],
-      }),
-      out("b", {
-        role: "assistant",
-        content: [{ type: "tool_use", id: "t2", name: "ls", input: { path: "src/", all: true } }],
-      }),
-      out("c", {
-        content: {
-          role: "model",
-          parts: [{ text: "Nothing to click.", thought: true }, { function_call: { name: "scroll", args: {} } }],
-        },
-      }),
-    ]),
-    [
-      { spanId: "a", name: "anthropic.messages", startTime: 100 },
-      { spanId: "b", name: "anthropic.messages", startTime: 200 },
-      { spanId: "c", name: "gemini.generate_content", startTime: 300 },
-    ],
-    [{ spanId: "tool-read", name: "read_file", callId: "t1", startTime: 150 }]
-  );
-
-  it("sends outputs with text and every call's arguments through the preview pipeline, named as the transcript names them", () => {
-    const { rawSpans, spanTypes } = planTrajectoryPreviews(
-      steps,
-      [{ spanId: "a", name: "anthropic.messages", startTime: 100 }],
-      [{ spanId: "tool-read", name: "read_file", callId: "t1", startTime: 150 }]
-    );
-    assert.deepEqual(
-      rawSpans.map((s) => [s.spanId, s.name, spanTypes[s.spanId]]),
-      [
-        ["a", "anthropic.messages", "LLM"],
-        ["tool-read", "read_file", "TOOL"],
-        ["b#0", "ls", "TOOL"],
-        ["c#0", "scroll", "TOOL"],
-      ]
-    );
-    assert.equal(rawSpans[1].data, '{"path":"src/a.py"}');
-  });
-
-  it("gives LLM rows their rendered text, TOOL rows their call's arguments, and keeps calls no span ran on the LLM row", () => {
-    const { previews, details } = assembleTranscriptTrajectory(steps, {
-      a: "Reading it (rendered).",
-      "tool-read": "src/a.py",
-      "b#0": null,
-    });
-    assert.deepEqual(previews, { a: "Reading it (rendered).", "tool-read": "src/a.py", b: "", c: "" });
-    assert.deepEqual(details, {
-      b: { reasoning: null, toolCalls: [{ name: "ls", args: "path: src/, all: true" }] },
-      c: { reasoning: "Nothing to click.", toolCalls: [{ name: "scroll", args: "{}" }] },
-    });
-  });
-
-  it("falls back to the parsed text when the pipeline renders nothing", () => {
-    const { previews } = assembleTranscriptTrajectory(steps, {});
-    assert.equal(previews.a, "Reading it.");
+describe("argsStart", () => {
+  it("starts a call's arguments on one line, cut short, whatever their size", () => {
+    const start = (args: unknown) => argsStart({ name: "x", args });
+    assert.equal(start({ path: "src/a.py" }), "src/a.py");
+    assert.equal(start({ command: "cd a\n  && ls", timeout: 5 }), "command: cd a && ls, timeout: 5");
+    assert.equal(start('{"q":{"a":[1]}}'), '{"a":[1]}');
+    assert.equal(start({}), "");
+    assert.equal(start({ content: "x".repeat(100000) }).length, 241);
   });
 });
