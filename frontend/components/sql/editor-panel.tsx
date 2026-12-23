@@ -32,22 +32,10 @@ import {
   isAnalysisStream,
 } from "@/lib/sql/analysis-stream";
 
-// The stream names its analysis in its first line, and a cancel is one quick update: either taking
-// this long has stalled.
-const CANCEL_WAIT_MS = 15_000;
-
 interface SqlRequest {
   controller: AbortController;
-  /** It may start or attach to an analysis that aborting it would leave running. */
-  mayAnalyze: boolean;
-  /** Cancelled before its analysis was named: it only cancels that analysis, the panel ignores it. */
-  detached: boolean;
-  /** The cancel a detached request sent once the stream named its analysis. */
-  cancelling?: Promise<void>;
-  giveUp?: ReturnType<typeof setTimeout>;
-  /** Resolves once the request is over and any cancel it sent has landed. */
-  settled: Promise<void>;
-  settle: () => void;
+  query: string;
+  parameters: Record<string, unknown>;
 }
 
 export default function EditorPanel() {
@@ -72,9 +60,6 @@ export default function EditorPanel() {
   const returnEditorFocusRef = useRef<(() => void) | null>(null);
   // The request the panel shows; starting another, or opening another query, aborts it.
   const requestRef = useRef<SqlRequest | null>(null);
-  // Settles once every detached request is over. A new request waits for it, so it never attaches
-  // to an analysis that is about to be cancelled.
-  const settlingRef = useRef<Promise<unknown>>(Promise.resolve());
   // `results` hold a preview's partial rows, which must never outlive their request.
   const previewShownRef = useRef(false);
   // Runs started on this page, so a resume found before one doesn't fire after it.
@@ -109,17 +94,26 @@ export default function EditorPanel() {
     return returnFocus !== null;
   }, []);
 
-  // The stream stays open either way: it ends `cancelled`, or keeps showing a cancel that failed.
+  // The stream stays open: it ends `cancelled`, or keeps showing a cancel that failed.
   const cancelAnalysis = useCallback(
     async (id: string) => {
-      // Bounded: new runs wait for a detached request's cancel to land.
-      const { error } = await fetchApi(`/api/projects/${projectId}/sql/analyses/${id}/cancel`, {
-        method: "POST",
-        signal: AbortSignal.timeout(CANCEL_WAIT_MS),
-      });
+      const { error } = await fetchApi(`/api/projects/${projectId}/sql/analyses/${id}/cancel`, { method: "POST" });
       if (error !== null) toast({ title: "Couldn't cancel the analysis", description: error, variant: "destructive" });
     },
     [projectId, toast]
+  );
+
+  // An aborted request may have started or attached to an analysis its stream hadn't named yet.
+  // Best effort: one starting at this very moment is missed, and shows up again on Run.
+  const cancelUnnamedAnalysis = useCallback(
+    async ({ query, parameters }: SqlRequest) => {
+      const { data } = await fetchApi<{ analysis: { id: string } | null }>(
+        `/api/projects/${projectId}/sql/analyses/running`,
+        { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query, parameters }) }
+      );
+      if (data?.analysis) await cancelAnalysis(data.analysis.id);
+    },
+    [projectId, cancelAnalysis]
   );
 
   const cancelQuery = useCallback(() => {
@@ -129,31 +123,12 @@ export default function EditorPanel() {
     }
     const request = requestRef.current;
     if (!request) return;
-    // A `run` request starts its analysis before the stream names it, and a `plan` one may attach
-    // to a running one; aborting either leaves the analysis running. Detach it instead: it cancels
-    // the analysis once named, drops any other answer, and gives up if the stream stays silent.
-    if (request.mayAnalyze) {
-      request.detached = true;
-      // Bounds how long new requests wait for the stream to name the analysis. Once the cancel is
-      // sent they wait for it to land: released earlier, one could attach to what it stops.
-      request.giveUp = setTimeout(() => {
-        request.controller.abort();
-        request.settle();
-        toast({
-          title: "Couldn't cancel the analysis",
-          description: "The server didn't name it in time. If it started, run the query again to follow or cancel it.",
-          variant: "destructive",
-        });
-      }, CANCEL_WAIT_MS);
-      settlingRef.current = Promise.all([settlingRef.current, request.settled]);
-    } else {
-      request.controller.abort();
-    }
+    request.controller.abort();
     requestRef.current = null;
     setIsLoading(false);
-    setAnalysis(null);
     toast({ title: "Query cancelled." });
-  }, [toast, analysis, cancelAnalysis]);
+    if (callsSignal(request.query)) void cancelUnnamedAnalysis(request);
+  }, [toast, analysis, cancelAnalysis, cancelUnnamedAnalysis]);
 
   const runQuery = useCallback(
     async (mode: "plan" | "run") => {
@@ -187,10 +162,7 @@ export default function EditorPanel() {
       requestRef.current?.controller.abort();
 
       const controller = new AbortController();
-      let settle = () => {};
-      const settled = new Promise<void>((resolve) => (settle = resolve));
-      // Until its fetch starts, a request has no analysis to leave running: Cancel just aborts it.
-      const request: SqlRequest = { controller, mayAnalyze: false, detached: false, settled, settle };
+      const request: SqlRequest = { controller, query, parameters: getFormattedParameters() };
       requestRef.current = request;
       // An aborted request's preview is partial: never shown as this request's result.
       if (previewShownRef.current) {
@@ -202,28 +174,13 @@ export default function EditorPanel() {
       setError(null);
       setAnalysis(null);
 
-      // Read now, with the query: the wait below must not pick up values edited after Run.
-      const formattedParameters = getFormattedParameters();
-
       try {
-        await settlingRef.current;
-        if (controller.signal.aborted) return;
-        request.mayAnalyze = mode === "run" || callsSignal(query);
         const response = await fetch(`/api/projects/${projectId}/sql`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ query, parameters: formattedParameters, signalAnalysis: mode }),
+          body: JSON.stringify({ query, parameters: request.parameters, signalAnalysis: mode }),
           signal: controller.signal,
         });
-
-        if (!isAnalysisStream(response)) {
-          // No analysis to wait for: Cancel aborts from here on.
-          request.mayAnalyze = false;
-          if (request.detached) {
-            controller.abort();
-            return;
-          }
-        }
 
         if (response.status === 409) {
           const body = await response.json().catch(() => null);
@@ -251,31 +208,19 @@ export default function EditorPanel() {
 
         const stream = isAnalysisStream(response) ? response.body : null;
         // The previous query's rows must not show under this analysis' bar.
-        if (stream && !request.detached) setResults(null);
+        if (stream) setResults(null);
         const data = stream
           ? await followAnalysis(stream, {
-              onProgress: (progress) => {
-                if (request.detached) {
-                  if (!request.cancelling) {
-                    clearTimeout(request.giveUp);
-                    request.cancelling = cancelAnalysis(progress.id).finally(() => controller.abort());
-                  }
-                  return;
-                }
-                setAnalysis(progress);
-              },
+              onProgress: setAnalysis,
               onPreview: (rows) => {
-                if (request.detached) return;
                 previewShownRef.current = true;
                 setResults(rows);
                 setResultsTemplateId(template?.id ?? null);
                 setResultsQuery(query);
               },
               onUnfinished: (status) =>
-                !request.detached &&
                 toast({ title: `Analysis ${status}`, description: "Questions without an answer read as null." }),
               onUnanswerable: (runs) =>
-                !request.detached &&
                 toast({
                   title: `${runs} ${runs === 1 ? "run" : "runs"} found nothing to analyze`,
                   description:
@@ -283,7 +228,6 @@ export default function EditorPanel() {
                 }),
             })
           : await response.json();
-        if (request.detached) return;
 
         previewShownRef.current = false;
         setResults(Array.isArray(data) ? data : []);
@@ -295,20 +239,11 @@ export default function EditorPanel() {
         if (controller.signal.aborted) {
           return;
         }
-        if (request.detached) {
-          const description = err instanceof Error ? err.message : undefined;
-          toast({ title: "Couldn't cancel the analysis", description, variant: "destructive" });
-          return;
-        }
 
         setError(err instanceof Error ? err.message : "An unexpected error occurred while executing the query.");
         previewShownRef.current = false;
         setResults([]);
       } finally {
-        void (request.cancelling ?? Promise.resolve()).then(() => {
-          clearTimeout(request.giveUp);
-          request.settle();
-        });
         if (requestRef.current === request) {
           requestRef.current = null;
           setIsLoading(false);
@@ -316,16 +251,7 @@ export default function EditorPanel() {
         }
       }
     },
-    [
-      projectId,
-      template?.query,
-      template?.id,
-      toast,
-      parameters,
-      getFormattedParameters,
-      flushQuerySave,
-      cancelAnalysis,
-    ]
+    [projectId, template?.query, template?.id, toast, parameters, getFormattedParameters, flushQuerySave]
   );
 
   const executeQuery = useCallback(() => runQuery("plan"), [runQuery]);
