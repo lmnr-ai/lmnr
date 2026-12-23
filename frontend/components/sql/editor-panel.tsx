@@ -31,6 +31,14 @@ import {
   isAnalysisStream,
 } from "@/lib/sql/analysis-stream";
 
+interface SqlRequest {
+  controller: AbortController;
+  /** It may start or attach to an analysis that aborting it would leave running. */
+  mayAnalyze: boolean;
+  /** Cancelled before its analysis was named: it only cancels that analysis, the editor ignores it. */
+  detached: boolean;
+}
+
 export default function EditorPanel() {
   const { projectId } = useParams();
   const [results, setResults] = useState<Record<string, any>[] | null>(null);
@@ -51,10 +59,8 @@ export default function EditorPanel() {
   const previewing = isLoading && analysis !== null;
   // Set only when the editor opened it, so closing drops the caret back where the click landed.
   const returnEditorFocusRef = useRef<(() => void) | null>(null);
-  const abortControllerRef = useRef<AbortController | null>(null);
-  // The request in flight may start or attach to an analysis, and Cancel was pressed before it was named.
-  const mayAnalyzeRef = useRef(false);
-  const cancelOnStartRef = useRef(false);
+  // The request the editor shows. A cancelled one may live on detached, to cancel its analysis.
+  const requestRef = useRef<SqlRequest | null>(null);
   // `results` hold a preview's partial rows, which must never outlive their request.
   const previewShownRef = useRef(false);
   // Runs started on this page, so a resume found before one doesn't fire after it.
@@ -100,22 +106,17 @@ export default function EditorPanel() {
       cancelAnalysis(analysis.id);
       return;
     }
+    const request = requestRef.current;
+    if (!request) return;
     // A `run` request starts its analysis before the stream names it, and a `plan` one may attach
-    // to a running one; aborting either leaves the analysis running. Keep the request: a stream
-    // names the analysis to cancel, and any other answer is dropped.
-    if (mayAnalyzeRef.current && abortControllerRef.current) {
-      cancelOnStartRef.current = true;
-      toast({ title: "Cancelling…" });
-      return;
-    }
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-      abortControllerRef.current = null;
-      setIsLoading(false);
-      toast({
-        title: "Query cancelled.",
-      });
-    }
+    // to a running one; aborting either leaves the analysis running. Detach it instead: it cancels
+    // the analysis once the stream names it, and drops any other answer.
+    if (request.mayAnalyze) request.detached = true;
+    else request.controller.abort();
+    requestRef.current = null;
+    setIsLoading(false);
+    setAnalysis(null);
+    toast({ title: "Query cancelled." });
   }, [toast, analysis, cancelAnalysis]);
 
   const runQuery = useCallback(
@@ -147,14 +148,11 @@ export default function EditorPanel() {
       // Running is an explicit checkpoint — persist whatever the debounce is still holding.
       void flushQuerySave();
 
-      if (abortControllerRef.current) {
-        abortControllerRef.current.abort();
-      }
+      requestRef.current?.controller.abort();
 
       const controller = new AbortController();
-      abortControllerRef.current = controller;
-      mayAnalyzeRef.current = mode === "run" || callsSignal(query);
-      cancelOnStartRef.current = false;
+      const request: SqlRequest = { controller, mayAnalyze: mode === "run" || callsSignal(query), detached: false };
+      requestRef.current = request;
       // An aborted request's preview is partial: never shown as this request's result.
       if (previewShownRef.current) {
         previewShownRef.current = false;
@@ -174,11 +172,13 @@ export default function EditorPanel() {
           signal: controller.signal,
         });
 
-        if (cancelOnStartRef.current && !isAnalysisStream(response)) {
-          cancelOnStartRef.current = false;
-          void response.body?.cancel();
-          toast({ title: "Query cancelled." });
-          return;
+        if (!isAnalysisStream(response)) {
+          // No analysis to wait for: Cancel aborts from here on.
+          request.mayAnalyze = false;
+          if (request.detached) {
+            controller.abort();
+            return;
+          }
         }
 
         if (response.status === 409) {
@@ -207,25 +207,29 @@ export default function EditorPanel() {
 
         const stream = isAnalysisStream(response) ? response.body : null;
         // The previous query's rows must not show under this analysis' bar.
-        if (stream) setResults(null);
+        if (stream && !request.detached) setResults(null);
         const data = stream
           ? await followAnalysis(stream, {
               onProgress: (progress) => {
-                setAnalysis(progress);
-                if (cancelOnStartRef.current) {
-                  cancelOnStartRef.current = false;
+                if (request.detached) {
                   cancelAnalysis(progress.id);
+                  controller.abort();
+                  return;
                 }
+                setAnalysis(progress);
               },
               onPreview: (rows) => {
+                if (request.detached) return;
                 previewShownRef.current = true;
                 setResults(rows);
                 setResultsTemplateId(template?.id ?? null);
                 setResultsQuery(query);
               },
               onUnfinished: (status) =>
+                !request.detached &&
                 toast({ title: `Analysis ${status}`, description: "Questions without an answer read as null." }),
               onUnanswerable: (runs) =>
+                !request.detached &&
                 toast({
                   title: `${runs} ${runs === 1 ? "run" : "runs"} found nothing to analyze`,
                   description:
@@ -233,6 +237,7 @@ export default function EditorPanel() {
                 }),
             })
           : await response.json();
+        if (request.detached) return;
 
         previewShownRef.current = false;
         setResults(Array.isArray(data) ? data : []);
@@ -240,7 +245,8 @@ export default function EditorPanel() {
         setResultsQuery(query);
         track("sql_editor", "query_executed");
       } catch (err) {
-        if (err instanceof Error && err.name === "AbortError") {
+        // An aborted body read can surface as a parse error, not an `AbortError`.
+        if (request.detached || controller.signal.aborted) {
           return;
         }
 
@@ -248,8 +254,8 @@ export default function EditorPanel() {
         previewShownRef.current = false;
         setResults([]);
       } finally {
-        if (abortControllerRef.current === controller) {
-          abortControllerRef.current = null;
+        if (requestRef.current === request) {
+          requestRef.current = null;
           setIsLoading(false);
           setAnalysis(null);
         }
@@ -275,7 +281,7 @@ export default function EditorPanel() {
     getQuery: () => template?.query,
     getParameters: getFormattedParameters,
     resume: executeQuery,
-    isBusy: () => abortControllerRef.current !== null,
+    isBusy: () => requestRef.current !== null,
     getRunCount: () => runsRef.current,
   });
 

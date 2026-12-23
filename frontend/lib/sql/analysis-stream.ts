@@ -29,8 +29,11 @@ export type AnalysisEvent =
 export const isAnalysisRequired = (body: unknown): body is AnalysisRequired =>
   typeof body === "object" && body !== null && (body as { code?: unknown }).code === "analysis_required";
 
-/** Whether a query may call `signal()`, so its request may start or attach to an analysis. */
-export const callsSignal = (query: string) => /\bsignal\s*\(/i.test(query);
+/**
+ * Whether a query may call `signal()`, so its request may start or attach to an analysis. Any
+ * mention counts: a comment can sit between the name and `(`, and a false match costs little.
+ */
+export const callsSignal = (query: string) => /\bsignal\b/i.test(query);
 
 export const isAnalysisStream = (response: Response) =>
   response.headers.get("content-type")?.includes("application/x-ndjson") ?? false;
