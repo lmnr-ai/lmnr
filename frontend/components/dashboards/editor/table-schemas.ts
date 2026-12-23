@@ -79,7 +79,7 @@ export const tableSchemas: Record<string, ColumnDefinition[]> = {
     { name: "id", type: "string", description: "Unique identifier for the signal" },
     { name: "name", type: "string", description: "Signal name" },
     { name: "prompt", type: "string", description: "Signal definition prompt" },
-    { name: "structured_output_schema", type: "string", description: "JSON schema of the signal's output" },
+    { name: "fields", type: "string", description: "The signal's output fields, as a JSON list" },
     { name: "metadata", type: "string", description: "Signal metadata, as a JSON object" },
     { name: "llm_model", type: "string", description: "Model the signal runs on" },
     { name: "created_at", type: "string", description: "When the signal was created" },

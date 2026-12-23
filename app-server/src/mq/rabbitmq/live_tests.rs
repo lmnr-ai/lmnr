@@ -1,19 +1,31 @@
-//! Reconnect scenarios against a real broker. Run with `--ignored` against a broker at
+//! Reconnect and request/reply scenarios against a real broker. Run with `--ignored` against a broker at
 //! `RABBITMQ_TEST_URL` (default `amqp://guest:guest@localhost:5672/%2f`),
-//! with `rabbitmqctl` on `PATH` or at `RABBITMQCTL` (and `RABBITMQ_NODENAME` set
+//! the reconnect ones with `rabbitmqctl` on `PATH` or at `RABBITMQCTL` (and `RABBITMQ_NODENAME` set
 //! when the broker doesn't run under the default node name).
 
-use std::process::Command;
+use std::{
+    process::Command,
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
+use async_trait::async_trait;
 use futures_util::future::BoxFuture;
 use lapin::{
     ExchangeKind,
-    options::{ExchangeDeclareOptions, QueueDeclareOptions},
+    options::{ExchangeDeclareOptions, QueueDeclareOptions, QueueDeleteOptions},
     types::AMQPValue,
 };
+use serde::{Deserialize, Serialize};
+use tokio_util::sync::CancellationToken;
 
 use super::*;
-use crate::mq::{MessageQueue, MessageQueueDeliveryTrait};
+use crate::{
+    mq::{MessageQueue, MessageQueueDeliveryTrait},
+    worker::{HandlerError, MessageHandler, QueueConfig, QueueWorker, RetryConfig, WorkerType},
+};
 
 const EXCHANGE: &str = "lmnr_test_reconnect_exchange";
 const QUEUE: &str = "lmnr_test_reconnect_queue";
@@ -23,6 +35,11 @@ const ROUTING_KEY: &str = "lmnr_test_reconnect";
 const RETIRE_EXCHANGE: &str = "lmnr_test_retire_exchange";
 const RETIRE_QUEUE: &str = "lmnr_test_retire_queue";
 
+const REQUEST_EXCHANGE: &str = "lmnr_test_request_exchange";
+const REQUEST_QUEUE: &str = "lmnr_test_request_queue";
+const REQUEST_RETRY_EXCHANGE: &str = "lmnr_test_request_retry_exchange";
+const REQUEST_RETRY_QUEUE: &str = "lmnr_test_request_retry_queue";
+
 fn declare(channel: &Channel) -> BoxFuture<'_, anyhow::Result<()>> {
     Box::pin(declare_queue(channel, EXCHANGE, QUEUE))
 }
@@ -31,7 +48,43 @@ fn declare_retire(channel: &Channel) -> BoxFuture<'_, anyhow::Result<()>> {
     Box::pin(declare_queue(channel, RETIRE_EXCHANGE, RETIRE_QUEUE))
 }
 
+/// A queue whose failed messages wait in a retry queue that dead-letters them back.
+fn declare_request(channel: &Channel) -> BoxFuture<'_, anyhow::Result<()>> {
+    Box::pin(async move {
+        declare_queue(channel, REQUEST_EXCHANGE, REQUEST_QUEUE).await?;
+        let mut args = FieldTable::default();
+        args.insert(
+            "x-dead-letter-exchange".into(),
+            AMQPValue::LongString(REQUEST_EXCHANGE.into()),
+        );
+        args.insert(
+            "x-dead-letter-routing-key".into(),
+            AMQPValue::LongString(ROUTING_KEY.into()),
+        );
+        declare_queue_with(channel, REQUEST_RETRY_EXCHANGE, REQUEST_RETRY_QUEUE, args).await?;
+        channel
+            .queue_bind(
+                REQUEST_RETRY_QUEUE.into(),
+                REQUEST_RETRY_EXCHANGE.into(),
+                ROUTING_KEY.into(),
+                QueueBindOptions::default(),
+                FieldTable::default(),
+            )
+            .await?;
+        Ok(())
+    })
+}
+
 async fn declare_queue(channel: &Channel, exchange: &str, queue: &str) -> anyhow::Result<()> {
+    declare_queue_with(channel, exchange, queue, FieldTable::default()).await
+}
+
+async fn declare_queue_with(
+    channel: &Channel,
+    exchange: &str,
+    queue: &str,
+    mut args: FieldTable,
+) -> anyhow::Result<()> {
     {
         channel
             .exchange_declare(
@@ -44,7 +97,6 @@ async fn declare_queue(channel: &Channel, exchange: &str, queue: &str) -> anyhow
                 FieldTable::default(),
             )
             .await?;
-        let mut args = FieldTable::default();
         args.insert(
             "x-queue-type".into(),
             AMQPValue::LongString("quorum".into()),
@@ -212,4 +264,128 @@ async fn a_condemned_connection_retires_its_consumers() {
     assert_eq!(receive_one(&mut receiver).await, b"after");
 
     rabbitmqctl(&["delete_queue", RETIRE_QUEUE]);
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Request {
+    body: String,
+    #[serde(default)]
+    reply_to: Option<ReplyTo>,
+}
+
+/// Fails each request's first delivery, then answers with its body.
+struct FailsFirst {
+    queue: Arc<MessageQueue>,
+    failed: Mutex<Vec<String>>,
+    answered: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl MessageHandler for FailsFirst {
+    type Message = Request;
+
+    async fn handle(&self, message: Request) -> Result<(), HandlerError> {
+        {
+            let mut failed = self.failed.lock().unwrap();
+            if !failed.contains(&message.body) {
+                failed.push(message.body);
+                return Err(HandlerError::transient(anyhow::anyhow!("try again")));
+            }
+        }
+        let reply_to = message.reply_to.expect("the retry kept the address");
+        self.queue
+            .publish_reply(message.body.as_bytes(), &reply_to)
+            .await
+            .map_err(HandlerError::permanent)?;
+        self.answered.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn adopt_reply_to(&self, message: &mut Request, reply_to: ReplyTo) -> Option<Vec<u8>> {
+        message.reply_to = Some(reply_to);
+        serde_json::to_vec(message).ok()
+    }
+}
+
+/// A request's reply address survives a delayed retry: the parked message is a republish
+/// without the request's properties, so its body must carry the address.
+#[tokio::test]
+#[ignore]
+async fn a_request_is_answered_after_a_delayed_retry() {
+    let uri = test_uri();
+    let publisher =
+        ResilientRabbitConnection::connect(uri.clone(), "test-requester", Some(declare_request))
+            .await
+            .unwrap();
+    let consumer = ResilientRabbitConnection::connect(uri.clone(), "test-answerer", None)
+        .await
+        .unwrap();
+    let requester = RabbitMQ::new(Arc::clone(&publisher), None, 4);
+    // Its own publisher connection, so replies cross the broker like in production.
+    let answers = ResilientRabbitConnection::connect(uri, "test-answers", None)
+        .await
+        .unwrap();
+    let queue: Arc<MessageQueue> =
+        Arc::new(RabbitMQ::new(answers, Some(Arc::clone(&consumer)), 4).into());
+
+    let shutdown = CancellationToken::new();
+    let answered = Arc::new(AtomicUsize::new(0));
+    let worker = Arc::new(QueueWorker::new(
+        WorkerType::Logs,
+        FailsFirst {
+            queue: queue.clone(),
+            failed: Mutex::default(),
+            answered: answered.clone(),
+        },
+        queue,
+        QueueConfig::new(REQUEST_QUEUE, REQUEST_EXCHANGE, ROUTING_KEY).with_retry(RetryConfig {
+            exchange: REQUEST_RETRY_EXCHANGE,
+            routing_key: ROUTING_KEY,
+            delay_ms: 200,
+            max_attempts: 3,
+        }),
+        shutdown.clone(),
+    ));
+    let worker = tokio::spawn(worker.process());
+
+    let send = async |body: &str| {
+        let request = serde_json::to_vec(&serde_json::json!({ "body": body })).unwrap();
+        requester
+            .send_request(REQUEST_QUEUE, &request, 4)
+            .await
+            .unwrap()
+    };
+    // Two at once: replies are matched on the correlation id, so swapped ones would show.
+    let (first, second) = (send("first").await, send("second").await);
+    // Nobody waits for this one; its reply must not be an error to the worker.
+    drop(send("gone").await);
+
+    let replies = tokio::time::timeout(Duration::from_secs(30), async {
+        (second.reply().await.unwrap(), first.reply().await.unwrap())
+    })
+    .await
+    .expect("no reply within 30s");
+    assert_eq!(replies, (b"second".to_vec(), b"first".to_vec()));
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while answered.load(Ordering::Relaxed) < 3 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the abandoned request was not handled");
+
+    shutdown.cancel();
+    worker.await.unwrap();
+    let channel = publisher
+        .current()
+        .connection
+        .create_channel()
+        .await
+        .unwrap();
+    for queue in [REQUEST_QUEUE, REQUEST_RETRY_QUEUE] {
+        channel
+            .queue_delete(queue.into(), QueueDeleteOptions::default())
+            .await
+            .unwrap();
+    }
 }

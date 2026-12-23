@@ -37,6 +37,7 @@ const LlmSelect = ({ disabled, onChange, value, className }: LlmSelectProps) => 
   const profiles = useLlmProfiles();
 
   const selected = profiles.find((p) => p.id === value.llmProfileId);
+  const label = selected && value.llmModel ? `${selected.name} / ${value.llmModel}` : "Select model";
 
   const options = useMemo<LlmProfileOption[]>(() => {
     const lowerQuery = query.trim().toLowerCase();
@@ -52,11 +53,11 @@ const LlmSelect = ({ disabled, onChange, value, className }: LlmSelectProps) => 
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button disabled={disabled} className={cn("focus-visible:ring-0 text-xs px-2", className)} variant="outline">
-          {selected && <ProviderIcon provider={selected.provider} className="mr-1" />}
-          <span className="truncate mr-1 py-0.5">
-            {selected && value.llmModel ? `${selected.name} / ${value.llmModel}` : "Select model"}
+          {selected && <ProviderIcon provider={selected.provider} className="mr-1 shrink-0" />}
+          <span className="truncate mr-1 py-0.5" title={label}>
+            {label}
           </span>
-          <ChevronDown className="ml-auto w-3.5 h-3.5" size={16} />
+          <ChevronDown className="ml-auto w-3.5 h-3.5 shrink-0" size={16} />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start">
@@ -78,7 +79,7 @@ const LlmSelect = ({ disabled, onChange, value, className }: LlmSelectProps) => 
                   <span className="truncate">{profile.name}</span>
                 </DropdownMenuSubTrigger>
                 <DropdownMenuPortal>
-                  <DropdownMenuSubContent>
+                  <DropdownMenuSubContent className="max-w-md">
                     {profile.models.map((model) => {
                       const isSelected = profile.id === value.llmProfileId && model === value.llmModel;
                       return (
@@ -86,8 +87,10 @@ const LlmSelect = ({ disabled, onChange, value, className }: LlmSelectProps) => 
                           key={model}
                           onSelect={() => onChange({ llmProfileId: profile.id, llmModel: model })}
                         >
-                          <span className="truncate mr-2">{model}</span>
-                          <Check size={14} className={cn("ml-auto", { "opacity-0": !isSelected })} />
+                          <span className="truncate mr-2" title={model}>
+                            {model}
+                          </span>
+                          <Check size={14} className={cn("ml-auto shrink-0", { "opacity-0": !isSelected })} />
                         </DropdownMenuItem>
                       );
                     })}

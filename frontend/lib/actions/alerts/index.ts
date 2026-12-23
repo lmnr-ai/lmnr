@@ -1,7 +1,7 @@
 import { and, eq, inArray } from "drizzle-orm";
 import { z } from "zod/v4";
 
-import { ApiError } from "@/lib/api/errors";
+import { ApiError, NotFoundError } from "@/lib/api/errors";
 import { ALERT_FILTERS_CACHE_KEY, cache } from "@/lib/cache.ts";
 import { db } from "@/lib/db/drizzle";
 import { alerts, alertTargets, projects, signals } from "@/lib/db/migrations/schema";
@@ -65,6 +65,16 @@ const SetAlertDisabledSchema = z.object({
   disabled: z.boolean(),
 });
 
+// sourceId is caller input, so it must name a signal of the alert's own project.
+async function assertSignalInProject(projectId: string, signalId: string) {
+  const [signal] = await db
+    .select({ id: signals.id })
+    .from(signals)
+    .where(and(eq(signals.id, signalId), eq(signals.projectId, projectId)))
+    .limit(1);
+  if (!signal) throw new NotFoundError("Signal not found.");
+}
+
 export async function getAlerts(projectId: string, userEmail?: string): Promise<AlertWithDetails[]> {
   const [project] = await db
     .select({ id: projects.id, name: projects.name })
@@ -86,7 +96,7 @@ export async function getAlerts(projectId: string, userEmail?: string): Promise<
       metadata: alerts.metadata,
     })
     .from(alerts)
-    .leftJoin(signals, eq(alerts.sourceId, signals.id))
+    .leftJoin(signals, and(eq(alerts.sourceId, signals.id), eq(signals.projectId, alerts.projectId)))
     .where(eq(alerts.projectId, projectId))
     .orderBy(alerts.createdAt);
 
@@ -137,6 +147,7 @@ export async function getAlerts(projectId: string, userEmail?: string): Promise<
 export async function createAlert(input: z.infer<typeof CreateAlertSchema>) {
   const { projectId, name, type, sourceId, targets, metadata } = CreateAlertSchema.parse(input);
   const validatedMetadata = buildMetadataValidator(type, metadata);
+  await assertSignalInProject(projectId, sourceId);
 
   return await db.transaction(async (tx) => {
     const [alert] = await tx
@@ -165,12 +176,15 @@ export async function createAlert(input: z.infer<typeof CreateAlertSchema>) {
 async function updateAlert(input: z.infer<typeof UpdateAlertSchema>) {
   const { alertId, projectId, name, type, sourceId, targets, userEmail, metadata } = UpdateAlertSchema.parse(input);
   const validatedMetadata = buildMetadataValidator(type, metadata);
+  await assertSignalInProject(projectId, sourceId);
 
   const result = await db.transaction(async (tx) => {
-    await tx
+    const updated = await tx
       .update(alerts)
       .set({ name, type, sourceId, metadata: validatedMetadata })
-      .where(and(eq(alerts.id, alertId), eq(alerts.projectId, projectId)));
+      .where(and(eq(alerts.id, alertId), eq(alerts.projectId, projectId)))
+      .returning({ id: alerts.id });
+    if (updated.length === 0) throw new NotFoundError("Alert not found.");
 
     // Fetch existing email targets belonging to OTHER users so we can preserve them.
     // The frontend only manages the current user's own email target + Slack targets.

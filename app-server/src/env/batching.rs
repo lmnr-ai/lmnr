@@ -19,6 +19,11 @@ pub const STREAM_SPANS_INDEXER_SIZE: NumEnv<usize> =
 pub const STREAM_SPANS_INDEXER_FLUSH_INTERVAL_MS: NumEnv<u64> =
     NumEnv::new("STREAM_SPANS_INDEXER_BATCH_FLUSH_INTERVAL_MS", 1000);
 
+/// One flush is one redactor RPC, so this also sizes the RPC.
+pub const PII_SPANS_SIZE: NumEnv<usize> = NumEnv::new("PII_SPANS_BATCH_SIZE", 128);
+pub const PII_SPANS_FLUSH_INTERVAL_MS: NumEnv<u64> =
+    NumEnv::new("PII_SPANS_BATCH_FLUSH_INTERVAL_MS", 500);
+
 pub const DATA_PLANE_SPANS_SIZE: NumEnv<usize> = NumEnv::new("DATA_PLANE_SPANS_BATCH_SIZE", 256);
 pub const DATA_PLANE_SPANS_FLUSH_INTERVAL_MS: NumEnv<u64> =
     NumEnv::new("DATA_PLANE_SPANS_BATCH_FLUSH_INTERVAL_MS", 500);

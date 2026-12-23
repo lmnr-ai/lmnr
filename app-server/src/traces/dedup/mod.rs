@@ -17,6 +17,7 @@
 //! the `unique_content` and `spans` inserts are both durable. The one
 //! producer-side write is the trace→session hint in [`session`].
 
+mod ai_sdk_turn;
 pub mod messages;
 pub mod session;
 pub mod tool_normalize;
@@ -192,7 +193,11 @@ async fn stamp_keys(cache: &Cache, keys: &[String], ttl_seconds: u64) {
 }
 
 /// Where a shared row's content appeared: the `trajectory_content` columns
-/// `unique_content` does not have.
+/// `unique_content` does not have. `start_time` is when the content came to
+/// exist: the span's start for its input, its end for its output, so a long
+/// agent-loop span's outputs sort after the spans nested inside it. The end is
+/// clamped to the start: an unset OTLP end (epoch) or a skewed one would
+/// otherwise win earliest-wins for good.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ContentOrigin {
     pub start_time: DateTime<Utc>,
@@ -207,7 +212,11 @@ pub struct ContentOrigin {
 impl ContentOrigin {
     pub fn new(span: &Span, position: u32, is_output: bool, role: i8) -> Self {
         Self {
-            start_time: span.start_time,
+            start_time: if is_output {
+                span.end_time.max(span.start_time)
+            } else {
+                span.start_time
+            },
             trace_id: span.trace_id,
             span_id: span.span_id,
             position,
@@ -257,14 +266,6 @@ impl SharedContentBatch {
         content.len()
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.rows.is_empty()
-    }
-
-    pub fn len(&self) -> usize {
-        self.rows.len()
-    }
-
     pub fn rows(&self) -> &[CHUniqueContent] {
         &self.rows
     }
@@ -284,17 +285,15 @@ impl SharedContentBatch {
         }
     }
 
-    /// The `trajectory_content` mirror of [`Self::rows`], built after PII
-    /// redaction. `skip(row_index)` leaves a row out: the earliest occurrence
-    /// wins in that table, so content whose redaction failed must not land
-    /// first. It stays unstamped and is written by its next occurrence.
-    pub fn trajectory_rows(&self, skip: impl Fn(usize) -> bool) -> Vec<CHTrajectoryContent> {
+    /// The `trajectory_content` rows for [`Self::rows`], built after PII
+    /// redaction. A row whose redaction failed is written unchecked
+    /// (`pii_checked = false`) and, since the earliest occurrence wins in that
+    /// table, stays that way: an accepted risk.
+    pub fn trajectory_rows(&self) -> Vec<CHTrajectoryContent> {
         self.rows
             .iter()
             .zip(&self.origins)
-            .enumerate()
-            .filter(|(i, _)| !skip(*i))
-            .map(|(_, (row, origin))| CHTrajectoryContent {
+            .map(|(row, origin)| CHTrajectoryContent {
                 project_id: row.project_id,
                 session_id: row.group_id.clone(),
                 content_hash: row.content_hash,
@@ -383,7 +382,7 @@ mod tests {
         assert_eq!(batch.insert(project_id, "g", hash, "abc", origin(now)), 0);
         // Same hash under another group is a different row.
         assert_eq!(batch.insert(project_id, "h", hash, "abc", origin(now)), 3);
-        assert_eq!(batch.len(), 2);
+        assert_eq!(batch.rows().len(), 2);
 
         let mut marks = SeenMarks::default();
         batch.storage_marks(&mut marks, |_| false);
@@ -393,6 +392,26 @@ mod tests {
         let mut marks = SeenMarks::default();
         batch.storage_marks(&mut marks, |i| i == 0);
         assert_eq!(marks.storage_keys.len(), 1);
+    }
+
+    #[test]
+    fn output_origin_is_the_span_end_never_before_its_start() {
+        let start = Utc::now();
+        let mut span = Span {
+            start_time: start,
+            end_time: start + chrono::Duration::seconds(5),
+            ..Default::default()
+        };
+        assert_eq!(ContentOrigin::new(&span, 0, false, 2).start_time, start);
+        assert_eq!(
+            ContentOrigin::new(&span, 0, true, 3).start_time,
+            span.end_time
+        );
+        // Unset OTLP end (epoch) and a skewed end both fall back to the start.
+        for end_time in [DateTime::UNIX_EPOCH, start - chrono::Duration::seconds(1)] {
+            span.end_time = end_time;
+            assert_eq!(ContentOrigin::new(&span, 0, true, 3).start_time, start);
+        }
     }
 
     #[test]
@@ -411,7 +430,7 @@ mod tests {
         batch.rows_mut()[0].content_masks = vec![(0, 10, "NAME".to_string())];
         batch.rows_mut()[0].pii_checked = true;
 
-        let rows = batch.trajectory_rows(|_| false);
+        let rows = batch.trajectory_rows();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].session_id, "g");
         assert_eq!(rows[0].span_id, earlier.span_id);
@@ -423,10 +442,5 @@ mod tests {
         assert_eq!(rows[0].content_masks.len(), 1);
         assert!(rows[0].pii_checked);
         assert_eq!(rows[1].span_id, later.span_id);
-
-        // A row whose redaction failed waits for its next occurrence.
-        let rows = batch.trajectory_rows(|i| i == 0);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].session_id, "h");
     }
 }

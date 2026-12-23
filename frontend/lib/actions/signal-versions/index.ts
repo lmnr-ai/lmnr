@@ -5,6 +5,7 @@ import { z } from "zod/v4";
 
 import { db } from "@/lib/db/drizzle";
 import { signals, signalTriggers, signalVersions } from "@/lib/db/migrations/schema";
+import { type SignalField } from "@/lib/signals/fields";
 
 import { buildSignalDefinition, comparable, type SignalDefinition, type SignalVersion } from "./definition";
 
@@ -60,7 +61,7 @@ const mintSignalSnapshot = async (tx: Transaction, projectId: string, signalId: 
     .select({
       name: signals.name,
       prompt: signals.prompt,
-      structuredOutputSchema: signals.structuredOutputSchema,
+      fields: signals.fields,
       metadata: signals.metadata,
       llmProfileId: signals.llmProfileId,
       llmModel: signals.llmModel,
@@ -74,7 +75,6 @@ const mintSignalSnapshot = async (tx: Transaction, projectId: string, signalId: 
     .select({
       value: signalTriggers.value,
       filters: signalTriggers.filters,
-      mode: signalTriggers.mode,
     })
     .from(signalTriggers)
     .where(and(eq(signalTriggers.projectId, projectId), eq(signalTriggers.signalId, signalId)))
@@ -90,10 +90,9 @@ const mintSignalSnapshot = async (tx: Transaction, projectId: string, signalId: 
     buildSignalDefinition({
       name: signal.name,
       prompt: signal.prompt,
-      structuredOutputSchema: signal.structuredOutputSchema as Record<string, unknown>,
+      fields: signal.fields as SignalField[],
       trigger: trigger?.value,
       filters: trigger?.filters,
-      mode: trigger?.mode,
       sampleRate: metadata.sampleRate,
       disabled: metadata.disabled,
       llmProfileId: signal.llmProfileId,

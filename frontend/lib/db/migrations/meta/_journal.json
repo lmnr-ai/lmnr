@@ -988,6 +988,48 @@
       "when": 1796211084704,
       "tag": "0140_project_api_key_last_used",
       "breakpoints": true
+    },
+    {
+      "idx": 141,
+      "version": "7",
+      "when": 1796405377519,
+      "tag": "0141_drop_oauth_tokens",
+      "breakpoints": true
+    },
+    {
+      "idx": 142,
+      "version": "7",
+      "when": 1797332227192,
+      "tag": "0142_trace_imports",
+      "breakpoints": true
+    },
+    {
+      "idx": 143,
+      "version": "7",
+      "when": 1797596001210,
+      "tag": "0143_signal_fields",
+      "breakpoints": true
+    },
+    {
+      "idx": 144,
+      "version": "7",
+      "when": 1797596002210,
+      "tag": "0144_signal_fields_not_null",
+      "breakpoints": true
+    },
+    {
+      "idx": 145,
+      "version": "7",
+      "when": 1797612778702,
+      "tag": "0145_drop_signal_structured_output_schema",
+      "breakpoints": true
+    },
+    {
+      "idx": 146,
+      "version": "7",
+      "when": 1797612779702,
+      "tag": "0146_sql_analyses",
+      "breakpoints": true
     }
   ]
 }

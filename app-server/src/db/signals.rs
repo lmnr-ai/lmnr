@@ -6,6 +6,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::db::signal_triggers::{self, TriggerPatch, TriggerRow};
+use crate::signals::fields::Field;
 use crate::traces::dedup::canonical_json;
 
 /// No FK from alerts.source_id — delete in application code.
@@ -34,21 +35,20 @@ impl SignalMetadata {
 #[cfg_attr(not(feature = "signals"), allow(dead_code))]
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub struct Signal {
-    #[serde(default)]
     pub id: Uuid,
     pub name: String,
     pub prompt: String,
-    pub structured_output_schema: Value,
-    #[serde(default)]
+    /// What the evaluator fills in; each step compiles its JSON Schema (`fields::llm_schema`).
+    /// Never give it a serde default: a trigger list cached without `fields` has to fail to
+    /// parse, so that it is read from Postgres again.
+    #[sqlx(json)]
+    pub fields: Vec<Field>,
     #[sqlx(json)]
     pub metadata: SignalMetadata,
-    /// Stamped onto every event and run. `#[serde(default)]` → 0
-    #[serde(default)]
+    /// Stamped onto every event and run.
     pub version: i32,
     /// Both set or both `NULL` (DB CHECK). `None` = env-var `LlmClient` routing.
-    #[serde(default)]
     pub llm_profile_id: Option<Uuid>,
-    #[serde(default)]
     pub llm_model: Option<String>,
 }
 
@@ -68,10 +68,11 @@ pub struct SignalDefinition {
     #[serde(default)]
     pub name: String,
     pub prompt: String,
-    pub structured_output_schema: Value,
+    /// Migrations 0143/0144 gave every snapshot `fields`. Older snapshots also hold the
+    /// `structuredOutputSchema` compiled from them, which nothing reads.
+    pub fields: Vec<Field>,
     pub trigger: Value,
     pub filters: Value,
-    pub mode: String,
     #[serde(default)]
     pub sample_rate: Option<i64>,
     #[serde(default)]
@@ -88,14 +89,14 @@ impl SignalDefinition {
     pub fn from_parts(
         name: String,
         prompt: String,
-        structured_output_schema: Value,
+        fields: Vec<Field>,
         trigger: Option<&TriggerRow>,
         metadata: &Value,
         llm_profile_id: Option<Uuid>,
         llm_model: Option<String>,
     ) -> Self {
-        let (trigger_value, filters, mode) = match trigger {
-            Some(row) => (row.conditions.clone(), row.filters.clone(), row.mode),
+        let (trigger_value, filters) = match trigger {
+            Some(row) => (row.conditions.clone(), row.filters.clone()),
             None => (
                 json!([{
                     "column": "root_span_finished",
@@ -103,20 +104,14 @@ impl SignalDefinition {
                     "value": "true",
                 }]),
                 json!([]),
-                1,
             ),
         };
         Self {
             name,
             prompt,
-            structured_output_schema,
+            fields,
             trigger: trigger_value,
             filters,
-            mode: if mode == 0 {
-                "batch".to_string()
-            } else {
-                "realtime".to_string()
-            },
             sample_rate: metadata.get("sampleRate").and_then(Value::as_i64),
             disabled: metadata
                 .get("disabled")
@@ -135,7 +130,7 @@ pub async fn get_signal(
     project_id: Uuid,
 ) -> Result<Option<Signal>> {
     let signal = sqlx::query_as::<_, Signal>(
-        "SELECT id, name, prompt, structured_output_schema, metadata, version, llm_profile_id, llm_model
+        "SELECT id, name, prompt, fields, metadata, version, llm_profile_id, llm_model
         FROM signals
         WHERE id = $1 AND project_id = $2",
     )
@@ -175,7 +170,7 @@ pub async fn get_signal_at_version(
         id: signal_id,
         name: definition.name,
         prompt: definition.prompt,
-        structured_output_schema: definition.structured_output_schema,
+        fields: definition.fields,
         metadata: SignalMetadata {
             disabled: definition.disabled.then_some(true),
             sample_rate: definition.sample_rate.map(|rate| rate as i16),
@@ -192,7 +187,7 @@ pub async fn get_signal_row(
     signal_id: Uuid,
 ) -> Result<Option<SignalRow>> {
     let row = sqlx::query_as::<_, SignalRow>(
-        "SELECT id, project_id, name, prompt, structured_output_schema, metadata, llm_profile_id, llm_model, created_at, version
+        "SELECT id, project_id, name, prompt, fields, metadata, llm_profile_id, llm_model, created_at, version
          FROM signals
          WHERE id = $1 AND project_id = $2",
     )
@@ -210,7 +205,8 @@ pub struct SignalRow {
     pub project_id: Uuid,
     pub name: String,
     pub prompt: String,
-    pub structured_output_schema: Value,
+    #[sqlx(json)]
+    pub fields: Vec<Field>,
     pub metadata: Value,
     pub llm_profile_id: Option<Uuid>,
     pub llm_model: Option<String>,
@@ -232,26 +228,25 @@ pub async fn create_signal_with_alerts(
     project_id: Uuid,
     name: &str,
     prompt: &str,
-    structured_output_schema: &Value,
+    fields: &[Field],
     metadata: &Value,
     clustering_enabled: bool,
     subscriber_email: Option<&str>,
     conditions: &Value,
     filters: &Value,
-    mode: i16,
     llm_route: Option<&(Uuid, String)>,
 ) -> Result<(SignalRow, TriggerRow), CreateSignalError> {
     let mut tx = pool.begin().await.map_err(anyhow::Error::from)?;
 
     let signal = sqlx::query_as::<_, SignalRow>(
-        "INSERT INTO signals (project_id, name, prompt, structured_output_schema, metadata, llm_profile_id, llm_model)
+        "INSERT INTO signals (project_id, name, prompt, fields, metadata, llm_profile_id, llm_model)
          VALUES ($1, $2, $3, $4, $5, $6, $7)
-         RETURNING id, project_id, name, prompt, structured_output_schema, metadata, llm_profile_id, llm_model, created_at, version",
+         RETURNING id, project_id, name, prompt, fields, metadata, llm_profile_id, llm_model, created_at, version",
     )
     .bind(project_id)
     .bind(name)
     .bind(prompt)
-    .bind(structured_output_schema)
+    .bind(sqlx::types::Json(fields))
     .bind(metadata)
     .bind(llm_route.map(|(id, _)| *id))
     .bind(llm_route.map(|(_, model)| model.as_str()))
@@ -271,11 +266,10 @@ pub async fn create_signal_with_alerts(
         insert_email_alert_targets(&mut tx, project_id, &alert_ids, email).await?;
     }
 
-    let trigger_row = signal_triggers::insert_signal_trigger(
-        &mut tx, project_id, signal.id, conditions, filters, mode,
-    )
-    .await
-    .map_err(CreateSignalError::Other)?;
+    let trigger_row =
+        signal_triggers::insert_signal_trigger(&mut tx, project_id, signal.id, conditions, filters)
+            .await
+            .map_err(CreateSignalError::Other)?;
 
     // v1 of the snapshot. Existing signals got theirs from the 0109 backfill.
     insert_signal_version_if_changed(
@@ -285,7 +279,7 @@ pub async fn create_signal_with_alerts(
         &SignalDefinition::from_parts(
             name.to_string(),
             prompt.to_string(),
-            structured_output_schema.clone(),
+            fields.to_vec(),
             Some(&trigger_row),
             metadata,
             signal.llm_profile_id,
@@ -372,7 +366,7 @@ async fn insert_email_alert_targets(
 pub struct SignalUpdate {
     pub name: Option<String>,
     pub prompt: Option<String>,
-    pub structured_output_schema: Option<Value>,
+    pub fields: Option<Vec<Field>>,
     /// Outer `None` = leave stored; `Some(None)` = clear sampling.
     pub sample_rate: Option<Option<i16>>,
     pub disabled: Option<bool>,
@@ -391,7 +385,7 @@ pub async fn update_signal(
     let mut tx = pool.begin().await.map_err(anyhow::Error::from)?;
 
     let existing = sqlx::query_as::<_, SignalRow>(
-        "SELECT id, project_id, name, prompt, structured_output_schema, metadata, llm_profile_id, llm_model, created_at, version
+        "SELECT id, project_id, name, prompt, fields, metadata, llm_profile_id, llm_model, created_at, version
          FROM signals
          WHERE id = $1 AND project_id = $2
          FOR UPDATE",
@@ -409,9 +403,7 @@ pub async fn update_signal(
     let metadata = merge_signal_metadata(&existing.metadata, &update);
     let name = update.name.unwrap_or(existing.name);
     let prompt = update.prompt.unwrap_or(existing.prompt);
-    let structured_output_schema = update
-        .structured_output_schema
-        .unwrap_or(existing.structured_output_schema);
+    let fields = update.fields.unwrap_or(existing.fields);
 
     // Trigger write before mint so one Save is one snapshot. Minting and the
     // `version` bump below must not get separated: `version` is the one
@@ -435,7 +427,7 @@ pub async fn update_signal(
     let definition = SignalDefinition::from_parts(
         name,
         prompt,
-        structured_output_schema,
+        fields,
         trigger_row.as_ref(),
         &metadata,
         llm_profile_id,
@@ -448,17 +440,17 @@ pub async fn update_signal(
 
     let updated = sqlx::query_as::<_, SignalRow>(
         "UPDATE signals
-         SET name = $3, prompt = $4, structured_output_schema = $5, metadata = $6,
+         SET name = $3, prompt = $4, fields = $5, metadata = $6,
              llm_profile_id = $7, llm_model = $8,
              version = COALESCE($9, version)
          WHERE id = $1 AND project_id = $2
-         RETURNING id, project_id, name, prompt, structured_output_schema, metadata, llm_profile_id, llm_model, created_at, version",
+         RETURNING id, project_id, name, prompt, fields, metadata, llm_profile_id, llm_model, created_at, version",
     )
     .bind(signal_id)
     .bind(project_id)
     .bind(&definition.name)
     .bind(&definition.prompt)
-    .bind(&definition.structured_output_schema)
+    .bind(sqlx::types::Json(&definition.fields))
     .bind(metadata)
     .bind(llm_profile_id)
     .bind(llm_model)
@@ -500,11 +492,11 @@ fn comparable(definition: &Value) -> Value {
         return definition;
     };
 
-    if let Some(Value::Array(required)) = obj
-        .get_mut("structuredOutputSchema")
-        .and_then(|schema| schema.get_mut("required"))
-    {
-        required.sort_by_cached_key(canonical_json);
+    // Older snapshots also hold the schema compiled from `fields`. Field order is the payload's
+    // order, so fields are not sorted.
+    obj.remove("structuredOutputSchema");
+    if !matches!(obj.get("fields"), Some(Value::Array(_))) {
+        obj.insert("fields".to_string(), json!([]));
     }
 
     if !matches!(obj.get("name"), Some(Value::String(_))) {
@@ -524,12 +516,8 @@ fn comparable(definition: &Value) -> Value {
         }
     }
 
-    match obj.get("mode").and_then(Value::as_str) {
-        Some("batch") => {}
-        _ => {
-            obj.insert("mode".to_string(), json!("realtime"));
-        }
-    }
+    // Older snapshots carry a `mode` that no longer affects how a signal runs.
+    obj.remove("mode");
 
     match obj.get("disabled") {
         Some(Value::Bool(true)) => {}
@@ -674,7 +662,7 @@ pub async fn delete_signal(
     let deleted = sqlx::query_as::<_, SignalRow>(
         "DELETE FROM signals
          WHERE id = $1 AND project_id = $2
-         RETURNING id, project_id, name, prompt, structured_output_schema, metadata, llm_profile_id, llm_model, created_at, version",
+         RETURNING id, project_id, name, prompt, fields, metadata, llm_profile_id, llm_model, created_at, version",
     )
     .bind(signal_id)
     .bind(project_id)
@@ -701,7 +689,7 @@ pub async fn list_signals(
     let pattern = name.map(|n| format!("%{}%", escape_like_pattern(n)));
 
     let signals = sqlx::query_as::<_, SignalRow>(
-        "SELECT id, project_id, name, prompt, structured_output_schema, metadata, llm_profile_id, llm_model, created_at, version
+        "SELECT id, project_id, name, prompt, fields, metadata, llm_profile_id, llm_model, created_at, version
          FROM signals
          WHERE project_id = $1
            AND ($2::text IS NULL OR name ILIKE $2 ESCAPE '\\')
@@ -746,6 +734,7 @@ pub async fn list_signal_versions(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::signals::fields::FieldKind;
     use serde_json::json;
 
     #[test]
@@ -762,14 +751,17 @@ mod tests {
         let definition = SignalDefinition {
             name: "Failure Detector".to_string(),
             prompt: "find issues".to_string(),
-            structured_output_schema: json!({ "type": "object" }),
+            fields: vec![Field {
+                name: "description".to_string(),
+                kind: FieldKind::String,
+                description: None,
+            }],
             trigger: json!([{
                 "column": "root_span_finished",
                 "operator": "eq",
                 "value": "true",
             }]),
             filters: json!([]),
-            mode: "realtime".to_string(),
             sample_rate: None,
             disabled: false,
             llm_profile_id: None,
@@ -780,10 +772,9 @@ mod tests {
             json!({
                 "name": "Failure Detector",
                 "prompt": "find issues",
-                "structuredOutputSchema": { "type": "object" },
+                "fields": [{ "name": "description", "type": "string" }],
                 "trigger": [{ "column": "root_span_finished", "operator": "eq", "value": "true" }],
                 "filters": [],
-                "mode": "realtime",
                 "sampleRate": null,
                 "disabled": false,
                 "llmProfileId": null,
@@ -792,14 +783,35 @@ mod tests {
         );
     }
 
+    /// The trigger cache relies on this: an entry that does not parse is read from Postgres again.
+    #[test]
+    fn a_cached_signal_without_fields_does_not_parse() {
+        let mut cached = serde_json::to_value(Signal {
+            id: Uuid::new_v4(),
+            name: "s".to_string(),
+            prompt: "p".to_string(),
+            fields: vec![],
+            metadata: SignalMetadata::default(),
+            version: 1,
+            llm_profile_id: None,
+            llm_model: None,
+        })
+        .unwrap();
+        assert!(serde_json::from_value::<Signal>(cached.clone()).is_ok());
+
+        let fields = cached.as_object_mut().unwrap().remove("fields");
+        assert!(fields.is_some());
+        cached["structured_output_schema"] = json!({ "type": "object", "properties": {} });
+        assert!(serde_json::from_value::<Signal>(cached).is_err());
+    }
+
     fn base_definition() -> Value {
         json!({
             "name": "s",
             "prompt": "p",
-            "structuredOutputSchema": { "type": "object" },
+            "fields": [{ "name": "a", "type": "string" }],
             "trigger": [{ "column": "root_span_finished", "operator": "eq", "value": "true" }],
             "filters": [],
-            "mode": "realtime",
             "sampleRate": null,
             "disabled": false,
             "llmProfileId": null,
@@ -808,33 +820,29 @@ mod tests {
     }
 
     #[test]
-    fn comparable_sorts_sets_and_fills_absences() {
-        let definition = |required: Value, properties: Value| json!({ "prompt": "p", "structuredOutputSchema": { "properties": properties, "required": required } });
-        let stored = definition(
-            json!(["verdict", "reason"]),
-            json!({ "verdict": {}, "reason": {} }),
+    fn comparable_compares_fields_only() {
+        let field = |name: &str| json!({ "name": name, "type": "string" });
+        let snapshot = |fields: Value| json!({ "prompt": "p", "fields": fields });
+        // A snapshot from before this build also holds its compiled schema.
+        let mut older = snapshot(json!([field("a")]));
+        older["structuredOutputSchema"] = json!({ "type": "object", "required": ["a"] });
+        assert_eq!(
+            comparable(&older),
+            comparable(&snapshot(json!([field("a")])))
         );
-        let resaved = definition(
-            json!(["reason", "verdict"]),
-            json!({ "reason": {}, "verdict": {} }),
-        );
-        assert_ne!(stored, resaved);
-        assert_eq!(comparable(&stored), comparable(&resaved));
+        // Field order is the payload's order, so it is not sorted.
         assert_ne!(
-            comparable(&stored),
-            comparable(&definition(
-                json!(["verdict"]),
-                json!({ "verdict": {}, "reason": {} })
-            ))
+            comparable(&snapshot(json!([field("a"), field("b")]))),
+            comparable(&snapshot(json!([field("b"), field("a")]))),
         );
-        for schema in [json!({ "type": "object" }), json!("not an object")] {
-            assert!(
-                comparable(&json!({ "prompt": "p", "structuredOutputSchema": schema }))
-                    .pointer("/structuredOutputSchema/required")
-                    .is_none()
-            );
-        }
+        assert_ne!(
+            comparable(&snapshot(json!([field("a")]))),
+            comparable(&snapshot(json!([{ "name": "a", "type": "number" }]))),
+        );
+    }
 
+    #[test]
+    fn comparable_sorts_sets_and_fills_absences() {
         let mut filters_a = base_definition();
         let mut filters_b = base_definition();
         filters_a["filters"] = json!([
@@ -856,11 +864,17 @@ mod tests {
         assert_eq!(comparable(&names_a), comparable(&names_b));
 
         let base = base_definition();
-        for key in ["disabled", "sampleRate", "mode", "llmProfileId", "llmModel"] {
+        for key in ["disabled", "sampleRate", "llmProfileId", "llmModel"] {
             let mut absent = base.clone();
             absent.as_object_mut().unwrap().remove(key);
             assert_eq!(comparable(&base), comparable(&absent), "{key}");
         }
+        for mode in ["realtime", "batch"] {
+            let mut legacy = base.clone();
+            legacy["mode"] = json!(mode);
+            assert_eq!(comparable(&base), comparable(&legacy), "mode {mode}");
+        }
+
         let mut unnamed = base.clone();
         unnamed.as_object_mut().unwrap().remove("name");
         let mut empty_name = base.clone();
@@ -870,7 +884,6 @@ mod tests {
         for (key, value) in [
             ("disabled", json!(true)),
             ("sampleRate", json!(40)),
-            ("mode", json!("batch")),
             ("name", json!("other")),
             (
                 "llmProfileId",

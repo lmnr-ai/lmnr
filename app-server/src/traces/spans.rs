@@ -81,6 +81,16 @@ const AISDK_WRAPPER_CONTENT_ATTRIBUTES: &[&str] = &[
     "ai.response.object",
 ];
 
+/// Present on every span an openinference instrumentation records.
+const OPENINFERENCE_SPAN_KIND: &str = "openinference.span.kind";
+
+/// The GenAI messages attribute that openinference's GenAI semconv option derives from
+/// each family of flattened `llm.*_messages.N.message.*` keys.
+const OPENINFERENCE_MESSAGE_ATTRIBUTE_PREFIXES: &[(&str, &str)] = &[
+    (GEN_AI_INPUT_MESSAGES, "llm.input_messages."),
+    (GEN_AI_OUTPUT_MESSAGES, "llm.output_messages."),
+];
+
 const INPUT_ATTRIBUTE_NAME: &str = "lmnr.span.input";
 const OUTPUT_ATTRIBUTE_NAME: &str = "lmnr.span.output";
 /// If this attribute is set to true, the parent span will be overridden with
@@ -822,6 +832,8 @@ impl Span {
         }
 
         self.attributes.normalize_aisdk_attributes();
+        // Before the GenAI block below consumes `gen_ai.*.messages`.
+        self.drop_openinference_message_duplicates();
 
         if self.is_llm_span() {
             if self
@@ -1229,6 +1241,21 @@ impl Span {
     /// AI SDK operation span above the LLM call. `ai.prompt` is only ever set on these;
     /// the Laminar SDK replaces it with a `"_"` placeholder (AI SDK v7 integration, and
     /// v5/v6 wrappers once their content is stripped) so older app-servers still rename.
+    /// openinference with `OPENINFERENCE_ENABLE_GENAI_SEMCONV` writes each conversation twice:
+    /// the flattened `llm.*_messages.N.*` keys and their `gen_ai.*.messages` copy. Keep the
+    /// GenAI copy only, per direction, so a span without it keeps its openinference messages.
+    fn drop_openinference_message_duplicates(&mut self) {
+        let raw_attributes = &mut self.attributes.raw_attributes;
+        if !raw_attributes.contains_key(OPENINFERENCE_SPAN_KIND) {
+            return;
+        }
+        for (genai_key, prefix) in OPENINFERENCE_MESSAGE_ATTRIBUTE_PREFIXES {
+            if raw_attributes.contains_key(*genai_key) {
+                raw_attributes.retain(|key, _| !key.starts_with(prefix));
+            }
+        }
+    }
+
     fn is_ai_sdk_wrapper_span(&self) -> bool {
         self.attributes.raw_attributes.contains_key("ai.prompt")
             || self
@@ -4626,6 +4653,113 @@ mod tests {
                 .raw_attributes
                 .contains_key("gen_ai.output.messages")
         );
+    }
+
+    /// What openinference-instrumentation-openai recorded for one call with
+    /// `OPENINFERENCE_ENABLE_GENAI_SEMCONV=true`, trimmed.
+    fn openinference_genai_semconv_attributes() -> HashMap<String, Value> {
+        HashMap::from([
+            ("openinference.span.kind".to_string(), json!("LLM")),
+            ("gen_ai.operation.name".to_string(), json!("chat")),
+            ("llm.model_name".to_string(), json!("gpt-4.1-mini")),
+            ("llm.token_count.prompt".to_string(), json!(12)),
+            (
+                "llm.input_messages.0.message.role".to_string(),
+                json!("user"),
+            ),
+            (
+                "llm.input_messages.0.message.content".to_string(),
+                json!("Weather in Paris?"),
+            ),
+            (
+                "llm.output_messages.0.message.role".to_string(),
+                json!("assistant"),
+            ),
+            (
+                "llm.output_messages.0.message.tool_calls.0.tool_call.function.name".to_string(),
+                json!("get_weather"),
+            ),
+            (
+                "gen_ai.input.messages".to_string(),
+                json!(
+                    json!([{"role": "user", "parts": [{"type": "text", "content": "Weather in Paris?"}]}])
+                        .to_string()
+                ),
+            ),
+            (
+                "gen_ai.output.messages".to_string(),
+                json!(
+                    json!([{"role": "assistant", "parts": [{"type": "tool_call", "id": "call_1", "name": "get_weather", "arguments": {"city": "Paris"}}]}])
+                        .to_string()
+                ),
+            ),
+        ])
+    }
+
+    fn llm_message_keys(span: &Span) -> Vec<&str> {
+        let mut keys: Vec<&str> = span
+            .attributes
+            .raw_attributes
+            .keys()
+            .map(String::as_str)
+            .filter(|key| {
+                key.starts_with("llm.input_messages.") || key.starts_with("llm.output_messages.")
+            })
+            .collect();
+        keys.sort();
+        keys
+    }
+
+    #[test]
+    fn test_openinference_genai_semconv_drops_flattened_message_copies() {
+        let mut span = make_llm_span(openinference_genai_semconv_attributes());
+        span.parse_and_enrich_attributes();
+
+        assert_eq!(
+            span.input,
+            Some(
+                json!([{"role": "user", "parts": [{"type": "text", "content": "Weather in Paris?"}]}])
+            )
+        );
+        assert!(span.output.is_some());
+        assert!(llm_message_keys(&span).is_empty());
+        // Only the message copies go; the rest of openinference's `llm.*` stays.
+        assert!(
+            span.attributes
+                .raw_attributes
+                .contains_key("llm.model_name")
+        );
+        assert!(
+            span.attributes
+                .raw_attributes
+                .contains_key("llm.token_count.prompt")
+        );
+    }
+
+    #[test]
+    fn test_openinference_keeps_flattened_messages_without_their_genai_copy() {
+        let mut attributes = openinference_genai_semconv_attributes();
+        attributes.remove("gen_ai.output.messages");
+        let mut span = make_llm_span(attributes);
+        span.parse_and_enrich_attributes();
+
+        assert_eq!(
+            llm_message_keys(&span),
+            vec![
+                "llm.output_messages.0.message.role",
+                "llm.output_messages.0.message.tool_calls.0.tool_call.function.name",
+            ]
+        );
+    }
+
+    #[test]
+    fn test_flattened_messages_kept_without_openinference_span_kind() {
+        let mut attributes = openinference_genai_semconv_attributes();
+        attributes.remove("openinference.span.kind");
+        let mut span = make_llm_span(attributes);
+        span.parse_and_enrich_attributes();
+
+        assert_eq!(llm_message_keys(&span).len(), 4);
     }
 
     #[test]

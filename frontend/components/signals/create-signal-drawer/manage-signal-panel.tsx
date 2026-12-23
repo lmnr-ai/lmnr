@@ -23,10 +23,8 @@ import {
   SidebarMenuItem,
   SidebarProvider,
 } from "@/components/ui/sidebar";
-import { useFeatureFlags } from "@/contexts/feature-flags-context";
 import { useProjectContext } from "@/contexts/project-context";
 import { useUserContext } from "@/contexts/user-context";
-import { Feature } from "@/lib/features/features";
 import { cn } from "@/lib/utils";
 
 import DeleteSignalSection from "./delete-signal-section";
@@ -99,8 +97,6 @@ export default function ManageSignalPanel({
   const { projectId } = useParams();
   const pathName = usePathname();
   const searchParams = useSearchParams();
-  const featureFlags = useFeatureFlags();
-  const defaultMode = featureFlags[Feature.BATCH_SIGNALS] ? 0 : 1;
 
   const { workspace } = useProjectContext();
   const { email: userEmail } = useUserContext();
@@ -119,10 +115,10 @@ export default function ManageSignalPanel({
 
   const convertToFormValues = useCallback(
     (values: ManageSignalForm | undefined): ManageSignalForm => {
-      if (!values) return getDefaultValues(String(projectId), defaultMode);
+      if (!values) return getDefaultValues(String(projectId));
       return values;
     },
-    [projectId, defaultMode]
+    [projectId]
   );
 
   const form = useForm<ManageSignalForm>({

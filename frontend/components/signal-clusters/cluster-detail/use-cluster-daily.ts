@@ -5,7 +5,7 @@ import { useEffect } from "react";
 import useSWR from "swr";
 
 import { CLUSTER_WINDOW_DAYS, type ClusterDaily } from "@/lib/actions/signal-clusters/types";
-import { swrFetcher } from "@/lib/api/fetch-api";
+import { HEAVY_READ_SWR_OPTIONS, swrFetcher } from "@/lib/api/fetch-api";
 
 export const DEFAULT_PAST_HOURS = CLUSTER_WINDOW_DAYS * 24;
 
@@ -41,7 +41,7 @@ export function useClusterDaily(
   const { data } = useSWR<ClusterDaily>(
     hasRange ? `/api/projects/${projectId}/signals/${signalId}/clusters/${clusterId}/daily?${query}` : null,
     swrFetcher,
-    { keepPreviousData: true }
+    { ...HEAVY_READ_SWR_OPTIONS, keepPreviousData: true }
   );
   return data ?? fallback;
 }

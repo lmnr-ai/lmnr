@@ -541,9 +541,9 @@ mod tests {
                 }],
             }]),
             generation_config: None,
-            service_tier: None,
             affinity_key: None,
             route: LlmRoute::default(),
+            flow_priority: None,
         };
 
         let body = build_request_body("us.anthropic.claude-opus-4-8", &request).unwrap();
@@ -626,9 +626,9 @@ mod tests {
                 }),
                 ..Default::default()
             }),
-            service_tier: None,
             affinity_key: None,
             route: LlmRoute::default(),
+            flow_priority: None,
         };
         let body = build_request_body("us.anthropic.claude-opus-4-8", &request).unwrap();
         assert_eq!(body["thinking"]["type"], "adaptive");
@@ -649,9 +649,9 @@ mod tests {
                 top_p: Some(0.9),
                 ..Default::default()
             }),
-            service_tier: None,
             affinity_key: None,
             route: LlmRoute::default(),
+            flow_priority: None,
         };
         let body = build_request_body("us.anthropic.claude-sonnet-5", &request).unwrap();
         assert!(body.get("temperature").is_none());
@@ -670,9 +670,9 @@ mod tests {
                 top_p: Some(0.9),
                 ..Default::default()
             }),
-            service_tier: None,
             affinity_key: None,
             route: LlmRoute::default(),
+            flow_priority: None,
         };
         let body = build_request_body("us.anthropic.claude-sonnet-4-6", &request).unwrap();
         assert!(body["temperature"].is_number());

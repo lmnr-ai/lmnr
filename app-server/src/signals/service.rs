@@ -1,13 +1,15 @@
 //! Signal CRUD. Ungated — writing a row is a DB write; processing is feature-gated.
 //!
-//! The API exposes `trigger` (when to evaluate), `filters` (whether to run) and
-//! `mode` as sibling fields, while storage stays one `signal_triggers` row
-//! (`value` / `filters` / `mode`) — so the evaluator and the drawer are untouched.
+//! The API exposes `trigger` (when to evaluate) and `filters` (whether to run) as
+//! sibling fields, while storage stays one `signal_triggers` row (`value` /
+//! `filters`) — so the evaluator and the drawer are untouched.
+//!
+//! Inputs carry no `mode`: a `mode` key from an older client is ignored like any
+//! other unknown key.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, LazyLock};
+use std::collections::HashMap;
+use std::sync::Arc;
 
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -19,11 +21,8 @@ use crate::db::signal_triggers::{TriggerPatch, TriggerRow};
 use crate::db::signals::{CreateSignalError, SignalRow, SignalUpdate, SignalVersionRow};
 use crate::db::{DB, llm_profiles, projects, signal_triggers, signals};
 use crate::features::{Feature, is_feature_enabled};
+use crate::signals::fields::{self, Field};
 use crate::utils::limits::get_workspace_info_for_project_id;
-
-/// Search/sort silently drop non-identifier field names.
-static FIELD_NAME_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[a-zA-Z_][a-zA-Z0-9_]*$").unwrap());
 
 /// Stored condition columns; a `Trigger` maps to and from them.
 const CONDITION_COLUMN_ROOT_SPAN_FINISHED: &str = "root_span_finished";
@@ -235,34 +234,6 @@ impl Trigger {
     }
 }
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize, schemars::JsonSchema,
-)]
-#[serde(rename_all = "camelCase")]
-pub enum Mode {
-    Batch,
-    #[default]
-    Realtime,
-}
-
-impl Mode {
-    fn to_i16(self) -> i16 {
-        match self {
-            Mode::Batch => 0,
-            Mode::Realtime => 1,
-        }
-    }
-
-    /// Matches `SignalMode::from_u8`: anything unknown is batch.
-    fn from_i16(value: i16) -> Self {
-        if value == 1 {
-            Mode::Realtime
-        } else {
-            Mode::Batch
-        }
-    }
-}
-
 // `JsonSchema`: the MCP signal tools' `outputSchema`.
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -271,7 +242,11 @@ pub struct SignalResponse {
     pub project_id: Uuid,
     pub name: String,
     pub prompt: String,
-    /// JSON schema of the payload each event carries.
+    /// The payload each event carries: one key per field, keyed by field name, in order.
+    #[serde(serialize_with = "fields::by_name::serialize")]
+    #[schemars(with = "fields::by_name::Schema")]
+    pub fields: Vec<Field>,
+    /// Deprecated: the JSON schema compiled from `fields`, for older clients.
     pub structured_output: Value,
     /// Percent of matching traces evaluated; `null` evaluates every one.
     pub sample_rate: Option<i64>,
@@ -281,7 +256,6 @@ pub struct SignalResponse {
     pub trigger: Trigger,
     /// Conditions a trace must meet, as `{"column", "operator", "value"}` objects.
     pub filters: Vec<Value>,
-    pub mode: Mode,
     /// Current definition version (`list_signal_versions`).
     pub version: i32,
     /// Workspace LLM profile id + pinned model; both `null` when the signal
@@ -303,26 +277,26 @@ impl SignalResponse {
             .get("disabled")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let (trigger, filters, mode) = match trigger_row {
+        let (trigger, filters) = match trigger_row {
             Some(row) => (
                 Trigger::from_conditions(&row.conditions).unwrap_or_default(),
                 row.filters.as_array().cloned().unwrap_or_default(),
-                Mode::from_i16(row.mode),
             ),
-            None => (Trigger::default(), Vec::new(), Mode::default()),
+            None => (Trigger::default(), Vec::new()),
         };
+        let structured_output = fields::to_json_schema(&row.fields);
         Self {
             id: row.id,
             project_id: row.project_id,
             name: row.name,
             prompt: row.prompt,
-            structured_output: row.structured_output_schema,
+            fields: row.fields,
+            structured_output,
             sample_rate,
             disabled,
             created_at: row.created_at,
             trigger,
             filters,
-            mode,
             version: row.version,
             llm_profile_id: row.llm_profile_id,
             llm_profile_name,
@@ -343,9 +317,20 @@ pub struct SignalVersionResponse {
 
 impl From<SignalVersionRow> for SignalVersionResponse {
     fn from(row: SignalVersionRow) -> Self {
+        let mut definition = row.definition;
+        // Older snapshots also hold the schema compiled from their fields.
+        if let Some(obj) = definition.as_object_mut() {
+            obj.remove("structuredOutputSchema");
+        }
+        // Snapshots store the list; the API shows fields keyed by name, as everywhere else.
+        if let Some(stored) = definition.get_mut("fields")
+            && let Ok(list) = serde_json::from_value::<Vec<Field>>(stored.clone())
+        {
+            *stored = fields::by_name::to_value(&list);
+        }
         Self {
             version: row.version,
-            definition: row.definition,
+            definition,
             created_at: row.created_at,
         }
     }
@@ -440,12 +425,21 @@ pub struct SignalInput {
     pub name: String,
     /// Instruction for the LLM judge: what to look for in a trace and how to fill the payload.
     pub prompt: String,
-    /// JSON schema of the payload the judge extracts for each event, e.g. `{"type": "object",
-    /// "properties": {"reason": {"type": "string", "description": "..."}}, "required":
-    /// ["reason"]}`. Property types are string, number or boolean (optionally with `enum`),
-    /// and every property is listed in `required`.
-    #[schemars(extend("type" = "object"))]
-    pub structured_output: Value,
+    /// The payload the judge extracts for each event, keyed by field name, in order, e.g.
+    /// `{"reason": {"type": "string", "description": "..."}, "severity": {"type": "enum",
+    /// "options": [{"value": "low"}, {"value": "high"}]}}`. 1 to 20 fields, each a string, a
+    /// number, a boolean (optional `options`, `[{"value": true, "description": "..."}]`, saying
+    /// what an answer means), an enum (2 to 26 options, each with an optional description) or a
+    /// score (2 to 6 described options, worth 0, 1, … in order); every one is filled in. Names
+    /// are identifiers or dotted paths of them (`metadata.field`).
+    #[serde(default, deserialize_with = "fields::by_name::deserialize_option")]
+    #[schemars(with = "Option<fields::by_name::Schema>")]
+    pub fields: Option<Vec<Field>>,
+    /// Deprecated JSON schema form of `fields`, still taken from older clients when `fields`
+    /// express it exactly.
+    #[serde(default)]
+    #[schemars(skip)]
+    pub structured_output: Option<Value>,
     /// Percent of matching traces to evaluate. Omit to evaluate every one.
     #[serde(default)]
     #[schemars(range(min = 1, max = 95))]
@@ -462,10 +456,6 @@ pub struct SignalInput {
     /// the default (more than 1000 tokens); `[]` runs on every trace.
     #[serde(default)]
     pub filters: Option<Vec<Value>>,
-    /// `realtime` gives results in minutes, but each run is billed as 2 signal runs; `batch`
-    /// gives results within several hours. Defaults to `realtime`.
-    #[serde(default)]
-    pub mode: Option<Mode>,
     /// Workspace LLM profile (`list_llm_profiles`) the judge runs on, set together with
     /// `model`. Needed on self-hosted deployments; Laminar Cloud uses its own model and
     /// rejects it.
@@ -488,14 +478,13 @@ pub async fn create_signal(
     if billing.is_some_and(|b| b.tier_name.is_free()) {
         return Err(CrudError::FreePlan);
     }
-    validate_signal_input(&mut input)?;
+    let fields = validate_signal_input(&mut input)?;
     let pool = &db.pool;
 
     let trigger = input
         .trigger
         .map_or_else(default_trigger, Trigger::normalized);
     let filters = normalize_filters(input.filters.unwrap_or_else(default_filters))?;
-    let mode = input.mode.unwrap_or_default();
 
     let metadata = build_signal_metadata(input.sample_rate, input.disabled.unwrap_or(false));
     let llm_route =
@@ -506,13 +495,12 @@ pub async fn create_signal(
         project_id,
         &input.name,
         &input.prompt,
-        &input.structured_output,
+        &fields,
         &metadata,
         clustering_enabled,
         subscriber_email,
         &trigger.to_conditions(),
         &Value::Array(filters),
-        mode.to_i16(),
         llm_route.as_ref(),
     )
     .await?;
@@ -617,10 +605,14 @@ pub struct UpdateSignalInput {
     /// New instruction for the LLM judge. Adds a definition version.
     #[serde(default)]
     pub prompt: Option<String>,
-    /// New payload JSON schema, in the same shape `create_signal` takes. Adds a definition
-    /// version.
+    /// New payload fields, in the shape `create_signal` takes. Replaces every field and adds a
+    /// definition version.
+    #[serde(default, deserialize_with = "fields::by_name::deserialize_option")]
+    #[schemars(with = "Option<fields::by_name::Schema>")]
+    pub fields: Option<Vec<Field>>,
+    /// Deprecated JSON schema form of `fields`.
     #[serde(default)]
-    #[schemars(extend("type" = ["object", "null"]))]
+    #[schemars(skip)]
     pub structured_output: Option<Value>,
     // Absent = leave stored; `null` = clear sampling. Plain `Option` collapses both. The MCP
     // `update_signal` tool ignores `null` and clears through `clearSampleRate` instead.
@@ -638,10 +630,6 @@ pub struct UpdateSignalInput {
     /// trace.
     #[serde(default)]
     pub filters: Option<Vec<Value>>,
-    /// `realtime` (results in minutes, each run billed as 2 signal runs) or `batch` (results
-    /// within several hours).
-    #[serde(default)]
-    pub mode: Option<Mode>,
     /// Workspace LLM profile to run the judge on, set together with `model` (self-hosted only).
     #[serde(default)]
     pub llm_profile_id: Option<Uuid>,
@@ -667,9 +655,14 @@ pub async fn update_signal(
     {
         return Err(CrudError::Validation("Prompt is required".to_string()));
     }
-    if let Some(schema) = &input.structured_output {
-        validate_structured_output(schema)?;
-    }
+    let fields = match resolve_fields(input.fields, input.structured_output)? {
+        Some(fields) => {
+            check_fields_shape(&fields)?;
+            check_stored_field_rules(pool, project_id, signal_id, &fields).await?;
+            Some(fields)
+        }
+        None => None,
+    };
     if let Some(Some(rate)) = input.sample_rate {
         validate_sample_rate(rate)?;
     }
@@ -691,7 +684,6 @@ pub async fn update_signal(
     let patch = TriggerPatch {
         conditions: trigger,
         filters,
-        mode: input.mode.map(Mode::to_i16),
     };
 
     let sample_rate = input.sample_rate.map(|inner| inner.map(|rate| rate as i16));
@@ -706,7 +698,7 @@ pub async fn update_signal(
         SignalUpdate {
             name,
             prompt: input.prompt,
-            structured_output_schema: input.structured_output,
+            fields,
             sample_rate,
             disabled: input.disabled,
             llm_route,
@@ -815,7 +807,60 @@ fn validate_signal_name(name: &str) -> Result<String, CrudError> {
     Ok(trimmed.to_string())
 }
 
-fn validate_signal_input(input: &mut SignalInput) -> Result<(), CrudError> {
+/// `fields`, or the deprecated `structuredOutput` converted to them. `None` when neither is sent.
+fn resolve_fields(
+    fields: Option<Vec<Field>>,
+    structured_output: Option<Value>,
+) -> Result<Option<Vec<Field>>, CrudError> {
+    match (fields, structured_output) {
+        (Some(_), Some(_)) => Err(CrudError::Validation(
+            "Send `fields` or `structuredOutput`, not both".to_string(),
+        )),
+        (Some(fields), None) => Ok(Some(fields::normalize_fields(fields))),
+        (None, Some(schema)) => fields::from_json_schema(&schema)
+            .map(|f| Some(fields::normalize_fields(f)))
+            .map_err(CrudError::Validation),
+        (None, None) => Ok(None),
+    }
+}
+
+fn check_fields_shape(fields: &[Field]) -> Result<(), CrudError> {
+    let mut problems = fields::check_fields(fields);
+    problems.extend(fields::stored_signal_problems(fields));
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(CrudError::Validation(problems.join("; ")))
+    }
+}
+
+/// Signals stored before the limits and the reserved names may break them: they can still be
+/// saved with the same fields, and a field they already have keeps its name.
+async fn check_stored_field_rules(
+    pool: &PgPool,
+    project_id: Uuid,
+    signal_id: Uuid,
+    fields: &[Field],
+) -> Result<(), CrudError> {
+    let limits = fields::limit_problems(fields);
+    if limits.is_empty() && fields::new_reserved_name_problems(fields, &[]).is_empty() {
+        return Ok(());
+    }
+    let stored = signals::get_signal_row(pool, project_id, signal_id)
+        .await
+        .map_err(CrudError::Internal)?
+        .map(|row| row.fields)
+        .unwrap_or_default();
+    let mut problems = if stored == fields { Vec::new() } else { limits };
+    problems.extend(fields::new_reserved_name_problems(fields, &stored));
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(CrudError::Validation(problems.join("; ")))
+    }
+}
+
+fn validate_signal_input(input: &mut SignalInput) -> Result<Vec<Field>, CrudError> {
     input.name = validate_signal_name(&input.name)?;
 
     if input.prompt.trim().is_empty() {
@@ -827,96 +872,15 @@ fn validate_signal_input(input: &mut SignalInput) -> Result<(), CrudError> {
     if let Some(trigger) = &input.trigger {
         trigger.validate()?;
     }
-    validate_structured_output(&input.structured_output)
-}
-
-fn validate_structured_output(schema: &Value) -> Result<(), CrudError> {
-    let obj = schema
-        .as_object()
-        .ok_or_else(|| CrudError::Validation("structuredOutput must be an object".to_string()))?;
-
-    if obj.get("type").and_then(Value::as_str) != Some("object") {
-        return Err(CrudError::Validation(
-            "structuredOutput.type must be \"object\"".to_string(),
-        ));
+    let fields = resolve_fields(input.fields.take(), input.structured_output.take())?
+        .ok_or_else(|| CrudError::Validation("fields is required".to_string()))?;
+    check_fields_shape(&fields)?;
+    let mut problems = fields::limit_problems(&fields);
+    problems.extend(fields::new_reserved_name_problems(&fields, &[]));
+    if !problems.is_empty() {
+        return Err(CrudError::Validation(problems.join("; ")));
     }
-
-    let properties = obj
-        .get("properties")
-        .and_then(Value::as_object)
-        .ok_or_else(|| {
-            CrudError::Validation("structuredOutput.properties is required".to_string())
-        })?;
-
-    if properties.is_empty() {
-        return Err(CrudError::Validation(
-            "At least one payload field is required".to_string(),
-        ));
-    }
-
-    for (field_name, prop) in properties {
-        if !FIELD_NAME_RE.is_match(field_name) {
-            return Err(CrudError::Validation(format!(
-                "Field name \"{field_name}\" must be a valid identifier (^[a-zA-Z_][a-zA-Z0-9_]*$)"
-            )));
-        }
-        let prop = prop.as_object().ok_or_else(|| {
-            CrudError::Validation(format!("Property \"{field_name}\" must be an object"))
-        })?;
-
-        let ty = prop.get("type").and_then(Value::as_str).ok_or_else(|| {
-            CrudError::Validation(format!("Property \"{field_name}\" is missing a type"))
-        })?;
-        if !matches!(ty, "string" | "number" | "boolean") {
-            return Err(CrudError::Validation(format!(
-                "Property \"{field_name}\" type must be string, number, or boolean"
-            )));
-        }
-
-        if let Some(enum_val) = prop.get("enum") {
-            validate_enum_values(field_name, enum_val)?;
-        }
-    }
-
-    let required = obj
-        .get("required")
-        .and_then(Value::as_array)
-        .ok_or_else(|| {
-            CrudError::Validation("structuredOutput.required is required".to_string())
-        })?;
-    let required_names: Vec<&str> = required.iter().filter_map(Value::as_str).collect();
-    if required_names.len() != required.len()
-        || required_names.len() != properties.len()
-        || !properties
-            .keys()
-            .all(|k| required_names.contains(&k.as_str()))
-    {
-        return Err(CrudError::Validation(
-            "`required` must list exactly the property names".to_string(),
-        ));
-    }
-
-    Ok(())
-}
-
-fn validate_enum_values(field_name: &str, enum_val: &Value) -> Result<(), CrudError> {
-    let arr = enum_val.as_array().ok_or_else(|| {
-        CrudError::Validation(format!("Property \"{field_name}\" enum must be an array"))
-    })?;
-    let values: Option<Vec<&str>> = arr.iter().map(Value::as_str).collect();
-    let Some(values) = values.filter(|vs| !vs.is_empty() && vs.iter().all(|s| !s.is_empty()))
-    else {
-        return Err(CrudError::Validation(format!(
-            "Property \"{field_name}\" enum must be a non-empty array of non-empty strings"
-        )));
-    };
-    let mut seen = HashSet::new();
-    if !values.iter().all(|s| seen.insert(*s)) {
-        return Err(CrudError::Validation(format!(
-            "Property \"{field_name}\" enum values must be unique"
-        )));
-    }
-    Ok(())
+    Ok(fields)
 }
 
 pub fn normalize_filters(filters: Vec<Value>) -> Result<Vec<Value>, CrudError> {

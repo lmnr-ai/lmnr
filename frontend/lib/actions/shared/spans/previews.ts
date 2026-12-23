@@ -9,7 +9,7 @@ import { sharedTraces } from "@/lib/db/migrations/schema.ts";
 
 export const GetSharedSpanPreviewsSchema = TimeRangeSchema.omit({ pastHours: true }).extend({
   traceId: z.guid(),
-  spanIds: z.array(z.string()).min(1),
+  spanIds: z.array(z.string()),
   spanTypes: z.record(z.string(), z.string()),
   inputSpanIds: z.array(z.string()).optional(),
   promptHashes: z.record(z.string(), z.string()).optional(),

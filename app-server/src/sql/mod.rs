@@ -3,7 +3,8 @@ pub mod data_plane;
 
 use bytes::Bytes;
 use opentelemetry::{
-    KeyValue, global,
+    KeyValue,
+    global::{self, BoxedSpan},
     trace::{Span, Tracer},
 };
 use regex::Regex;
@@ -54,6 +55,9 @@ pub enum SqlQueryError {
     /// The deployment cannot serve this query (e.g. Postgres-backed tables not
     /// configured). Our own message, shown verbatim.
     Unavailable(String),
+    /// ClickHouse is out of capacity right now (server-wide memory, too many
+    /// queries), not the query's fault: a 503 the caller may retry later.
+    Overloaded(String),
 }
 
 const VERSION_REGEX_RAW: &str = r"\s*\(version\s+\d+(?:\.\d+){0,3}(?:\s+\([^)]*\))?\)$";
@@ -73,7 +77,7 @@ impl SqlQueryError {
         match self {
             Self::ValidationError(e) | Self::Unavailable(e) => e.to_string(),
             Self::InternalError(e) => remove_query_from_error_message(e),
-            Self::BadResponseError(e) => remove_query_from_error_message(e),
+            Self::BadResponseError(e) | Self::Overloaded(e) => remove_query_from_error_message(e),
         }
     }
 }
@@ -83,7 +87,9 @@ impl std::fmt::Display for SqlQueryError {
         let prefix = match self {
             Self::ValidationError(_) => "Query validation failed",
             Self::InternalError(_) => "Error executing query",
-            Self::BadResponseError(_) | Self::Unavailable(_) => "Error executing query",
+            Self::BadResponseError(_) | Self::Unavailable(_) | Self::Overloaded(_) => {
+                "Error executing query"
+            }
         };
         let error_message = format!("{prefix}: {}", self.sanitize_error());
         write!(f, "{}", json!({"error": error_message}))
@@ -123,6 +129,21 @@ impl ClickhouseReadonlyClient {
             .query(&escape_bind_markers(sql))
             .with_setting("query_id", tenant_query_id(project_id))
     }
+
+    /// This client, but ClickHouse cancels a query once its future is dropped, for a caller
+    /// that drops queries it no longer needs (the SQL-analysis stream). ClickHouse does that
+    /// only with BOTH settings, `readonly` above 0 included; `2` still lets the per-query
+    /// settings through, `1` would reject them. Not the default: the check probes the client
+    /// socket on every progress callback, and actix-web never drops a plain request's handler.
+    #[cfg_attr(not(feature = "signals"), allow(dead_code))]
+    pub fn cancelled_on_drop(&self) -> Self {
+        Self(
+            self.0
+                .clone()
+                .with_setting("readonly", "2")
+                .with_setting("cancel_http_readonly_queries_on_client_close", "1"),
+        )
+    }
 }
 
 /// The row policies read the tenant back as the first 36 characters of
@@ -147,7 +168,6 @@ pub async fn execute_sql_query(
     policy: AccessPolicy,
     clickhouse_ro: Arc<ClickhouseReadonlyClient>,
     query_engine: Arc<QueryEngine>,
-    http_client: Arc<reqwest::Client>,
     db: Arc<DB>,
     cache: Arc<Cache>,
 ) -> Result<Vec<Value>, SqlQueryError> {
@@ -159,7 +179,6 @@ pub async fn execute_sql_query(
         policy,
         clickhouse_ro,
         query_engine,
-        http_client,
         db,
         cache,
     )
@@ -176,7 +195,6 @@ pub async fn run_sql_query(
     policy: AccessPolicy,
     clickhouse_ro: Arc<ClickhouseReadonlyClient>,
     query_engine: Arc<QueryEngine>,
-    http_client: Arc<reqwest::Client>,
     db: Arc<DB>,
     cache: Arc<Cache>,
 ) -> Result<SqlQueryOutput, SqlQueryError> {
@@ -189,7 +207,6 @@ pub async fn run_sql_query(
         &db.pool,
         cache,
         clickhouse_ro,
-        http_client,
         project_id,
         validated_query,
         parameters,
@@ -207,28 +224,35 @@ pub async fn run_sql_query(
         SqlQueryError::InternalError(e.to_string())
     })?;
 
-    let data_array = results
-        .get("data")
-        .ok_or_else(|| {
-            let msg = "Response missing 'data' field".to_string();
-            processing_span.record_error(&SqlQueryError::InternalError(msg.clone()));
-            processing_span.end();
-            SqlQueryError::InternalError(msg)
-        })?
-        .as_array()
-        .ok_or_else(|| {
-            let msg = "Response 'data' field is not an array".to_string();
-            processing_span.record_error(&SqlQueryError::InternalError(msg.clone()));
-            processing_span.end();
-            SqlQueryError::InternalError(msg)
-        })?;
+    match results {
+        Value::Object(mut obj) if obj.contains_key("data") => {
+            let data_array = obj.remove("data").unwrap();
+            if let Value::Array(arr) = data_array {
+                processing_span.end();
+                Ok(SqlQueryOutput { rows: arr, tables })
+            } else {
+                Err(end_processing_span_with_err_msg(
+                    &mut processing_span,
+                    "Response 'data' field is not an array",
+                ))
+            }
+        }
+        Value::Object(_) => Err(end_processing_span_with_err_msg(
+            &mut processing_span,
+            "Response missing 'data' field",
+        )),
+        _ => Err(end_processing_span_with_err_msg(
+            &mut processing_span,
+            "Response is not a JSON object",
+        )),
+    }
+}
 
+fn end_processing_span_with_err_msg(processing_span: &mut BoxedSpan, msg: &str) -> SqlQueryError {
+    let msg = msg.to_string();
+    processing_span.record_error(&SqlQueryError::InternalError(msg.clone()));
     processing_span.end();
-
-    Ok(SqlQueryOutput {
-        rows: data_array.clone(),
-        tables,
-    })
+    SqlQueryError::InternalError(msg)
 }
 
 fn find_query_start_idx(error_message: &str) -> Option<usize> {
@@ -320,7 +344,6 @@ pub async fn route_and_run_query(
     pool: &PgPool,
     cache: Arc<Cache>,
     clickhouse_ro: Arc<ClickhouseReadonlyClient>,
-    http_client: Arc<reqwest::Client>,
     project_id: Uuid,
     query: String,
     parameters: HashMap<String, Value>,
@@ -337,15 +360,7 @@ pub async fn route_and_run_query(
             ch::query(clickhouse_ro, project_id, query, parameters, source).await
         }
         DeploymentMode::HYBRID => {
-            data_plane::query(
-                cache,
-                http_client,
-                deployment_config,
-                project_id,
-                query,
-                parameters,
-            )
-            .await
+            data_plane::query(cache, deployment_config, project_id, query, parameters).await
         }
     }
 }

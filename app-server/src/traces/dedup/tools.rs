@@ -328,7 +328,7 @@ mod tests {
         assert_eq!(resolve_tool_dedup(&span, &dedup, &mut shared), 0);
         assert_eq!(shared.rows()[0].group_id, span.trace_id.to_string());
 
-        let rows = shared.trajectory_rows(|_| false);
+        let rows = shared.trajectory_rows();
         assert_eq!(rows[0].role, TOOL_DEFINITIONS_ROLE);
         assert_eq!(rows[0].position, 0);
         assert!(!rows[0].is_output);

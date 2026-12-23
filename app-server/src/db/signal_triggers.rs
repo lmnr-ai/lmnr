@@ -14,7 +14,6 @@ pub struct TriggerRow {
     #[sqlx(rename = "value")]
     pub conditions: Value,
     pub filters: Value,
-    pub mode: i16,
 }
 
 /// Fields to overwrite; `None` keeps the stored value.
@@ -22,12 +21,11 @@ pub struct TriggerRow {
 pub struct TriggerPatch {
     pub conditions: Option<Value>,
     pub filters: Option<Value>,
-    pub mode: Option<i16>,
 }
 
 impl TriggerPatch {
     pub fn is_empty(&self) -> bool {
-        self.conditions.is_none() && self.filters.is_none() && self.mode.is_none()
+        self.conditions.is_none() && self.filters.is_none()
     }
 }
 
@@ -37,18 +35,16 @@ pub async fn insert_signal_trigger(
     signal_id: Uuid,
     conditions: &Value,
     filters: &Value,
-    mode: i16,
 ) -> Result<TriggerRow> {
     let row = sqlx::query_as::<_, TriggerRow>(
-        "INSERT INTO signal_triggers (project_id, signal_id, value, filters, mode)
-         VALUES ($1, $2, $3, $4, $5)
-         RETURNING id, value, filters, mode",
+        "INSERT INTO signal_triggers (project_id, signal_id, value, filters)
+         VALUES ($1, $2, $3, $4)
+         RETURNING id, value, filters",
     )
     .bind(project_id)
     .bind(signal_id)
     .bind(conditions)
     .bind(filters)
-    .bind(mode)
     .fetch_one(&mut **tx)
     .await?;
 
@@ -63,7 +59,7 @@ pub async fn patch_signal_trigger(
     patch: TriggerPatch,
 ) -> Result<Option<TriggerRow>> {
     let existing = sqlx::query_as::<_, TriggerRow>(
-        "SELECT id, value, filters, mode
+        "SELECT id, value, filters
          FROM signal_triggers
          WHERE project_id = $1 AND signal_id = $2
          ORDER BY created_at DESC, id DESC
@@ -96,15 +92,14 @@ pub async fn patch_signal_trigger(
 
     let row = sqlx::query_as::<_, TriggerRow>(
         "UPDATE signal_triggers
-         SET value = $3, filters = $4, mode = $5
+         SET value = $3, filters = $4
          WHERE project_id = $1 AND id = $2
-         RETURNING id, value, filters, mode",
+         RETURNING id, value, filters",
     )
     .bind(project_id)
     .bind(existing.id)
     .bind(patch.conditions.unwrap_or(existing.conditions))
     .bind(patch.filters.unwrap_or(existing.filters))
-    .bind(patch.mode.unwrap_or(existing.mode))
     .fetch_one(&mut **tx)
     .await?;
 
@@ -117,7 +112,7 @@ pub async fn get_signal_trigger(
     signal_id: Uuid,
 ) -> Result<Option<TriggerRow>> {
     let row = sqlx::query_as::<_, TriggerRow>(
-        "SELECT id, value, filters, mode
+        "SELECT id, value, filters
          FROM signal_triggers
          WHERE project_id = $1 AND signal_id = $2
          ORDER BY created_at DESC, id DESC
@@ -138,7 +133,6 @@ struct SignalTriggerRow {
     #[sqlx(rename = "value")]
     conditions: Value,
     filters: Value,
-    mode: i16,
 }
 
 /// One trigger per requested signal, resolved the same way as
@@ -156,7 +150,7 @@ pub async fn get_project_signal_triggers(
 
     let rows = sqlx::query_as::<_, SignalTriggerRow>(
         "SELECT DISTINCT ON (signal_id)
-             signal_id, id, value, filters, mode
+             signal_id, id, value, filters
          FROM signal_triggers
          WHERE project_id = $1 AND signal_id = ANY($2)
          ORDER BY signal_id, created_at DESC, id DESC",
@@ -175,7 +169,6 @@ pub async fn get_project_signal_triggers(
                     id: row.id,
                     conditions: row.conditions,
                     filters: row.filters,
-                    mode: row.mode,
                 },
             )
         })

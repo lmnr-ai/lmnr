@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { tryHeuristicPreview } from "@/lib/actions/spans/previews/heuristic";
-import { flattenPaths, isOpaqueString, validateMustacheKey } from "@/lib/actions/spans/previews/utils";
+import { isOpaqueString, validateMustacheKey } from "@/lib/actions/spans/previews/utils";
 
 const ENCRYPTED_REASONING =
   "gAAAAABq337COZlmeksoUuRE8xCY9P0UwzkkOHD07Xk-FluS7X9wwq-pKEZSbDqqw-Ul6LJcnhs0h6VDCjqXoeSKp_sXmY2l";
@@ -38,11 +38,5 @@ describe("opaque span preview values", () => {
   it("templates that render only blobs are rejected, including cached ones", () => {
     assert.strictEqual(validateMustacheKey("{{#.}}{{{encrypted_content}}}\n{{/.}}", [reasoning, reasoning]), null);
     assert.strictEqual(validateMustacheKey("{{{city}}}", { city: "Tokyo" }), "Tokyo");
-  });
-
-  it("the LLM prompt hides blobs", () => {
-    const paths = flattenPaths({ output: [reasoning], extra: THOUGHT_SIGNATURE });
-    assert.ok(paths.includes("extra: string [meta]"));
-    assert.ok(!/gAAAA|EmAKXg/.test(paths.join("\n")));
   });
 });

@@ -111,9 +111,9 @@ mod tests {
             system_instruction: None,
             tools: None,
             generation_config: None,
-            service_tier: None,
             affinity_key: None,
             route: LlmRoute::default(),
+            flow_priority: None,
         };
         let body = provider_request_to_openai_body("m", &request);
         assert!(trace_hash_of_request(&request).is_some());
@@ -139,9 +139,9 @@ mod tests {
             system_instruction: None,
             tools: None,
             generation_config: None,
-            service_tier: None,
             affinity_key: None,
             route: LlmRoute::default(),
+            flow_priority: None,
         };
         assert_eq!(trace_hash_of_request(&request), None);
     }

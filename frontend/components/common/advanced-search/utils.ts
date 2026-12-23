@@ -1,6 +1,14 @@
 import { type ColumnFilter, type TagFocusPosition } from "@/components/common/advanced-search/types.ts";
 
-const FIELD_ORDER: TagFocusPosition[] = ["field", "operator", "value", "remove"];
+// `key` is the JSON key input, rendered only on JSON tags (`Metadata source = ui`).
+const FIELD_ORDER: TagFocusPosition[] = ["field", "key", "operator", "value", "remove"];
+
+/** A JSON tag's `key=value`, split on the first `=`. */
+export const splitJsonTagValue = (value: string | string[]): [string, string] => {
+  const text = Array.isArray(value) ? value.join(",") : value;
+  const idx = text.indexOf("=");
+  return idx === -1 ? [text, ""] : [text.substring(0, idx), text.substring(idx + 1)];
+};
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 

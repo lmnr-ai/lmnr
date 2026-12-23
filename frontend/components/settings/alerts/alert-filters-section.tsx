@@ -4,7 +4,7 @@ import { Info, Plus, Trash2, X } from "lucide-react";
 import { useMemo } from "react";
 import { Controller, useFieldArray, useFormContext } from "react-hook-form";
 
-import { jsonSchemaToSchemaFields, type SchemaField } from "@/components/signals/utils";
+import { type SchemaField, signalFieldsToSchemaFields } from "@/components/signals/utils";
 import { Button } from "@/components/ui/button";
 import { type ColumnFilter, dataTypeOperationsMap } from "@/components/ui/infinite-datatable/ui/datatable-filter/utils";
 import { Input } from "@/components/ui/input";
@@ -12,6 +12,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select.tsx";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { type Filter, type StringFilter } from "@/lib/actions/common/filters";
+import { type SignalField } from "@/lib/signals/fields";
 
 export type AlertFilterFormItem = {
   id?: string;
@@ -23,14 +24,15 @@ const BOOLEAN_OPTIONS = [
   { label: "False", value: "false" },
 ];
 
-const schemaToFilterColumns = (schema: unknown): ColumnFilter[] => {
-  const fields: SchemaField[] = jsonSchemaToSchemaFields(schema);
+const fieldsToFilterColumns = (signalFields: SignalField[]): ColumnFilter[] => {
+  const fields: SchemaField[] = signalFieldsToSchemaFields(signalFields);
 
   return fields
     .filter((field) => field.name.trim())
     .map((field): ColumnFilter => {
       switch (field.type) {
         case "number":
+        case "score":
           return { name: field.name, key: field.name, dataType: "number" };
         case "boolean":
           return { name: field.name, key: field.name, dataType: "enum", options: BOOLEAN_OPTIONS };
@@ -39,7 +41,7 @@ const schemaToFilterColumns = (schema: unknown): ColumnFilter[] => {
             name: field.name,
             key: field.name,
             dataType: "enum",
-            options: (field.enumValues ?? []).map((v) => ({ label: v, value: v })),
+            options: (field.options ?? []).map((o) => ({ label: o.value, value: o.value })),
           };
         default:
           return { name: field.name, key: field.name, dataType: "string" };
@@ -208,8 +210,8 @@ function FilterCard({
   );
 }
 
-export default function AlertFiltersSection({ schema }: { schema: unknown }) {
-  const columns = useMemo(() => schemaToFilterColumns(schema), [schema]);
+export default function AlertFiltersSection({ fields: signalFields }: { fields: SignalField[] }) {
+  const columns = useMemo(() => fieldsToFilterColumns(signalFields), [signalFields]);
   const { control } = useFormContext<{ alertFilters: AlertFilterFormItem[] }>();
   const { fields, append, remove } = useFieldArray({ control, name: "alertFilters" });
 

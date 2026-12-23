@@ -51,7 +51,7 @@ export default function StatsRow({ trace, spans, hasLangGraph, className }: Stat
 
   return (
     <div className={cn("flex flex-wrap items-center gap-2 border-b px-2 pb-2 overflow-hidden", className)}>
-      <ViewDropdown tabs={["tree", "transcript"]} />
+      <ViewDropdown tabs={["trajectory", "tree"]} />
       <TraceStatsShields className="min-w-0 overflow-hidden" trace={trace} spans={spans} />
       {traceSignals.length > 0 && (
         <Button

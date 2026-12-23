@@ -14,11 +14,11 @@ pub const REDIS_URL: &str = "REDIS_URL";
 pub const PII_REDACTOR_URL: &str = "PII_REDACTOR_URL";
 /// Agent-naming self-tracing destination project id; invalid or unset disables export.
 pub const CHECKPOINTS_INTERNAL_PROJECT_ID: &str = "CHECKPOINTS_INTERNAL_PROJECT_ID";
-/// Static-prompt extraction self-tracing destination project id.
-pub const STATIC_SP_INTERNAL_PROJECT_ID: &str = "STATIC_SP_INTERNAL_PROJECT_ID";
 /// Signal job self-tracing destination project id.
 #[cfg_attr(not(feature = "signals"), allow(dead_code))]
 pub const SIGNALS_INTERNAL_PROJECT_ID: &str = "SIGNAL_JOB_INTERNAL_PROJECT_ID";
+/// `/v1/mcp` tool-call span destination project id; invalid or unset emits no spans.
+pub const MCP_INTERNAL_PROJECT_ID: &str = "MCP_INTERNAL_PROJECT_ID";
 /// Report summary self-tracing destination project id.
 pub const REPORTS_INTERNAL_PROJECT_ID: &str = "REPORTS_INTERNAL_PROJECT_ID";
 /// Cluster-naming self-tracing destination project id; invalid or unset disables export.

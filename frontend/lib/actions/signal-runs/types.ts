@@ -28,7 +28,6 @@ type SignalRun = {
   status: SignalRunStatus;
   eventId: string;
   updatedAt: string;
-  mode: "BATCH" | "REALTIME" | "UNKNOWN";
   inputTokens: number;
   cacheReadTokens: number;
   outputTokens: number;

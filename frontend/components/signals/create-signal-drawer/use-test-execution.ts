@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState } from "react";
 import { type UseFormGetValues } from "react-hook-form";
 
-import { schemaFieldsToJsonSchema } from "@/components/signals/utils";
+import { schemaFieldsToSignalFields } from "@/components/signals/utils";
 import { type TraceRow } from "@/lib/traces/types";
 
 import { type ManageSignalForm } from "./types";
@@ -45,7 +45,7 @@ export default function useTestExecution({
           traceId,
           signal: {
             prompt,
-            structured_output_schema: schemaFieldsToJsonSchema(schemaFields),
+            fields: schemaFieldsToSignalFields(schemaFields),
           },
           // Test runs resolve the LLM exactly like production: the signal's profile + model, or env.
           ...(llmProfileId && llmModel ? { llmProfileId, model: llmModel } : {}),

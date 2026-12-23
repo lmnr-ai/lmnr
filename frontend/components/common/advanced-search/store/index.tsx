@@ -27,6 +27,7 @@ import {
   type FilterTag,
   type FilterTagRef,
   getOperationsForField,
+  isJsonTag,
   type TagFocus,
   normalizeValue,
   type TagFocusPosition,
@@ -129,7 +130,7 @@ function createCoreSlice(
         isOpen: false,
         activeIndex: -1,
         activeRecentIndex: -1,
-        focus: { tagId: newTag.id, position: "value", mode: "edit" },
+        focus: { tagId: newTag.id, position: columnFilter.dataType === "json" ? "key" : "value", mode: "edit" },
       }));
     },
 
@@ -457,8 +458,9 @@ export const useAdvancedSearchNavigation = () => {
         if (focus?.tagId !== tagId) return;
 
         const tag = tags.find((t) => t.id === tagId);
-        const skip: TagFocusPosition[] =
-          tag && getOperationsForField(filters, tag.field, tag.dataType).length <= 1 ? ["operator"] : [];
+        const skip: TagFocusPosition[] = [];
+        if (tag && getOperationsForField(filters, tag.field, tag.dataType).length <= 1) skip.push("operator");
+        if (!tag || !isJsonTag(filters, tag)) skip.push("key");
         const targetField =
           direction === "left" ? getPreviousField(focus.position, skip) : getNextField(focus.position, skip);
 

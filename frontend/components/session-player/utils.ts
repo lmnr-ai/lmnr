@@ -1,5 +1,5 @@
+import { type eventWithTime as EventWithTime } from "@rrweb/types";
 import pako from "pako";
-import { type eventWithTime as EventWithTime } from "rrweb";
 
 interface ProcessedEvent {
   data: any;

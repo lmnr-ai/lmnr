@@ -1480,26 +1480,6 @@ mod tests {
     }
 
     #[test]
-    fn queued_new_cluster_without_report_field_still_deserializes() {
-        let json = serde_json::json!({
-            "NewCluster": {
-                "project_id": Uuid::nil(),
-                "signal_id": Uuid::nil(),
-                "signal_name": "Signal",
-                "cluster_id": Uuid::nil(),
-                "cluster_name": "Cluster",
-                "num_signal_events": 1,
-                "alert_name": "Alert",
-            }
-        });
-        let kind: NotificationKind = serde_json::from_value(json).unwrap();
-        assert!(matches!(
-            kind,
-            NotificationKind::NewCluster { report: None, .. }
-        ));
-    }
-
-    #[test]
     fn report_sorts_signal_cards_by_current_event_count_descending() {
         let id = |n| Uuid::from_u128(n);
         let signal = |signal_id: u128, name: &str, current_count: u64| SignalReportData {

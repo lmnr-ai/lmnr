@@ -409,6 +409,7 @@ dependencies = [
  "grep-regex",
  "half",
  "hex",
+ "hmac 0.13.0",
  "indexmap",
  "itertools",
  "jsonwebtoken",

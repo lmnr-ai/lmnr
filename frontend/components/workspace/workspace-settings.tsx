@@ -6,6 +6,7 @@ import { useCallback, useState } from "react";
 import { Controller, useForm } from "react-hook-form";
 import { useSWRConfig } from "swr";
 
+import RoleLocked from "@/components/settings/role-lock";
 import { SettingsSection, SettingsSectionHeader } from "@/components/settings/settings-section";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import PrivacyMode from "@/components/workspace/privacy-mode";
@@ -166,13 +167,8 @@ export default function WorkspaceSettings({ workspace, isOwner }: WorkspaceSetti
 
   const isDeleteEnabled = deleteForm.formState.isValid && !deleteForm.formState.isSubmitting;
 
-  if (!isOwner) {
-    return (
-      <div className="flex flex-col gap-8 max-w-4xl mx-auto px-4 py-8">
-        <p className="text-muted-foreground">Only workspace owners can access workspace settings.</p>
-      </div>
-    );
-  }
+  // Non-owners see the settings read-only; the server allows only owners to change them.
+  const ownerLock = !isOwner && !ssoManaged ? "owner" : null;
 
   return (
     <>
@@ -188,17 +184,19 @@ export default function WorkspaceSettings({ workspace, isOwner }: WorkspaceSetti
           }
         />
         <Dialog open={isRenameDialogOpen} onOpenChange={resetAndCloseRenameDialog}>
-          <DialogTrigger asChild>
-            <Button
-              disabled={!isOwner || ssoManaged}
-              onClick={() => setIsRenameDialogOpen(true)}
-              variant="outline"
-              className="w-fit"
-            >
-              <Edit data-icon="inline-start" className="w-4 h-4 mr-2" />
-              Rename
-            </Button>
-          </DialogTrigger>
+          <RoleLocked lock={ownerLock} className="w-fit">
+            <DialogTrigger asChild>
+              <Button
+                disabled={!isOwner || ssoManaged}
+                onClick={() => setIsRenameDialogOpen(true)}
+                variant="outline"
+                className="w-fit"
+              >
+                <Edit data-icon="inline-start" className="w-4 h-4 mr-2" />
+                Rename
+              </Button>
+            </DialogTrigger>
+          </RoleLocked>
           <DialogContent className="sm:max-w-[425px]">
             <DialogHeader>
               <DialogTitle>Rename workspace</DialogTitle>
@@ -255,17 +253,19 @@ export default function WorkspaceSettings({ workspace, isOwner }: WorkspaceSetti
           }
         />
         <Dialog open={isDeleteDialogOpen} onOpenChange={resetAndCloseDeleteDialog}>
-          <DialogTrigger asChild>
-            <Button
-              disabled={!isOwner || ssoManaged}
-              onClick={() => setIsDeleteDialogOpen(true)}
-              variant="outline"
-              className="w-fit text-destructive-text border-destructive-border"
-            >
-              <Trash2 data-icon="inline-start" className="w-4 h-4 mr-2" />
-              Delete
-            </Button>
-          </DialogTrigger>
+          <RoleLocked lock={ownerLock} className="w-fit">
+            <DialogTrigger asChild>
+              <Button
+                disabled={!isOwner || ssoManaged}
+                onClick={() => setIsDeleteDialogOpen(true)}
+                variant="outline"
+                className="w-fit text-destructive-text border-destructive-border"
+              >
+                <Trash2 data-icon="inline-start" className="w-4 h-4 mr-2" />
+                Delete
+              </Button>
+            </DialogTrigger>
+          </RoleLocked>
 
           <DialogContent className="sm:max-w-md">
             <DialogHeader>

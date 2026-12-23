@@ -223,16 +223,15 @@ const buildPathInfo = (
 };
 
 // ============================================================================
-// Transcript List
+// Transcript List (debugger sessions)
 // ============================================================================
 
-const toLightweight = (span: TraceViewSpan): TraceViewListSpan => ({
+export const toLightweight = (span: TraceViewSpan): TraceViewListSpan => ({
   spanId: span.spanId,
   parentSpanId: span.parentSpanId,
   spanType: span.spanType,
   name: span.name,
   model: span.model,
-  path: span.path,
   startTime: span.startTime,
   endTime: span.endTime,
   inputTokens: span.inputTokens,
@@ -249,7 +248,7 @@ const toLightweight = (span: TraceViewSpan): TraceViewListSpan => ({
 const isLlmSpan = (span: TraceViewSpan): boolean => span.spanType === "LLM" || span.spanType === "CACHED";
 
 export interface CondensedSubagentGroup {
-  /** Matches transcriptExpandedGroups keys (`group-<toolSpanId>`). */
+  /** Matches `expandedGroups` keys (`group-<toolSpanId>`). */
   groupId: string;
   /** The TOOL span that ran the subagent. It is the parent agent's call-site, so not a member. */
   toolSpanId: string;
@@ -266,7 +265,7 @@ export interface CondensedSubagentGroup {
  * Handoffs (OpenAI Agents, ADK `transfer_to_agent`, LangGraph supervisor) run the
  * next agent beside the tool rather than under it, so they stay inline.
  *
- * Only the outermost spawns become groups because the transcript renders one
+ * Only the outermost spawns become groups because the views render one
  * level; a nested subagent stays inside its parent's group. When every LLM sits
  * under spawn tools, no calling agent is visible at that level (e.g. the whole
  * agent runs inside a tool span), so that layer is peeled and the search
@@ -410,7 +409,6 @@ export const buildTranscriptListEntries = (
       type: "group",
       groupId,
       name: toolSpan?.name ?? groupSpans[0].name,
-      path: toolSpan?.path ?? "",
       firstSpan: lightSpans[0],
       firstLlmSpanId: firstLlm.spanId,
       lastLlmSpanId: lastLlm && lastLlm.spanId !== firstLlm.spanId ? lastLlm.spanId : null,

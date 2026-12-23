@@ -1,14 +1,16 @@
 import "server-only";
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod/v4";
 
+import { SHOWN_CLUSTER_CONDITION, shownClusterIdsQuery } from "@/lib/actions/clusters/visibility";
 import { executeQuery } from "@/lib/actions/sql";
 import { ApiError, AuthorizationError } from "@/lib/api/errors";
 import { getServerSession } from "@/lib/auth-session";
 import { clickhouseClient } from "@/lib/clickhouse/client";
 import { db } from "@/lib/db/drizzle";
 import {
+  agents,
   agentVersions,
   signalClusterArchives,
   signalClusterResolutions,
@@ -20,7 +22,7 @@ const resolver = alias(users, "resolver");
 const reopener = alias(users, "reopener");
 const archiver = alias(users, "archiver");
 
-import { ClusterScopeSchema, resolveClusterScope, SignalScopeSchema } from "./scope";
+import { type ClusterScopeInput, ClusterScopeSchema, resolveClusterScope, SignalScopeSchema } from "./scope";
 import {
   type ClusterResolution,
   type ClusterDaily,
@@ -48,165 +50,130 @@ function windowDays(now = new Date()): string[] {
   );
 }
 
-/** Unread when the cluster has an event newer than the user's last view, or no view at all. */
-const isUnread = (lastSeen: string, lastViewedAt: string | undefined) =>
-  !lastViewedAt || new Date(lastSeen) > new Date(lastViewedAt);
+/** When a cluster last became new: its creation or its latest reopening. */
+const becameNewAt = (createdAt: string, reopenedAts: (string | null)[]): string =>
+  reopenedAts.reduce<string>(
+    (latest, at) => (at && new Date(at) > new Date(latest) ? new Date(at).toISOString() : latest),
+    createdAt
+  );
 
 /**
- * When each L1 cluster last got an event, by ingest time rather than trace time, so late or backfilled events still
- * count as new. Only the last `CLUSTER_WINDOW_DAYS` of ingest are read: a cluster quiet for longer has nothing unread.
- * Reads memberships straight from `signal_event_summaries` (an L0 member counts toward its L1 parent) instead of
- * `signal_events_v0`, which would `FINAL` the whole project. `is_deleted = 0` without `FINAL` is enough for a max.
- * Raw ClickHouse: the SQL engine doesn't expose `signal_events.created_at`.
+ * Unread when the cluster was created or reopened after the user's last view, or never viewed. Only the last
+ * `CLUSTER_WINDOW_DAYS` count, so clusters from before view tracking existed don't all show up as unread.
  */
-async function lastIngestedByCluster(projectId: string, signalIds: string[] = []) {
-  const result = await clickhouseClient.query({
-    query: `
-      SELECT s.signal_id AS signalId, toString(c) AS clusterId,
-        formatDateTime(max(e.ingested_at), '%Y-%m-%d %H:%i:%S.%f') AS lastIngested
-      FROM signal_event_summaries AS s
-      ARRAY JOIN arrayFilter(
-        x -> dictGetOrDefault('clusters_dict', 'level', (s.project_id, x), toUInt8(0)) = 1,
-        arrayPushFront(dictGetOrDefault('clusters_dict', 'path', (s.project_id, s.cluster_id), []), s.cluster_id)
-      ) AS c
-      INNER JOIN (
-        SELECT id, max(created_at) AS ingested_at FROM signal_events
-        PREWHERE project_id = {projectId: UUID}
-          AND (empty({signalIds: Array(UUID)}) OR signal_id IN {signalIds: Array(UUID)})
-        WHERE is_deleted = 0 AND created_at >= now() - INTERVAL {days: UInt32} DAY
-        GROUP BY id
-      ) AS e ON e.id = s.event_id
-      PREWHERE s.project_id = {projectId: UUID}
-        AND (empty({signalIds: Array(UUID)}) OR s.signal_id IN {signalIds: Array(UUID)})
-      GROUP BY signalId, clusterId
-    `,
-    format: "JSONEachRow",
-    query_params: { projectId, signalIds, days: CLUSTER_WINDOW_DAYS },
-  });
-  const rows = await result.json<{ signalId: string; clusterId: string; lastIngested: string }>();
-  return rows.map((r) => ({ ...r, lastIngested: chToIso(r.lastIngested) }));
+const isUnread = (newAt: string, lastViewedAt: string | undefined, now = Date.now()) =>
+  now - new Date(newAt).getTime() <= CLUSTER_WINDOW_DAYS * 86_400_000 &&
+  (!lastViewedAt || new Date(newAt) > new Date(lastViewedAt));
+
+/** The row `clusterStats` files a signal's unclustered events under. */
+const UNCLUSTERED_KEY = "00000000-0000-0000-0000-000000000000";
+
+interface ClusterStatsRow {
+  clusterId: string;
+  total: number;
+  traces: number;
+  severity: number;
+  firstSeen: string;
+  lastSeen: string;
+  traceIds: string[];
+  /** UTC dates since `from` with events, and their counts, index-aligned. */
+  dailyDays: string[];
+  dailyCounts: number[];
 }
 
-/** A signal's L1 clusters (the finest named level), with resolution and read state. */
+/**
+ * All-time stats plus the daily counts since `from`, per L1 cluster and for the unclustered events (in no shown L1,
+ * filed under `UNCLUSTERED_KEY`), in one pass over the signal's events: each `signal_events` read is a `FINAL` of the
+ * whole signal plus its membership GROUP BY. `groupArraySorted` keeps only the samples, not every event.
+ */
+const clusterStats = (projectId: string, signalId: string, from: string) =>
+  executeQuery<ClusterStatsRow>({
+    query: `
+      SELECT
+        cluster_id AS clusterId,
+        count() AS total,
+        uniqExact(trace_id) AS traces,
+        avg(severity) AS severity,
+        formatDateTime(min(timestamp), '%Y-%m-%d %H:%i:%S.%f') AS firstSeen,
+        formatDateTime(max(timestamp), '%Y-%m-%d %H:%i:%S.%f') AS lastSeen,
+        arrayMap(x -> tupleElement(x, 2), groupArraySorted(${SAMPLE_TRACES})((-toUnixTimestamp64Nano(timestamp), trace_id))) AS traceIds,
+        sumMapIf(([toDate(timestamp)], [toUInt64(1)]), timestamp >= toDateTime64({from: String}, 9, 'UTC')) AS daily,
+        arrayMap(d -> toString(d), tupleElement(daily, 1)) AS dailyDays,
+        tupleElement(daily, 2) AS dailyCounts
+      FROM signal_events
+      ARRAY JOIN arrayConcat(
+        leaf_clusters,
+        if(hasAny(leaf_clusters, (SELECT groupArray(id) FROM (${shownClusterIdsQuery("signal_id = {signalId: UUID}")}))),
+          [], [toUUID('${UNCLUSTERED_KEY}')])
+      ) AS cluster_id
+      WHERE signal_id = {signalId: UUID}
+      GROUP BY cluster_id
+    `,
+    parameters: { signalId, from: `${from} 00:00:00` },
+    projectId,
+  });
+
+/** A signal's shown L1 clusters (the finest named level, `clusters/visibility.ts`), with resolution and read state. */
 export async function getSignalClusters(input: z.infer<typeof SignalScopeSchema>): Promise<SignalClustersResponse> {
   const { projectId, signalId } = SignalScopeSchema.parse(input);
   const userId = await requireUserId();
   const days = windowDays();
 
-  const [clusters, stats, daily, resolutions, views, unclustered, unclusteredDaily, archives, ingested] =
-    await Promise.all([
-      executeQuery<{ id: string; name: string; createdAt: string }>({
-        query: `SELECT id, name, formatDateTime(created_at, '%Y-%m-%d %H:%i:%S.%f') AS createdAt FROM clusters WHERE signal_id = {signalId: UUID} AND level = 1`,
-        parameters: { signalId },
-        projectId,
-      }),
-      executeQuery<{
-        clusterId: string;
-        total: number;
-        traces: number;
-        severity: number;
-        firstSeen: string;
-        lastSeen: string;
-        traceIds: string[];
-      }>({
-        query: `
-        SELECT
-          cluster_id AS clusterId,
-          count() AS total,
-          uniqExact(trace_id) AS traces,
-          avg(severity) AS severity,
-          formatDateTime(min(timestamp), '%Y-%m-%d %H:%i:%S.%f') AS firstSeen,
-          formatDateTime(max(timestamp), '%Y-%m-%d %H:%i:%S.%f') AS lastSeen,
-          arraySlice(arrayMap(x -> tupleElement(x, 2), arrayReverseSort(groupArray((timestamp, trace_id)))), 1, ${SAMPLE_TRACES}) AS traceIds
-        FROM signal_events
-        ARRAY JOIN leaf_clusters AS cluster_id
-        WHERE signal_id = {signalId: UUID}
-        GROUP BY cluster_id
-      `,
-        parameters: { signalId },
-        projectId,
-      }),
-      executeQuery<{ clusterId: string; day: string; count: number }>({
-        query: `
-        SELECT cluster_id AS clusterId, toString(toDate(timestamp)) AS day, count() AS count
-        FROM signal_events
-        ARRAY JOIN leaf_clusters AS cluster_id
-        WHERE signal_id = {signalId: UUID} AND timestamp >= toDateTime64({from: String}, 9, 'UTC')
-        GROUP BY clusterId, day
-      `,
-        parameters: { signalId, from: `${days[0]} 00:00:00` },
-        projectId,
-      }),
-      db
-        .select({
-          clusterId: signalClusterResolutions.clusterId,
-          resolvedAt: signalClusterResolutions.resolvedAt,
-          resolvedBy: resolver.name,
-          reopenedAt: signalClusterResolutions.reopenedAt,
-          reopenedBy: reopener.name,
-          resolvedAutomatically: signalClusterResolutions.resolvedAutomatically,
-          reopenedAutomatically: signalClusterResolutions.reopenedAutomatically,
-        })
-        .from(signalClusterResolutions)
-        .leftJoin(resolver, eq(resolver.id, signalClusterResolutions.resolvedBy))
-        .leftJoin(reopener, eq(reopener.id, signalClusterResolutions.reopenedBy))
-        .where(and(eq(signalClusterResolutions.projectId, projectId), eq(signalClusterResolutions.signalId, signalId)))
-        .orderBy(signalClusterResolutions.resolvedAt),
-      db
-        .select({ clusterId: signalClusterViews.clusterId, lastViewedAt: signalClusterViews.lastViewedAt })
-        .from(signalClusterViews)
-        .where(and(eq(signalClusterViews.userId, userId), eq(signalClusterViews.signalId, signalId))),
-      executeQuery<{ total: number; lastSeen: string }>({
-        query: `
-        SELECT count() AS total, formatDateTime(max(timestamp), '%Y-%m-%d %H:%i:%S.%f') AS lastSeen
-        FROM signal_events
-        WHERE signal_id = {signalId: UUID} AND empty(clusters)
-      `,
-        parameters: { signalId },
-        projectId,
-      }),
-      executeQuery<{ day: string; count: number }>({
-        query: `
-        SELECT toString(toDate(timestamp)) AS day, count() AS count
-        FROM signal_events
-        WHERE signal_id = {signalId: UUID} AND empty(clusters) AND timestamp >= toDateTime64({from: String}, 9, 'UTC')
-        GROUP BY day
-      `,
-        parameters: { signalId, from: `${days[0]} 00:00:00` },
-        projectId,
-      }),
-      db
-        .select({
-          clusterId: signalClusterArchives.clusterId,
-          archivedAt: signalClusterArchives.archivedAt,
-          archivedBy: archiver.name,
-        })
-        .from(signalClusterArchives)
-        .leftJoin(archiver, eq(archiver.id, signalClusterArchives.archivedBy))
-        .where(and(eq(signalClusterArchives.projectId, projectId), eq(signalClusterArchives.signalId, signalId))),
-      lastIngestedByCluster(projectId, [signalId]),
-    ]);
+  const [clusters, stats, resolutions, views, archives] = await Promise.all([
+    executeQuery<{ id: string; name: string; createdAt: string }>({
+      query: `SELECT id, name, formatDateTime(created_at, '%Y-%m-%d %H:%i:%S.%f') AS createdAt FROM clusters WHERE signal_id = {signalId: UUID} AND ${SHOWN_CLUSTER_CONDITION}`,
+      parameters: { signalId },
+      projectId,
+    }),
+    clusterStats(projectId, signalId, days[0]),
+    db
+      .select({
+        clusterId: signalClusterResolutions.clusterId,
+        resolvedAt: signalClusterResolutions.resolvedAt,
+        resolvedBy: resolver.name,
+        reopenedAt: signalClusterResolutions.reopenedAt,
+        reopenedBy: reopener.name,
+        resolvedAutomatically: signalClusterResolutions.resolvedAutomatically,
+        reopenedAutomatically: signalClusterResolutions.reopenedAutomatically,
+      })
+      .from(signalClusterResolutions)
+      .leftJoin(resolver, eq(resolver.id, signalClusterResolutions.resolvedBy))
+      .leftJoin(reopener, eq(reopener.id, signalClusterResolutions.reopenedBy))
+      .where(and(eq(signalClusterResolutions.projectId, projectId), eq(signalClusterResolutions.signalId, signalId)))
+      .orderBy(signalClusterResolutions.resolvedAt),
+    db
+      .select({ clusterId: signalClusterViews.clusterId, lastViewedAt: signalClusterViews.lastViewedAt })
+      .from(signalClusterViews)
+      .where(and(eq(signalClusterViews.userId, userId), eq(signalClusterViews.signalId, signalId))),
+    db
+      .select({
+        clusterId: signalClusterArchives.clusterId,
+        archivedAt: signalClusterArchives.archivedAt,
+        archivedBy: archiver.name,
+      })
+      .from(signalClusterArchives)
+      .leftJoin(archiver, eq(archiver.id, signalClusterArchives.archivedBy))
+      .where(and(eq(signalClusterArchives.projectId, projectId), eq(signalClusterArchives.signalId, signalId))),
+  ]);
 
   const statsById = new Map(stats.map((s) => [s.clusterId, s]));
   const dayIndex = new Map(days.map((d, i) => [d, i]));
-  const dailyById = new Map<string, number[]>();
-  for (const row of daily) {
-    const i = dayIndex.get(row.day);
-    if (i === undefined) continue;
-    const series = dailyById.get(row.clusterId) ?? Array.from({ length: days.length }, () => 0);
-    series[i] = Number(row.count);
-    dailyById.set(row.clusterId, series);
-  }
+  const series = (s: ClusterStatsRow | undefined) => {
+    const counts = Array.from({ length: days.length }, () => 0);
+    s?.dailyDays.forEach((day, j) => {
+      const i = dayIndex.get(day);
+      if (i !== undefined) counts[i] = Number(s.dailyCounts[j]);
+    });
+    return counts;
+  };
   const resolutionsById = Map.groupBy(resolutions, (r) => r.clusterId);
   const viewedAt = new Map(views.map((v) => [v.clusterId, v.lastViewedAt]));
   const archiveById = new Map(archives.map((a) => [a.clusterId, a]));
-  const ingestedById = new Map(ingested.map((r) => [r.clusterId, r.lastIngested]));
 
   const items = clusters.flatMap((cluster): SignalCluster[] => {
     const s = statsById.get(cluster.id);
     if (!s) return [];
     const lastSeen = chToIso(s.lastSeen);
-    const ingested = ingestedById.get(cluster.id);
     const history: ClusterResolution[] = (resolutionsById.get(cluster.id) ?? []).map((r) => ({
       resolvedAt: new Date(r.resolvedAt).toISOString(),
       resolvedBy: r.resolvedBy,
@@ -219,7 +186,7 @@ export async function getSignalClusters(input: z.infer<typeof SignalScopeSchema>
       {
         id: cluster.id,
         name: cluster.name || "Unnamed cluster",
-        daily: dailyById.get(cluster.id) ?? Array.from({ length: days.length }, () => 0),
+        daily: series(s),
         total: Number(s.total),
         traces: Number(s.traces),
         severity: Math.round(Number(s.severity)),
@@ -230,68 +197,88 @@ export async function getSignalClusters(input: z.infer<typeof SignalScopeSchema>
         status: history.some((r) => r.reopenedAt === null) ? "resolved" : "open",
         resolutions: history,
         archived: archiveOf(archiveById.get(cluster.id)),
-        // Same rule as the sidebar badge: only events ingested within the window can be unread.
-        unread: ingested !== undefined && isUnread(ingested, viewedAt.get(cluster.id)),
+        // Same rule as the sidebar badge.
+        unread: isUnread(
+          becameNewAt(
+            chToIso(cluster.createdAt),
+            history.map((r) => r.reopenedAt)
+          ),
+          viewedAt.get(cluster.id)
+        ),
       },
     ];
   });
 
-  const unclusteredTotal = Number(unclustered[0]?.total ?? 0);
-  const unclusteredSeries = Array.from({ length: days.length }, () => 0);
-  for (const row of unclusteredDaily) {
-    const i = dayIndex.get(row.day);
-    if (i !== undefined) unclusteredSeries[i] = Number(row.count);
-  }
+  const unclustered = statsById.get(UNCLUSTERED_KEY);
   return {
     days,
     items,
     unclustered:
-      unclusteredTotal > 0
-        ? { daily: unclusteredSeries, total: unclusteredTotal, lastSeen: chToIso(unclustered[0].lastSeen) }
+      unclustered && Number(unclustered.total) > 0
+        ? { daily: series(unclustered), total: Number(unclustered.total), lastSeen: chToIso(unclustered.lastSeen) }
         : null,
   };
 }
 
-/** Unread L1 clusters per signal in the project, for the sidebar badges. */
+/** Unread shown L1 clusters per signal in the project, for the sidebar badges. */
 export async function getUnreadClusterCounts(input: { projectId: string }): Promise<Record<string, number>> {
   const { projectId } = z.object({ projectId: z.guid() }).parse(input);
   const userId = await requireUserId();
 
-  const [ingested, views, archives] = await Promise.all([
-    lastIngestedByCluster(projectId),
+  const [clusters, reopenings, views, archives] = await Promise.all([
+    executeQuery<{ id: string; signalId: string; createdAt: string }>({
+      query: `SELECT id, signal_id AS signalId, formatDateTime(created_at, '%Y-%m-%d %H:%i:%S.%f') AS createdAt FROM clusters WHERE ${SHOWN_CLUSTER_CONDITION}`,
+      parameters: {},
+      projectId,
+    }),
+    db
+      .select({ clusterId: signalClusterResolutions.clusterId, reopenedAt: signalClusterResolutions.reopenedAt })
+      .from(signalClusterResolutions)
+      .where(and(eq(signalClusterResolutions.projectId, projectId), isNotNull(signalClusterResolutions.reopenedAt))),
     db
       .select({ clusterId: signalClusterViews.clusterId, lastViewedAt: signalClusterViews.lastViewedAt })
       .from(signalClusterViews)
       .where(and(eq(signalClusterViews.userId, userId), eq(signalClusterViews.projectId, projectId))),
-    // Archiving silences a cluster, so its new events don't count.
+    // Archiving silences a cluster, so it never counts as unread.
     db
       .select({ clusterId: signalClusterArchives.clusterId })
       .from(signalClusterArchives)
       .where(eq(signalClusterArchives.projectId, projectId)),
   ]);
 
+  const reopenedById = Map.groupBy(reopenings, (r) => r.clusterId);
   const viewedAt = new Map(views.map((v) => [v.clusterId, v.lastViewedAt]));
   const archived = new Set(archives.map((a) => a.clusterId));
   const counts: Record<string, number> = {};
-  for (const row of ingested) {
-    if (!archived.has(row.clusterId) && isUnread(row.lastIngested, viewedAt.get(row.clusterId))) {
-      counts[row.signalId] = (counts[row.signalId] ?? 0) + 1;
+  for (const cluster of clusters) {
+    const reopenedAts = (reopenedById.get(cluster.id) ?? []).map((r) => r.reopenedAt);
+    const newAt = becameNewAt(chToIso(cluster.createdAt), reopenedAts);
+    if (!archived.has(cluster.id) && isUnread(newAt, viewedAt.get(cluster.id))) {
+      counts[cluster.signalId] = (counts[cluster.signalId] ?? 0) + 1;
     }
   }
   return counts;
 }
 
-export async function markClusterViewed(input: z.infer<typeof ClusterScopeSchema>): Promise<void> {
-  const userId = await requireUserId();
-  const { projectId, signalId, clusterId } = await resolveClusterScope(input);
-  const now = new Date().toISOString();
-  await db
+const upsertClusterView = (
+  tx: Pick<typeof db, "insert">,
+  userId: string,
+  { projectId, signalId, clusterId }: ClusterScopeInput,
+  lastViewedAt: string
+) =>
+  tx
     .insert(signalClusterViews)
-    .values({ userId, clusterId, projectId, signalId, lastViewedAt: now })
+    .values({ userId, clusterId, projectId, signalId, lastViewedAt })
     .onConflictDoUpdate({
       target: [signalClusterViews.userId, signalClusterViews.clusterId],
-      set: { lastViewedAt: now },
+      // Never moves back: a view that read its clock before a reopen can commit after it.
+      set: { lastViewedAt: sql`greatest(${signalClusterViews.lastViewedAt}, excluded.last_viewed_at)` },
     });
+
+export async function markClusterViewed(input: z.infer<typeof ClusterScopeSchema>): Promise<void> {
+  const userId = await requireUserId();
+  const scope = await resolveClusterScope(input);
+  await upsertClusterView(db, userId, scope, new Date().toISOString());
 }
 
 const archiveOf = (row: { archivedAt: string; archivedBy: string | null } | undefined) =>
@@ -318,11 +305,15 @@ export async function setClusterArchived(input: z.infer<typeof SetArchivedSchema
 
 const SetResolvedSchema = ClusterScopeSchema.extend({ resolved: z.boolean() });
 
-/** Resolving opens a new resolution row; reopening closes the open one. Both are no-ops if already in that state. */
+/**
+ * Resolving opens a new resolution row; reopening closes the open one. Both are no-ops if already in that state.
+ * A reopen makes the cluster unread for everyone but the user who reopened it, which also counts as their view.
+ */
 export async function setClusterResolved(input: z.infer<typeof SetResolvedSchema>): Promise<void> {
   const { resolved } = SetResolvedSchema.parse(input);
   const userId = await requireUserId();
-  const { projectId, signalId, clusterId } = await resolveClusterScope(input);
+  const scope = await resolveClusterScope(input);
+  const { projectId, signalId, clusterId } = scope;
 
   if (resolved) {
     // The partial unique index allows one open resolution per cluster.
@@ -332,69 +323,116 @@ export async function setClusterResolved(input: z.infer<typeof SetResolvedSchema
       .onConflictDoNothing();
     return;
   }
-  await db
-    .update(signalClusterResolutions)
-    .set({ reopenedAt: new Date().toISOString(), reopenedBy: userId })
-    .where(
-      and(
-        eq(signalClusterResolutions.projectId, projectId),
-        eq(signalClusterResolutions.clusterId, clusterId),
-        isNull(signalClusterResolutions.reopenedAt)
+  const now = new Date().toISOString();
+  await db.transaction(async (tx) => {
+    const reopened = await tx
+      .update(signalClusterResolutions)
+      .set({ reopenedAt: now, reopenedBy: userId })
+      .where(
+        and(
+          eq(signalClusterResolutions.projectId, projectId),
+          eq(signalClusterResolutions.clusterId, clusterId),
+          isNull(signalClusterResolutions.reopenedAt)
+        )
       )
-    );
+      .returning({ id: signalClusterResolutions.id });
+    if (reopened.length > 0) await upsertClusterView(tx, userId, scope, now);
+  });
 }
 
 /**
- * Rollout dates of the agent versions behind a cluster: every version of each agent whose traces the
- * cluster contains, at its first trace anywhere in the project. Empty without agent versioning.
+ * The agents behind a cluster's events. Raw ClickHouse, on keys only: memberships come from `signal_event_summaries`
+ * by its `(project_id, signal_id, cluster_id)` key, `signal_events FINAL` by `id` drops discarded events, and
+ * `traces_agg` is looked up by its `(project_id, id)` key. Unmerged `agent_versions` partials union to the same set,
+ * so no GROUP BY. Going through `traces` instead would read the project's whole history twice (no time bounds).
+ */
+async function clusterAgentHashes({ projectId, signalId, clusterId }: ClusterScopeInput): Promise<string[]> {
+  const result = await clickhouseClient.query({
+    query: `
+      SELECT DISTINCT tupleElement(v, 'agent_hash') AS agentHash
+      FROM traces_agg
+      ARRAY JOIN agent_versions AS v
+      WHERE project_id = {projectId: UUID} AND id IN (
+        SELECT trace_id FROM signal_events FINAL
+        WHERE project_id = {projectId: UUID} AND signal_id = {signalId: UUID} AND id IN (
+          SELECT event_id FROM signal_event_summaries
+          WHERE project_id = {projectId: UUID} AND signal_id = {signalId: UUID} AND cluster_id IN (
+            SELECT id FROM signal_event_clusters
+            WHERE project_id = {projectId: UUID} AND signal_id = {signalId: UUID}
+              AND has(arrayPushFront(dictGetOrDefault('clusters_dict', 'path', (project_id, id), []), id), {clusterId: UUID})
+          )
+        )
+      )
+    `,
+    format: "JSONEachRow",
+    query_params: { projectId, signalId, clusterId },
+  });
+  return (await result.json<{ agentHash: string }>()).map((r) => r.agentHash);
+}
+
+/**
+ * Each version's first trace in the project, by a scan of `traces_agg` (three columns, no joins), capped so it fails
+ * fast on a large project instead of holding ClickHouse memory.
+ */
+async function versionsFirstSeen(projectId: string, agentHashes: string[]): Promise<Map<string, string>> {
+  const result = await clickhouseClient.query({
+    query: `
+      SELECT tupleElement(v, 'version_hash') AS versionHash,
+        formatDateTime(min(start_time), '%Y-%m-%d %H:%i:%S.%f') AS firstSeen
+      FROM traces_agg
+      ARRAY JOIN agent_versions AS v
+      PREWHERE project_id = {projectId: UUID} AND hasAny(agent_versions.agent_hash, {agentHashes: Array(String)})
+      WHERE tupleElement(v, 'agent_hash') IN {agentHashes: Array(String)}
+      GROUP BY versionHash
+    `,
+    format: "JSONEachRow",
+    query_params: { projectId, agentHashes },
+    clickhouse_settings: { max_execution_time: 10, max_memory_usage: String(2 * 1024 ** 3) },
+  });
+  const rows = await result.json<{ versionHash: string; firstSeen: string }>();
+  return new Map(rows.map((r) => [r.versionHash, chToIso(r.firstSeen)]));
+}
+
+/**
+ * Rollout dates of the agent versions behind a cluster: every version of each agent whose traces the cluster
+ * contains, at its first trace anywhere in the project. A version the scan can't date (it failed, or its traces aged
+ * out) falls back to when agent versioning recorded it. Empty without agent versioning.
  */
 export async function getClusterVersionMarkers(
   input: z.infer<typeof ClusterScopeSchema>
 ): Promise<ClusterVersionMarker[]> {
-  const { projectId, signalId, clusterId } = await resolveClusterScope(input);
+  const scope = await resolveClusterScope(input);
+  const agentHashes = await clusterAgentHashes(scope);
+  if (agentHashes.length === 0) return [];
 
-  const rows = await executeQuery<{ versionHash: string; firstSeen: string }>({
-    query: `
-      SELECT tupleElement(v, 'version_hash') AS versionHash,
-        formatDateTime(min(start_time), '%Y-%m-%d %H:%i:%S.%f') AS firstSeen
-      FROM traces
-      ARRAY JOIN agent_versions AS v
-      WHERE tupleElement(v, 'agent_hash') IN (
-        SELECT DISTINCT tupleElement(cv, 'agent_hash')
-        FROM traces
-        ARRAY JOIN agent_versions AS cv
-        WHERE id IN (
-          SELECT trace_id FROM signal_events
-          WHERE signal_id = {signalId: UUID} AND has(leaf_clusters, {clusterId: UUID})
+  const [versions, firstSeen] = await Promise.all([
+    db
+      .select({
+        versionHash: agentVersions.versionHash,
+        versionNumber: agentVersions.versionNumber,
+        createdAt: agentVersions.createdAt,
+      })
+      .from(agentVersions)
+      .innerJoin(agents, eq(agents.id, agentVersions.agentId))
+      .where(
+        and(
+          eq(agentVersions.projectId, scope.projectId),
+          isNull(agentVersions.deletedAt),
+          inArray(agents.agentHash, agentHashes)
         )
-      )
-      GROUP BY versionHash
-      ORDER BY firstSeen
-    `,
-    parameters: { signalId, clusterId },
-    projectId,
-  });
-  if (rows.length === 0) return [];
+      ),
+    versionsFirstSeen(scope.projectId, agentHashes).catch((error) => {
+      console.warn("Agent version first-seen scan failed; using recorded dates", error);
+      return new Map<string, string>();
+    }),
+  ]);
 
-  const versions = await db
-    .select({ versionHash: agentVersions.versionHash, versionNumber: agentVersions.versionNumber })
-    .from(agentVersions)
-    .where(
-      and(
-        eq(agentVersions.projectId, projectId),
-        isNull(agentVersions.deletedAt),
-        inArray(
-          agentVersions.versionHash,
-          rows.map((r) => r.versionHash)
-        )
-      )
-    );
-  const numberByHash = new Map(versions.map((v) => [v.versionHash, v.versionNumber]));
-
-  return rows.flatMap((r) => {
-    const n = numberByHash.get(r.versionHash);
-    return n === undefined ? [] : [{ label: `v${n}`, firstSeen: chToIso(r.firstSeen) }];
-  });
+  return versions
+    .map((v) => ({
+      label: `v${v.versionNumber}`,
+      firstSeen: firstSeen.get(v.versionHash) ?? new Date(v.createdAt).toISOString(),
+    }))
+    .sort((a, b) => a.firstSeen.localeCompare(b.firstSeen));
 }
 
 const MAX_RANGE_DAYS = 366;

@@ -121,7 +121,12 @@ export const EventsTableContents = memo(function EventsTableContents({
           if (sortBy.startsWith("payload:")) {
             const fieldName = sortBy.slice("payload:".length);
             const field = schemaFields.find((f) => f.name === fieldName);
-            const sortType = field?.type === "number" || field?.type === "boolean" ? field.type : "string";
+            const sortType =
+              field?.type === "number" || field?.type === "score"
+                ? "number"
+                : field?.type === "boolean"
+                  ? "boolean"
+                  : "string";
             urlParams.set("sortType", sortType);
           }
         }

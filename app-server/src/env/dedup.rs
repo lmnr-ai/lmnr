@@ -4,7 +4,7 @@ use super::NumEnv;
 
 /// TTL of `s2:` storage seen-marks. Longer than `tn:` because a session spans
 /// many traces: every expiry re-inserts the session's repeated history into
-/// `unique_content` and `trajectory_content`.
+/// the content tables.
 pub const STORAGE_SEEN_TTL_SECONDS: NumEnv<u64> =
     NumEnv::new("DEDUP_STORAGE_SEEN_TTL_SECONDS", 6 * 3600);
 

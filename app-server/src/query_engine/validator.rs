@@ -5,7 +5,7 @@
 //! ClickHouse functions that can reach the filesystem / network / other
 //! tenants, rejects `project_id` access and unknown table-qualified columns,
 //! and rewrites allowed table references to their project-scoped view
-//! functions (`_v0`, or `_v1` for the views that also take an access policy).
+//! functions (`_v0`, or `_v1` for `spans` and `traces`).
 
 use std::any::TypeId;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -14,8 +14,9 @@ use std::ops::ControlFlow;
 use sqlparser::ast::{
     BinaryOperator, Cte, CteAsMaterialized, Expr, Function, FunctionArg, FunctionArgExpr,
     FunctionArgumentList, FunctionArguments, Ident, InTarget, JoinOperator, ObjectName,
-    ObjectNamePart, Query, Select, SelectItem, SetExpr, Statement, TableAlias, TableFactor,
-    TableFunctionArgs, TableWithJoins, Value, ValueWithSpan, Visit, VisitMut, Visitor, VisitorMut,
+    ObjectNamePart, OrderBy, OrderByExpr, OrderByKind, OrderByOptions, Query, Select, SelectItem,
+    SetExpr, Statement, TableAlias, TableFactor, TableFunctionArgs, TableWithJoins, Value,
+    ValueWithSpan, Visit, VisitMut, Visitor, VisitorMut,
 };
 use sqlparser::dialect::{ClickHouseDialect, Dialect};
 use sqlparser::keywords::Keyword;
@@ -23,10 +24,13 @@ use sqlparser::parser::{Parser, ParserError};
 use sqlparser::tokenizer::{Span, Token, TokenWithSpan, Tokenizer, Whitespace};
 use uuid::Uuid;
 
+use super::signal::{self, AnswerSecret};
+use crate::features::{Feature, is_feature_enabled};
+
 const VIEW_VERSION: &str = "v0";
-/// Views that take the role-derived `policy` JSON argument (migration 64,
-/// docs/internal/rbac.md). Parameterized views have no default arguments, so a
-/// table moves here only together with its `_v1` view.
+/// `spans` and `traces` moved to `_v1` views when they gained the `policy`
+/// argument (migration 64, docs/internal/rbac.md): parameterized views have no
+/// default arguments. Views created with `policy` keep `_v0`.
 const POLICY_VIEW_VERSION: &str = "v1";
 const SPANS_TABLE: &str = "spans";
 
@@ -39,13 +43,16 @@ fn source_table(table_name: &str) -> &str {
     }
 }
 
-/// Whether `table_name` resolves to a `_v1` view that takes `policy`.
+/// Whether `table_name` resolves to a view that takes `policy`.
 fn takes_policy(table_name: &str) -> bool {
-    table_name == SPANS_TABLE || table_name == TRACES_TABLE
+    table_name == SPANS_TABLE
+        || table_name == TRACES_TABLE
+        || table_name == TRAJECTORIES_TABLE
+        || table_name == TRAJECTORY_MESSAGES_TABLE
 }
 
 fn view_version(table_name: &str) -> &'static str {
-    if takes_policy(table_name) {
+    if table_name == SPANS_TABLE || table_name == TRACES_TABLE {
         POLICY_VIEW_VERSION
     } else {
         VIEW_VERSION
@@ -64,6 +71,14 @@ fn view_name(table_name: &str) -> String {
 /// see [`START_TIME_PADDING`]); when the query has no time filter on traces, the
 /// broad epoch defaults below are used so every trace is visible.
 const TRACES_TABLE: &str = "traces";
+/// One row per trace with its LLM messages (`trajectories_v0`, ClickHouse
+/// migration 95). Takes `policy` and the same start_time bounds as `traces`.
+const TRAJECTORIES_TABLE: &str = "trajectories";
+/// One row per message of the same conversations (`trajectory_messages_v0`). Takes
+/// `policy`, the same bounds, and `roles` (empty-array sentinel, see
+/// [`scalar_ids_arg`]) so a caller filtering on `role` skips reading the content
+/// of the other messages, such as large tool results.
+const TRAJECTORY_MESSAGES_TABLE: &str = "trajectory_messages";
 /// Takes the same start_time bounds plus `eval_ids`, whose empty-array sentinel
 /// means "no filter" (see [`scalar_ids_arg`]).
 const EVALUATION_DATAPOINTS_TABLE: &str = "evaluation_datapoints";
@@ -84,6 +99,8 @@ const EVENT_CLUSTERS_ALL_TABLE: &str = "event_clusters_all";
 /// directly.
 const CLUSTERS_TABLE: &str = "clusters";
 /// 1970-01-01 UTC — the lower default when the query has no lower time bound.
+/// `trajectories_v0` / `trajectory_messages_v0` read this pair of defaults as
+/// "no bound" (migration 95).
 const DEFAULT_MIN_START_TIME: &str = "1970-01-01 00:00:00";
 /// 2099-12-31 UTC — the upper default when the query has no upper time bound.
 const DEFAULT_MAX_START_TIME: &str = "2099-12-31 00:00:00";
@@ -252,7 +269,7 @@ fn is_blocked_function(name: &str) -> bool {
 /// Scan an expression subtree for any blocked function call (used by the
 /// json_to_sql raw-expression validator). Returns the blocked name if found.
 pub fn find_blocked_function_in_expr(expr: &Expr) -> Option<String> {
-    let mut scan = BlockedScanner { blocked: None };
+    let mut scan = BlockedScanner::default();
     let _ = expr.visit(&mut scan);
     scan.blocked
 }
@@ -469,7 +486,7 @@ fn parse_group_by_alias(parser: &mut Parser, expr: &Expr) -> Result<Expr, Parser
     })
 }
 
-fn function_call(name: &str, args: Vec<Expr>) -> Expr {
+pub(crate) fn function_call(name: &str, args: Vec<Expr>) -> Expr {
     Expr::Function(Function {
         name: ObjectName(vec![ObjectNamePart::Identifier(Ident::new(name))]),
         uses_odbc_syntax: false,
@@ -675,7 +692,7 @@ fn with_expr_alias(cte: &Cte) -> Option<&Expr> {
 /// The statement as SQL. sqlparser prints every CTE as `name AS (query)`, so each
 /// expression alias is printed as a marked, emptied CTE and then replaced by
 /// `<expr> AS <name>`.
-fn statement_sql(statement: &mut Statement) -> String {
+pub(crate) fn statement_sql(statement: &mut Statement) -> String {
     let mut marker = ExprAliasMarker {
         prefix: format!("__lmnr_expr_alias_{}_", Uuid::new_v4().simple()),
         items: Vec::new(),
@@ -912,6 +929,22 @@ impl TableRegistry {
         // then fail in ClickHouse, while the real `start_time` was rejected here.
         let trace_outputs_columns = ["trace_id", "start_time", "agent_output"];
 
+        // `trajectory` is a JSON array of the trace's LLM messages, each once.
+        // Kept out of `traces`: the view joined there would run on every
+        // traces query, selected or not.
+        let trajectories_columns = ["trace_id", "start_time", "trajectory"];
+        // The same messages one per row; `role` filters skip other messages' content.
+        let trajectory_messages_columns = [
+            "trace_id",
+            "start_time",
+            "message_index",
+            "span_id",
+            "is_output",
+            "position",
+            "role",
+            "message",
+        ];
+
         let dataset_datapoints_columns = [
             "id",
             "created_at",
@@ -938,6 +971,7 @@ impl TableRegistry {
             "input_tokens",
             "cache_read_tokens",
             "output_tokens",
+            "source",
         ];
 
         let signal_events_columns = [
@@ -1053,6 +1087,8 @@ impl TableRegistry {
             "id",
             "name",
             "prompt",
+            "fields",
+            // Deprecated, always empty (CH migration 98); kept so older queries still run.
             "structured_output_schema",
             "metadata",
             "llm_model",
@@ -1103,6 +1139,11 @@ impl TableRegistry {
         tables.insert("spans", schema(&spans_columns));
         tables.insert("traces", schema(&traces_columns));
         tables.insert("trace_outputs", schema(&trace_outputs_columns));
+        tables.insert(TRAJECTORIES_TABLE, schema(&trajectories_columns));
+        tables.insert(
+            TRAJECTORY_MESSAGES_TABLE,
+            schema(&trajectory_messages_columns),
+        );
         tables.insert("dataset_datapoints", schema(&dataset_datapoints_columns));
         // same columns as dataset_datapoints, but the _v0 view only exposes the
         // latest version of each datapoint
@@ -1164,6 +1205,9 @@ pub struct ValidatedQuery {
 #[derive(Clone)]
 pub struct QueryValidator {
     registry: TableRegistry,
+    /// What `signal()` answers are keyed with; `None` where `Feature::SqlSignal` is off (or
+    /// `AEAD_SECRET_KEY` is missing), and then `signal()` can't be used at all.
+    answers: Option<&'static AnswerSecret>,
 }
 
 impl Default for QueryValidator {
@@ -1176,13 +1220,24 @@ impl QueryValidator {
     pub fn new() -> Self {
         Self {
             registry: TableRegistry::new(),
+            answers: is_feature_enabled(Feature::SqlSignal)
+                .then(AnswerSecret::get)
+                .flatten(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_sql_signal(self, sql_signal: bool) -> Self {
+        Self {
+            answers: sql_signal.then(AnswerSecret::for_tests),
+            ..self
         }
     }
 
     /// Validates and secures a SQL query using virtual views. Returns the
     /// rewritten query and the tables it reads, or an error message describing
     /// why it was rejected. `policy` is the JSON `AccessPolicy` literal passed
-    /// to every `_v1` view (`{}` = unrestricted).
+    /// to every view that takes one (`{}` = unrestricted).
     pub fn validate_and_secure_query(
         &self,
         sql_query: &str,
@@ -1217,6 +1272,30 @@ impl QueryValidator {
 
         let tables = self.validate_tables_and_columns(&statement, &array_join_operands)?;
 
+        let mut answer_keys = HashSet::new();
+        if let Statement::Query(query) = &statement
+            && signal::count_calls(query) > 0
+        {
+            let answers = self
+                .answers
+                .ok_or("signal() is not available on this deployment")?;
+            signal::find_analysis(query)?;
+            let project_id = Uuid::parse_str(project_id)
+                .map_err(|_| "signal() needs a project id".to_string())?;
+            let mut signals = SignalRewriter {
+                answers,
+                project_id,
+                answer_keys: HashSet::new(),
+                scopes: Vec::new(),
+                error: None,
+            };
+            let _ = VisitMut::visit(&mut statement, &mut signals);
+            if let Some(e) = signals.error {
+                return Err(e);
+            }
+            answer_keys = signals.answer_keys;
+        }
+
         let cte_names = collect_cte_names(&statement);
         let mut rewriter = ViewRewriter {
             registry: &self.registry,
@@ -1242,7 +1321,7 @@ impl QueryValidator {
         // may have been introduced. Checked structurally, never by source span:
         // the rewriter synthesizes nodes whose spans can collide with the
         // user's, which once let an `ARRAY JOIN` exemption hide a `FROM spans`.
-        self.validate_post_rewrite(&executed, project_id, &tables)?;
+        self.validate_post_rewrite(&executed, project_id, &tables, &answer_keys)?;
 
         Ok(ValidatedQuery {
             query,
@@ -1275,8 +1354,13 @@ impl QueryValidator {
         statement: &Statement,
         project_id: &str,
         tables: &BTreeSet<String>,
+        answer_keys: &HashSet<String>,
     ) -> Result<(), String> {
-        let mut scan = BlockedScanner { blocked: None };
+        // The rewriter's `signal()` lookups are the only dictionary reads allowed through.
+        let mut scan = BlockedScanner {
+            blocked: None,
+            answer_keys: Some(answer_keys),
+        };
         let _ = statement.visit(&mut scan);
         if let Some(name) = scan.blocked {
             return Err(format!("Function '{name}' is not allowed"));
@@ -1305,7 +1389,7 @@ impl QueryValidator {
         // Block dangerous functions / table functions that can access external
         // resources. They appear either as call expressions or as relation
         // names (table functions like remote / s3 / mysql).
-        let mut scan = BlockedScanner { blocked: None };
+        let mut scan = BlockedScanner::default();
         let _ = statement.visit(&mut scan);
         if let Some(name) = scan.blocked {
             return Err(format!("Function '{name}' is not allowed"));
@@ -1692,17 +1776,25 @@ fn collect_array_join_operands(
     }
 }
 
-struct BlockedScanner {
+#[derive(Default)]
+struct BlockedScanner<'a> {
     blocked: Option<String>,
+    /// Set only on the rewritten statement: the answer keys the `signal()` rewrite used, whose
+    /// lookups (`signal::answer_lookup`) pass. A user-written one is caught before the rewrite.
+    answer_keys: Option<&'a HashSet<String>>,
 }
 
-impl Visitor for BlockedScanner {
+impl Visitor for BlockedScanner<'_> {
     type Break = ();
 
     fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
         if let Expr::Function(f) = expr {
             let name = relation_table_name(&f.name);
-            if is_blocked_function(&name) {
+            let answer_lookup = name == "dictgetornull"
+                && self
+                    .answer_keys
+                    .is_some_and(|keys| signal::is_answer_lookup(f, keys));
+            if is_blocked_function(&name) && !answer_lookup {
                 self.blocked = Some(name);
                 return ControlFlow::Break(());
             }
@@ -1940,10 +2032,146 @@ impl Visitor for PostRewriteChecker<'_> {
     }
 }
 
+/// Rewrites each `signal(question, type)` call into its saved-answer lookup
+/// (`signal::answer_lookup`), keyed by the project's answer key for the question and the trace
+/// id of the query it is in. Runs after `signal::find_analysis` checked where the calls are,
+/// and before `ViewRewriter`, while `traces` still has its written name.
+struct SignalRewriter {
+    answers: &'static AnswerSecret,
+    project_id: Uuid,
+    /// Every answer key used: the post-rewrite scan lets only these lookups through.
+    answer_keys: HashSet<String>,
+    /// One entry per enclosing query.
+    scopes: Vec<SignalScope>,
+    error: Option<String>,
+}
+
+struct SignalScope {
+    /// The qualifier of the query's `traces` relation, when that is its only relation.
+    qualifier: Option<Ident>,
+    /// The query looks up an answer.
+    rewrote: bool,
+}
+
+/// Ends the `ORDER BY` of a query that looks up answers and has a `LIMIT` with the trace id,
+/// so the limit picks the same traces every time it runs: a SQL analysis analyzes the traces
+/// its selection picks, and the user's query must read those back.
+fn order_by_trace_id(query: &mut Query, qualifier: &Ident) {
+    if query.limit_clause.is_none() {
+        return;
+    }
+    let trace_id = OrderByExpr {
+        expr: Expr::CompoundIdentifier(vec![qualifier.clone(), Ident::new("id")]),
+        options: OrderByOptions {
+            sort: None,
+            nulls_first: None,
+        },
+        with_fill: None,
+    };
+    match &mut query.order_by {
+        Some(OrderBy {
+            kind: OrderByKind::Expressions(exprs),
+            ..
+        }) => exprs.push(trace_id),
+        // `ORDER BY ALL` takes no more keys.
+        Some(_) => {}
+        None => {
+            query.order_by = Some(OrderBy {
+                kind: OrderByKind::Expressions(vec![trace_id]),
+                interpolate: None,
+            })
+        }
+    }
+}
+
+/// Names each column that has a `signal()` call and no alias after its SQL text as written,
+/// the name ClickHouse gives an unaliased expression. Without it the column would be named
+/// after the rewritten lookup, answer key included. Runs on every query level before its calls
+/// are rewritten: an outer `SELECT *` shows a subquery's names.
+fn alias_signal_columns(body: &mut SetExpr) {
+    match body {
+        SetExpr::Select(select) => {
+            for item in &mut select.projection {
+                if let SelectItem::UnnamedExpr(expr) = item
+                    && signal::count_calls(expr) > 0
+                {
+                    let alias = Ident::with_quote('`', signal::column_name(expr));
+                    *item = SelectItem::ExprWithAlias {
+                        expr: expr.clone(),
+                        alias,
+                    };
+                }
+            }
+        }
+        SetExpr::SetOperation { left, right, .. } => {
+            alias_signal_columns(left);
+            alias_signal_columns(right);
+        }
+        _ => {}
+    }
+}
+
+impl VisitorMut for SignalRewriter {
+    type Break = ();
+
+    fn pre_visit_query(&mut self, query: &mut Query) -> ControlFlow<()> {
+        self.scopes.push(SignalScope {
+            qualifier: signal::traces_qualifier(query),
+            rewrote: false,
+        });
+        alias_signal_columns(&mut query.body);
+        ControlFlow::Continue(())
+    }
+
+    fn post_visit_query(&mut self, query: &mut Query) -> ControlFlow<()> {
+        if let Some(SignalScope {
+            qualifier: Some(qualifier),
+            rewrote: true,
+        }) = self.scopes.pop()
+        {
+            order_by_trace_id(query, &qualifier);
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn post_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<()> {
+        let Expr::Function(f) = expr else {
+            return ControlFlow::Continue(());
+        };
+        let Some(lookup) = signal::lookup_of(f) else {
+            return ControlFlow::Continue(());
+        };
+        let Some(SignalScope {
+            qualifier: Some(qualifier),
+            rewrote,
+        }) = self.scopes.last_mut()
+        else {
+            self.error = Some(
+                "signal() can only be used in a query that reads FROM traces, with no joins"
+                    .to_string(),
+            );
+            return ControlFlow::Break(());
+        };
+        *rewrote = true;
+        let question = match signal::parse_call(f) {
+            Ok(question) => question,
+            Err(e) => {
+                self.error = Some(e);
+                return ControlFlow::Break(());
+            }
+        };
+        let trace_id = Expr::CompoundIdentifier(vec![qualifier.clone(), Ident::new("id")]);
+        let answer_key = self.answers.key(self.project_id, &question);
+        *expr = signal::answer_lookup(lookup, &question, &answer_key, trace_id);
+        self.answer_keys.insert(answer_key);
+        ControlFlow::Continue(())
+    }
+}
+
 struct ViewRewriter<'a> {
     registry: &'a TableRegistry,
     project_id: &'a str,
-    /// JSON `AccessPolicy` literal for the `_v1` views.
+    /// JSON `AccessPolicy` literal for the views that take one.
     policy: &'a str,
     cte_names: HashSet<String>,
     array_join_operands: &'a HashSet<Span>,
@@ -2061,17 +2289,26 @@ impl VisitorMut for ViewRewriter<'_> {
             // post-aggregation HAVING predicates are intentionally excluded —
             // they can't be pushed to a pre-scan PREWHERE anyway.
             let where_clause = self.where_stack.last().and_then(|w| w.as_ref());
-            if source == TRACES_TABLE {
+            if source == TRACES_TABLE
+                || source == TRAJECTORIES_TABLE
+                || source == TRAJECTORY_MESSAGES_TABLE
+            {
                 let (min_expr, max_expr) = traces_time_bound_args(where_clause, &alias_ident.value);
                 view_args.push(named_arg("min_start_time", min_expr));
                 view_args.push(named_arg("max_start_time", max_expr));
+                if source == TRAJECTORY_MESSAGES_TABLE {
+                    view_args.push(named_arg(
+                        "roles",
+                        scalar_ids_arg(where_clause, &alias_ident.value, "role", "toString"),
+                    ));
+                }
             } else if source == EVALUATION_DATAPOINTS_TABLE {
                 // Same bounds derivation as traces — the view exposes the trace's
                 // `start_time`.
                 let (min_expr, max_expr) = traces_time_bound_args(where_clause, &alias_ident.value);
                 view_args.push(named_arg(
                     "eval_ids",
-                    scalar_ids_arg(where_clause, &alias_ident.value, "evaluation_id"),
+                    scalar_ids_arg(where_clause, &alias_ident.value, "evaluation_id", "toUUID"),
                 ));
                 view_args.push(named_arg("min_start_time", min_expr));
                 view_args.push(named_arg("max_start_time", max_expr));
@@ -2082,8 +2319,14 @@ impl VisitorMut for ViewRewriter<'_> {
             {
                 view_args.push(named_arg(
                     "signal_ids",
-                    scalar_ids_arg(where_clause, &alias_ident.value, "signal_id"),
+                    scalar_ids_arg(where_clause, &alias_ident.value, "signal_id", "toUUID"),
                 ));
+                if source == SIGNAL_EVENTS_TABLE {
+                    view_args.push(named_arg(
+                        "cluster_ids",
+                        cluster_ids_arg(where_clause, &alias_ident.value),
+                    ));
+                }
             }
             *args = Some(TableFunctionArgs {
                 args: view_args,
@@ -2370,7 +2613,7 @@ fn merge(a: Option<String>, b: Option<String>, is_and: bool, lower: bool) -> Opt
 }
 
 /// Build the `min_start_time` / `max_start_time` argument expressions for a
-/// `traces_v1(...)` call from the enclosing WHERE clause. Derived bounds are
+/// `traces_v1(...)`, `trajectories_v0(...)` or `trajectory_messages_v0(...)` call from the enclosing WHERE clause. Derived bounds are
 /// padded ±[`START_TIME_PADDING`]; missing bounds fall back to the broad epoch
 /// defaults so every trace stays visible.
 fn traces_time_bound_args(where_clause: Option<&Expr>, alias: &str) -> (Expr, Expr) {
@@ -2397,7 +2640,8 @@ fn traces_time_bound_args(where_clause: Option<&Expr>, alias: &str) -> (Expr, Ex
 
 /// Values a WHERE subtree restricts a scalar column to. `None` widens to every
 /// value, so it is always the safe answer: it costs speed, never rows. Shared
-/// by `evaluation_id` (`eval_ids`) and `signal_id` (`signal_ids`).
+/// by `evaluation_id` (`eval_ids`), `signal_id` (`signal_ids`) and the
+/// trajectory messages' `role` (`roles`).
 type ScalarIds = Option<Vec<Expr>>;
 
 /// A qualifier naming another relation is rejected so a joined table's column
@@ -2420,52 +2664,62 @@ fn is_named_scalar_column(expr: &Expr, alias: &str, column: &str) -> bool {
 
 /// Same boolean semantics as [`extract_bounds`]: under `AND` either branch's
 /// restriction holds, under `OR` only if *both* supply it — which is what stops
-/// `evaluation_id = X OR index > 5` from dropping the `index > 5` rows.
-fn extract_scalar_ids(expr: &Expr, alias: &str, column: &str) -> ScalarIds {
+/// `evaluation_id = X OR index > 5` from dropping the `index > 5` rows. `leaf`
+/// answers for every other node.
+fn fold_ids(expr: &Expr, leaf: &dyn Fn(&Expr) -> ScalarIds) -> ScalarIds {
     match deparen(expr) {
-        Expr::BinaryOp { left, op, right } => match op {
-            BinaryOperator::And => {
-                match (
-                    extract_scalar_ids(left, alias, column),
-                    extract_scalar_ids(right, alias, column),
-                ) {
-                    // Narrower side, not a true intersection: comparing value
-                    // expressions is unreliable and a superset only costs scan work.
-                    (Some(a), Some(b)) => Some(if a.len() <= b.len() { a } else { b }),
-                    (Some(a), None) | (None, Some(a)) => Some(a),
-                    (None, None) => None,
-                }
-            }
-            BinaryOperator::Or => {
-                let (a, b) = (
-                    extract_scalar_ids(left, alias, column),
-                    extract_scalar_ids(right, alias, column),
-                );
-                match (a, b) {
-                    (Some(mut a), Some(b)) => {
-                        a.extend(b);
-                        Some(a)
-                    }
-                    _ => None,
-                }
-            }
-            BinaryOperator::Eq => {
-                let value = if is_named_scalar_column(left, alias, column) {
-                    deparen(right)
-                } else if is_named_scalar_column(right, alias, column) {
-                    deparen(left)
-                } else {
-                    return None;
-                };
-                // View args are scalars evaluated once at the call site, so a
-                // per-row column can't be hoisted into one.
-                if reads_row_data(value) {
-                    return None;
-                }
-                Some(vec![value.clone()])
+        Expr::BinaryOp {
+            left,
+            op: BinaryOperator::And,
+            right,
+        } => match (fold_ids(left, leaf), fold_ids(right, leaf)) {
+            // Narrower side, not a true intersection: comparing value
+            // expressions is unreliable and a superset only costs scan work.
+            (Some(a), Some(b)) => Some(if a.len() <= b.len() { a } else { b }),
+            (Some(a), None) | (None, Some(a)) => Some(a),
+            (None, None) => None,
+        },
+        Expr::BinaryOp {
+            left,
+            op: BinaryOperator::Or,
+            right,
+        } => match (fold_ids(left, leaf), fold_ids(right, leaf)) {
+            (Some(mut a), Some(b)) => {
+                a.extend(b);
+                Some(a)
             }
             _ => None,
         },
+        other => leaf(other),
+    }
+}
+
+fn extract_scalar_ids(expr: &Expr, alias: &str, column: &str) -> ScalarIds {
+    fold_ids(expr, &|e| scalar_ids_leaf(e, alias, column))
+}
+
+/// `column = value` or `column IN (...)`.
+fn scalar_ids_leaf(expr: &Expr, alias: &str, column: &str) -> ScalarIds {
+    match expr {
+        Expr::BinaryOp {
+            left,
+            op: BinaryOperator::Eq,
+            right,
+        } => {
+            let value = if is_named_scalar_column(left, alias, column) {
+                deparen(right)
+            } else if is_named_scalar_column(right, alias, column) {
+                deparen(left)
+            } else {
+                return None;
+            };
+            // View args are scalars evaluated once at the call site, so a
+            // per-row column can't be hoisted into one.
+            if reads_row_data(value) {
+                return None;
+            }
+            Some(vec![value.clone()])
+        }
         Expr::In {
             expr: col,
             target: InTarget::List(list),
@@ -2485,8 +2739,59 @@ fn extract_scalar_ids(expr: &Expr, alias: &str, column: &str) -> ScalarIds {
     }
 }
 
-/// A `{name: Array(...)}` bind is already an array, so wrapping it in `toUUID`
-/// would yield `toUUID(<array>)`, which ClickHouse rejects.
+/// `signal_events` array columns of cluster ids, each a membership plus its
+/// ancestors, so containing `x` means "the event is in `x` or below it".
+const CLUSTER_ARRAY_COLUMNS: [&str; 2] = ["clusters", "leaf_clusters"];
+
+/// `has(<cluster array>, x)` or `hasAny(<cluster array>, [x, ...])`. Anything
+/// else (`NOT`, `= 0`, `hasAll`, a subquery or per-row value) widens.
+fn cluster_ids_leaf(expr: &Expr, alias: &str) -> ScalarIds {
+    let Expr::Function(f) = expr else {
+        return None;
+    };
+    let FunctionArguments::List(list) = &f.args else {
+        return None;
+    };
+    let [
+        FunctionArg::Unnamed(FunctionArgExpr::Expr(col)),
+        FunctionArg::Unnamed(FunctionArgExpr::Expr(value)),
+    ] = list.args.as_slice()
+    else {
+        return None;
+    };
+    if !CLUSTER_ARRAY_COLUMNS
+        .iter()
+        .any(|c| is_named_scalar_column(col, alias, c))
+    {
+        return None;
+    }
+    let value = deparen(value);
+    match relation_table_name(&f.name).as_str() {
+        "has" if !reads_row_data(value) => Some(vec![value.clone()]),
+        "hasany" => match value {
+            Expr::Array(arr) if !arr.elem.is_empty() && !arr.elem.iter().any(reads_row_data) => {
+                Some(arr.elem.iter().map(deparen).cloned().collect())
+            }
+            v if is_array_placeholder(v) => Some(vec![v.clone()]),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// `signal_events_v0`'s `cluster_ids` (migration 96): the clusters the WHERE restricts
+/// `clusters` / `leaf_clusters` to, or the empty "no filter" sentinel.
+fn cluster_ids_arg(where_clause: Option<&Expr>, alias: &str) -> Expr {
+    ids_arg(
+        where_clause
+            .and_then(|w| fold_ids(w, &|e| cluster_ids_leaf(e, alias)))
+            .unwrap_or_default(),
+        "toUUID",
+    )
+}
+
+/// A `{name: Array(...)}` bind is already an array, so wrapping it in the cast
+/// would yield e.g. `toUUID(<array>)`, which ClickHouse rejects.
 fn is_array_placeholder(expr: &Expr) -> bool {
     let Expr::Dictionary(fields) = deparen(expr) else {
         return false;
@@ -2498,11 +2803,19 @@ fn is_array_placeholder(expr: &Expr) -> bool {
 }
 
 /// The empty array is the view's "no filter" sentinel for `column`, so a WHERE
-/// we cannot narrow safely degrades to the unoptimized scan.
-fn scalar_ids_arg(where_clause: Option<&Expr>, alias: &str, column: &str) -> Expr {
-    let ids = where_clause
-        .and_then(|w| extract_scalar_ids(w, alias, column))
-        .unwrap_or_default();
+/// we cannot narrow safely degrades to the unoptimized scan. `cast` turns each
+/// value into the view parameter's element type (`toUUID`, `toString`).
+fn scalar_ids_arg(where_clause: Option<&Expr>, alias: &str, column: &str, cast: &str) -> Expr {
+    ids_arg(
+        where_clause
+            .and_then(|w| extract_scalar_ids(w, alias, column))
+            .unwrap_or_default(),
+        cast,
+    )
+}
+
+/// The array view argument for `ids`, each wrapped in `cast`; empty means "no filter".
+fn ids_arg(ids: Vec<Expr>, cast: &str) -> Expr {
     // A lone array bind *is* the view argument. Mixed array+scalar sets can't be
     // concatenated here, so widen.
     if ids.iter().any(is_array_placeholder) {
@@ -2514,12 +2827,11 @@ fn scalar_ids_arg(where_clause: Option<&Expr>, alias: &str, column: &str) -> Exp
             named: false,
         });
     }
-    // `toUUID` so a string literal or placeholder matches the view's
-    // `Array(UUID)` parameter.
+    // Cast so a literal or placeholder matches the view's array parameter.
     Expr::Array(sqlparser::ast::Array {
         elem: ids
             .into_iter()
-            .map(|e| function_call("toUUID", vec![e]))
+            .map(|e| function_call(cast, vec![e]))
             .collect(),
         named: false,
     })
@@ -2568,7 +2880,7 @@ const PRINT_PARSE_MISMATCH: &str = "Query contains syntax that cannot be safely 
 /// reject the literal and identifier forms we cannot print safely, then
 /// re-parse the output and require the exact AST that passed validation.
 /// Returns the SQL and the statement re-parsed from it.
-fn print_for_clickhouse(statement: &Statement) -> Result<(String, Statement), String> {
+pub(crate) fn print_for_clickhouse(statement: &Statement) -> Result<(String, Statement), String> {
     let mut printable = statement.clone();
     let mut escaper = LiteralEscaper { error: None };
     let _ = VisitMut::visit(&mut printable, &mut escaper);
@@ -2596,7 +2908,7 @@ fn print_for_clickhouse(statement: &Statement) -> Result<(String, Statement), St
 /// Turn `$$…$$` / `$tag$…$tag$` heredocs into ordinary strings so they print
 /// through the escaping path. ClickHouse applies no escapes inside a heredoc,
 /// so the value is the string's content as-is.
-fn normalize_heredocs(statement: &mut Statement) {
+pub(crate) fn normalize_heredocs(statement: &mut Statement) {
     struct HeredocNormalizer;
     impl VisitorMut for HeredocNormalizer {
         type Break = ();

@@ -16,7 +16,6 @@ export enum Feature {
   SUBSCRIPTION = "SUBSCRIPTION",
   DEPLOYMENT = "DEPLOYMENT",
   SIGNALS = "SIGNALS",
-  BATCH_SIGNALS = "BATCH_SIGNALS",
   SLACK = "SLACK",
   LANDING = "LANDING",
   LAMINAR_CLOUD = "LAMINAR_CLOUD",
@@ -110,10 +109,6 @@ export const isFeatureEnabled = (feature: Feature): boolean => {
   if (feature === Feature.SIGNAL_LLM_PROFILES) {
     // Cloud runs signals on Laminar's own keys; only self-hosted signals pick a profile.
     return process.env.LAMINAR_CLOUD !== "true";
-  }
-
-  if (feature === Feature.BATCH_SIGNALS) {
-    return false;
   }
 
   if (feature === Feature.SEND_EMAIL) {

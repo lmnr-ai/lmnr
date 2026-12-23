@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+
 import { and, asc, desc, eq, gte, ilike, inArray, lte, sql } from "drizzle-orm";
 import { z } from "zod/v4";
 
@@ -23,6 +25,12 @@ import {
   signalTriggers,
 } from "@/lib/db/migrations/schema";
 import { Feature, isFeatureEnabled } from "@/lib/features/features";
+import {
+  fieldLimitProblems,
+  newReservedNameProblems,
+  type SignalField,
+  SignalFieldsSchema,
+} from "@/lib/signals/fields";
 import {
   readSignalSettings,
   type SignalSettings,
@@ -60,7 +68,7 @@ export type Signal = SignalSettings & {
   createdAt: string;
   projectId: string;
   prompt: string;
-  structuredOutput: Record<string, unknown>;
+  fields: SignalField[];
   sampleRate: number | null;
   disabled: boolean;
   /** Both null = run on the server's env-configured LLM (legacy / cloud). */
@@ -104,7 +112,6 @@ const TriggerInputSchema = z.object({
   id: z.guid().optional(),
   conditions: z.array(FilterSchema).min(1, "A trigger must have at least one condition"),
   filters: z.array(FilterSchema).default([]),
-  mode: z.number().int().min(0).max(1).default(0),
 });
 
 type TriggerInput = z.infer<typeof TriggerInputSchema>;
@@ -116,7 +123,7 @@ const CreateSignalSchema = z
     projectId: z.guid(),
     name: z.string().trim().min(1, "Name is required").max(255, { error: "Name must be less than 255 characters" }),
     prompt: z.string(),
-    structuredOutput: z.record(z.string(), z.unknown()),
+    fields: SignalFieldsSchema,
     sampleRate: z.number().int().min(1).max(95).nullable().optional(),
     disabled: z.boolean().optional(),
     ...SignalSettingsPatchSchema.shape,
@@ -135,7 +142,7 @@ const UpdateSignalSchema = z
     id: z.guid(),
     name: z.string().trim().min(1, "Name is required").max(255, { error: "Name must be less than 255 characters" }),
     prompt: z.string(),
-    structuredOutput: z.record(z.string(), z.unknown()),
+    fields: SignalFieldsSchema,
     sampleRate: z.number().int().min(1).max(95).nullable().optional(),
     disabled: z.boolean().optional(),
     ...SignalSettingsPatchSchema.shape,
@@ -200,11 +207,10 @@ async function purgeSignalsFromClickhouse(projectId: string, signalIds: string[]
   }
 }
 
-const toTriggerInput = (row: { id: string; value: unknown; filters: unknown; mode: number }): TriggerInput => ({
+const toTriggerInput = (row: { id: string; value: unknown; filters: unknown }): TriggerInput => ({
   id: row.id,
   conditions: row.value as Filter[],
   filters: (row.filters ?? []) as Filter[],
-  mode: row.mode,
 });
 
 const insertTrigger = async (tx: Transaction, projectId: string, signalId: string, trigger: TriggerInput) => {
@@ -215,7 +221,6 @@ const insertTrigger = async (tx: Transaction, projectId: string, signalId: strin
       signalId,
       value: trigger.conditions,
       filters: trigger.filters,
-      mode: trigger.mode,
     })
     .returning();
   return toTriggerInput(created);
@@ -259,7 +264,6 @@ const syncTriggersInTx = async (
       .set({
         value: trigger.conditions,
         filters: trigger.filters,
-        mode: trigger.mode,
       })
       .where(
         and(
@@ -282,7 +286,6 @@ const newestTrigger = async (tx: Transaction, projectId: string, signalId: strin
     .select({
       value: signalTriggers.value,
       filters: signalTriggers.filters,
-      mode: signalTriggers.mode,
     })
     .from(signalTriggers)
     .where(and(eq(signalTriggers.projectId, projectId), eq(signalTriggers.signalId, signalId)))
@@ -327,7 +330,7 @@ export async function setTemplateSignals(input: z.infer<typeof SetTemplateSignal
           projectId,
           name: template.name,
           prompt: template.prompt,
-          structuredOutputSchema: JSON.parse(template.structuredOutputSchema) as Record<string, unknown>,
+          fields: template.fields,
           metadata: readSignalSettings(template) satisfies SignalMetadata,
         })
         .returning();
@@ -381,10 +384,9 @@ export async function setTemplateSignals(input: z.infer<typeof SetTemplateSignal
         buildSignalDefinition({
           name: template.name,
           prompt: template.prompt,
-          structuredOutputSchema: signal.structuredOutputSchema as Record<string, unknown>,
+          fields: template.fields,
           trigger: DEFAULT_SIGNAL_TRIGGER_VALUE,
           filters: DEFAULT_SIGNAL_TRIGGER_FILTERS,
-          mode: 0,
         })
       );
     }
@@ -623,7 +625,6 @@ export async function getSignal(input: z.infer<typeof GetSignalSchema>) {
       value: signalTriggers.value,
       filters: signalTriggers.filters,
       createdAt: signalTriggers.createdAt,
-      mode: signalTriggers.mode,
     })
     .from(signalTriggers)
     .where(and(eq(signalTriggers.projectId, projectId), eq(signalTriggers.signalId, result.id)))) as {
@@ -631,14 +632,13 @@ export async function getSignal(input: z.infer<typeof GetSignalSchema>) {
     value: Filter[];
     filters: Filter[];
     createdAt: string;
-    mode: number;
   }[];
 
   const metadata = (result.metadata ?? {}) as SignalMetadata;
 
   return {
     ...result,
-    structuredOutput: result.structuredOutputSchema,
+    fields: result.fields as SignalField[],
     sampleRate: metadata.sampleRate ?? null,
     disabled: metadata.disabled ?? false,
     ...readSignalSettings(metadata),
@@ -647,13 +647,15 @@ export async function getSignal(input: z.infer<typeof GetSignalSchema>) {
       conditions: row.value,
       filters: row.filters ?? [],
       createdAt: row.createdAt,
-      mode: row.mode,
     })),
   };
 }
 
 const llmProfileError = (path: string, message: string) =>
   new z.ZodError([{ code: "custom", path: [path], message, input: undefined }]);
+
+const fieldLimitError = (problems: string[]) =>
+  new z.ZodError(problems.map((message) => ({ code: "custom" as const, path: ["fields"], message, input: undefined })));
 
 // drizzle wraps the postgres.js error, which names the violated constraint on `cause`.
 const rethrowDuplicateName = (error: unknown, name: string): never => {
@@ -712,7 +714,7 @@ export async function createSignal(
     projectId,
     name,
     prompt,
-    structuredOutput,
+    fields,
     sampleRate,
     disabled,
     reportsEnabled,
@@ -723,6 +725,9 @@ export async function createSignal(
     llmModel,
   } = CreateSignalSchema.parse(input);
   await assertProjectHasSignals(projectId);
+
+  const fieldProblems = [...fieldLimitProblems(fields), ...newReservedNameProblems(fields)];
+  if (fieldProblems.length > 0) throw fieldLimitError(fieldProblems);
 
   if (requireLlmProfile && llmProfileId === undefined && isFeatureEnabled(Feature.SIGNAL_LLM_PROFILES)) {
     throw llmProfileError("llmProfileId", "Select an LLM profile and a model");
@@ -742,7 +747,7 @@ export async function createSignal(
         projectId,
         name,
         prompt,
-        structuredOutputSchema: structuredOutput,
+        fields,
         metadata,
         ...llmRoute,
       })
@@ -756,7 +761,6 @@ export async function createSignal(
             {
               conditions: DEFAULT_SIGNAL_TRIGGER_VALUE as Filter[],
               filters: DEFAULT_SIGNAL_TRIGGER_FILTERS as Filter[],
-              mode: 1,
             },
           ];
 
@@ -773,10 +777,9 @@ export async function createSignal(
       buildSignalDefinition({
         name,
         prompt,
-        structuredOutputSchema: structuredOutput,
+        fields,
         trigger: newest?.value,
         filters: newest?.filters,
-        mode: newest?.mode,
         sampleRate: metadata.sampleRate,
         disabled: metadata.disabled,
         llmProfileId: llmRoute?.llmProfileId ?? null,
@@ -831,7 +834,7 @@ export async function updateSignal(input: z.infer<typeof UpdateSignalSchema>) {
     id,
     name,
     prompt,
-    structuredOutput,
+    fields,
     sampleRate,
     disabled,
     reportsEnabled,
@@ -849,6 +852,7 @@ export async function updateSignal(input: z.infer<typeof UpdateSignalSchema>) {
     const [existing] = await tx
       .select({
         metadata: signals.metadata,
+        fields: signals.fields,
         llmProfileId: signals.llmProfileId,
         llmModel: signals.llmModel,
       })
@@ -857,6 +861,14 @@ export async function updateSignal(input: z.infer<typeof UpdateSignalSchema>) {
       .for("update");
 
     if (!existing) return undefined;
+
+    // Signals stored before the limits and reserved names may break them: they can still be saved with the same
+    // fields, and a field they already have keeps its name.
+    const fieldProblems = [
+      ...(isDeepStrictEqual(fields, existing.fields) ? [] : fieldLimitProblems(fields)),
+      ...newReservedNameProblems(fields, existing.fields as SignalField[]),
+    ];
+    if (fieldProblems.length > 0) throw fieldLimitError(fieldProblems);
 
     // Merge over stored metadata so omitted fields keep their values — a PUT
     // without `disabled` must not silently re-enable a deactivated signal.
@@ -881,10 +893,9 @@ export async function updateSignal(input: z.infer<typeof UpdateSignalSchema>) {
       buildSignalDefinition({
         name,
         prompt,
-        structuredOutputSchema: structuredOutput,
+        fields,
         trigger: newest?.value,
         filters: newest?.filters,
-        mode: newest?.mode,
         sampleRate: metadata.sampleRate,
         disabled: metadata.disabled,
         llmProfileId: llmRoute?.llmProfileId ?? existing.llmProfileId ?? null,
@@ -897,7 +908,7 @@ export async function updateSignal(input: z.infer<typeof UpdateSignalSchema>) {
       .set({
         name,
         prompt,
-        structuredOutputSchema: structuredOutput,
+        fields,
         metadata,
         ...llmRoute,
         ...(newVersion === null ? {} : { version: newVersion }),

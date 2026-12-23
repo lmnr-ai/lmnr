@@ -5,7 +5,7 @@ import { useCallback } from "react";
 import { Controller, useFormContext } from "react-hook-form";
 
 import templates from "@/components/signals/prompts";
-import { getDefaultSchemaFields, jsonSchemaToSchemaFields } from "@/components/signals/utils";
+import { getDefaultSchemaFields, signalFieldsToSchemaFields } from "@/components/signals/utils";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
@@ -13,7 +13,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { track } from "@/lib/posthog";
 import { NEW_SIGNAL_SETTINGS, readSignalSettings, type SignalSettings } from "@/lib/signals/settings";
-import { cn, tryParseJson } from "@/lib/utils";
+import { cn } from "@/lib/utils";
 
 import AdditionalSettingsSection from "./additional-settings-section";
 import SaveBar from "./save-bar";
@@ -55,11 +55,7 @@ export default function SignalFormFields({
       track("signals", "template_applied", { template: template.name });
       setValue("prompt", template.prompt, { shouldValidate: true });
       applySettings(readSignalSettings(template));
-      const parsedSchema = tryParseJson(template.structuredOutputSchema);
-      if (parsedSchema) {
-        const fields = jsonSchemaToSchemaFields(parsedSchema);
-        setValue("schemaFields", fields, { shouldValidate: true });
-      }
+      setValue("schemaFields", signalFieldsToSchemaFields(template.fields), { shouldValidate: true });
     },
     [setValue, applySettings]
   );

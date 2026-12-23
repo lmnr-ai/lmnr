@@ -96,6 +96,10 @@ const blogMdxComponents = (publicTraceIds: Set<string>): MdxComponents => ({
         return <SharedTraceChip href={props.href as string} label={label} />;
       }
     }
+    // In-page anchors (e.g. to an embedded calculator) stay in the same tab.
+    if (typeof props.href === "string" && props.href.startsWith("#")) {
+      return <a className="text-foreground dark:text-white underline hover:text-primary-text" {...props} />;
+    }
     return (
       <a
         className="text-foreground dark:text-white underline hover:text-primary-text"

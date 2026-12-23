@@ -21,6 +21,10 @@ Frontend lint is oxlint (`frontend/.oxlintrc.json`), format is oxfmt (`frontend/
 
 `ChartConfig` is shared by all chart types but the controls only expose a subset per type — a breakdown picker exists for line charts only (`supportsBreakdown`). Any field whose picker is hidden for the selected type has to be dropped in `reconcileChartConfig` (`components/chart-builder/utils.ts`), not in the setter that happened to change the type: `ChartRendererCore` pivots on `config.breakdown` for every axis chart, so a breakdown surviving a line→bar switch renders a stacked series the user can't see or undo. Reconcile runs on type change, on new result columns, and on persisted-config rehydration, so fixing it there also cleans configs stored by an older build. Derive the control's visibility from the same predicate the reconcile uses.
 
+### `ChartContainer` emits no stylesheet — never build CSS from series names
+
+`ChartConfig` keys (`components/ui/chart.tsx`) are series names: eval score names, eval group values, SQL columns and breakdown values. All of these arrive through the public API or user queries. The stock shadcn `ChartStyle` wrote them into a `<style>` block as `--color-<key>`, and a key containing `}` could inject page-wide CSS, so it was removed along with the `theme` option. Read `config[key].color` (or the palette) directly instead of `var(--color-<key>)`. `tests/chart-container-style.test.ts` guards that no `<style>` is rendered. Never interpolate stored names into `<style>`, `dangerouslySetInnerHTML`, or class strings.
+
 ### `data-icon` is decorative — Button does NOT space its own icons
 
 No CSS rule matches `[data-icon]` and `buttonVariants` has no `gap`, so an icon+label `<Button>` needs `className="gap-2"` (or a margin on the icon) at the call site. Only the `icon={…}` prop form spaces itself. Sizes: `sm` `h-[22px]`, `default` `h-7`, `md` `h-8`, `lg` `h-10`.
@@ -28,6 +32,14 @@ No CSS rule matches `[data-icon]` and `buttonVariants` has no `gap`, so an icon+
 ### Large page headers use `tracking-tight`
 
 An `<h1>` styled `text-2xl font-semibold` also gets `tracking-tight`; at that size the default letter spacing reads loose. Settings-style pages should reuse `SettingsSectionHeader` (`components/settings/settings-section.tsx`), which already applies it (Signal settings tabs in `lmnr-private` render through it too).
+
+### `truncate` needs a width that cannot grow to fit the text
+
+A `truncate` child only cuts off when every ancestor up to a fixed width can shrink. Three places silently grow instead, so a long unbroken string (fine-tuned / gateway model ids) widens the whole panel:
+
+- **Radix `ScrollArea`** wraps children in `display: table; min-width: 100%`. Pass `viewportClassName="[&>div]:block!"` (see `manage-profile-sheet.tsx`, `groups-list/index.tsx`).
+- **Auto-layout `<table>` cells** size to content. Put `w-full max-w-0` on the `<td>` that should take the leftover width (LLM profiles table).
+- **Flex items** keep `min-width: auto`. Add `min-w-0` (and `max-w-full` inside `flex-wrap`) on the item, keep icons `shrink-0`, and put the text in a `truncate` span with a `title`. Radix `SelectItem` wraps text in `ItemText`, so give the item `[&>span]:min-w-0` and the text `block truncate`. Cap `SelectContent` / `DropdownMenuSubContent` with `max-w-md`.
 
 ### One component per file
 
@@ -44,7 +56,7 @@ New tables built on `InfiniteDataTable` MUST follow the split established for tr
 - **`table-contents.tsx`** — `export const XTableContents = memo(function …)`. Owns data fetching (`useInfiniteScroll`, `useRealtime`) and renders `<InfiniteDataTable>`, forwarding `{children}` through to it. This is the component whose re-renders are expensive, so every prop it takes must be memoized upstream and it is wrapped in `memo`.
 - **`table-controls.tsx`** — the toolbar/filter/search/chart JSX (`DataTableFilter`, `AdvancedSearch`, `ViewsToolbar`, `DateRangeFilter`, `RefreshButton`, columns menu, charts). It re-renders freely on filter/search changes; because it's rendered as `children` inside a separate `<div>` in `InfiniteDataTable`, its churn doesn't touch the virtualized rows.
 
-Row/cell memoization lives inside `InfiniteDataTable` (row + cell are `memo`'d with custom comparators) — you get it for free. Your job is only to (a) keep the props you pass into `*TableContents` referentially stable, and (b) keep cell components cheap (see the tooltip rule below). For a heavy custom virtualized list outside the datatable (e.g. the trace-view transcript), apply the same idea: a `memo`'d row component with a hand-written comparator that checks only the fields that row actually reads.
+Row/cell memoization lives inside `InfiniteDataTable` (row + cell are `memo`'d with custom comparators) — you get it for free. Your job is only to (a) keep the props you pass into `*TableContents` referentially stable, and (b) keep cell components cheap (see the tooltip rule below). For a heavy custom virtualized list outside the datatable (e.g. the trajectory view), apply the same idea: a `memo`'d row component with a hand-written comparator that checks only the fields that row actually reads.
 
 ### Tooltips in table cells / hot render paths
 
@@ -145,6 +157,8 @@ try {
 - `ApiError` (`@/lib/api/errors`) → its `status`, not reported to Sentry. Expected failures are thrown from the action as an `ApiError` subclass (`NotFoundError` 404, `AuthorizationError` 401/403, `DashboardError`, `AlertApiError`, …), never matched by message in the route.
 - `ZodError` → 400 with `prettifyError`, not reported (it's the caller's mistake).
 - anything else → 500, captured to Sentry.
+
+**Ids in the body that reference another row** (an alert's `sourceId`, …) are caller input; the route only authorized the path's `projectId`. The action must check that the referenced row belongs to that project before writing it (`NotFoundError` otherwise), and joins that resolve such ids for display must match on `project_id` too, since older rows may predate the check.
 
 ```typescript
 import { apiHandler } from "@/lib/api/api-handler";

@@ -17,9 +17,9 @@ use uuid::Uuid;
 
 use super::{
     OBSERVATIONS_EXCHANGE, OBSERVATIONS_ROUTING_KEY, SPANS_DATA_PLANE_EXCHANGE,
-    SPANS_DATA_PLANE_ROUTING_KEY,
+    SPANS_DATA_PLANE_ROUTING_KEY, SPANS_PII_EXCHANGE, SPANS_PII_ROUTING_KEY,
     dedup::{
-        messages::{MessageDedup, build_message_dedup},
+        messages::{MessageDedup, build_input_dedup, build_output_dedup},
         session::resolve_session,
         tools::{ToolDedup, build_tool_dedup},
     },
@@ -30,27 +30,23 @@ use crate::{
     api::v1::traces::RabbitMqSpanMessage,
     cache::Cache,
     data_plane::get_workspace_deployment,
-    db::{DB, spans::Span, workspaces::DeploymentMode},
+    db::{DB, projects::PiiMode, spans::Span, workspaces::DeploymentMode},
+    env,
     mq::{MessageQueue, MessageQueueTrait, stream::StreamPublisher, utils::mq_max_payload},
     opentelemetry_proto::opentelemetry::proto::collector::trace::v1::{
         ExportTracePartialSuccess, ExportTraceServiceRequest, ExportTraceServiceResponse,
     },
     traces::{
         prompt_hash::{extract_system_message, prompt_hashes},
-        sp_versioning::{
-            producer::{StaticPromptCandidate, publish_static_prompt_candidates},
-            similarity as sp_similarity,
-        },
         span_attributes::{SPAN_AGENT_HASH, SPAN_PROMPT_HASH},
     },
+    utils::limits::get_workspace_info_for_project_id,
 };
 
-/// System prompt of an LLM span with its hashes: the agent identity (`None`
-/// when no defined agent matches, see `agent_versioning::identity`) and the
-/// byte-identity hash (memo key for classification).
+/// System prompt of an LLM span with its agent identity (`None` when no
+/// defined agent matches, see `agent_versioning::identity`).
 struct SystemPromptVerdict {
     agent_hash: Option<String>,
-    full_prompt_hash: String,
     text: String,
 }
 
@@ -61,8 +57,8 @@ struct DedupVerdicts {
     input: Option<MessageDedup>,
     output: Option<MessageDedup>,
     tools: Option<ToolDedup>,
-    /// Present when the span carries a system message — feeds static-part
-    /// regex extraction (LAM-1899).
+    /// Present when the span carries a system message — feeds the span's
+    /// `agent_prompts` row.
     system_prompt: Option<SystemPromptVerdict>,
     user_task: Option<crate::traces::input_extraction::UserTaskCandidate>,
     output_candidate: Option<crate::traces::input_extraction::OutputCandidate>,
@@ -108,7 +104,6 @@ async fn preprocess_for_queue(
             }
             system_prompt = Some(SystemPromptVerdict {
                 agent_hash,
-                full_prompt_hash: sp_similarity::full_prompt_hash(&system_text),
                 text: system_text,
             });
         }
@@ -130,8 +125,8 @@ async fn preprocess_for_queue(
     // Tool dedup runs next so its source attributes are stripped before
     // anything else looks at `raw_attributes`.
     let tools = build_tool_dedup(span, &cache).await;
-    let input = build_message_dedup(span, span.input.as_ref(), &cache).await;
-    let output = build_message_dedup(span, span.output.as_ref(), &cache).await;
+    let input = build_input_dedup(span, &cache).await;
+    let output = build_output_dedup(span, &cache).await;
 
     // Output-candidate capture runs AFTER the output dedup verdict exists —
     // it needs the per-message hashes (`output.hashes`), not the raw
@@ -179,7 +174,6 @@ pub async fn publish_span_messages(
     // Producer-side preprocessing: per-span, sequential rather than parallel
     // because each Redis check is cheap and we don't want to flood Redis with
     // a thundering herd on large batches. Most ingest calls carry 1-N spans.
-    let mut static_prompt_candidates: Vec<StaticPromptCandidate> = Vec::new();
     // (span idx, input candidate, output candidate) for spans carrying
     // either — the input/output extraction passes run after publish.
     let mut extraction_candidates: Vec<(
@@ -211,14 +205,6 @@ pub async fn publish_span_messages(
                 &verdict.text,
                 &tool_text,
             );
-            static_prompt_candidates.push(StaticPromptCandidate {
-                project_id,
-                trace_id: msg.span.trace_id,
-                span_id: msg.span.span_id,
-                agent_hash: verdict.agent_hash,
-                full_prompt_hash: verdict.full_prompt_hash,
-                system_prompt: verdict.text,
-            });
         }
         if verdicts.user_task.is_some() || verdicts.output_candidate.is_some() {
             extraction_candidates.push((idx, verdicts.user_task, verdicts.output_candidate));
@@ -243,6 +229,7 @@ pub async fn publish_span_messages(
 
     match workspace_deployment.mode {
         DeploymentMode::CLOUD => {
+            let pii_lane = uses_pii_lane(&db, &cache, project_id).await;
             // Streams when configured, else the quorum queue. Routing key is the
             // FIRST span's trace_id: a batch from one export call is
             // overwhelmingly single-trace, and keeping the whole batch on one
@@ -250,7 +237,7 @@ pub async fn publish_span_messages(
             // upsert. Splitting per-trace would multiply small records for no
             // gain.
             let stream_published = match spans_stream_publisher.as_ref() {
-                Some(publisher) => {
+                Some(publisher) if !pii_lane => {
                     let key = messages
                         .first()
                         .map(|m| m.span.trace_id.to_string())
@@ -268,10 +255,14 @@ pub async fn publish_span_messages(
                         }
                     }
                 }
-                None => false,
+                _ => false,
             };
 
-            if !stream_published {
+            if pii_lane {
+                queue
+                    .publish(&mq_message, SPANS_PII_EXCHANGE, SPANS_PII_ROUTING_KEY, None)
+                    .await?;
+            } else if !stream_published {
                 queue
                     .publish(
                         &mq_message,
@@ -293,12 +284,6 @@ pub async fn publish_span_messages(
                 .await?;
         }
     }
-
-    // System-prompt versioning candidates ride a separate queue and are
-    // best-effort — only after the span publish succeeded, so a rejected
-    // batch doesn't feed the versioning window with spans that were never
-    // stored.
-    publish_static_prompt_candidates(static_prompt_candidates, cache.clone(), queue.clone()).await;
 
     // Runs after the batch is on the wire so attribute mutation inside the
     // hook can't affect the published payload. Never fails ingestion.
@@ -332,6 +317,23 @@ pub async fn publish_span_messages(
     .await;
 
     Ok(0)
+}
+
+/// Whether a project's spans go to `spans_pii_queue`. Routing only: the
+/// consumer resolves PII modes itself and redacts on either queue, so a span
+/// that lands on the main path (lookup failure, a mode flipped in flight) is
+/// still redacted, just without the isolation.
+async fn uses_pii_lane(db: &Arc<DB>, cache: &Arc<Cache>, project_id: Uuid) -> bool {
+    if !env::mq::PII_SPANS_QUEUE_ENABLED.get() {
+        return false;
+    }
+    match get_workspace_info_for_project_id(db.clone(), cache.clone(), project_id).await {
+        Ok(info) => info.is_some_and(|info| info.settings.pii_mode() != PiiMode::Off),
+        Err(e) => {
+            log::warn!("[SPANS] PII mode lookup for project [{project_id}] failed: {e:#}");
+            false
+        }
+    }
 }
 
 // TODO: Implement partial_success

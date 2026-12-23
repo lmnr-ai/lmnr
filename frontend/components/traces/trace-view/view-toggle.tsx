@@ -1,4 +1,13 @@
-import { ChevronDown, Eye, EyeOff, LayoutTemplate, List, ListTree, type LucideIcon } from "lucide-react";
+import {
+  ChevronDown,
+  Eye,
+  EyeOff,
+  LayoutTemplate,
+  List,
+  ListTree,
+  type LucideIcon,
+  StretchHorizontal,
+} from "lucide-react";
 
 import { Button } from "@/components/ui/button.tsx";
 import {
@@ -9,39 +18,35 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils.ts";
 
-export type ViewTab = "tree" | "transcript" | "custom";
+export type ViewTab = "tree" | "transcript" | "trajectory" | "custom";
 
-const viewOptions: Record<ViewTab, { icon: LucideIcon; label: string }> = {
+export const viewOptions: Record<ViewTab, { icon: LucideIcon; label: string }> = {
   tree: { icon: ListTree, label: "Tree" },
   transcript: { icon: List, label: "Transcript" },
+  trajectory: { icon: StretchHorizontal, label: "Trajectory" },
   custom: { icon: LayoutTemplate, label: "Custom" },
 };
 
-const defaultViewTabs: ViewTab[] = ["tree", "transcript"];
-
-interface ViewToggleProps {
-  tab: ViewTab;
-  onTabChange: (tab: ViewTab) => void;
+interface ViewToggleProps<Tab extends ViewTab> {
+  tab: Tab;
+  onTabChange: (tab: Tab) => void;
   showContent: boolean;
   onToggleContent: () => void;
-  /** Tabs offered in the dropdown. Session surfaces keep the tree/transcript
-   *  default; the trace view adds "custom" (template-rendered trace). */
-  tabs?: ViewTab[];
+  /** Offered in the dropdown. Any other `tab` shows as the first one. */
+  tabs: Tab[];
 }
 
-/** Presentational Tree/Transcript/Custom dropdown + Content eye-toggle. Fully
+/** Presentational view dropdown + Content eye-toggle. Fully
  *  controlled — no store, no analytics. `ViewDropdown` wires it to the
  *  trace-view store; the session control bar wires it to per-trace state. */
-export default function ViewToggle({
+export default function ViewToggle<Tab extends ViewTab>({
   tab,
   onTabChange,
   showContent,
   onToggleContent,
-  tabs = defaultViewTabs,
-}: ViewToggleProps) {
-  const isValidTab = tabs.includes(tab);
-  const displayTab: ViewTab = isValidTab ? tab : "transcript";
-  const currentView = viewOptions[displayTab];
+  tabs,
+}: ViewToggleProps<Tab>) {
+  const currentView = viewOptions[tabs.includes(tab) ? tab : tabs[0]];
   const CurrentIcon = currentView.icon;
   const isTreeView = tab === "tree";
 

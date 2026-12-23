@@ -93,26 +93,6 @@ pub(crate) trait LanguageModelClient: Send + Sync {
         model: &str,
         request: &ProviderRequest,
     ) -> ProviderResult<ProviderResponse>;
-
-    // Batch API — currently has no callers; kept for future batch workloads.
-    #[allow(dead_code)]
-    async fn create_batch(
-        &self,
-        _model: &str,
-        _requests: Vec<ProviderRequestItem>,
-        _display_name: Option<String>,
-    ) -> ProviderResult<ProviderBatchOperation> {
-        Err(ProviderError::NotSupported(
-            "Batch operations are not supported by this provider".to_string(),
-        ))
-    }
-
-    #[allow(dead_code)]
-    async fn get_batch(&self, _batch_name: &str) -> ProviderResult<ProviderBatchOperation> {
-        Err(ProviderError::NotSupported(
-            "Batch operations are not supported by this provider".to_string(),
-        ))
-    }
 }
 
 #[derive(Clone)]
@@ -532,11 +512,9 @@ impl Resolved {
 
     /// Provider clients return errors without logging so direct callers (the
     /// profile "test connection" probe) stay silent; pipeline calls log here.
-    /// Capacity errors we can't act on stay out of error monitoring: 503 is
-    /// `warn`, and flex-tier 429/503 is `debug` since the tier retries and
-    /// falls back to standard on its own.
-    fn log_error(&self, request: &ProviderRequest, e: &ProviderError) {
-        let is_flex = request.service_tier.as_deref() == Some(gemini::FLEX_SERVICE_TIER);
+    /// A 503 is a capacity error we can't act on, so it is a `warn` and stays
+    /// out of error monitoring.
+    fn log_error(&self, e: &ProviderError) {
         let status = match e {
             ProviderError::ApiError { status_code, .. } => Some(*status_code),
             _ => None,
@@ -547,7 +525,6 @@ impl Resolved {
             self.model()
         );
         match status {
-            Some(429 | 503) if is_flex => log::debug!("{msg} [flex]"),
             Some(503) => log::warn!("{msg}"),
             _ => log::error!("{msg}"),
         }
@@ -625,6 +602,20 @@ impl LlmClient {
         Ok((client, resolved.labels()))
     }
 
+    /// `feature`'s own route, workspace then global, with no `default` row and no env
+    /// fallback (`LlmProfileStore::resolve_own_route`). For callers that speak a
+    /// protocol of their own to the route's server (the decision model).
+    #[cfg_attr(not(feature = "signals"), allow(dead_code))]
+    pub(crate) async fn resolve_own_route(
+        &self,
+        feature: LlmFeature,
+        project_id: Option<Uuid>,
+    ) -> ProviderResult<Option<profiles::ResolvedFeature>> {
+        self.profile_store()?
+            .resolve_own_route(feature, project_id)
+            .await
+    }
+
     fn profile_store(&self) -> Result<&Arc<profiles::LlmProfileStore>, ProviderError> {
         self.profiles.as_ref().ok_or_else(|| {
             ProviderError::ConfigError(
@@ -683,7 +674,7 @@ impl LlmClient {
             .client()
             .generate_content(resolved.model(), request)
             .await
-            .inspect_err(|e| resolved.log_error(request, e))
+            .inspect_err(|e| resolved.log_error(e))
     }
 
     /// Resolve the model/provider labels for `request` without firing the
@@ -702,32 +693,5 @@ impl LlmClient {
             Ok(resolved) => resolved.labels(),
             Err(_) => ModelProvider::default(),
         }
-    }
-
-    #[allow(dead_code)]
-    pub async fn create_batch(
-        &self,
-        requests: Vec<ProviderRequestItem>,
-        display_name: Option<String>,
-    ) -> ProviderResult<ProviderBatchOperation> {
-        let route = requests
-            .first()
-            .map(|first| first.request.route.clone())
-            .unwrap_or_default();
-        let resolved = self.resolve_route(&route).await?;
-        resolved
-            .client()
-            .create_batch(resolved.model(), requests, display_name)
-            .await
-    }
-
-    #[allow(dead_code)]
-    pub async fn get_batch(&self, batch_name: &str) -> ProviderResult<ProviderBatchOperation> {
-        // TODO: Implement batch retrieval for all providers
-        let env = self
-            .env_provider
-            .as_ref()
-            .ok_or_else(|| ProviderError::ConfigError("LLM_PROVIDER is unset".to_string()))?;
-        env.client.get_batch(batch_name).await
     }
 }

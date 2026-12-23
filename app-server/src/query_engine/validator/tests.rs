@@ -9,7 +9,7 @@
 
 use super::*;
 
-const SAMPLE_PROJECT_ID: &str = "test-project-123";
+const SAMPLE_PROJECT_ID: &str = "00000000-0000-0000-0000-000000000123";
 
 /// Collapse all runs of ASCII whitespace to a single space and trim, so a
 /// substring assertion is insensitive to the formatter's line breaks / indent.
@@ -24,6 +24,7 @@ fn contains_ws(haystack: &str, needle: &str) -> bool {
 
 fn validate(query: &str) -> Result<String, String> {
     QueryValidator::new()
+        .with_sql_signal(true)
         .validate_and_secure_query(query, SAMPLE_PROJECT_ID, "{}")
         .map(|validated| validated.query)
 }
@@ -214,6 +215,129 @@ fn test_schema_advertised_pg_entity_columns_are_allowlisted() {
 fn test_schema_advertised_columns_are_allowlisted() {
     validate_ok("SELECT spans.events FROM spans");
     validate_ok("SELECT traces.has_browser_session FROM traces");
+}
+
+#[test]
+fn test_validate_trajectories_select() {
+    // Takes `policy` like `traces`, and its start_time bounds.
+    let result = validate_ok(
+        "SELECT trace_id, trajectory FROM trajectories WHERE trace_id = '00000000-0000-0000-0000-000000000001'",
+    );
+    assert!(
+        contains_ws(
+            &result,
+            &format!(
+                "FROM trajectories_v0(project_id = '{SAMPLE_PROJECT_ID}', policy = '{{}}', min_start_time = toDateTime64('1970-01-01 00:00:00', 9), max_start_time = toDateTime64('2099-12-31 00:00:00', 9)) AS trajectories"
+            )
+        ),
+        "got: {result}"
+    );
+}
+
+#[test]
+fn test_trajectories_time_range_query() {
+    let result = validate_ok(
+        "SELECT trace_id FROM trajectories WHERE start_time >= '2024-01-01' AND start_time <= '2024-01-02'",
+    );
+    assert!(
+        contains_ws(
+            &result,
+            &format!(
+                "trajectories_v0(project_id = '{SAMPLE_PROJECT_ID}', policy = '{{}}', min_start_time = toDateTime64('2024-01-01', 9) - INTERVAL 3 HOUR, max_start_time = toDateTime64('2024-01-02', 9) + INTERVAL 3 HOUR) AS trajectories"
+            )
+        ),
+        "got: {result}"
+    );
+}
+
+#[test]
+fn test_trajectories_reject_unknown_column() {
+    let err = validate("SELECT trajectories.input FROM trajectories")
+        .expect_err("input is not a trajectories column");
+    assert!(err.contains("input"), "got: {err}");
+}
+
+fn roles_of(query: &str) -> String {
+    let sql = validate_ok(query);
+    let n = norm(&sql);
+    let start = n.find("roles = ").expect("no roles in output; got: {n}");
+    let after = &n[start + "roles = ".len()..];
+    // An array literal, or a lone `{name: Array(...)}` bind.
+    let close = if after.starts_with('{') { '}' } else { ']' };
+    let end = after.find(close).expect("unterminated roles argument") + 1;
+    after[..end].to_string()
+}
+
+#[test]
+fn test_validate_trajectory_messages_select() {
+    // Takes `policy`, the start_time bounds and `roles`; the WHERE stays as written.
+    let result = validate_ok(
+        "SELECT message FROM trajectory_messages \
+         WHERE trace_id = '00000000-0000-0000-0000-000000000001' AND role IN ('user', 'assistant') \
+         ORDER BY message_index",
+    );
+    assert!(
+        contains_ws(
+            &result,
+            &format!(
+                "FROM trajectory_messages_v0(project_id = '{SAMPLE_PROJECT_ID}', policy = '{{}}', min_start_time = toDateTime64('1970-01-01 00:00:00', 9), max_start_time = toDateTime64('2099-12-31 00:00:00', 9), roles = [toString('user'), toString('assistant')]) AS trajectory_messages"
+            )
+        ),
+        "got: {result}"
+    );
+    assert!(
+        contains_ws(&result, "role IN ('user', 'assistant')"),
+        "got: {result}"
+    );
+}
+
+#[test]
+fn test_trajectory_message_roles_picked_up_from_where() {
+    assert_eq!(
+        roles_of("SELECT message FROM trajectory_messages WHERE role = 'assistant'"),
+        "[toString('assistant')]"
+    );
+    assert_eq!(
+        roles_of(
+            "SELECT m.message FROM trajectory_messages AS m \
+             WHERE m.trace_id IN (SELECT id FROM traces) AND (m.role = 'user' OR m.role = 'assistant')"
+        ),
+        "[toString('user'), toString('assistant')]"
+    );
+    // A lone array bind is the view argument as-is.
+    assert_eq!(
+        roles_of("SELECT message FROM trajectory_messages WHERE role IN {roles: Array(String)}"),
+        "{roles: Array(String)}"
+    );
+}
+
+#[test]
+fn test_trajectory_message_roles_widen_to_sentinel_when_unsafe() {
+    // Each of these wants messages of other roles too, or cannot be proven not to,
+    // so the view must read every role; the WHERE still filters correctly.
+    for q in [
+        "SELECT message FROM trajectory_messages WHERE trace_id = '00000000-0000-0000-0000-000000000001'",
+        "SELECT message FROM trajectory_messages WHERE role != 'tool'",
+        "SELECT message FROM trajectory_messages WHERE role NOT IN ('tool', 'system')",
+        "SELECT message FROM trajectory_messages WHERE role = 'user' OR is_output",
+        "SELECT message FROM trajectory_messages WHERE lower(role) = 'user'",
+        // A per-row column cannot become a scalar view argument.
+        "SELECT message FROM trajectory_messages WHERE role = message",
+        // Another relation's role must not be borrowed.
+        "SELECT m.message FROM trajectory_messages AS m WHERE other.role = 'user'",
+    ] {
+        assert_eq!(roles_of(q), "[]", "should have widened, query: {q}");
+    }
+}
+
+#[test]
+fn test_trajectory_message_roles_cannot_be_passed_by_user() {
+    validate(&format!(
+        "SELECT message FROM trajectory_messages_v0(project_id = '{SAMPLE_PROJECT_ID}', roles = ['user'])"
+    ))
+    .expect_err("_v0 view functions must not be callable directly");
+    validate("SELECT message FROM trajectory_messages(roles = ['user'])")
+        .expect_err("an allowlisted table must not be usable as a table function");
 }
 
 /// `trace_outputs` exposes `start_time`, not `updated_at`. The allowlist used to
@@ -576,6 +700,103 @@ fn test_signal_ids_widen_to_sentinel_when_unsafe() {
     }
 }
 
+/// The `cluster_ids` argument the rewriter passed to `signal_events_v0`.
+fn cluster_ids_of(query: &str) -> String {
+    let n = norm(&validate_ok(query));
+    let start =
+        n.find("cluster_ids = ").expect("no cluster_ids in output") + "cluster_ids = ".len();
+    let end = n[start..].find(") AS").expect("unterminated view call");
+    n[start..start + end].to_string()
+}
+
+const CLUSTER_A: &str = "0195b6e0-0000-7000-8000-00000000000a";
+const CLUSTER_B: &str = "0195b6e0-0000-7000-8000-00000000000b";
+
+#[test]
+fn test_cluster_ids_picked_up_from_where() {
+    let a = format!("toUUID('{CLUSTER_A}')");
+    let b = format!("toUUID('{CLUSTER_B}')");
+    for (q, expected) in [
+        (
+            format!("SELECT id FROM signal_events WHERE has(leaf_clusters, '{CLUSTER_A}')"),
+            format!("[{a}]"),
+        ),
+        (
+            format!(
+                "SELECT id FROM signal_events e \
+                 WHERE e.signal_id = {{signalId: UUID}} AND has(e.clusters, '{CLUSTER_A}')"
+            ),
+            format!("[{a}]"),
+        ),
+        (
+            format!(
+                "SELECT id FROM signal_events WHERE hasAny(clusters, ['{CLUSTER_A}', '{CLUSTER_B}'])"
+            ),
+            format!("[{a}, {b}]"),
+        ),
+        (
+            format!(
+                "SELECT id FROM signal_events \
+                 WHERE has(clusters, '{CLUSTER_A}') OR has(leaf_clusters, '{CLUSTER_B}')"
+            ),
+            format!("[{a}, {b}]"),
+        ),
+        // The Events table's and the cluster histogram's own shapes.
+        (
+            "SELECT id FROM signal_events WHERE hasAny(clusters, {clusterIds:Array(UUID)})"
+                .to_string(),
+            "{clusterIds: Array(UUID)}".to_string(),
+        ),
+        (
+            "SELECT id FROM signal_events WHERE has(leaf_clusters, {clusterId: UUID})".to_string(),
+            "[toUUID({clusterId: UUID})]".to_string(),
+        ),
+    ] {
+        assert_eq!(cluster_ids_of(&q), expected, "query: {q}");
+    }
+}
+
+#[test]
+fn test_cluster_ids_widen_to_sentinel_when_unsafe() {
+    for q in [
+        "SELECT id FROM signal_events WHERE signal_id = {signalId: UUID}".to_string(),
+        // Events outside the cluster are exactly what these select.
+        format!("SELECT id FROM signal_events WHERE NOT has(clusters, '{CLUSTER_A}')"),
+        format!("SELECT id FROM signal_events WHERE has(clusters, '{CLUSTER_A}') = 0"),
+        format!("SELECT id FROM signal_events WHERE has(clusters, '{CLUSTER_A}') OR severity > 1"),
+        // `outsideShownClustersCondition`: a subquery is never hoisted.
+        "SELECT id FROM signal_events WHERE NOT hasAny(leaf_clusters, (SELECT groupArray(id) FROM clusters))"
+            .to_string(),
+        "SELECT id FROM signal_events WHERE hasAny(clusters, (SELECT groupArray(id) FROM clusters))"
+            .to_string(),
+        // Another relation's column, a per-row value, or a non-cluster array.
+        format!(
+            "SELECT e.id FROM signal_events e JOIN signal_events o ON o.trace_id = e.trace_id \
+             WHERE has(o.clusters, '{CLUSTER_A}')"
+        ),
+        "SELECT id FROM signal_events WHERE has(clusters, trace_id)".to_string(),
+        format!("SELECT id FROM signal_events WHERE has(cluster_details, '{CLUSTER_A}')"),
+        format!("SELECT id FROM signal_events WHERE hasAll(clusters, ['{CLUSTER_A}'])"),
+        "SELECT id FROM signal_events WHERE hasAny(clusters, [])".to_string(),
+    ] {
+        assert_eq!(cluster_ids_of(&q), "[]", "should have widened, query: {q}");
+    }
+}
+
+#[test]
+fn test_cluster_ids_only_on_signal_events() {
+    let result = validate_ok(&format!(
+        "SELECT id FROM signal_events_all WHERE has(clusters, '{CLUSTER_A}')"
+    ));
+    assert!(!result.contains("cluster_ids"), "got: {result}");
+    assert!(result.contains("signal_events_all_v0("), "got: {result}");
+    validate(
+        "SELECT id FROM signal_events_v0(project_id = '00000000-0000-0000-0000-000000000000', \
+         signal_ids = [], cluster_ids = [])",
+    )
+    .expect_err("_v0 view functions must not be callable directly");
+}
+
 #[test]
 fn test_signal_ids_cannot_be_passed_by_user() {
     // The rewriter is the only thing that may set signal_ids.
@@ -630,6 +851,19 @@ fn test_reject_write_operations() {
 fn test_reject_unknown_table() {
     let err = validate("SELECT * FROM unknown_table").expect_err("should reject unknown table");
     assert!(err.contains("not allowed"), "got: {err}");
+}
+
+/// Raw trajectory storage applies no access policy (no PII masking), so the
+/// editor must never reach it.
+#[test]
+fn test_reject_trajectory_tables() {
+    for query in [
+        "SELECT * FROM trajectory_content",
+        "SELECT * FROM default.trajectory_content",
+    ] {
+        let err = validate(query).expect_err(query);
+        assert!(err.contains("not allowed"), "{query}: {err}");
+    }
 }
 
 #[test]
@@ -981,7 +1215,9 @@ fn test_multiple_tables_in_join() {
     assert!(
         contains_ws(
             &result,
-            &format!("signal_events_v0(project_id = '{SAMPLE_PROJECT_ID}', signal_ids = []) AS se")
+            &format!(
+                "signal_events_v0(project_id = '{SAMPLE_PROJECT_ID}', signal_ids = [], cluster_ids = []) AS se"
+            )
         ),
         "got: {result}"
     );
@@ -1417,7 +1653,7 @@ fn test_array_join_column_not_rewritten() {
             &result,
             &format!(
                 "FROM signal_events_v0(project_id = '{SAMPLE_PROJECT_ID}', \
-                 signal_ids = [toUUID({{signalId: UUID}})]) AS signal_events"
+                 signal_ids = [toUUID({{signalId: UUID}})], cluster_ids = []) AS signal_events"
             )
         ),
         "got: {result}"
@@ -1542,7 +1778,7 @@ fn test_full_clusters_emerging_query() {
             &result,
             &format!(
                 "FROM signal_events_v0(project_id = '{SAMPLE_PROJECT_ID}', \
-                 signal_ids = [toUUID({{signalId: UUID}})]) AS signal_events"
+                 signal_ids = [toUUID({{signalId: UUID}})], cluster_ids = []) AS signal_events"
             )
         ),
         "got: {result}"
@@ -2475,6 +2711,28 @@ fn test_policy_reaches_every_spans_and_traces_reference() {
 }
 
 #[test]
+fn test_policy_reaches_trajectories() {
+    let result = validate_with_policy(
+        "SELECT j.trajectory FROM trajectories j WHERE j.trace_id IN (SELECT id FROM traces)",
+        r#"{"maskPii":true}"#,
+    );
+    assert!(
+        contains_ws(
+            &result,
+            &format!(
+                "trajectories_v0(project_id = '{SAMPLE_PROJECT_ID}', policy = '{{\"maskPii\":true}}', min_start_time = toDateTime64('1970-01-01 00:00:00', 9), max_start_time = toDateTime64('2099-12-31 00:00:00', 9)) AS j"
+            )
+        ),
+        "got: {result}"
+    );
+    assert_eq!(
+        result.matches(r#"policy = '{"maskPii":true}'"#).count(),
+        2,
+        "got: {result}"
+    );
+}
+
+#[test]
 fn test_policy_is_not_passed_to_v0_views() {
     let result = validate_with_policy(
         "SELECT se.id FROM signal_events se JOIN trace_outputs o ON se.trace_id = o.trace_id",
@@ -2484,7 +2742,9 @@ fn test_policy_is_not_passed_to_v0_views() {
     assert!(
         contains_ws(
             &result,
-            &format!("signal_events_v0(project_id = '{SAMPLE_PROJECT_ID}', signal_ids = []) AS se")
+            &format!(
+                "signal_events_v0(project_id = '{SAMPLE_PROJECT_ID}', signal_ids = [], cluster_ids = []) AS se"
+            )
         ),
         "got: {result}"
     );
@@ -2880,7 +3140,7 @@ fn test_subquery_is_never_hoisted_into_view_arguments() {
     assert!(
         contains_ws(
             &result,
-            "(SELECT max(start_time) FROM spans_v1(project_id = 'test-project-123'"
+            "(SELECT max(start_time) FROM spans_v1(project_id = '00000000-0000-0000-0000-000000000123'"
         ),
         "got: {result}"
     );
@@ -2890,12 +3150,18 @@ fn test_subquery_is_never_hoisted_into_view_arguments() {
 fn post_rewrite(sql: &str, tables: &[&str]) -> Result<(), String> {
     let statement = parse_clickhouse_sql(sql).unwrap().remove(0);
     let tables = tables.iter().map(|t| t.to_string()).collect();
-    QueryValidator::new().validate_post_rewrite(&statement, SAMPLE_PROJECT_ID, &tables)
+    QueryValidator::new().validate_post_rewrite(
+        &statement,
+        SAMPLE_PROJECT_ID,
+        &tables,
+        &HashSet::new(),
+    )
 }
 
 #[test]
 fn test_post_rewrite_accepts_only_views_scoped_to_this_project() {
-    let scoped = "spans_v1(project_id = 'test-project-123', policy = '{}') AS spans";
+    let scoped =
+        "spans_v1(project_id = '00000000-0000-0000-0000-000000000123', policy = '{}') AS spans";
     assert!(post_rewrite(&format!("SELECT 1 FROM {scoped}"), &["spans"]).is_ok());
     assert!(
         post_rewrite(
@@ -2919,13 +3185,13 @@ fn test_post_rewrite_accepts_only_views_scoped_to_this_project() {
         "SELECT 1 FROM default.spans".to_string(),
         // Another tenant's project id.
         "SELECT 1 FROM spans_v1(project_id = 'other', policy = '{}') AS spans".to_string(),
-        "SELECT 1 FROM spans_v1(policy = '{}', project_id = 'test-project-123')".to_string(),
+        "SELECT 1 FROM spans_v1(policy = '{}', project_id = '00000000-0000-0000-0000-000000000123')".to_string(),
         // A view for a table the validator never saw.
-        "SELECT 1 FROM traces_v1(project_id = 'test-project-123') AS t".to_string(),
+        "SELECT 1 FROM traces_v1(project_id = '00000000-0000-0000-0000-000000000123') AS t".to_string(),
         "SELECT 1 FROM numbers(10)".to_string(),
         // A table hidden inside the arguments of a view or an ARRAY JOIN.
         format!(
-            "SELECT 1 FROM spans_v1(project_id = 'test-project-123', \
+            "SELECT 1 FROM spans_v1(project_id = '00000000-0000-0000-0000-000000000123', \
              x = (SELECT count() FROM spans)) AS s"
         ),
         format!(
@@ -3475,4 +3741,428 @@ fn test_new_syntax_forms_print_and_parse_back_identically() {
         parsed.truncate(1);
         assert_eq!(statement_sql(&mut parsed[0]), printed);
     }
+}
+
+// ----------------------------------------------------------------------------
+// signal(question, type)
+// ----------------------------------------------------------------------------
+
+const OTHER_PROJECT_ID: &str = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+
+fn frustrated() -> signal::Question {
+    signal::Question::new("Is the user frustrated?", signal::AnswerType::Bool)
+}
+
+/// The answer key `project`'s answers to "Is the user frustrated?" are saved under.
+fn frustrated_key(project: &str) -> String {
+    signal::AnswerSecret::for_tests().key(Uuid::parse_str(project).unwrap(), &frustrated())
+}
+
+#[test]
+fn test_signal_becomes_a_scoped_answer_lookup() {
+    let result = validate_ok(
+        "SELECT id, signal('Is the user frustrated?', 'bool') AS frustrated FROM traces \
+         WHERE start_time > now() - INTERVAL 1 DAY",
+    );
+    let key = frustrated_key(SAMPLE_PROJECT_ID);
+    assert!(contains_ws(
+        &result,
+        &format!(
+            "JSONExtract(dictGetOrNull('trace_answers_dict', 'value', ('{key}', traces.id)), \
+             'Nullable(Bool)') AS frustrated"
+        )
+    ));
+    assert!(contains_ws(
+        &result,
+        &format!("traces_v1(project_id = '{SAMPLE_PROJECT_ID}'")
+    ));
+}
+
+#[test]
+fn test_an_unaliased_signal_column_is_named_after_its_sql() {
+    let key = frustrated_key(SAMPLE_PROJECT_ID);
+    for (query, name) in [
+        (
+            "SELECT signal('Is the user frustrated?', 'bool') FROM traces",
+            "signal('Is the user frustrated?', 'bool')",
+        ),
+        (
+            "SELECT id, coalesce(signal('Is the user frustrated?', 'bool'), false) FROM traces",
+            "coalesce(signal('Is the user frustrated?', 'bool'), false)",
+        ),
+        // An outer `SELECT *` shows the subquery's names.
+        (
+            "SELECT * FROM (SELECT id, signal('Is the user frustrated?', 'bool') FROM traces)",
+            "signal('Is the user frustrated?', 'bool')",
+        ),
+    ] {
+        let result = validate_ok(query);
+        assert!(
+            contains_ws(&result, &format!(") AS `{name}`")),
+            "{query}\n{result}"
+        );
+        // The key is only in the lookup, never in a column name.
+        assert_eq!(result.matches(&key).count(), 1, "{result}");
+    }
+
+    let result = validate_ok(
+        "SELECT signal('Is the user frustrated?', 'bool') AS frustrated, id FROM traces",
+    );
+    assert!(
+        contains_ws(&result, "'Nullable(Bool)') AS frustrated"),
+        "{result}"
+    );
+    assert!(!result.contains('`'), "{result}");
+}
+
+/// A generated name holds an answer, so the asking query's other clauses can't use it, as
+/// with any alias of one: a quoted reference would otherwise reach the answer in `skip`.
+#[test]
+fn test_a_generated_column_name_counts_as_an_answer() {
+    for query in [
+        "SELECT id, signal('Is the user frustrated?', 'bool') FROM traces \
+         WHERE `signal('Is the user frustrated?', 'bool')`",
+        "SELECT id, signal('Is the user frustrated?', 'bool') FROM traces \
+         ORDER BY `signal('Is the user frustrated?', 'bool')` LIMIT 5",
+        "SELECT id, signal('Is the user frustrated?', 'bool'), \
+         NOT `signal('Is the user frustrated?', 'bool')` AS calm FROM traces WHERE calm",
+    ] {
+        let err = validate(query).unwrap_err();
+        assert!(err.contains("can't use the answers"), "{query}: {err}");
+    }
+    // Wrapping the query is the way to filter by it.
+    validate_ok(
+        "SELECT * FROM (SELECT id, signal('Is the user frustrated?', 'bool') FROM traces) \
+         WHERE `signal('Is the user frustrated?', 'bool')`",
+    );
+}
+
+/// The limit is in characters, as the error says, not UTF-8 bytes.
+#[test]
+fn test_a_signal_question_is_limited_in_characters() {
+    let ask =
+        |question: &str| validate(&format!("SELECT signal('{question}', 'bool') FROM traces"));
+    // 2,000 characters, 4,000 bytes.
+    assert!(ask(&"é".repeat(2_000)).is_ok());
+    let err = ask(&"é".repeat(2_001)).unwrap_err();
+    assert!(err.contains("1 to 2000 characters"), "{err}");
+}
+
+#[test]
+fn test_a_generated_column_name_names_one_column() {
+    for query in [
+        "SELECT signal('Is the user frustrated?', 'bool'), \
+         id AS `signal('Is the user frustrated?', 'bool')` FROM traces",
+        // Two questions whose names only differ by a character the name replaces.
+        "SELECT signal('a\\\\b', 'bool'), signal('a/b', 'bool') FROM traces",
+    ] {
+        let err = validate(query).unwrap_err();
+        assert!(
+            err.contains("another column has that name"),
+            "{query}: {err}"
+        );
+    }
+    // The same call twice is one column, as ClickHouse names it.
+    validate_ok(
+        "SELECT signal('Is the user frustrated?', 'bool'), \
+         signal('Is the user frustrated?', 'bool') FROM traces",
+    );
+}
+
+/// The name comes from text the user wrote and is added after validation: it must print and
+/// re-parse as the same identifier whatever the question holds.
+#[test]
+fn test_a_signal_column_name_never_needs_escaping() {
+    let result = validate_ok(
+        "SELECT signal('Uses `tick`` or a \\\\ path?\nOr \\'quotes\\'', 'bool') FROM traces",
+    );
+    let alias = result
+        .rsplit_once(" AS `")
+        .and_then(|(_, rest)| rest.split_once("` FROM"))
+        .map(|(alias, _)| alias)
+        .unwrap_or_else(|| panic!("{result}"));
+    assert!(
+        alias.starts_with("signal('Uses 'tick'' or a / path?"),
+        "{alias}"
+    );
+    assert!(!alias.contains(['`', '\\', '\n']), "{alias}");
+}
+
+#[test]
+fn test_answer_keys_are_secret_per_project_and_question() {
+    let key = frustrated_key(SAMPLE_PROJECT_ID);
+    assert_eq!(key.len(), 64);
+    assert!(key.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert_eq!(key, frustrated_key(SAMPLE_PROJECT_ID));
+    assert_ne!(key, frustrated_key(OTHER_PROJECT_ID));
+    // Neither the project id nor the question hash is in it, or anywhere in the lookup.
+    let result = validate_ok("SELECT signal('Is the user frustrated?', 'bool') FROM traces");
+    let lookup = &result[..result.find("FROM").unwrap()];
+    assert!(!lookup.contains(SAMPLE_PROJECT_ID), "{lookup}");
+    assert!(!lookup.contains(&frustrated().hash), "{lookup}");
+    assert!(!lookup.contains("toUUID"), "{lookup}");
+    let question = signal::Question::new("Is the user frustrated?", signal::AnswerType::String);
+    let project = Uuid::parse_str(SAMPLE_PROJECT_ID).unwrap();
+    assert_ne!(
+        key,
+        signal::AnswerSecret::for_tests().key(project, &question)
+    );
+}
+
+/// A query can redefine `toUUID` or `tuple` with a `WITH` lambda, or name a lambda parameter
+/// `traces`. The key is a secret literal, so redefining `toUUID` changes nothing, and the
+/// other two forms are rejected.
+#[test]
+fn test_signal_lookups_cannot_be_pointed_at_another_project() {
+    let other_trace = "11111111-2222-3333-4444-555555555555";
+    let err = validate(&format!(
+        "WITH p -> CAST('{OTHER_PROJECT_ID}' AS UUID) AS toUUID \
+         SELECT arrayMap(traces -> signal('Is the user frustrated?', 'bool'), \
+         CAST([tuple('{other_trace}')] AS Array(Tuple(id UUID)))) AS answer FROM traces"
+    ))
+    .unwrap_err();
+    assert!(err.contains("lambda"), "{err}");
+
+    let result = validate_ok(&format!(
+        "WITH (x -> CAST('{OTHER_PROJECT_ID}', 'UUID')) AS toUUID \
+         SELECT id, signal('Is the user frustrated?', 'bool') AS f FROM traces"
+    ));
+    let key = frustrated_key(SAMPLE_PROJECT_ID);
+    assert!(
+        contains_ws(&result, &format!("('{key}', traces.id)")),
+        "{result}"
+    );
+    assert!(!result.contains(&frustrated_key(OTHER_PROJECT_ID)));
+
+    let err = validate(&format!(
+        "WITH (a, b) -> CAST('({OTHER_PROJECT_ID}, x, {other_trace})', \
+         'Tuple(UUID, String, UUID)') AS tuple \
+         SELECT id, signal('Is the user frustrated?', 'bool') AS f FROM traces"
+    ))
+    .unwrap_err();
+    assert!(err.contains("names something tuple"), "{err}");
+}
+
+#[test]
+fn test_signal_rejects_names_that_shadow_its_trace_id() {
+    for query in [
+        "WITH CAST(tuple(toUUID('00000000-0000-0000-0000-000000000001')), 'Tuple(id UUID)') AS t \
+         SELECT signal('q', 'bool') FROM traces t",
+        "SELECT 1 AS traces, signal('q', 'bool') FROM traces",
+        "SELECT signal('q', 'bool') AS T FROM traces t",
+        "SELECT arrayMap(t -> t, [1]) AS a, signal('q', 'bool') FROM traces t",
+        "SELECT * FROM (SELECT signal('q', 'bool') AS f FROM traces t) \
+         WHERE f AND arrayExists(t -> t > 0, [1])",
+        "WITH t AS (SELECT 1) SELECT * FROM (SELECT signal('q', 'bool') AS f FROM traces t)",
+    ] {
+        let err = validate(query).expect_err(query);
+        assert!(
+            err.contains("nothing else in the query may be named"),
+            "{query}: {err}"
+        );
+    }
+    // A `tuple` lambda keeps the project's own key but picks the trace (`(key, t.id)` calls it).
+    for query in [
+        "WITH (a, b) -> CAST(a, 'Tuple(String, UUID)') AS tuple \
+         SELECT signal('q', 'bool') FROM traces",
+        "WITH (a, b) -> CAST(a, 'Tuple(String, UUID)') AS TUPLE \
+         SELECT * FROM (SELECT signal('q', 'bool') FROM traces)",
+        "WITH x -> x AS JSONExtract SELECT signal('q', 'bool') FROM traces",
+        "SELECT * FROM (SELECT signal('q', 'bool') AS f FROM traces) WHERE f \
+         AND arrayExists(isNotNull -> 1, [1])",
+    ] {
+        let err = validate(query).expect_err(query);
+        assert!(err.contains("names something"), "{query}: {err}");
+    }
+    for query in [
+        "SELECT arrayMap(x -> signal('q', 'bool'), [1]) FROM traces",
+        "SELECT * FROM (SELECT arrayMap(x -> signal('q', 'bool'), [1]) AS a FROM traces)",
+    ] {
+        let err = validate(query).expect_err(query);
+        assert!(err.contains("inside a lambda"), "{query}: {err}");
+    }
+    for query in [
+        "SELECT * FROM (SELECT id, signal('q', 'bool') AS f FROM traces t) t WHERE f",
+        "WITH x -> x + 1 AS inc SELECT signal('q', 'bool'), inc(1) FROM traces",
+        "SELECT arrayMap(x -> x, [1]), signal('q', 'bool') FROM traces t",
+        "SELECT id AS t_id, signal('q', 'bool') FROM traces t",
+    ] {
+        validate_ok(query);
+    }
+}
+
+#[test]
+fn test_signal_uses_the_traces_alias_of_its_query() {
+    let result = validate_ok(
+        "SELECT c, count() FROM (SELECT signal('Category?', ['refund', 'complaint']) AS c, \
+         signal('Is the user frustrated?', 'bool') AS f, signal('Summary', 'string') AS s \
+         FROM traces AS t) WHERE f GROUP BY c ORDER BY any(s)",
+    );
+    assert_eq!(norm(&result).matches("dictGetOrNull").count(), 3);
+    assert_eq!(norm(&result).matches("t.id))").count(), 3);
+    assert!(contains_ws(&result, "'Nullable(String)'"));
+    assert!(!result.contains("signal("));
+}
+
+#[test]
+fn test_signal_with_a_limit_orders_by_the_trace_id_last() {
+    let result = validate_ok(
+        "SELECT id, signal('q', 'bool') AS f FROM traces AS t ORDER BY start_time DESC LIMIT 10",
+    );
+    assert!(contains_ws(
+        &result,
+        "ORDER BY start_time DESC, t.id LIMIT 10"
+    ));
+    let result = validate_ok("SELECT signal('q', 'bool') FROM traces LIMIT 10");
+    assert!(contains_ws(&result, "ORDER BY traces.id LIMIT 10"));
+
+    // No limit, an aggregating query, or no signal(): the order is left alone.
+    for query in [
+        "SELECT signal('q', 'bool') FROM traces ORDER BY start_time",
+        "SELECT f, count() FROM (SELECT signal('q', 'bool') AS f FROM traces) GROUP BY f LIMIT 3",
+        "SELECT id FROM traces ORDER BY start_time LIMIT 10",
+    ] {
+        let result = norm(&validate_ok(query));
+        assert!(
+            !result.contains("traces.id LIMIT")
+                && !result.ends_with("start_time, traces.id")
+                && !result.contains("ORDER BY traces.id"),
+            "{query}: {result}"
+        );
+    }
+}
+
+#[test]
+fn test_signal_in_a_cte_is_read_by_the_outer_query() {
+    let result = validate_ok(
+        "WITH asked AS (SELECT id, signal('q', 'bool') AS f FROM traces LIMIT 10) \
+         SELECT * FROM asked WHERE f OR id = toUUID('00000000-0000-0000-0000-0000000000aa') \
+         ORDER BY f LIMIT 5",
+    );
+    assert!(contains_ws(&result, "ORDER BY traces.id LIMIT 10)"));
+    assert_eq!(norm(&result).matches("dictGetOrNull").count(), 1);
+    assert!(contains_ws(&result, "ORDER BY f LIMIT 5"));
+}
+
+#[test]
+fn test_signal_question_hash_depends_on_text_and_type() {
+    let a = signal::Question::new(" Is the user frustrated? ", signal::AnswerType::Bool);
+    let b = signal::Question::new("Is the user frustrated?", signal::AnswerType::Bool);
+    let c = signal::Question::new("Is the user frustrated?", signal::AnswerType::String);
+    assert_eq!(a.hash, b.hash);
+    assert_ne!(b.hash, c.hash);
+    assert_eq!(a.hash.len(), 64);
+}
+
+#[test]
+fn test_signal_score_is_a_range_from_zero() {
+    let result =
+        validate_ok("SELECT signal('How frustrated? 0 calm, 5 angry', [0, 5]) FROM traces");
+    assert!(contains_ws(&result, "traces.id)), 'Nullable(UInt8)')"));
+    let score = |max| signal::Question::new("q", signal::AnswerType::Score { max }).hash;
+    let number = signal::Question::new("q", signal::AnswerType::Number).hash;
+    assert_ne!(score(5), score(3));
+    assert_ne!(score(5), number);
+}
+
+#[test]
+fn test_signal_is_rejected_where_the_feature_is_off() {
+    let validator = QueryValidator::new().with_sql_signal(false);
+    for query in [
+        "SELECT id, signal('q', 'bool') FROM traces",
+        "SELECT id FROM traces WHERE __lmnr_answered('q', 'bool')",
+    ] {
+        let err = validator
+            .validate_and_secure_query(query, SAMPLE_PROJECT_ID, "{}")
+            .unwrap_err();
+        assert!(err.contains("not available"), "{query}: {err}");
+    }
+    assert!(
+        validator
+            .validate_and_secure_query("SELECT id FROM traces", SAMPLE_PROJECT_ID, "{}")
+            .is_ok()
+    );
+}
+
+#[test]
+fn test_signal_outside_a_traces_query_is_rejected() {
+    for query in [
+        "SELECT signal('q', 'bool') FROM spans",
+        "SELECT signal('q', 'bool') FROM traces JOIN spans ON spans.trace_id = traces.id",
+        "SELECT id FROM traces WHERE id IN (SELECT trace_id FROM spans WHERE signal('q', 'bool'))",
+        "SELECT signal('q', 'bool')",
+    ] {
+        let err = validate(query).expect_err(query);
+        assert!(err.contains("FROM traces"), "{query}: {err}");
+    }
+}
+
+#[test]
+fn test_signal_in_a_traces_subquery_is_scoped_to_it() {
+    let result = validate_ok(
+        "SELECT count() FROM (SELECT id, signal('q', 'number') AS n FROM traces) WHERE n > 1",
+    );
+    assert!(contains_ws(
+        &result,
+        "traces.id)), 'Nullable(Float64)') AS n"
+    ));
+}
+
+#[test]
+fn test_signal_arguments_must_be_literals_of_a_known_type() {
+    for query in [
+        "SELECT signal(name, 'bool') FROM traces",
+        "SELECT signal('q') FROM traces",
+        "SELECT signal('q', 'date') FROM traces",
+        "SELECT signal('q', ['only']) FROM traces",
+        "SELECT signal('q', ['a', 'a']) FROM traces",
+        "SELECT signal('', 'bool') FROM traces",
+        "SELECT signal('q', [1, 5]) FROM traces",
+        "SELECT signal('q', [0, 6]) FROM traces",
+        "SELECT signal('q', [0, 0]) FROM traces",
+        "SELECT signal('q', [0, 1, 2]) FROM traces",
+        "SELECT signal('q', [0, 2.5]) FROM traces",
+        "SELECT signal('q', [0, 'a']) FROM traces",
+    ] {
+        assert!(validate(query).is_err(), "{query} should be rejected");
+    }
+}
+
+#[test]
+fn test_user_written_answer_lookup_is_still_blocked() {
+    let key = frustrated_key(SAMPLE_PROJECT_ID);
+    let err = validate(&format!(
+        "SELECT dictGetOrNull('trace_answers_dict', 'value', ('{key}', traces.id)) FROM traces"
+    ))
+    .unwrap_err();
+    assert!(err.contains("dictgetornull"), "{err}");
+}
+
+#[test]
+fn test_only_lookups_the_rewrite_made_pass_the_post_rewrite_scan() {
+    let lookup = |key: &str| {
+        parse_clickhouse_sql(&format!(
+            "SELECT dictGetOrNull('trace_answers_dict', 'value', ('{key}', t.id))"
+        ))
+        .unwrap()
+        .remove(0)
+    };
+    let key = frustrated_key(SAMPLE_PROJECT_ID);
+    let made = HashSet::from([key.clone()]);
+    let validator = QueryValidator::new();
+    let scan = |statement: &Statement| {
+        validator.validate_post_rewrite(statement, SAMPLE_PROJECT_ID, &BTreeSet::new(), &made)
+    };
+    assert!(scan(&lookup(&key)).is_ok());
+    let err = scan(&lookup(&frustrated_key(OTHER_PROJECT_ID))).unwrap_err();
+    assert!(err.contains("dictgetornull"), "{err}");
+    // The old key shape, by project id and question hash.
+    let old = parse_clickhouse_sql(&format!(
+        "SELECT dictGetOrNull('trace_answers_dict', 'value', \
+         (toUUID('{SAMPLE_PROJECT_ID}'), '{}', t.id))",
+        frustrated().hash
+    ))
+    .unwrap()
+    .remove(0);
+    assert!(scan(&old).unwrap_err().contains("dictgetornull"));
 }

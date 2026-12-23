@@ -249,10 +249,9 @@ fn select_entries(
     let mut total_bytes = 0usize;
 
     for row in rows {
-        if let Ok(input) = serde_json::from_str::<Value>(&row.input)
+        if let Some(hash) = row_input_hash(row)
             && let Some(response) = resolve_response(row)
         {
-            let hash = debug_input_hash(&input);
             if !seen.contains(&hash) {
                 let bytes = serde_json::to_string(&response).map_or(0, |s| s.len());
                 // Span ceiling is a hard stop.
@@ -290,6 +289,18 @@ fn select_entries(
     }
 
     (entries, SelectionOutcome::Exhausted)
+}
+
+/// The replay key of a span's input as the SDK sent it: the producer's stamp
+/// when turn normalisation changed the stored input, else the hash of the
+/// stored input, which is then the input as sent up to key order.
+fn row_input_hash(row: &DebugCacheSpanRow) -> Option<String> {
+    if !row.debug_input_hash.is_empty() {
+        return Some(row.debug_input_hash.clone());
+    }
+    serde_json::from_str::<Value>(&row.input)
+        .ok()
+        .map(|input| debug_input_hash(&input))
 }
 
 /// Page a trace's LLM/CACHED spans in `start_time` ASC order, re-running the pure

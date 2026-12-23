@@ -77,6 +77,10 @@ pub(super) fn classify(method: &Method, path: &str) -> Option<Classification> {
         ("POST", "/labeling_queues/{queue_id}/items") => Skip,
         // The handler adds the query text and tables.
         ("POST", "/sql/query") => log_write(Sql, Query),
+        #[cfg(feature = "signals")]
+        ("POST", "/sql/analyses/{analysis_id}/cancel") => log_write(Sql, Update),
+        #[cfg(feature = "signals")]
+        ("GET", "/sql/analyses" | "/sql/analyses/{analysis_id}") => Skip,
         // One route serves every tool; the SQL tool logs its own `sql.query`.
         (_, "/mcp" | "/mcp/server-card") => Skip,
         // Discovery and schema reads carry no data.
@@ -98,6 +102,9 @@ pub(super) fn classify(method: &Method, path: &str) -> Option<Classification> {
         ("POST", "/signals") => log_write(Signal, Create),
         ("PATCH", "/signals/{signal_id}") => log_write(Signal, Update),
         ("DELETE", "/signals/{signal_id}") => log_write(Signal, Delete),
+        // One line per request: its runs are not logged one by one.
+        #[cfg(feature = "signals")]
+        ("POST", "/signals/run") => log_write(Signal, Run),
         ("GET", "/signals" | "/signals/{signal_id}" | "/signals/{signal_id}/versions") => Skip,
 
         ("POST", "/alerts") => log_write(Alert, Create),

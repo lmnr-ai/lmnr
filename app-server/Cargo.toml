@@ -38,6 +38,7 @@ fancy-regex = "0.19"
 futures-util = "0.3"
 half = {version = "2.7.1", features = ["serde"], optional = true}
 hex = "0.4"
+hmac = "0.13"
 indexmap = {version = "2.13.0", features = ["serde"]}
 itertools = "0.14.0"
 jsonwebtoken = {version = "11", default-features = false, features = ["use_pem", "aws_lc_rs"]}
