@@ -32,17 +32,21 @@ import {
   isAnalysisStream,
 } from "@/lib/sql/analysis-stream";
 
-// The stream names its analysis in its first line; a request silent this long after Cancel has stalled.
+// The stream names its analysis in its first line; a cancelled request silent this long has stalled.
 const CANCEL_WAIT_MS = 15_000;
 
 interface SqlRequest {
   controller: AbortController;
   /** It may start or attach to an analysis that aborting it would leave running. */
   mayAnalyze: boolean;
-  /** Cancel was pressed before the stream named the analysis: cancel it once named. */
-  cancelPending: boolean;
-  /** Another query was opened: the request only sends its pending cancel, the panel ignores it. */
-  hidden: boolean;
+  /** Cancelled before its analysis was named: it only cancels that analysis, the panel ignores it. */
+  detached: boolean;
+  /** The cancel a detached request sent once the stream named its analysis. */
+  cancelling?: Promise<void>;
+  giveUp?: ReturnType<typeof setTimeout>;
+  /** Resolves once the request is over and any cancel it sent has landed. */
+  settled: Promise<void>;
+  settle: () => void;
 }
 
 export default function EditorPanel() {
@@ -65,8 +69,11 @@ export default function EditorPanel() {
   const previewing = isLoading && analysis !== null;
   // Set only when the editor opened it, so closing drops the caret back where the click landed.
   const returnEditorFocusRef = useRef<(() => void) | null>(null);
-  // The request the editor shows; starting another aborts it.
+  // The request the panel shows; starting another, or opening another query, aborts it.
   const requestRef = useRef<SqlRequest | null>(null);
+  // Settles once every detached request is over. A new request waits for it, so it never attaches
+  // to an analysis that is about to be cancelled.
+  const settlingRef = useRef<Promise<unknown>>(Promise.resolve());
   // `results` hold a preview's partial rows, which must never outlive their request.
   const previewShownRef = useRef(false);
   // Runs started on this page, so a resume found before one doesn't fire after it.
@@ -118,32 +125,28 @@ export default function EditorPanel() {
     const request = requestRef.current;
     if (!request) return;
     // A `run` request starts its analysis before the stream names it, and a `plan` one may attach
-    // to a running one; aborting either leaves the analysis running. Keep following it instead:
-    // the analysis is cancelled once named, and any other answer is dropped.
-    // A second Cancel, or a stream that stays silent, stops waiting so the editor is never stuck.
+    // to a running one; aborting either leaves the analysis running. Detach it instead: it cancels
+    // the analysis once named, drops any other answer, and gives up if the stream stays silent.
     if (request.mayAnalyze) {
-      const stopWaiting = () => {
-        if (!request.cancelPending) return;
-        request.cancelPending = false;
+      request.detached = true;
+      // Bounds how long new requests wait on it, even if the cancel itself hangs.
+      request.giveUp = setTimeout(() => {
         request.controller.abort();
+        request.settle();
+        if (request.cancelling) return;
         toast({
-          title: "Stopped waiting for the analysis",
-          description: "If it started, it keeps running: run the query again to follow or cancel it.",
+          title: "Couldn't cancel the analysis",
+          description: "The server didn't name it in time. If it started, run the query again to follow or cancel it.",
           variant: "destructive",
         });
-      };
-      if (request.cancelPending) {
-        stopWaiting();
-        return;
-      }
-      request.cancelPending = true;
-      setTimeout(stopWaiting, CANCEL_WAIT_MS);
-      toast({ title: "Cancelling…", description: "Press Cancel again to stop waiting." });
-      return;
+      }, CANCEL_WAIT_MS);
+      settlingRef.current = Promise.all([settlingRef.current, request.settled]);
+    } else {
+      request.controller.abort();
     }
-    request.controller.abort();
     requestRef.current = null;
     setIsLoading(false);
+    setAnalysis(null);
     toast({ title: "Query cancelled." });
   }, [toast, analysis, cancelAnalysis]);
 
@@ -176,20 +179,13 @@ export default function EditorPanel() {
       // Running is an explicit checkpoint — persist whatever the debounce is still holding.
       void flushQuerySave();
 
-      // Aborting now would drop the cancel along with the request.
-      if (requestRef.current?.cancelPending) {
-        toast({ title: "Still cancelling the previous query" });
-        return;
-      }
       requestRef.current?.controller.abort();
 
       const controller = new AbortController();
-      const request: SqlRequest = {
-        controller,
-        mayAnalyze: mode === "run" || callsSignal(query),
-        cancelPending: false,
-        hidden: false,
-      };
+      let settle = () => {};
+      const settled = new Promise<void>((resolve) => (settle = resolve));
+      // Until its fetch starts, a request has no analysis to leave running: Cancel just aborts it.
+      const request: SqlRequest = { controller, mayAnalyze: false, detached: false, settled, settle };
       requestRef.current = request;
       // An aborted request's preview is partial: never shown as this request's result.
       if (previewShownRef.current) {
@@ -202,6 +198,9 @@ export default function EditorPanel() {
       setAnalysis(null);
 
       try {
+        await settlingRef.current;
+        if (controller.signal.aborted) return;
+        request.mayAnalyze = mode === "run" || callsSignal(query);
         const parameters = getFormattedParameters();
         const response = await fetch(`/api/projects/${projectId}/sql`, {
           method: "POST",
@@ -213,9 +212,8 @@ export default function EditorPanel() {
         if (!isAnalysisStream(response)) {
           // No analysis to wait for: Cancel aborts from here on.
           request.mayAnalyze = false;
-          if (request.cancelPending) {
+          if (request.detached) {
             controller.abort();
-            toast({ title: "Query cancelled." });
             return;
           }
         }
@@ -246,29 +244,28 @@ export default function EditorPanel() {
 
         const stream = isAnalysisStream(response) ? response.body : null;
         // The previous query's rows must not show under this analysis' bar.
-        if (stream && !request.hidden) setResults(null);
+        if (stream && !request.detached) setResults(null);
         const data = stream
           ? await followAnalysis(stream, {
               onProgress: (progress) => {
-                if (!request.hidden) setAnalysis(progress);
-                if (request.cancelPending) {
-                  request.cancelPending = false;
-                  void cancelAnalysis(progress.id);
-                  if (request.hidden) controller.abort();
+                if (request.detached) {
+                  request.cancelling ??= cancelAnalysis(progress.id).finally(() => controller.abort());
+                  return;
                 }
+                setAnalysis(progress);
               },
               onPreview: (rows) => {
-                if (request.hidden) return;
+                if (request.detached) return;
                 previewShownRef.current = true;
                 setResults(rows);
                 setResultsTemplateId(template?.id ?? null);
                 setResultsQuery(query);
               },
               onUnfinished: (status) =>
-                !request.hidden &&
+                !request.detached &&
                 toast({ title: `Analysis ${status}`, description: "Questions without an answer read as null." }),
               onUnanswerable: (runs) =>
-                !request.hidden &&
+                !request.detached &&
                 toast({
                   title: `${runs} ${runs === 1 ? "run" : "runs"} found nothing to analyze`,
                   description:
@@ -276,7 +273,7 @@ export default function EditorPanel() {
                 }),
             })
           : await response.json();
-        if (request.hidden) return;
+        if (request.detached) return;
 
         previewShownRef.current = false;
         setResults(Array.isArray(data) ? data : []);
@@ -288,7 +285,7 @@ export default function EditorPanel() {
         if (controller.signal.aborted) {
           return;
         }
-        if (request.hidden) {
+        if (request.detached) {
           const description = err instanceof Error ? err.message : undefined;
           toast({ title: "Couldn't cancel the analysis", description, variant: "destructive" });
           return;
@@ -298,6 +295,10 @@ export default function EditorPanel() {
         previewShownRef.current = false;
         setResults([]);
       } finally {
+        void (request.cancelling ?? Promise.resolve()).then(() => {
+          clearTimeout(request.giveUp);
+          request.settle();
+        });
         if (requestRef.current === request) {
           requestRef.current = null;
           setIsLoading(false);
@@ -325,12 +326,9 @@ export default function EditorPanel() {
   useEffect(() => {
     const request = requestRef.current;
     if (!request) return;
-    // Aborting would drop a pending cancel: that request lives on hidden until it is sent.
-    if (request.cancelPending) request.hidden = true;
-    else {
-      request.controller.abort();
-      requestRef.current = null;
-    }
+    // Like leaving the page: an analysis it follows keeps running, and coming back resumes it.
+    request.controller.abort();
+    requestRef.current = null;
     if (previewShownRef.current) {
       previewShownRef.current = false;
       setResults(null);
