@@ -1,5 +1,5 @@
-import { Button, Section } from "@react-email/components";
 import type { ReactNode } from "react";
+import { Button, Section } from "react-email";
 
 export function EmailAction({
   href,
