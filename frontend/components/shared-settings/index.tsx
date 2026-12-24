@@ -259,7 +259,7 @@ const SharedSettings = ({
             <SettingsSectionHeader title="General" description="Manage your project settings and preferences" />
             <div className="flex flex-col gap-8">
               <RenameProject />
-              <DeleteProject />
+              <DeleteProject currentUserRole={currentUserRole} />
             </div>
           </>
         );

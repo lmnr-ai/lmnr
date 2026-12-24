@@ -47,25 +47,8 @@ export const DELETE = handlerWithAudit(
     audit.set({ ...scope });
     await audit.target(projectId, { name: scope?.projectName });
 
-    try {
-      await deleteProject({ projectId });
+    await deleteProject({ projectId });
 
-      return new Response(JSON.stringify({ success: true }), {
-        status: 200,
-      });
-    } catch (error) {
-      console.error("Error deleting project", error);
-      const errorMessage = error instanceof Error ? error.message : "Internal server error";
-
-      return new Response(
-        JSON.stringify({
-          error: errorMessage,
-          message: "Failed to delete the project",
-        }),
-        {
-          status: 500,
-        }
-      );
-    }
+    return Response.json({ success: true });
   }
 );
