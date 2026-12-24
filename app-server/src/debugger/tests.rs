@@ -171,15 +171,18 @@ fn select_keys_by_the_stamped_input_hash() {
 fn stamped_text_blocks_are_restored() {
     let mut stamped = row("a1", "m1", "");
     stamped.output =
-        r#"[{"role":"assistant","content":"{\"a\":1}"},{"role":"assistant","content":"b"}]"#
+        r#"[{"role":"assistant","content":"{\"a\":1}"},{"role":"assistant","content":"b"},{"role":"assistant","tool_calls":[{"id":"c"}]},{"role":"assistant","tool_calls":[{"id":"d"}]}]"#
             .to_string();
-    stamped.debug_output_text_blocks = vec![0, 7];
+    // Position 2 had an empty block, which ingest drops next to `tool_calls`.
+    stamped.debug_output_text_blocks = vec![0, 2, 7];
     match resolve_response(&stamped) {
         Some(DebugCacheResponse::GenAi { messages, .. }) => assert_eq!(
             messages,
             serde_json::json!([
                 {"role": "assistant", "content": [{"type": "text", "text": "{\"a\":1}"}]},
                 {"role": "assistant", "content": "b"},
+                {"role": "assistant", "tool_calls": [{"id": "c"}], "content": [{"type": "text", "text": ""}]},
+                {"role": "assistant", "tool_calls": [{"id": "d"}]},
             ])
         ),
         other => panic!("expected GenAi, got {other:?}"),

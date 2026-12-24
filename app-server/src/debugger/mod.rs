@@ -175,14 +175,18 @@ fn resolve_response(row: &DebugCacheSpanRow) -> Option<DebugCacheResponse> {
 /// Undo the producer's text-block unwrapping (`dedup::messages`) at the stamped
 /// positions. SDKs rebuild a response from the shape they recorded: the
 /// Anthropic one needs a block list, and lmnr-ts JSON-decodes a string, which
-/// breaks on structured output.
+/// breaks on structured output. A stamped message with no `content` had an empty
+/// block next to `tool_calls`, which the producer drops.
 fn restore_text_blocks(messages: &mut Value, positions: &[u32]) {
     for &pos in positions {
-        if let Some(content) = messages
+        let Some(message) = messages
             .get_mut(pos as usize)
-            .and_then(|message| message.get_mut("content"))
-            && content.is_string()
-        {
+            .and_then(Value::as_object_mut)
+        else {
+            continue;
+        };
+        let content = message.entry("content").or_insert_with(|| json!(""));
+        if content.is_string() {
             let text = content.take();
             *content = json!([{"type": "text", "text": text}]);
         }

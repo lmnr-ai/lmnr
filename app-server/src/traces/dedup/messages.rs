@@ -876,12 +876,17 @@ mod tests {
         let mut span = llm_output_span(json!([
             {"role": "assistant", "content": "a"},
             {"role": "assistant", "content": [{"type": "text", "text": "a"}]},
+            {"role": "assistant", "content": [{"type": "text", "text": ""}], "tool_calls": [{"id": "c"}]},
         ]));
         let dedup = build_output_dedup(&mut span, &make_cache()).await.unwrap();
         assert_eq!(dedup.hashes[0], dedup.hashes[1]);
         assert_eq!(
+            dedup.contents[&2],
+            r#"{"role":"assistant","tool_calls":[{"id":"c"}]}"#
+        );
+        assert_eq!(
             span.attributes.raw_attributes[SPAN_DEBUG_OUTPUT_TEXT_BLOCKS],
-            json!([1])
+            json!([1, 2])
         );
     }
 
