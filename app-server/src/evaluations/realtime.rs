@@ -13,16 +13,22 @@ use crate::{
 const TRUNCATE_CHARS: usize = 200;
 const TRACE_EVALUATION_ID_TTL_SECONDS: u64 = 86_400;
 
+const TRACE_CACHE_BATCH_SIZE: usize = 500;
+
+fn trace_evaluation_key(project_id: &Uuid, trace_id: &Uuid) -> String {
+    format!(
+        "{}:{}:{}",
+        TRACE_EVALUATION_ID_CACHE_KEY, project_id, trace_id
+    )
+}
+
 pub async fn cache_trace_evaluation_id(
     cache: &Cache,
     project_id: &Uuid,
     trace_id: &Uuid,
     evaluation_id: &Uuid,
 ) {
-    let key = format!(
-        "{}:{}:{}",
-        TRACE_EVALUATION_ID_CACHE_KEY, project_id, trace_id
-    );
+    let key = trace_evaluation_key(project_id, trace_id);
     if let Err(e) = cache
         .insert_with_ttl(&key, *evaluation_id, TRACE_EVALUATION_ID_TTL_SECONDS)
         .await
@@ -36,10 +42,7 @@ pub async fn lookup_trace_evaluation_id(
     project_id: &Uuid,
     trace_id: &Uuid,
 ) -> Option<Uuid> {
-    let key = format!(
-        "{}:{}:{}",
-        TRACE_EVALUATION_ID_CACHE_KEY, project_id, trace_id
-    );
+    let key = trace_evaluation_key(project_id, trace_id);
     match cache.get::<Uuid>(&key).await {
         Ok(Some(eval_id)) => Some(eval_id),
         Ok(None) => None,
@@ -56,11 +59,22 @@ pub async fn cache_inserted_trial_trace_ids(
     evaluation_id: &Uuid,
     rows: &[CHEvaluationTrial],
 ) {
-    for row in rows {
-        if row.trace_id.is_nil() {
-            continue;
+    for chunk in rows.chunks(TRACE_CACHE_BATCH_SIZE) {
+        let keys: Vec<_> = chunk
+            .iter()
+            .filter(|row| !row.trace_id.is_nil())
+            .map(|row| trace_evaluation_key(project_id, &row.trace_id))
+            .collect();
+        let entries: Vec<_> = keys
+            .iter()
+            .map(|key| (key.as_str(), *evaluation_id))
+            .collect();
+        if let Err(e) = cache
+            .batch_insert_with_ttl(&entries, TRACE_EVALUATION_ID_TTL_SECONDS)
+            .await
+        {
+            log::warn!("Failed to cache trace IDs for evaluation {evaluation_id}: {e:?}");
         }
-        cache_trace_evaluation_id(&cache, project_id, &row.trace_id, evaluation_id).await;
     }
 }
 
@@ -212,6 +226,31 @@ mod tests {
             task_id: "0".into(),
             task_version_hash: String::new(),
         }
+    }
+
+    #[tokio::test]
+    async fn inserted_trials_cache_non_nil_traces_across_batches() {
+        let cache = Arc::new(Cache::InMemory(
+            crate::cache::in_memory::InMemoryCache::new(None),
+        ));
+        let project = Uuid::new_v4();
+        let evaluation = Uuid::new_v4();
+        let mut rows: Vec<_> = (0..=TRACE_CACHE_BATCH_SIZE).map(|_| sample_row()).collect();
+        rows[0].trace_id = Uuid::new_v4();
+        rows[TRACE_CACHE_BATCH_SIZE].trace_id = Uuid::new_v4();
+
+        cache_inserted_trial_trace_ids(cache.clone(), &project, &evaluation, &rows).await;
+
+        for row in [&rows[0], &rows[TRACE_CACHE_BATCH_SIZE]] {
+            assert_eq!(
+                lookup_trace_evaluation_id(&cache, &project, &row.trace_id).await,
+                Some(evaluation)
+            );
+        }
+        assert_eq!(
+            lookup_trace_evaluation_id(&cache, &project, &Uuid::nil()).await,
+            None
+        );
     }
 
     #[test]
