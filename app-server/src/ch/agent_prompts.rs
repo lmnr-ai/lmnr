@@ -8,6 +8,8 @@ use clickhouse::Row;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::utils::tenant_query_id;
+
 #[derive(Row, Serialize, Debug, Clone)]
 pub struct CHAgentPrompt {
     #[serde(with = "clickhouse::serde::uuid")]
@@ -490,6 +492,7 @@ pub async fn fetch_agent_doc(
         .param("project_id", project_id)
         .param("trace_id", trace_id)
         .param("span_id", span_id)
+        .with_setting("query_id", tenant_query_id(project_id))
         .fetch_optional::<SpanDoc>()
         .await?;
     Ok(doc.map(|d| (d.input, d.tool_definitions)))

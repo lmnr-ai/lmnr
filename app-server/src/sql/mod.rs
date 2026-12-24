@@ -20,6 +20,7 @@ use uuid::Uuid;
 use crate::{
     access_policy::AccessPolicy,
     cache::Cache,
+    ch::utils::tenant_query_id,
     data_plane::get_workspace_deployment,
     db::{DB, workspaces::DeploymentMode},
     env,
@@ -144,12 +145,6 @@ impl ClickhouseReadonlyClient {
                 .with_setting("cancel_http_readonly_queries_on_client_close", "1"),
         )
     }
-}
-
-/// The row policies read the tenant back as the first 36 characters of
-/// `initialQueryID()`, which parallel replicas inherit from this query.
-fn tenant_query_id(project_id: Uuid) -> String {
-    format!("{project_id}-{}", Uuid::new_v4())
 }
 
 /// The `clickhouse` crate reads every bare `?`, even inside a string literal,
