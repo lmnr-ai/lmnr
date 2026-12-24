@@ -8,12 +8,19 @@ interface ReportClusterPayload {
   previous_count: number;
 }
 
+interface ReportChartBucketPayload {
+  label: string;
+  value: number;
+}
+
 interface SignalReportPayload {
   signal_id: string;
   signal_name: string;
   current_count: number;
   previous_count: number;
   summary?: string;
+  /** Missing on reports queued before the email chart existed. */
+  buckets?: ReportChartBucketPayload[];
   clusters: ReportClusterPayload[];
 }
 
@@ -39,6 +46,8 @@ interface EventIdentificationPayload {
   severity: number;
   extracted_information: Record<string, unknown> | null;
   alert_name: string;
+  /** Missing on alerts sent before summaries were added to the payload. */
+  summaries?: string[];
 }
 
 interface NewClusterPayload {
@@ -54,26 +63,27 @@ interface NewClusterPayload {
   reopened?: boolean;
 }
 
-interface BaseNotification {
-  title: string;
-  summary: string;
-}
-
-export interface NewEventNotification extends BaseNotification {
+export interface NewEventNotification {
   kind: "alert";
-  extractedFields: [string, string][];
+  headline: string;
+  signalName: string;
+  /** Findings in the event beyond the headline's. */
+  extraFindings: number;
   traceLink: string;
-  similarEventsLink: string | null;
   severity: number;
 }
 
-export interface NewClusterNotification extends BaseNotification {
+export interface NewClusterNotification {
   kind: "cluster";
+  headline: string;
+  signalName: string;
+  clusterId: string;
+  numEvents: number;
   clusterLink: string;
-  details: [string, string][];
 }
 
 interface ReportCluster {
+  id: string;
   name: string;
   count: number;
   previousCount: number;
@@ -87,36 +97,32 @@ export interface ReportSignal {
   previousCount: number | null;
   summary: string | null;
   link: string | null;
+  buckets: ReportChartBucketPayload[];
   clusters: ReportCluster[];
 }
 
-export interface ReportNotification extends BaseNotification {
+export interface ReportNotification {
   kind: "report";
+  title: string;
+  projectName: string;
+  periodStart: string;
+  periodEnd: string;
+  eventCount: number;
+  /** Null when any signal lacks a previous count (legacy reports). */
+  previousEventCount: number | null;
   signals: ReportSignal[];
 }
 
 export type FormattedNotification = NewEventNotification | NewClusterNotification | ReportNotification;
 
-const formatNewClusterPayload = (cluster: NewClusterPayload): NewClusterNotification => {
-  const details: [string, string][] = [
-    ["Name", cluster.cluster_name],
-    ["Events", String(cluster.num_signal_events)],
-  ];
-  if (cluster.first_seen) {
-    details.push(["First seen", cluster.first_seen]);
-  }
-  if (cluster.last_seen) {
-    details.push(["Last seen", cluster.last_seen]);
-  }
-
-  return {
-    kind: "cluster",
-    title: cluster.signal_name,
-    summary: cluster.reopened ? "New events in a resolved cluster" : "New cluster",
-    clusterLink: `/project/${cluster.project_id}/signals/${cluster.signal_id}?clusterId=${cluster.cluster_id}`,
-    details,
-  };
-};
+const formatNewClusterPayload = (cluster: NewClusterPayload): NewClusterNotification => ({
+  kind: "cluster",
+  headline: `${cluster.reopened ? "Reopened cluster" : "New cluster"}: ${cluster.cluster_name}`,
+  signalName: cluster.signal_name,
+  clusterId: cluster.cluster_id,
+  numEvents: cluster.num_signal_events,
+  clusterLink: `/project/${cluster.project_id}/signals/${cluster.signal_id}?clusterId=${cluster.cluster_id}`,
+});
 
 const formatAlertNotification = (notification: WebNotification): FormattedNotification | null => {
   try {
@@ -134,26 +140,17 @@ const formatAlertNotification = (notification: WebNotification): FormattedNotifi
     // Do not show notification if severity is not specified (historical data)
     if (event.severity == null) return null;
 
-    const severity = event.severity;
-
-    const extractedFields: [string, string][] = event.extracted_information
-      ? Object.entries(event.extracted_information).map(([k, v]) => [k, typeof v === "string" ? v : JSON.stringify(v)])
-      : [];
-
-    const similarEventsLink = event.event_id
-      ? `/project/${event.project_id}/signals/${event.signal_id}?eventCluster=${event.event_id}`
-      : null;
-
-    const severityLabel = SEVERITY_LABELS[severity as keyof typeof SEVERITY_LABELS] ?? "Unknown";
+    const summaries = (event.summaries ?? []).filter((s) => s.trim() !== "");
 
     return {
       kind: "alert",
-      title: `${event.event_name}`,
-      summary: `New ${severityLabel} event`,
-      extractedFields,
+      // Alerts without summaries (older alerts, decision-only signals) name only the severity.
+      headline:
+        summaries[0] ?? `${SEVERITY_LABELS[event.severity as keyof typeof SEVERITY_LABELS] ?? "Signal"} event detected`,
+      signalName: event.event_name,
+      extraFindings: Math.max(0, summaries.length - 1),
       traceLink: `/project/${event.project_id}/traces/${event.trace_id}?chat=true`,
-      similarEventsLink,
-      severity,
+      severity: event.severity,
     };
   } catch {
     return null;
@@ -179,7 +176,15 @@ const notableClusters = (clusters: ReportClusterPayload[]): ReportClusterPayload
 const formatReportSignals = (report: SignalsReportPayload): ReportSignal[] => {
   if (!report.signals?.length) {
     return Object.entries(report.signal_event_counts)
-      .map(([name, count]) => ({ name, count, previousCount: null, summary: null, link: null, clusters: [] }))
+      .map(([name, count]) => ({
+        name,
+        count,
+        previousCount: null,
+        summary: null,
+        link: null,
+        buckets: [],
+        clusters: [],
+      }))
       .sort((a, b) => b.count - a.count);
   }
 
@@ -193,7 +198,9 @@ const formatReportSignals = (report: SignalsReportPayload): ReportSignal[] => {
         previousCount: signal.previous_count,
         summary: signal.summary || `${signal.current_count} events were detected during this period.`,
         link: signalLink,
+        buckets: signal.buckets ?? [],
         clusters: notableClusters(signal.clusters ?? []).map((c) => ({
+          id: c.id,
           name: c.name,
           count: c.count,
           previousCount: c.previous_count,
@@ -222,23 +229,29 @@ const formatReportNotification = (notification: WebNotification): FormattedNotif
       }
     }
 
-    const events = Object.values(report.signal_event_counts).reduce((a, b) => a + b, 0);
-    const signalCount = Object.keys(report.signal_event_counts).length;
+    const signals = formatReportSignals(report);
+    const previousCounts = signals.map((s) => s.previousCount);
 
     const titlePrefix = (() => {
       if (Number.isNaN(periodStartMs) || Number.isNaN(periodEndMs)) {
         return "Events";
       }
       const diffDays = Math.max(1, Math.round((periodEndMs - periodStartMs) / (1000 * 60 * 60 * 24)));
-      if (diffDays === 1) return "Daily events";
-      return `${diffDays}-day events`;
+      if (diffDays === 1) return "Daily";
+      return `${diffDays}-day`;
     })();
 
     return {
       kind: "report",
       title: `${titlePrefix} summary`,
-      summary: `${signalCount} signal${signalCount !== 1 ? "s" : ""} · ${events} event${events !== 1 ? "s" : ""}`,
-      signals: formatReportSignals(report),
+      projectName: report.project_name,
+      periodStart: report.period_start,
+      periodEnd: report.period_end,
+      eventCount: Object.values(report.signal_event_counts).reduce((a, b) => a + b, 0),
+      previousEventCount: previousCounts.every((c) => c !== null)
+        ? previousCounts.reduce<number>((a, b) => a + (b ?? 0), 0)
+        : null,
+      signals,
     };
   } catch {
     return null;
@@ -253,4 +266,18 @@ export const formatNotification = (notification: WebNotification): FormattedNoti
     return formatReportNotification(notification);
   }
   return null;
+};
+
+/** A report with no events in the period: hidden from the list, counted under its day header. */
+export const isQuietReport = (formatted: FormattedNotification) =>
+  formatted.kind === "report" && formatted.eventCount === 0;
+
+export type DayGroup = "Today" | "Yesterday" | "Earlier";
+
+export const dayGroup = (createdAt: string, now = new Date()): DayGroup => {
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const t = new Date(createdAt).getTime();
+  if (t >= startOfToday) return "Today";
+  if (t >= startOfToday - 24 * 60 * 60 * 1000) return "Yesterday";
+  return "Earlier";
 };

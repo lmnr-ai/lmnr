@@ -1122,6 +1122,7 @@ mod tests {
             severity: 2,
             extracted_information: None,
             alert_name: "Critical failures".into(),
+            summaries: Vec::new(),
         };
         let cluster = |id| NotificationKind::NewCluster {
             project_id: Uuid::nil(),
@@ -1169,6 +1170,7 @@ mod tests {
             severity: 2,
             extracted_information: None,
             alert_name: "Critical failures".into(),
+            summaries: Vec::new(),
         };
 
         let EmailBody::Html(html) = format_email_batch(&[event], &Uuid::nil()).body else {
