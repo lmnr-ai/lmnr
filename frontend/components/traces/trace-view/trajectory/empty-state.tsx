@@ -33,9 +33,9 @@ export default function TrajectoryEmptyState({ message, hasTree = false }: { mes
 }
 
 export const TrajectoryPlaceholder = () => (
-  <div className="flex flex-1 flex-col">
+  <div className="flex flex-1 flex-col px-2">
     {times(3, (i) => (
-      <div key={i} className="flex flex-col gap-2 w-full px-2 py-2">
+      <div key={i} className="mx-auto flex w-full max-w-3xl flex-col gap-2 py-2">
         <Skeleton className="h-6 w-full" />
         <Skeleton className="h-60 w-full" />
       </div>
