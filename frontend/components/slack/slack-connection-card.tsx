@@ -7,7 +7,7 @@ import { useSearchParams } from "next/navigation";
 import { type ReactNode, useMemo, useState } from "react";
 import useSWR from "swr";
 
-import slackLogo from "@/assets/logo/slack.png";
+import slackLogo from "@/assets/logo/slack.svg";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -130,7 +130,9 @@ export default function SlackConnectionCard({
 
   const integrationRow = (
     <>
-      <Image src={slackLogo} alt="Slack" width={32} height={32} className="shrink-0" unoptimized />
+      <div className="flex size-8 shrink-0 items-center justify-center rounded-md bg-white">
+        <Image src={slackLogo} alt="Slack" className="size-4" />
+      </div>
 
       <div className="flex-1 min-w-0">
         <p className="text-sm font-medium">Slack</p>
