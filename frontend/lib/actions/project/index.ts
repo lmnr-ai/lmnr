@@ -2,6 +2,8 @@ import { eq } from "drizzle-orm";
 import { z } from "zod/v4";
 
 import { getWorkspaceUsage } from "@/lib/actions/workspace/usage-summary";
+import { checkUserWorkspaceRole } from "@/lib/actions/workspace/utils";
+import { ApiError } from "@/lib/api/errors";
 import { retentionDays } from "@/lib/billing/retention";
 import { cache, PROJECT_API_KEY_CACHE_KEY, PROJECT_CACHE_KEY } from "@/lib/cache";
 import { clickhouseClient } from "@/lib/clickhouse/client";
@@ -21,6 +23,12 @@ export const UpdateProjectSchema = z.object({
 
 export async function deleteProject(input: z.infer<typeof DeleteProjectSchema>) {
   const { projectId } = DeleteProjectSchema.parse(input);
+
+  // No workspace means the row is already gone and this call only retries the purge below.
+  const workspaceId = await getProjectWorkspaceId(projectId);
+  if (workspaceId) {
+    await checkUserWorkspaceRole({ workspaceId, roles: ["owner", "admin"] });
+  }
 
   // A workspace must always retain at least one project — refuse to delete the last one.
   // Guard + delete run in one transaction with the sibling rows locked FOR UPDATE, so two
@@ -43,7 +51,7 @@ export async function deleteProject(input: z.infer<typeof DeleteProjectSchema>) 
       .where(eq(projects.workspaceId, projectRow.workspaceId))
       .for("update");
     if (siblingProjects.length <= 1) {
-      throw new Error("Cannot delete the only project in a workspace");
+      throw new ApiError("Cannot delete the only project in a workspace", 409);
     }
 
     // Capture the api key hashes before the cascade delete removes the rows — we still

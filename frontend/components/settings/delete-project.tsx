@@ -7,31 +7,36 @@ import { useCallback, useState } from "react";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { useProjectContext } from "@/contexts/project-context";
+import { fetchApi } from "@/lib/api/fetch-api";
 import { useToast } from "@/lib/hooks/use-toast";
 import { track } from "@/lib/posthog";
 import { cn } from "@/lib/utils";
+import { type WorkspaceRole } from "@/lib/workspaces/types";
 
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
 import { SettingsSection, SettingsSectionHeader } from "./settings-section";
 
-export default function DeleteProject() {
+export default function DeleteProject({ currentUserRole }: { currentUserRole: WorkspaceRole }) {
   const { project, projects } = useProjectContext();
   const { projectId } = useParams();
   const router = useRouter();
   const { toast } = useToast();
 
+  // The API enforces both gates too.
+  const canDelete = currentUserRole === "owner" || currentUserRole === "admin";
   // A workspace must keep at least one project — deleting the last one would strand the user with
-  // no project to anchor the sidebar/settings. Gate the UI here; the API enforces it too.
+  // no project to anchor the sidebar/settings.
   const isOnlyProject = projects.length <= 1;
+  const isDisabled = !canDelete || isOnlyProject;
 
   const [inputProjectName, setInputProjectName] = useState<string>("");
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [isLoading, setIsLoading] = useState<boolean>(false);
 
   const deleteProject = useCallback(async () => {
-    if (isOnlyProject) {
+    if (isDisabled) {
       return;
     }
 
@@ -47,16 +52,15 @@ export default function DeleteProject() {
     try {
       setIsLoading(true);
 
-      const res = await fetch(`/api/projects/${projectId}`, {
+      const { error } = await fetchApi(`/api/projects/${projectId}`, {
         method: "DELETE",
       });
 
-      if (!res.ok) {
-        const errorText = await res.text();
+      if (error !== null) {
         toast({
           variant: "destructive",
           title: "Error",
-          description: errorText || "Failed to delete the project",
+          description: error,
         });
         return;
       }
@@ -78,7 +82,7 @@ export default function DeleteProject() {
     } finally {
       setIsLoading(false);
     }
-  }, [isOnlyProject, inputProjectName, project?.name, toast, projectId, router]);
+  }, [isDisabled, inputProjectName, project?.name, toast, projectId, router]);
 
   const resetAndClose = useCallback((open: boolean) => {
     setIsDialogOpen(open);
@@ -105,18 +109,24 @@ export default function DeleteProject() {
                     icon="trash"
                     onClick={() => setIsDialogOpen(true)}
                     variant="outline"
-                    disabled={isOnlyProject}
+                    disabled={isDisabled}
                     className="w-fit text-destructive-text border-destructive-border"
                   >
                     Delete project
                   </Button>
                 </span>
               </TooltipTrigger>
-              {isOnlyProject && (
+              {isDisabled && (
                 <TooltipContent>
-                  This is the only project in the workspace.
-                  <br />
-                  Create another project before deleting this one.
+                  {canDelete ? (
+                    <>
+                      This is the only project in the workspace.
+                      <br />
+                      Create another project before deleting this one.
+                    </>
+                  ) : (
+                    "Only workspace owners and admins can delete projects."
+                  )}
                 </TooltipContent>
               )}
             </Tooltip>
