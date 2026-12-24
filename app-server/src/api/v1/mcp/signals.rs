@@ -14,8 +14,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use super::{
-    Audit, AuditTarget, LaminarMcpServer, McpCaller, ProjectParam, ProjectScope, ToolError,
-    ToolOutput,
+    Audit, AuditTarget, LaminarMcpServer, ProjectParam, ProjectScope, ToolError, ToolOutput,
 };
 use crate::{
     audit::{AuditAction, AuditResource},
@@ -249,11 +248,9 @@ impl LaminarMcpServer {
             params.project.project_id,
             Some(Audit::new(AuditResource::Signal, AuditAction::Create)),
             |scope: ProjectScope| async move {
-                let email = match &scope.caller {
-                    McpCaller::User(user) => {
-                        db::users::get_user_email(&self.db.pool, user.user_id).await?
-                    }
-                    McpCaller::ApiKey(_) => None,
+                let email = match scope.caller.user_id() {
+                    Some(user_id) => db::users::get_user_email(&self.db.pool, user_id).await?,
+                    None => None,
                 };
                 let signal = service::create_signal(
                     self.db.clone(),

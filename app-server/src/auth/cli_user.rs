@@ -2,12 +2,12 @@
 //!
 //! Split into authN (middleware) and authZ (extractor):
 //!   - `cli_auth_validator` (bearer middleware) verifies the BetterAuth EdDSA
-//!     access JWT against the frontend's JWKS and inserts a `CliUserAuth` into
+//!     access JWT against the frontend's JWKS and inserts an `AuthContext` into
 //!     request extensions. This is the single auth middleware for the whole
 //!     `/v1/cli` scope — it proves *identity* only.
-//!   - `CliUserAuth` (extractor) surfaces that identity to discovery handlers
+//!   - `CliUserAuth` (extractor) surfaces that user to discovery handlers
 //!     (e.g. `GET /v1/cli/projects`) that have no project to authorize against.
-//!   - `CliProjectAuth` (extractor) reads `CliUserAuth` back out of extensions,
+//!   - `CliProjectAuth` (extractor) reads the `AuthContext` back out of extensions,
 //!     reads the `x-lmnr-project-id` header, and authorizes workspace
 //!     membership. Handlers that take it are guaranteed a project the user can
 //!     access — the authZ check can't be forgotten because it's the type.
@@ -29,6 +29,10 @@ use sqlx::PgPool;
 use url::Url;
 use uuid::Uuid;
 
+use super::{
+    AuthContext, AuthError, AuthorizedProject, Surface, Verifiers, authenticate,
+    context::ProjectAccessError, request_verifiers,
+};
 use crate::cache::{Cache, CacheTrait, keys::PROJECT_MEMBER_CACHE_KEY};
 use crate::db::DB;
 
@@ -155,8 +159,7 @@ pub async fn verify_jwt(token: &str, jwks: &JwksCache) -> Result<Uuid, VerifyErr
     Ok(data.claims.user_id)
 }
 
-/// A verified CLI user, inserted into request extensions by
-/// `cli_auth_validator`. This is the authN result — identity only, no project.
+/// A verified CLI user: the authN result, identity only, no project.
 #[derive(Clone)]
 pub struct CliUserAuth {
     pub user_id: Uuid,
@@ -167,9 +170,13 @@ impl FromRequest for CliUserAuth {
     type Future = Ready<Result<Self, Self::Error>>;
 
     fn from_request(req: &HttpRequest, _payload: &mut Payload) -> Self::Future {
-        match req.extensions().get::<Self>().cloned() {
-            Some(u) => ready(Ok(u)),
-            // The `/v1/cli` middleware inserts this; absence means the
+        let user_id = req
+            .extensions()
+            .get::<AuthContext>()
+            .and_then(AuthContext::user_id);
+        match user_id {
+            Some(user_id) => ready(Ok(Self { user_id })),
+            // The `/v1/cli` middleware inserts the context; absence means the
             // middleware didn't run (misconfigured route) → treat as unauthed.
             None => ready(Err(actix_web::error::ErrorUnauthorized(
                 "Not authenticated",
@@ -179,8 +186,8 @@ impl FromRequest for CliUserAuth {
 }
 
 /// Single bearer middleware for the whole `/v1/cli` scope. Verifies the
-/// BetterAuth EdDSA JWT (401 on bad/expired/unknown-kid) and inserts a
-/// `CliUserAuth`. AuthN only — project authorization is the
+/// BetterAuth EdDSA JWT (401 on bad/expired/unknown-kid) and inserts an
+/// `AuthContext`. AuthN only — project authorization is the
 /// `CliProjectAuth` extractor's job, so discovery routes (no project) and
 /// project-scoped routes can share this one middleware.
 pub async fn cli_auth_validator(
@@ -193,30 +200,44 @@ pub async fn cli_auth_validator(
     // return 500, not 401: a 401 would send the CLI into a re-login loop against
     // a server that can never verify tokens. And never `.unwrap()` here: a panic
     // in auth middleware crashes the worker and drops its in-flight requests.
-    let jwks = match req.app_data::<web::Data<Arc<JwksCache>>>().cloned() {
-        Some(j) => j.into_inner(),
-        None => {
-            log::error!("JwksCache not registered in app_data; CLI auth cannot verify tokens");
-            return Err((
-                actix_web::error::ErrorInternalServerError("CLI auth unavailable"),
-                req,
-            ));
-        }
+    let jwks = req.app_data::<web::Data<Arc<JwksCache>>>().cloned();
+    let (Some(jwks), Some((db, cache))) = (jwks, request_verifiers(req.request())) else {
+        log::error!(
+            "JwksCache, DB or cache not registered in app_data; CLI auth cannot verify tokens"
+        );
+        return Err((
+            actix_web::error::ErrorInternalServerError("CLI auth unavailable"),
+            req,
+        ));
+    };
+    let verifiers = Verifiers {
+        pool: &db.pool,
+        cache,
+        jwks: Some(&jwks),
+        mcp_oauth: None,
     };
 
-    let user_id = match verify_jwt(credentials.token(), &jwks).await {
-        Ok(uid) => uid,
+    match authenticate(credentials.token(), Surface::Cli, &verifiers).await {
+        Ok(context) => {
+            req.extensions_mut().insert(context);
+            Ok(req)
+        }
+        Err(AuthError::Unavailable(what)) => {
+            log::error!("{what} unavailable; CLI auth cannot verify tokens");
+            Err((
+                actix_web::error::ErrorInternalServerError("CLI auth unavailable"),
+                req,
+            ))
+        }
         Err(e) => {
             log::warn!("CLI user JWT verification failed: {e}");
-            return Err((AuthenticationError::from(config).into(), req));
+            Err((AuthenticationError::from(config).into(), req))
         }
-    };
-    req.extensions_mut().insert(CliUserAuth { user_id });
-    Ok(req)
+    }
 }
 
 /// A verified CLI user authorized for a specific project. Produced by reading
-/// the `CliUserAuth` (from the auth middleware), the `x-lmnr-project-id`
+/// the `AuthContext` (from the auth middleware), the `x-lmnr-project-id`
 /// header, and the workspace-membership check. Any handler that takes this is
 /// guaranteed a project the user can access — the authZ gate is the type, so
 /// it can't be skipped.
@@ -233,65 +254,70 @@ impl FromRequest for CliProjectAuth {
     type Future = Pin<Box<dyn Future<Output = Result<Self, Self::Error>>>>;
 
     fn from_request(req: &HttpRequest, _payload: &mut Payload) -> Self::Future {
-        let user = req.extensions().get::<CliUserAuth>().cloned();
+        let context = req.extensions().get::<AuthContext>().cloned();
         let header = req
             .headers()
             .get(PROJECT_ID_HEADER)
             .and_then(|v| v.to_str().ok())
             .map(|s| s.to_string());
-        let db = req.app_data::<web::Data<DB>>().cloned();
-        let cache = req.app_data::<web::Data<Cache>>().cloned();
+        let verifiers = request_verifiers(req);
         let req = req.clone();
 
         Box::pin(async move {
             // AuthN result must be present (middleware ran). 401 → CLI re-logs in.
-            let user =
-                user.ok_or_else(|| actix_web::error::ErrorUnauthorized("Not authenticated"))?;
-
-            // Project header. Missing/invalid → 400 (distinct from 401 so the
-            // CLI doesn't mistake it for an expired session).
-            let project_id = match header {
-                Some(h) => Uuid::parse_str(&h).map_err(|_| {
-                    actix_web::error::ErrorBadRequest("Invalid x-lmnr-project-id header")
-                })?,
-                None => {
-                    return Err(actix_web::error::ErrorBadRequest(
-                        "Missing x-lmnr-project-id header",
-                    ));
-                }
+            let Some((user_id, context)) =
+                context.and_then(|context| Some((context.user_id()?, context)))
+            else {
+                return Err(actix_web::error::ErrorUnauthorized("Not authenticated"));
             };
-
-            let db = db
-                .ok_or_else(|| actix_web::error::ErrorInternalServerError("db unavailable"))?
-                .into_inner();
-            let cache = cache
-                .ok_or_else(|| actix_web::error::ErrorInternalServerError("cache unavailable"))?
-                .into_inner();
-
-            // AuthZ: workspace membership. Non-member → 403 (NOT 401: a valid
-            // user without access must not be told to re-login). Infra failure
-            // → 500 so the CLI retries rather than treating it as expired.
-            match is_user_member_of_project(&db.pool, &cache, user.user_id, project_id).await {
-                Ok(true) => {
-                    let auth = CliProjectAuth {
-                        user_id: user.user_id,
-                        project_id,
-                    };
-                    // Read back by the audit middleware.
-                    req.extensions_mut().insert(auth.clone());
-                    Ok(auth)
-                }
-                Ok(false) => Err(actix_web::error::ErrorForbidden(
-                    "User is not a member of this project",
-                )),
-                Err(e) => {
-                    log::error!("CLI membership check failed: {e}");
-                    Err(actix_web::error::ErrorInternalServerError(
-                        "Failed to verify project membership",
-                    ))
-                }
-            }
+            let project_id = cli_project(&req, &context, header, verifiers).await?;
+            Ok(CliProjectAuth {
+                user_id,
+                project_id,
+            })
         })
+    }
+}
+
+/// The project a CLI call acts on: the `x-lmnr-project-id` header, membership-checked.
+/// Inserts [`AuthorizedProject`] for the audit middleware.
+pub(super) async fn cli_project(
+    req: &HttpRequest,
+    context: &AuthContext,
+    header: Option<String>,
+    verifiers: Option<(Arc<DB>, Arc<Cache>)>,
+) -> Result<Uuid, Error> {
+    // Project header. Missing/invalid → 400 (distinct from 401 so the
+    // CLI doesn't mistake it for an expired session).
+    let requested = match header {
+        Some(h) => Uuid::parse_str(&h)
+            .map_err(|_| actix_web::error::ErrorBadRequest("Invalid x-lmnr-project-id header"))?,
+        None => {
+            return Err(actix_web::error::ErrorBadRequest(
+                "Missing x-lmnr-project-id header",
+            ));
+        }
+    };
+    let (db, cache) =
+        verifiers.ok_or_else(|| actix_web::error::ErrorInternalServerError("db unavailable"))?;
+
+    // AuthZ: workspace membership. Non-member → 403 (NOT 401: a valid
+    // user without access must not be told to re-login). Infra failure
+    // → 500 so the CLI retries rather than treating it as expired.
+    match context.resolve_project(Some(requested), &db, &cache).await {
+        Ok(project_id) => {
+            req.extensions_mut().insert(AuthorizedProject(project_id));
+            Ok(project_id)
+        }
+        Err(ProjectAccessError::Internal(e)) => {
+            log::error!("CLI membership check failed: {e}");
+            Err(actix_web::error::ErrorInternalServerError(
+                "Failed to verify project membership",
+            ))
+        }
+        Err(_) => Err(actix_web::error::ErrorForbidden(
+            "User is not a member of this project",
+        )),
     }
 }
 

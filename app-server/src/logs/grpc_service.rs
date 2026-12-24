@@ -44,10 +44,12 @@ impl LogsService for ProcessLogsService {
         &self,
         request: Request<ExportLogsServiceRequest>,
     ) -> Result<Response<ExportLogsServiceResponse>, Status> {
-        let api_key = authenticate_request(request.metadata(), &self.db.pool, self.cache.clone())
-            .await
-            .map_err(|_| Status::unauthenticated("Failed to authenticate request"))?;
-        let project_id = api_key.project_id;
+        let project_id =
+            authenticate_request(request.metadata(), &self.db.pool, self.cache.clone())
+                .await
+                .ok()
+                .and_then(|caller| caller.key_project())
+                .ok_or_else(|| Status::unauthenticated("Failed to authenticate request"))?;
         let request = request.into_inner();
 
         if is_feature_enabled(Feature::UsageLimit) {
