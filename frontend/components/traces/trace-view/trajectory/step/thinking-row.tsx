@@ -37,7 +37,8 @@ export default function ThinkingRow({ item, reasoning }: ThinkingRowProps) {
             start={reasoning}
           />
         ) : (
-          <div className={open ? undefined : "line-clamp-4"}>
+          // The cap is for tables, which line-clamp does not count. Links work once open: folded, a click would do both.
+          <div className={open ? undefined : "pointer-events-none line-clamp-4 max-h-32"}>
             <Markdown output={reasoning} className="text-inherit [&_*]:!text-[13px]" contentClassName="pb-0" />
           </div>
         )}
