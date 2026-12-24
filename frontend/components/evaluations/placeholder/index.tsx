@@ -55,15 +55,6 @@ export default function EvalsPagePlaceholder() {
               Documentation
               <ArrowUpRight className="w-3.5 h-3.5" />
             </a>
-            <a
-              href="https://discord.com/invite/nNFUUDAKub"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="underline inline-flex items-center gap-1 text-muted-foreground hover:text-primary-text transition-colors"
-            >
-              Need help? Join Discord
-              <ArrowUpRight className="w-3.5 h-3.5" />
-            </a>
           </div>
         </div>
       </ScrollArea>
