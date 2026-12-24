@@ -8,10 +8,11 @@ import { type WorkspaceRole } from "@/lib/workspaces/types";
 export interface RolePermissions {
   viewPii: boolean;
   viewAuditLog: boolean;
+  manageLicense: boolean;
 }
 
-const PRIVILEGED: RolePermissions = { viewPii: true, viewAuditLog: true };
-const MEMBER: RolePermissions = { viewPii: false, viewAuditLog: false };
+const PRIVILEGED: RolePermissions = { viewPii: true, viewAuditLog: true, manageLicense: true };
+const MEMBER: RolePermissions = { viewPii: false, viewAuditLog: false, manageLicense: false };
 
 // Unknown roles get member permissions (fail-closed), matching app-server.
 export const permissionsForRole = (role: WorkspaceRole | string | null | undefined): RolePermissions =>
