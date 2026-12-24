@@ -1457,10 +1457,40 @@ fn test_reject_info_disclosure_functions() {
         "SELECT currentUser() FROM spans",
         "SELECT hostName() FROM spans",
         "SELECT getSetting('max_threads') FROM spans",
+        "SELECT version() FROM spans",
+        "SELECT VERSION() FROM spans",
+        "SELECT `version`() FROM spans",
+        "SELECT name FROM spans WHERE startsWith(version(), '26')",
+        "SELECT name FROM (SELECT name, serverUUID() AS u FROM spans)",
+        "WITH currentRoles() AS r SELECT r FROM spans",
+        "SELECT r FROM spans ARRAY JOIN currentRoles() AS r",
+        "SELECT r FROM spans ARRAY JOIN current_schemas(true) AS r",
+        "SELECT getServerSetting('max_connections') FROM spans",
+        "SELECT getSettingOrDefault('a', 1) FROM spans",
+        "SELECT initialQueryID() FROM spans",
+        "SELECT initial_query_id() FROM spans",
+        "SELECT user() FROM spans",
+        "SELECT DATABASE() FROM spans",
+        "SELECT globalVariable('version') FROM spans",
+        "SELECT getClientHTTPHeader('User-Agent') FROM spans",
+        "SELECT hasColumnInTable('a', 'b', 'c') FROM spans",
     ];
     for query in blocked {
         let err = validate(query).expect_err(&format!("expected rejection for: {query}"));
         assert!(err.contains("not allowed"), "query {query} gave: {err}");
+    }
+}
+
+#[test]
+fn test_server_info_function_names_are_still_usable_as_names() {
+    for query in [
+        "SELECT name AS version FROM spans ORDER BY version",
+        "SELECT user, count() FROM (SELECT name AS user FROM spans) GROUP BY user",
+        "WITH version AS (SELECT name FROM spans) SELECT name FROM version",
+        "WITH user AS (SELECT name FROM spans) SELECT u.name FROM user AS u",
+        "SELECT v FROM (SELECT groupArray(name) AS version FROM spans) ARRAY JOIN version AS v",
+    ] {
+        validate(query).unwrap_or_else(|e| panic!("query: {query}\nunexpectedly rejected: {e}"));
     }
 }
 
@@ -2880,12 +2910,66 @@ fn test_in_operand_cannot_name_a_table() {
         "SELECT name FROM spans WHERE input NOT IN traces_agg",
         "SELECT name FROM spans WHERE trace_id IN signal_events",
         "SELECT name FROM spans WHERE input IN (spans.output)",
+        "SELECT name FROM spans WHERE input IN ((default).traces_agg)",
+        "SELECT name FROM spans WHERE input IN (default.`1`)",
         "SELECT globalIn(input, traces_agg) FROM spans",
         "SELECT notNullInIgnoreSet(input, pg.users) FROM spans",
+        // Signed names.
+        "SELECT name FROM spans WHERE input IN (+traces_agg)",
+        "SELECT name FROM spans WHERE input IN (+(+pg.users))",
+        "SELECT name FROM spans WHERE input NOT IN (+(default.traces_agg))",
+        "SELECT globalIn(input, +traces_agg) FROM spans",
+        "WITH c AS (SELECT 1) SELECT name FROM spans WHERE input IN (+c)",
     ] {
         let err = validate(query).expect_err(query);
         assert!(err.contains("IN must be followed by"), "{query}: {err}");
     }
+    // Aliased operands: rejected by the parser or by the allowlist, never let through.
+    for query in [
+        "SELECT name FROM spans WHERE input IN (traces_agg AS t)",
+        "SELECT in(input, traces_agg AS t) FROM spans",
+        "SELECT in(input, +traces_agg AS t) FROM spans",
+        "SELECT in(input, set => traces_agg) FROM spans",
+    ] {
+        validate(query).expect_err(query);
+    }
+}
+
+#[test]
+fn test_in_operand_expressions_still_work() {
+    for query in [
+        "SELECT name FROM spans WHERE input_tokens IN (+1)",
+        "SELECT name FROM spans WHERE input_tokens IN (-1)",
+        "SELECT name FROM spans WHERE input_tokens IN (1 + 1)",
+        "SELECT name FROM spans WHERE name IN ['a', 'b']",
+        "SELECT name FROM spans WHERE name IN (('a', 'b'))",
+        "SELECT name FROM spans WHERE name IN (toString(1))",
+        "SELECT name FROM spans WHERE name IN (splitByChar(',', 'a,b')[1])",
+        "SELECT name FROM spans WHERE input_tokens IN ((1, (2, 3)).2)",
+        "SELECT name FROM spans WHERE input_tokens IN (tuple(1, 2).2)",
+        "SELECT in(input_tokens, (1, (2, 3)).2) FROM spans",
+        "SELECT name FROM spans WHERE start_time IN (now() - INTERVAL 1 DAY)",
+        "SELECT name FROM spans WHERE input_tokens IN ('1'::UInt64)",
+        "SELECT in(name, ('a', 'b')) FROM spans",
+    ] {
+        validate_ok(query);
+    }
+}
+
+#[test]
+fn test_write_bodies_are_rejected_at_every_query_level() {
+    for query in [
+        "WITH x AS (SELECT 1) INSERT INTO spans SELECT * FROM x",
+        "WITH x AS (SELECT 1) INSERT INTO FUNCTION url('http://x', 'CSV') SELECT * FROM x",
+        "WITH x AS (WITH y AS (SELECT 1) INSERT INTO spans SELECT 1) SELECT * FROM x",
+        "WITH x AS (SELECT 1) UPDATE spans SET name = 'a'",
+        "WITH x AS (SELECT 1) DELETE FROM spans",
+        "SELECT * FROM (WITH x AS (SELECT 1) INSERT INTO spans SELECT * FROM x)",
+    ] {
+        validate(query).expect_err(query);
+    }
+    let err = validate("WITH x AS (SELECT 1) INSERT INTO spans SELECT * FROM x").unwrap_err();
+    assert!(err.contains("Only SELECT statements"), "got: {err}");
 }
 
 #[test]
