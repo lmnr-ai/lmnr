@@ -133,4 +133,16 @@ describe("mergeSettings", () => {
     const merged = mergeSettings(current, { query: "SELECT 2" }, l(0, 0, 4, 6));
     assert.equal(merged.queryStructure, null);
   });
+
+  it("keeps formats and table columns a config leaves out; null clears them", () => {
+    const stored = {
+      type: "table",
+      columnFormats: { n: { type: "bytes" } },
+      tableColumnConfig: { columnOrder: ["n"] },
+    };
+    const merge = (config: Record<string, unknown>) =>
+      mergeSettings({ config: stored }, { query: "SELECT 2", config }, l(0, 0, 4, 6)).config;
+    assert.deepEqual(merge({ type: "table" }), stored);
+    assert.deepEqual(merge({ type: "table", columnFormats: null }), { ...stored, columnFormats: null });
+  });
 });

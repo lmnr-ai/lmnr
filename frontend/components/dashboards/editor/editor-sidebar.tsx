@@ -1,13 +1,14 @@
 import { Loader2 } from "lucide-react";
 import { type PropsWithChildren, type ReactNode } from "react";
 
-import { ChartType } from "@/components/chart-builder/types";
+import { type ChartConfig, ChartType } from "@/components/chart-builder/types";
 import { useDashboardEditorStoreContext } from "@/components/dashboards/editor/dashboard-editor-store";
 import EditorFooter from "@/components/dashboards/editor/editor-footer";
 import EditorModeTabs from "@/components/dashboards/editor/editor-mode-tabs";
 import ChartNameField from "@/components/dashboards/editor/fields/ChartNameField";
 import ChartTypeField from "@/components/dashboards/editor/fields/ChartTypeField";
 import DisplayValueField from "@/components/dashboards/editor/fields/DisplayValueField";
+import ValueFormatField from "@/components/dashboards/editor/fields/value-format-field";
 import { ScrollArea } from "@/components/ui/scroll-area";
 
 interface EditorSidebarProps {
@@ -15,6 +16,8 @@ interface EditorSidebarProps {
   saveDisabled: boolean;
   /** The mode's own fields that depend on the chart type, shown after its query fields. */
   display?: ReactNode;
+  /** The config the preview renders; Standard mode's runs ahead of the stored one. */
+  previewConfig: ChartConfig | null;
 }
 
 /**
@@ -25,6 +28,7 @@ export default function EditorSidebar({
   isLoading,
   saveDisabled,
   display,
+  previewConfig,
   children,
 }: PropsWithChildren<EditorSidebarProps>) {
   const chartType = useDashboardEditorStoreContext((state) => state.chart.settings.config.type);
@@ -38,12 +42,11 @@ export default function EditorSidebar({
           <ChartNameField />
           <ChartTypeField />
           {children}
-          {(display || showDisplayValue) && (
-            <div className="flex flex-col gap-5 border-t pt-5">
-              {display}
-              {showDisplayValue && <DisplayValueField />}
-            </div>
-          )}
+          <div className="flex flex-col gap-5 border-t pt-5">
+            {display}
+            {showDisplayValue && <DisplayValueField />}
+            <ValueFormatField config={previewConfig} />
+          </div>
         </div>
       </ScrollArea>
       <EditorFooter saveDisabled={saveDisabled} />

@@ -7,6 +7,7 @@ import { useMemo, useRef, useState } from "react";
 import "./styles.css";
 
 import { type ChartConfig } from "@/components/ui/chart";
+import { formatValue, type ValueFormat } from "@/lib/charts/value-format";
 import { cn } from "@/lib/utils";
 
 import { buildDefinition, type SeriesRow } from "./definition";
@@ -23,12 +24,14 @@ export interface ChartViewProps {
   x: string;
   keys: string[];
   chartConfig: ChartConfig;
+  /** The value column's format, for y ticks and the tooltip; unset keeps the defaults. */
+  format?: ValueFormat;
   /** Present on dashboards, where dragging selects a time range. */
   selection?: DragSelection;
 }
 
 /** Draws a line or stacked bar chart with TanStack Charts. */
-const ChartView = ({ kind, data, x, keys, chartConfig, selection }: ChartViewProps) => {
+const ChartView = ({ kind, data, x, keys, chartConfig, format, selection }: ChartViewProps) => {
   const xLabels = useXAxisLabels(data, x);
 
   const { rows, stackOrder } = useMemo(() => {
@@ -58,9 +61,11 @@ const ChartView = ({ kind, data, x, keys, chartConfig, selection }: ChartViewPro
         stackOrder,
         colors: keys.map((key) => chartConfig[key]?.color ?? "currentColor"),
         xLabels,
+        format,
       }),
-    [kind, rows, keys, stackOrder, chartConfig, xLabels]
+    [kind, rows, keys, stackOrder, chartConfig, xLabels, format]
   );
+  const formatTooltipValue = useMemo(() => format && ((value: number) => formatValue(value, format)), [format]);
 
   // The wrapper takes its size from the card's flex layout, so it follows a resize freely while the
   // chart sits it out and draws once at the final size.
@@ -82,7 +87,9 @@ const ChartView = ({ kind, data, x, keys, chartConfig, selection }: ChartViewPro
             onFocusGroupChange={kind === "line" ? setFocused : undefined}
             onRender={selection?.onRender}
             renderTooltipBody={({ points }) =>
-              hovered.current ? <TooltipBody points={points} formatX={xLabels.formatTooltip} /> : null
+              hovered.current ? (
+                <TooltipBody points={points} formatX={xLabels.formatTooltip} formatValue={formatTooltipValue} />
+              ) : null
             }
           />
           {kind === "line" && <FocusDots points={focused} />}
