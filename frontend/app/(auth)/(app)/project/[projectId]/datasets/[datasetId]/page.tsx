@@ -1,9 +1,9 @@
 import { and, eq } from "drizzle-orm";
 import { type Metadata } from "next";
-import { notFound, redirect } from "next/navigation";
+import { notFound } from "next/navigation";
 
 import Dataset from "@/components/dataset/dataset";
-import { getServerSession } from "@/lib/auth-session";
+import { requireProjectAccess } from "@/lib/authorization";
 import { db } from "@/lib/db/drizzle";
 import { datasets } from "@/lib/db/migrations/schema";
 
@@ -15,11 +15,7 @@ export default async function DatasetPage(props: { params: Promise<{ projectId: 
   const params = await props.params;
   const projectId = params.projectId;
   const datasetId = params.datasetId;
-  const session = await getServerSession();
-
-  if (!session) {
-    redirect("/sign-in");
-  }
+  await requireProjectAccess(projectId);
 
   const dataset = await db.query.datasets.findFirst({
     where: and(eq(datasets.projectId, projectId), eq(datasets.id, datasetId)),
