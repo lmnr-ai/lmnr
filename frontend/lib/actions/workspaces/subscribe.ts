@@ -1,9 +1,17 @@
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, ne, notInArray, sql } from "drizzle-orm";
 
 import { ALERT_TARGET_TYPE } from "@/lib/actions/alerts/types";
 import { REPORT_TARGET_TYPE } from "@/lib/actions/reports/types";
 import { db } from "@/lib/db/drizzle";
-import { alerts, alertTargets, projects, reports, reportTargets, users } from "@/lib/db/migrations/schema";
+import {
+  alerts,
+  alertTargets,
+  membersOfWorkspaces,
+  projects,
+  reports,
+  reportTargets,
+  users,
+} from "@/lib/db/migrations/schema";
 
 // Subscribes a user's email to every report in the workspace and every alert
 // across all of the workspace's projects. Mirrors the auto-subscription a user
@@ -101,8 +109,14 @@ export const unsubscribeMemberFromWorkspaceNotifications = async (
   const [user] = await tx.select({ email: users.email }).from(users).where(eq(users.id, userId));
   if (!user?.email) return;
 
-  // Targets keep the email's casing from when they were created.
+  // Targets keep the email's casing from when they were created, while sign-in lowercases users.email.
   const email = user.email.toLowerCase();
+  // users.email is unique only case-sensitively, so leave a target that is exactly another member's email.
+  const otherMemberEmails = tx
+    .select({ email: users.email })
+    .from(users)
+    .innerJoin(membersOfWorkspaces, eq(membersOfWorkspaces.userId, users.id))
+    .where(and(eq(membersOfWorkspaces.workspaceId, workspaceId), ne(users.id, userId)));
 
   await tx
     .delete(reportTargets)
@@ -110,7 +124,8 @@ export const unsubscribeMemberFromWorkspaceNotifications = async (
       and(
         eq(reportTargets.workspaceId, workspaceId),
         eq(reportTargets.type, REPORT_TARGET_TYPE.EMAIL),
-        eq(sql`lower(${reportTargets.email})`, email)
+        eq(sql`lower(${reportTargets.email})`, email),
+        notInArray(reportTargets.email, otherMemberEmails)
       )
     );
 
@@ -123,7 +138,8 @@ export const unsubscribeMemberFromWorkspaceNotifications = async (
           tx.select({ id: projects.id }).from(projects).where(eq(projects.workspaceId, workspaceId))
         ),
         eq(alertTargets.type, ALERT_TARGET_TYPE.EMAIL),
-        eq(sql`lower(${alertTargets.email})`, email)
+        eq(sql`lower(${alertTargets.email})`, email),
+        notInArray(alertTargets.email, otherMemberEmails)
       )
     );
 };
