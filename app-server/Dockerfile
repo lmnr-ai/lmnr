@@ -45,6 +45,10 @@ COPY --from=builder /app-server/target/release/app-server .
 # Copy data files for name generation
 COPY data/ /app-server/data/
 
+RUN groupadd --system --gid 999 nonroot \
+ && useradd --system --uid 999 --gid 999 --no-create-home nonroot
+USER 999:999
+
 EXPOSE 8000
 EXPOSE 8001
 
