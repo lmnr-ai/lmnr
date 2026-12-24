@@ -249,7 +249,15 @@ const SharedSettings = ({
       case "llm-profiles":
         return <LlmProfiles workspaceId={workspaceId} />;
       case "license":
-        return license && <WorkspaceLicense license={license} workspaceId={workspaceId} isOwner={isOwner} />;
+        return (
+          license && (
+            <WorkspaceLicense
+              license={license}
+              workspaceId={workspaceId}
+              canManage={permissionsForRole(currentUserRole).manageLicense}
+            />
+          )
+        );
       case "audit-log":
         return <AuditLog workspaceId={workspaceId} available={auditLogAvailable} canView={canViewAuditLog} />;
       // Project sections

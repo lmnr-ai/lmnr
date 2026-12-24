@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, or } from "drizzle-orm";
 import { z } from "zod/v4";
 
 import { stripe } from "@/lib/actions/checkout/stripe.ts";
@@ -10,6 +10,7 @@ import {
 import { parseWorkspaceSettings, resolvePrivacyMode } from "@/lib/actions/workspace/settings";
 import { assertMembershipNotSsoManaged, checkUserWorkspaceRole } from "@/lib/actions/workspace/utils";
 import { unsubscribeMemberFromWorkspaceNotifications } from "@/lib/actions/workspaces/subscribe";
+import { ApiError, AuthorizationError, NotFoundError } from "@/lib/api/errors";
 import { getServerSession } from "@/lib/auth-session";
 import { invalidateMemberAccessCache } from "@/lib/authorization";
 import { cache, MEMBER_ROLE_CACHE_KEY } from "@/lib/cache";
@@ -56,7 +57,8 @@ const UpdateRoleSchema = z.object({
 
 const RemoveUserSchema = z.object({
   workspaceId: z.guid(),
-  userId: z.guid(),
+  // Compared against ids read back from Postgres, which are lowercase.
+  userId: z.guid().transform((id) => id.toLowerCase()),
 });
 
 export async function updateWorkspace(input: z.infer<typeof UpdateWorkspaceSchema>) {
@@ -244,31 +246,54 @@ export const updateRole = async (input: z.infer<typeof UpdateRoleSchema>) => {
   return { success: true, message: "User role updated successfully" };
 };
 
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+// Locks the workspace's owner rows plus `userId`'s row. Removal and transfer both take this lock, so
+// concurrent calls serialize and each re-checks roles that are current when it commits.
+const lockOwnersAndMember = (tx: Transaction, workspaceId: string, userId: string) =>
+  tx
+    .select({ userId: membersOfWorkspaces.userId, memberRole: membersOfWorkspaces.memberRole })
+    .from(membersOfWorkspaces)
+    .where(
+      and(
+        eq(membersOfWorkspaces.workspaceId, workspaceId),
+        or(eq(membersOfWorkspaces.memberRole, "owner"), eq(membersOfWorkspaces.userId, userId))
+      )
+    )
+    .for("update");
+
 export const TransferOwnershipSchema = z.object({
   workspaceId: z.guid(),
-  currentOwnerId: z.guid(),
-  newOwnerId: z.guid(),
+  // Compared against ids read back from Postgres, which are lowercase.
+  newOwnerId: z.guid().transform((id) => id.toLowerCase()),
 });
 
 export async function transferOwnership(input: z.infer<typeof TransferOwnershipSchema>) {
-  const { workspaceId, newOwnerId, currentOwnerId } = TransferOwnershipSchema.parse(input);
+  const { workspaceId, newOwnerId } = TransferOwnershipSchema.parse(input);
   assertMembershipNotSsoManaged();
+
+  const session = await getServerSession();
+  if (!session?.user?.id) {
+    throw new AuthorizationError("Unauthorized: User not authenticated", 401);
+  }
+  const currentOwnerId = session.user.id;
 
   await checkUserWorkspaceRole({ workspaceId, roles: ["owner"] });
 
-  const newOwner = await db.query.membersOfWorkspaces.findFirst({
-    where: and(eq(membersOfWorkspaces.workspaceId, workspaceId), eq(membersOfWorkspaces.userId, newOwnerId)),
-  });
-
-  if (!newOwner) {
-    throw new Error("New owner not found in workspace");
-  }
-
-  if (newOwner.memberRole !== "admin") {
-    throw new Error("New owner must be an admin");
-  }
-
   await db.transaction(async (tx) => {
+    const rows = await lockOwnersAndMember(tx, workspaceId, newOwnerId);
+
+    if (!rows.some((row) => row.userId === currentOwnerId && row.memberRole === "owner")) {
+      throw new AuthorizationError("Only the workspace owner can transfer ownership", 403);
+    }
+    const newOwner = rows.find((row) => row.userId === newOwnerId);
+    if (!newOwner) {
+      throw new NotFoundError("New owner not found in workspace");
+    }
+    if (newOwner.memberRole !== "admin") {
+      throw new ApiError("New owner must be an admin", 400);
+    }
+
     await tx
       .update(membersOfWorkspaces)
       .set({ memberRole: "admin" })
@@ -302,11 +327,25 @@ export async function removeUserFromWorkspace(input: z.infer<typeof RemoveUserSc
 
   const authenticatedUserId = session.user.id;
 
-  if (authenticatedUserId !== userId) {
-    await checkUserWorkspaceRole({ workspaceId, roles: ["owner", "admin"] });
-  }
+  const callerRole =
+    authenticatedUserId === userId ? null : await checkUserWorkspaceRole({ workspaceId, roles: ["owner", "admin"] });
 
   await db.transaction(async (tx) => {
+    const rows = await lockOwnersAndMember(tx, workspaceId, userId);
+
+    const target = rows.find((row) => row.userId === userId);
+    if (!target) {
+      throw new NotFoundError("User not found in workspace");
+    }
+    if (target.memberRole === "owner") {
+      if (callerRole === "admin") {
+        throw new AuthorizationError("Only an owner can remove another owner", 403);
+      }
+      if (!rows.some((row) => row.memberRole === "owner" && row.userId !== userId)) {
+        throw new AuthorizationError("A workspace must keep an owner. Transfer ownership first.", 403);
+      }
+    }
+
     await tx
       .delete(membersOfWorkspaces)
       .where(and(eq(membersOfWorkspaces.workspaceId, workspaceId), eq(membersOfWorkspaces.userId, userId)));
