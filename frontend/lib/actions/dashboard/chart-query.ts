@@ -13,6 +13,7 @@ import { type ChartUpsert } from "./upsert-charts";
  */
 
 export const MAX_CHARTS_PER_CALL = 30;
+const MAX_CONCURRENT_TEST_RUNS = 8;
 
 /** What a dashboard binds when it renders a chart (`components/dashboards/chart.tsx` → `convertToTimeParameters`). */
 const DASHBOARD_PARAMS: Record<string, string> = {
@@ -57,7 +58,7 @@ export const queryRunner =
   (query, parameters) =>
     executeQuery<Row>({ projectId, query, parameters }, { actor });
 
-/** Checks every entry (test-running queries in parallel); any failure rejects the batch. */
+/** Checks each entry with bounded parallelism; any failure rejects the batch. */
 export const checkCharts = async (
   charts: ChartInput[],
   runQuery: RunQuery
@@ -65,7 +66,21 @@ export const checkCharts = async (
   if (charts.length > MAX_CHARTS_PER_CALL) {
     throw DashboardError.validation(`At most ${MAX_CHARTS_PER_CALL} charts per call`);
   }
-  const checked = await Promise.all(charts.map((chart, i) => checkChart(i, chart, runQuery)));
+  // Each SQL test run materializes its response. Keep only a few in flight per batch.
+  const checked: Awaited<ReturnType<typeof checkChart>>[] = [];
+  let nextIndex = 0;
+  const checkNext = async () => {
+    while (nextIndex < charts.length) {
+      const index = nextIndex++;
+      try {
+        checked[index] = await checkChart(index, charts[index], runQuery);
+      } catch (error) {
+        nextIndex = charts.length;
+        throw error;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(charts.length, MAX_CONCURRENT_TEST_RUNS) }, checkNext));
   return {
     upserts: checked.map((c) => c.upsert),
     warnings: checked.flatMap((c) => (c.warning ? [c.warning] : [])),
