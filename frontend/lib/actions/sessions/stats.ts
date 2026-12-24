@@ -96,11 +96,10 @@ export async function getSessionStats(
     ${withFillClause}
   `;
 
-  const items = await executeQuery<SessionsStatsDataPoint>({
-    query,
-    parameters: { ...sessionsParams, ...fillParams, intervalValue, intervalUnit },
-    projectId,
-  });
+  const items = await executeQuery<SessionsStatsDataPoint>(
+    { query, parameters: { ...sessionsParams, ...fillParams, intervalValue, intervalUnit }, projectId },
+    { userSql: customColumns.length > 0 }
+  );
 
   return { items };
 }

@@ -5,6 +5,7 @@ import { prettifyError, ZodError } from "zod/v4";
 
 import { isClickHouseOverload } from "@/lib/clickhouse/errors";
 
+import { clientErrorMessage } from "./client-error";
 import { ApiError } from "./errors";
 
 type RouteContext<P extends Record<string, string> = Record<string, string>> = {
@@ -33,7 +34,8 @@ const isAbortError = (error: unknown): boolean => {
 /**
  * Wraps an `app/api/**` route handler and turns what it throws into the `{ error }` JSON every
  * caller (the UI's `fetchApi`, app-server's `next_api.rs`) reads: `ApiError` → its status,
- * `ZodError` → 400, ClickHouse out of capacity → 503, anything else → 500 and Sentry.
+ * `ZodError` → 400, ClickHouse out of capacity → 503, anything else → 500 and Sentry (the text of a
+ * database or app-server failure stays there: `clientErrorMessage`).
  */
 export const apiHandler =
   <P extends Record<string, string> = Record<string, string>>(handler: RouteHandler<P>): RouteHandler<P> =>
@@ -65,11 +67,13 @@ export const apiHandler =
         return Response.json({ error: "ClickHouse is busy, try again shortly" }, { status: 503 });
       }
 
-      Sentry.captureException(error, { tags: { source: "apiHandler" } });
-
-      return Response.json(
-        { error: error instanceof Error ? error.message : "Internal server error" },
-        { status: 500 }
-      );
+      const errorId = Sentry.captureException(error, { tags: { source: "apiHandler" } });
+      const message = clientErrorMessage(error);
+      if (!(error instanceof Error) || message === error.message) {
+        return Response.json({ error: message }, { status: 500 });
+      }
+      // The client gets an id instead of the text, to find it in Sentry and the logs.
+      console.error(`Request failed (${errorId})`, error);
+      return Response.json({ error: message, errorId }, { status: 500 });
     }
   };

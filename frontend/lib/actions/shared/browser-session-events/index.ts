@@ -1,6 +1,7 @@
 import { eq } from "drizzle-orm";
 import { z } from "zod/v4";
 
+import { NotFoundError } from "@/lib/api/errors";
 import { clickhouseClient } from "@/lib/clickhouse/client";
 import { db } from "@/lib/db/drizzle";
 import { sharedTraces } from "@/lib/db/migrations/schema";
@@ -17,7 +18,7 @@ export const getSharedBrowserSessionEvents = async (input: z.infer<typeof GetSha
   });
 
   if (!sharedTrace) {
-    throw new Error("No shared trace found.");
+    throw new NotFoundError("No shared trace found.");
   }
 
   const res = await clickhouseClient.query({

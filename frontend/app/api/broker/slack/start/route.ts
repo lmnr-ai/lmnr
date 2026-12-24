@@ -2,6 +2,7 @@ import { type NextRequest, NextResponse } from "next/server";
 import { prettifyError, z, ZodError } from "zod/v4";
 
 import { authenticateInstance, buildSlackAuthorizeUrl, getBearerToken, mintState } from "@/lib/actions/slack/broker";
+import { clientErrorMessage } from "@/lib/api/client-error";
 import { handlerNoAudit } from "@/lib/audit";
 
 const StartRequestSchema = z.object({
@@ -31,7 +32,7 @@ export const POST = handlerNoAudit(
       if (error instanceof ZodError) {
         return NextResponse.json({ error: prettifyError(error) }, { status: 400 });
       }
-      return NextResponse.json({ error: error instanceof Error ? error.message : "Unknown error" }, { status: 500 });
+      return NextResponse.json({ error: clientErrorMessage(error, "Unknown error") }, { status: 500 });
     }
   }
 );

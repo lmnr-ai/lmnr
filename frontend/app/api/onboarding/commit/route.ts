@@ -1,6 +1,7 @@
 import { prettifyError, ZodError } from "zod/v4";
 
 import { commitOnboarding } from "@/lib/actions/onboarding/commit";
+import { clientErrorMessage } from "@/lib/api/client-error";
 import { handlerWithAudit } from "@/lib/audit";
 
 export const POST = handlerWithAudit(
@@ -19,10 +20,7 @@ export const POST = handlerWithAudit(
         return Response.json({ error: prettifyError(error) }, { status: 400 });
       }
       console.error("Onboarding commit failed", error);
-      return Response.json(
-        { error: error instanceof Error ? error.message : "Failed to set up your workspace." },
-        { status: 500 }
-      );
+      return Response.json({ error: clientErrorMessage(error, "Failed to set up your workspace.") }, { status: 500 });
     }
   }
 );
