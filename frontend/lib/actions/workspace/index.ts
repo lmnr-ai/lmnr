@@ -9,6 +9,7 @@ import {
 } from "@/lib/actions/project";
 import { parseWorkspaceSettings, resolvePrivacyMode } from "@/lib/actions/workspace/settings";
 import { assertMembershipNotSsoManaged, checkUserWorkspaceRole } from "@/lib/actions/workspace/utils";
+import { unsubscribeMemberFromWorkspaceNotifications } from "@/lib/actions/workspaces/subscribe";
 import { getServerSession } from "@/lib/auth-session";
 import { invalidateMemberAccessCache } from "@/lib/authorization";
 import { cache, MEMBER_ROLE_CACHE_KEY } from "@/lib/cache";
@@ -305,9 +306,12 @@ export async function removeUserFromWorkspace(input: z.infer<typeof RemoveUserSc
     await checkUserWorkspaceRole({ workspaceId, roles: ["owner", "admin"] });
   }
 
-  await db
-    .delete(membersOfWorkspaces)
-    .where(and(eq(membersOfWorkspaces.workspaceId, workspaceId), eq(membersOfWorkspaces.userId, userId)));
+  await db.transaction(async (tx) => {
+    await tx
+      .delete(membersOfWorkspaces)
+      .where(and(eq(membersOfWorkspaces.workspaceId, workspaceId), eq(membersOfWorkspaces.userId, userId)));
+    await unsubscribeMemberFromWorkspaceNotifications(tx, workspaceId, userId);
+  });
 
   try {
     await cache.remove(MEMBER_ROLE_CACHE_KEY(workspaceId, userId));

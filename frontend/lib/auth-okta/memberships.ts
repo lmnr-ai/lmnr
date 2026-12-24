@@ -1,5 +1,6 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
 
+import { unsubscribeMemberFromWorkspaceNotifications } from "@/lib/actions/workspaces/subscribe";
 import { type AuthTransaction } from "@/lib/auth-db";
 import { invalidateMemberAccessCache } from "@/lib/authorization/member-cache";
 import { cache, MEMBER_ROLE_CACHE_KEY } from "@/lib/cache";
@@ -58,6 +59,7 @@ const applyPlan = async (tx: AuthTransaction, userId: string, plan: SyncPlan) =>
   }
   for (const workspaceId of plan.remove) {
     await tx.delete(membersOfWorkspaces).where(rowOf(workspaceId));
+    await unsubscribeMemberFromWorkspaceNotifications(tx, workspaceId, userId);
   }
 };
 
