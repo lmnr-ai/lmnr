@@ -14,7 +14,9 @@ use crate::{
     db::spans::Span,
     traces::{
         prompt_hash::{self, Role},
-        span_attributes::{GEN_AI_RESPONSE_FINISH_REASONS, SPAN_DEBUG_INPUT_HASH},
+        span_attributes::{
+            GEN_AI_RESPONSE_FINISH_REASONS, SPAN_DEBUG_INPUT_HASH, SPAN_DEBUG_OUTPUT_TEXT_BLOCKS,
+        },
     },
     utils::{estimate_json_size, sanitize_string},
 };
@@ -77,12 +79,28 @@ pub async fn build_input_dedup(span: &mut Span, cache: &Cache) -> Option<Message
 
 /// [`build_message_dedup`] for an LLM span's output, after [`normalize_turn`]
 /// on each message. The turn-end reasons it drops move to
-/// `gen_ai.response.finish_reasons` unless the span already sets it.
+/// `gen_ai.response.finish_reasons` unless the span already sets it, and the
+/// positions whose text block became a string are stamped for debugger replay
+/// (`lmnr.span.debug_output_text_blocks`).
 pub async fn build_output_dedup(span: &mut Span, cache: &Cache) -> Option<MessageDedup> {
     if span.is_llm_span()
         && let Some(Value::Array(items)) = span.output.as_mut()
     {
-        let reasons: Vec<Value> = items.iter_mut().flat_map(normalize_turn).collect();
+        let mut reasons: Vec<Value> = Vec::new();
+        let mut text_blocks: Vec<usize> = Vec::new();
+        for (idx, item) in items.iter_mut().enumerate() {
+            let turn = normalize_turn(item);
+            reasons.extend(turn.end_reasons);
+            if turn.unwrapped_text_block {
+                text_blocks.push(idx);
+            }
+        }
+        if !text_blocks.is_empty() {
+            span.attributes.raw_attributes.insert(
+                SPAN_DEBUG_OUTPUT_TEXT_BLOCKS.to_string(),
+                Value::from(text_blocks),
+            );
+        }
         if !reasons.is_empty() {
             span.attributes
                 .raw_attributes
@@ -91,6 +109,15 @@ pub async fn build_output_dedup(span: &mut Span, cache: &Cache) -> Option<Messag
         }
     }
     build_message_dedup(span, span.output.as_ref(), cache, true).await
+}
+
+/// What [`normalize_turn`] took off a message that the span still needs.
+#[derive(Default)]
+struct NormalizedTurn {
+    /// Non-empty `finish_reason` / `stop_reason` values.
+    end_reasons: Vec<Value>,
+    /// `content` was a single text block and is now its text.
+    unwrapped_text_block: bool,
 }
 
 /// Drops what instrumentations disagree on between a turn as returned and the
@@ -103,27 +130,25 @@ pub async fn build_output_dedup(span: &mut Span, cache: &Cache) -> Option<Messag
 ///   breakpoints move to the newest blocks each turn and differ by ttl between
 ///   agents, so one turn carries different markers in different requests;
 /// - AI SDK assistant parts take the shape the SDK re-sends them in
-///   ([`ai_sdk_turn`]).
+///   ([`ai_sdk_turn`]);
+/// - `content` left with a single plain text block becomes its text: a marker
+///   can only sit on a block, so agents send a string as one while it is cached.
 ///
 /// Only message-shaped items (a top-level `role`) are touched; OpenAI choices
-/// and Gemini candidates never equal an input message anyway. Returns the
-/// non-empty turn-end reasons it dropped.
-fn normalize_turn(item: &mut Value) -> Vec<Value> {
-    let mut reasons = Vec::new();
+/// and Gemini candidates never equal an input message anyway.
+fn normalize_turn(item: &mut Value) -> NormalizedTurn {
+    let mut turn = NormalizedTurn::default();
     let Some(message) = item.as_object_mut().filter(|m| m.contains_key("role")) else {
-        return reasons;
+        return turn;
     };
     for key in TURN_END_KEYS {
         // `shift_remove`: `remove` is `swap_remove` under `preserve_order`.
         match message.shift_remove(key) {
             Some(Value::String(reason)) if !reason.is_empty() => {
-                reasons.push(Value::String(reason))
+                turn.end_reasons.push(Value::String(reason))
             }
             _ => {}
         }
-    }
-    if empty_content_next_to_tool_calls(message) {
-        message.shift_remove("content");
     }
     message.shift_remove(CACHE_CONTROL_KEY);
     let ai_sdk = ai_sdk_turn::is_ai_sdk_assistant(message);
@@ -138,7 +163,17 @@ fn normalize_turn(item: &mut Value) -> Vec<Value> {
             ai_sdk_turn::normalize(parts);
         }
     }
-    reasons
+    if let Some(content) = message.get_mut("content")
+        && let Some(text) = single_text_block(content).map(str::to_owned)
+    {
+        *content = Value::String(text);
+        turn.unwrapped_text_block = true;
+    }
+    // Last, so an empty text block next to `tool_calls` goes too.
+    if empty_content_next_to_tool_calls(message) {
+        message.shift_remove("content");
+    }
+    turn
 }
 
 /// Whether [`normalize_turn`] would change `item`.
@@ -154,11 +189,29 @@ fn needs_normalizing(item: &Value) -> bool {
     TURN_END_KEYS.iter().any(|key| message.contains_key(*key))
         || message.contains_key(CACHE_CONTROL_KEY)
         || empty_content_next_to_tool_calls(message)
+        || message.get("content").and_then(single_text_block).is_some()
         || parts
             .iter()
             .filter_map(Value::as_object)
             .any(|part| part.contains_key(CACHE_CONTROL_KEY) || is_direct_tool_use(part))
         || (ai_sdk_turn::is_ai_sdk_assistant(message) && ai_sdk_turn::needs_normalizing(parts))
+}
+
+/// The text of `content` holding one `{"type": "text", "text": …}` block and
+/// nothing else. A block with any other field (`citations`, `providerOptions`)
+/// has no string form. Neither does text that is itself a JSON array of
+/// objects: readers decode such a string as content parts.
+fn single_text_block(content: &Value) -> Option<&str> {
+    let [Value::Object(part)] = content.as_array()?.as_slice() else {
+        return None;
+    };
+    if part.len() != 2 || part.get("type").and_then(Value::as_str) != Some("text") {
+        return None;
+    }
+    let text = part.get("text")?.as_str()?;
+    let reads_as_parts = text.trim_start().starts_with('[')
+        && serde_json::from_str::<Vec<Map<String, Value>>>(text).is_ok_and(|p| !p.is_empty());
+    (!reads_as_parts).then_some(text)
 }
 
 fn empty_content_next_to_tool_calls(message: &Map<String, Value>) -> bool {
@@ -490,10 +543,7 @@ mod tests {
             json!(["end_turn"]),
         );
         let dedup = build_output_dedup(&mut span, &make_cache()).await.unwrap();
-        assert_eq!(
-            dedup.contents[&0],
-            r#"{"role":"assistant","content":[{"type":"text","text":"a"}]}"#
-        );
+        assert_eq!(dedup.contents[&0], r#"{"role":"assistant","content":"a"}"#);
         assert_eq!(
             span.attributes.raw_attributes[GEN_AI_RESPONSE_FINISH_REASONS],
             json!(["end_turn"])
@@ -616,7 +666,7 @@ mod tests {
                 resent_call,
             ]});
             let input = json!([
-                {"role": "user", "content": [{"type": "text", "text": "hi"}]},
+                {"role": "user", "content": "hi"},
                 as_resent.clone(),
             ]);
             let mut in_span = llm_span(Uuid::new_v4(), Uuid::new_v4(), input);
@@ -754,6 +804,84 @@ mod tests {
                 .contents
                 .iter()
                 .any(|(_, c)| c.contains("cache_control"))
+        );
+    }
+
+    /// A `cache_control` marker needs a block to sit on, so agents send the same
+    /// text as a block while it is cached and as a string once it is not.
+    #[tokio::test]
+    async fn single_text_block_hashes_like_its_string() {
+        let input = json!([
+            {"role": "user", "content": "run it on Modal"},
+            {"role": "user", "content": [{"type": "text", "text": "run it on Modal"}]},
+            {"role": "user", "content": [
+                {"type": "text", "text": "run it on Modal", "cache_control": {"type": "ephemeral"}},
+            ]},
+        ]);
+        let mut span = llm_span(Uuid::new_v4(), Uuid::new_v4(), input.clone());
+        let dedup = build_input_dedup(&mut span, &make_cache()).await.unwrap();
+        assert_eq!(dedup.hashes, vec![content_hash(&input[0]); 3]);
+        assert_eq!(
+            dedup.contents,
+            BTreeMap::from([(
+                0,
+                r#"{"role":"user","content":"run it on Modal"}"#.to_string()
+            )])
+        );
+        assert_eq!(
+            span.attributes.raw_attributes[SPAN_DEBUG_INPUT_HASH],
+            json!(debug_input_hash(&input))
+        );
+    }
+
+    #[tokio::test]
+    async fn content_without_a_string_form_stays_in_blocks() {
+        let messages = json!([
+            {"role": "user", "content": [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}]},
+            {"role": "user", "content": [{"type": "image", "source": {}}]},
+            {"role": "assistant", "content": [{"type": "text", "text": "a", "citations": [{"url": "u"}]}]},
+            {"role": "user", "content": []},
+            // As a string this one reads as a tool result.
+            {"role": "user", "content": [{"type": "text", "text": "[{\"type\":\"tool_result\"}]"}]},
+        ]);
+        let mut span = llm_span(Uuid::new_v4(), Uuid::new_v4(), messages.clone());
+        let dedup = build_input_dedup(&mut span, &make_cache()).await.unwrap();
+        let expected: Vec<_> = messages
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(content_hash)
+            .collect();
+        assert_eq!(dedup.hashes, expected);
+        assert_eq!(dedup.roles[4], Role::User as i8);
+        assert!(
+            !span
+                .attributes
+                .raw_attributes
+                .contains_key(SPAN_DEBUG_INPUT_HASH)
+        );
+    }
+
+    #[test]
+    fn bracketed_text_is_still_unwrapped() {
+        for text in ["[Image #1] look", "[1, 2]", "[]"] {
+            let mut item = json!({"role": "user", "content": [{"type": "text", "text": text}]});
+            normalize_turn(&mut item);
+            assert_eq!(item["content"], json!(text));
+        }
+    }
+
+    #[tokio::test]
+    async fn unwrapped_output_positions_are_stamped_for_replay() {
+        let mut span = llm_output_span(json!([
+            {"role": "assistant", "content": "a"},
+            {"role": "assistant", "content": [{"type": "text", "text": "a"}]},
+        ]));
+        let dedup = build_output_dedup(&mut span, &make_cache()).await.unwrap();
+        assert_eq!(dedup.hashes[0], dedup.hashes[1]);
+        assert_eq!(
+            span.attributes.raw_attributes[SPAN_DEBUG_OUTPUT_TEXT_BLOCKS],
+            json!([1])
         );
     }
 

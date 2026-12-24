@@ -26,7 +26,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::{
@@ -159,7 +159,8 @@ fn resolve_response(row: &DebugCacheSpanRow) -> Option<DebugCacheResponse> {
     };
 
     if let Some(output_val) = output {
-        if let Ok(messages) = serde_json::from_str::<Value>(output_val) {
+        if let Ok(mut messages) = serde_json::from_str::<Value>(output_val) {
+            restore_text_blocks(&mut messages, &row.debug_output_text_blocks);
             return Some(DebugCacheResponse::GenAi {
                 messages,
                 finish_reasons,
@@ -169,6 +170,23 @@ fn resolve_response(row: &DebugCacheSpanRow) -> Option<DebugCacheResponse> {
     }
 
     None
+}
+
+/// Undo the producer's text-block unwrapping (`dedup::messages`) at the stamped
+/// positions. SDKs rebuild a response from the shape they recorded: the
+/// Anthropic one needs a block list, and lmnr-ts JSON-decodes a string, which
+/// breaks on structured output.
+fn restore_text_blocks(messages: &mut Value, positions: &[u32]) {
+    for &pos in positions {
+        if let Some(content) = messages
+            .get_mut(pos as usize)
+            .and_then(|message| message.get_mut("content"))
+            && content.is_string()
+        {
+            let text = content.take();
+            *content = json!([{"type": "text", "text": text}]);
+        }
+    }
 }
 
 /// Resolve finish reasons from `gen_ai.response.finish_reasons` (array, preferred)

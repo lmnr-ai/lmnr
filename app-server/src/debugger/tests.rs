@@ -130,6 +130,7 @@ fn row(span_suffix: &str, marker: &str, response: &str) -> DebugCacheSpanRow {
         model: String::new(),
         output: String::new(),
         debug_input_hash: String::new(),
+        debug_output_text_blocks: Vec::new(),
     }
 }
 
@@ -162,6 +163,27 @@ fn select_keys_by_the_stamped_input_hash() {
         entries[1].input_hash,
         debug_input_hash(&serde_json::json!([{"role": "user", "content": "m2"}]))
     );
+}
+
+/// Text blocks are stored as strings (LAM-2760); replay gets back the shape
+/// the SDK recorded, and strings recorded as strings stay.
+#[test]
+fn stamped_text_blocks_are_restored() {
+    let mut stamped = row("a1", "m1", "");
+    stamped.output =
+        r#"[{"role":"assistant","content":"{\"a\":1}"},{"role":"assistant","content":"b"}]"#
+            .to_string();
+    stamped.debug_output_text_blocks = vec![0, 7];
+    match resolve_response(&stamped) {
+        Some(DebugCacheResponse::GenAi { messages, .. }) => assert_eq!(
+            messages,
+            serde_json::json!([
+                {"role": "assistant", "content": [{"type": "text", "text": "{\"a\":1}"}]},
+                {"role": "assistant", "content": "b"},
+            ])
+        ),
+        other => panic!("expected GenAi, got {other:?}"),
+    }
 }
 
 #[test]
@@ -372,6 +394,7 @@ fn resolve_prefers_raw_response() {
         model: String::new(),
         output: String::new(),
         debug_input_hash: String::new(),
+        debug_output_text_blocks: Vec::new(),
     };
     match resolve_response(&row).unwrap() {
         DebugCacheResponse::Raw {
@@ -398,6 +421,7 @@ fn resolve_falls_back_to_gen_ai() {
         model: "gpt-4o".to_string(),
         output: String::new(),
         debug_input_hash: String::new(),
+        debug_output_text_blocks: Vec::new(),
     };
     match resolve_response(&row).unwrap() {
         DebugCacheResponse::GenAi {
@@ -436,6 +460,7 @@ fn resolve_gen_ai_carries_verbatim_ai_sdk_output() {
         model: String::new(),
         output: String::new(),
         debug_input_hash: String::new(),
+        debug_output_text_blocks: Vec::new(),
     };
     match resolve_response(&row).unwrap() {
         DebugCacheResponse::GenAi { messages, .. } => {
@@ -460,6 +485,7 @@ fn resolve_finish_reasons_array_preferred() {
         model: String::new(),
         output: String::new(),
         debug_input_hash: String::new(),
+        debug_output_text_blocks: Vec::new(),
     };
     match resolve_response(&row).unwrap() {
         DebugCacheResponse::GenAi { finish_reasons, .. } => {
@@ -484,6 +510,7 @@ fn resolve_gen_ai_null_finish_reason() {
         model: String::new(),
         output: String::new(),
         debug_input_hash: String::new(),
+        debug_output_text_blocks: Vec::new(),
     };
     match resolve_response(&row).unwrap() {
         DebugCacheResponse::GenAi {
@@ -510,6 +537,7 @@ fn resolve_none_without_output() {
         model: String::new(),
         output: String::new(),
         debug_input_hash: String::new(),
+        debug_output_text_blocks: Vec::new(),
     };
     assert!(resolve_response(&row).is_none());
 }

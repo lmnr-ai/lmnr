@@ -357,6 +357,8 @@ pub struct DebugCacheSpanRow {
     pub model: String,
     /// `lmnr.span.debug_input_hash` attribute. Empty if absent.
     pub debug_input_hash: String,
+    /// `lmnr.span.debug_output_text_blocks` attribute. Empty if absent.
+    pub debug_output_text_blocks: Vec<u32>,
 }
 
 /// Fetch one page of a trace's LLM + CACHED spans in `start_time` ASC order,
@@ -384,7 +386,8 @@ pub async fn query_debug_cache_spans_page(
                 JSONExtractRaw(attributes, 'gen_ai.response.finish_reason') AS finish_reason,
                 JSONExtractRaw(attributes, 'gen_ai.response.finish_reasons') AS finish_reasons,
                 JSONExtractString(attributes, 'gen_ai.response.model') AS model,
-                JSONExtractString(attributes, 'lmnr.span.debug_input_hash') AS debug_input_hash
+                JSONExtractString(attributes, 'lmnr.span.debug_input_hash') AS debug_input_hash,
+                JSONExtract(attributes, 'lmnr.span.debug_output_text_blocks', 'Array(UInt32)') AS debug_output_text_blocks
             FROM spans_v1(project_id={project_id:UUID}, policy='{}')
             WHERE trace_id = {trace_id:UUID}
               AND span_type IN ('LLM', 'CACHED')
