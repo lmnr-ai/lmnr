@@ -13,7 +13,6 @@ import {
 } from "react";
 
 import { Button } from "@/components/ui/button";
-import { OperatorLabelMap } from "@/components/ui/infinite-datatable/ui/datatable-filter/utils";
 import { AUTOCOMPLETE_FIELDS } from "@/lib/actions/autocomplete/fields";
 import { cn } from "@/lib/utils";
 
@@ -32,7 +31,7 @@ import {
   getColumnFilter,
   type TagFocusPosition,
 } from "../types";
-import { displayFilterValue } from "../utils";
+import { tagDisplayParts } from "../utils";
 import FilterSelect from "./select";
 
 interface FilterTagProps {
@@ -77,9 +76,9 @@ const FilterTag = ({ tag, resource = "traces", isSelected = false }: FilterTagPr
   // Include operator + value so several filters on the SAME column get distinct
   // remove-button names (e.g. "Remove metadata = foo filter"); fall back to the
   // bare name while the tag is still being built and has no value yet.
-  const valueText = displayFilterValue(columnFilter, tag.value);
-  const removeLabel = valueText
-    ? `Remove ${columnFilter.name} ${OperatorLabelMap[tag.operator]} ${valueText} filter`
+  const parts = tagDisplayParts(columnFilter, tag);
+  const removeLabel = parts.value
+    ? `Remove ${[parts.name, parts.key, parts.operator, parts.value].filter(Boolean).join(" ")} filter`
     : `Remove ${columnFilter.name} filter`;
 
   const focusMainInput = useCallback(() => {

@@ -39,6 +39,6 @@ export const NUMBER_OPERATORS = [
 
 export const BOOLEAN_OPERATORS = [Operator.Eq, Operator.Ne] as const;
 
-export const JSON_OPERATORS = [Operator.Eq, Operator.Ne] as const;
+export const JSON_OPERATORS = [Operator.Eq, Operator.Ne, Operator.Includes, Operator.NotIncludes] as const;
 
 export const ARRAY_OPERATORS = [Operator.Includes, Operator.NotIncludes] as const;
