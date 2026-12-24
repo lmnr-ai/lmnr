@@ -23,7 +23,7 @@ export default function LlmRowView({ llm: { item, span }, onOpen }: LlmRowViewPr
     <>
       <div
         onClick={onOpen}
-        className="flex min-w-0 cursor-pointer items-center gap-2 bg-foreground/[0.04] px-3 py-1.5 transition-colors hover:bg-foreground/[0.07]"
+        className="flex min-w-0 cursor-pointer items-center gap-2 bg-foreground/[0.03] px-3 py-1.5 transition-colors hover:bg-foreground/[0.07]"
       >
         <span
           className={cn(
@@ -46,6 +46,7 @@ export default function LlmRowView({ llm: { item, span }, onOpen }: LlmRowViewPr
             expanded={open}
             onToggle={toggle}
             lineHeight={17}
+            maxLines={12}
             className="text-foreground"
             fullText={
               item.isPartial && (

@@ -23,7 +23,7 @@ import { useStickyGroupRange } from "@/components/traces/trace-view/use-sticky-g
 import { Skeleton } from "@/components/ui/skeleton";
 import { track } from "@/lib/posthog";
 
-const ROW_ESTIMATES: Record<ViewRow["type"], number> = { group: 80, step: 110 };
+const ROW_ESTIMATES: Record<ViewRow["type"], number> = { group: 80, step: 180 };
 
 /** The trace as a conversation: user messages, each LLM call's output, and the tool calls it made. */
 const Trajectory = ({
@@ -126,12 +126,13 @@ const Trajectory = ({
     >
       {/* No rows until the scroller is measured (SSR); the placeholder stays inside the ref'd scroller. */}
       {virtualItems.length === 0 ? (
-        <div className="flex flex-col gap-2 w-full py-2">
+        <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 py-2">
           <Skeleton className="h-6 w-full" />
           <Skeleton className="h-60 w-full" />
         </div>
       ) : (
-        <div style={{ height: virtualizer.getTotalSize(), width: "100%", position: "relative" }}>
+        // Centered at a width that reads well; the scroller, and with it the scrollbar, keeps the panel's.
+        <div className="relative mx-auto w-full max-w-3xl" style={{ height: virtualizer.getTotalSize() }}>
           {virtualItems.map((virtualRow) => {
             const row = viewRows[virtualRow.index];
             if (!row) return null;

@@ -1,6 +1,5 @@
 import { Lightbulb } from "lucide-react";
 
-import { plainText } from "@/components/traces/trace-view/trajectory/plain-text";
 import DisclosureRow from "@/components/traces/trace-view/trajectory/step/disclosure-row";
 import FullText from "@/components/traces/trace-view/trajectory/step/full-text";
 import ShowLess from "@/components/traces/trace-view/trajectory/step/show-less";
@@ -13,7 +12,7 @@ interface ThinkingRowProps {
   reasoning: string;
 }
 
-/** What the model thought before it answered or made its calls, marked by its icon: one line, in full once opened. */
+/** What the model thought before it answered or made its calls, marked by its icon: a few lines, all once opened. */
 export default function ThinkingRow({ item, reasoning }: ThinkingRowProps) {
   const [open, toggle] = useOpenRow(`thinking-${item.key}`);
   return (
@@ -26,28 +25,24 @@ export default function ThinkingRow({ item, reasoning }: ThinkingRowProps) {
       label="thinking"
       open={open}
       onToggle={toggle}
-      // Once open, the text itself starts beside the icon.
-      title={
-        !open && (
-          <span className="min-w-0 truncate text-[13px] text-secondary-foreground/95">{plainText(reasoning)}</span>
-        )
-      }
+      // The text itself starts beside the icon.
+      title={null}
     >
-      {open && (
-        <div className="text-[13px] text-secondary-foreground/95">
-          {item.isReasoningPartial ? (
-            <FullText
-              spanId={item.spanId}
-              position={item.isOutput ? undefined : item.position}
-              part="reasoning"
-              start={reasoning}
-            />
-          ) : (
+      <div className="text-[13px] text-secondary-foreground/95">
+        {open && item.isReasoningPartial ? (
+          <FullText
+            spanId={item.spanId}
+            position={item.isOutput ? undefined : item.position}
+            part="reasoning"
+            start={reasoning}
+          />
+        ) : (
+          <div className={open ? undefined : "line-clamp-4"}>
             <Markdown output={reasoning} className="text-inherit [&_*]:!text-[13px]" contentClassName="pb-0" />
-          )}
-          <ShowLess onClose={toggle} />
-        </div>
-      )}
+          </div>
+        )}
+        {open && <ShowLess onClose={toggle} />}
+      </div>
     </DisclosureRow>
   );
 }

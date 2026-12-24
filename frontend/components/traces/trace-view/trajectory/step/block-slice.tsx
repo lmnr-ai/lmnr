@@ -4,9 +4,12 @@ import { type BlockSliceInfo } from "@/components/traces/trace-view/trajectory/b
 import { ElevatedSurface } from "@/components/ui/surface";
 import { cn } from "@/lib/utils";
 
-// The fill and outline of a message in the span view. Opaque: a pinned subagent header sits over the rows that scroll
-// under it.
-const CARD = "border-x bg-linear-to-b from-emphasis-1 to-emphasis-1 dark:from-transparent dark:to-transparent";
+// Laid over the card's surface, which stays opaque: a pinned subagent header sits over the rows that scroll under it.
+const CARD = "border-x bg-linear-to-b";
+const FILL = "from-white/70 to-white/70 dark:from-black/12 dark:to-black/12";
+// In light, mixed into the fill: on the bare surface the tint looks grey.
+const SELECTED_FILL =
+  "from-[color-mix(in_oklab,var(--color-primary)_9%,rgb(255_255_255/0.7))] to-[color-mix(in_oklab,var(--color-primary)_9%,rgb(255_255_255/0.7))] dark:from-primary/6 dark:to-primary/6";
 
 interface BlockSliceProps {
   slice?: BlockSliceInfo;
@@ -37,7 +40,7 @@ export default function BlockSlice({
         // Clipped to the corners, not hidden: that would unstick "Show less" inside.
         "relative flex flex-col overflow-clip",
         CARD,
-        selected && "from-primary/9 to-primary/9 dark:from-primary/6 dark:to-primary/6",
+        selected ? SELECTED_FILL : FILL,
         starts && "rounded-t-lg border-t",
         ends && "rounded-b-lg border-b"
       )}
@@ -55,5 +58,5 @@ interface ParentCardProps {
 /** The card behind an expanded subagent's steps: they are part of the step that started the subagent. */
 export function ParentCard({ slice, isLast }: ParentCardProps) {
   const ends = isLast && !!slice?.ends;
-  return <ElevatedSurface className={cn("absolute inset-0", CARD, ends && "rounded-b-lg border-b")} />;
+  return <ElevatedSurface className={cn("absolute inset-0", CARD, FILL, ends && "rounded-b-lg border-b")} />;
 }
