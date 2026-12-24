@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, ne, or } from "drizzle-orm";
 import { z } from "zod/v4";
 
 import { ApiError, NotFoundError } from "@/lib/api/errors";
@@ -6,7 +6,13 @@ import { ALERT_FILTERS_CACHE_KEY, cache } from "@/lib/cache.ts";
 import { db } from "@/lib/db/drizzle";
 import { alerts, alertTargets, projects, signals } from "@/lib/db/migrations/schema";
 
-import { type AlertMetadata, type AlertTarget, type AlertType, type AlertWithDetails } from "./types";
+import {
+  ALERT_TARGET_TYPE,
+  type AlertMetadata,
+  type AlertTarget,
+  type AlertType,
+  type AlertWithDetails,
+} from "./types";
 
 const TargetSchema = z.object({
   type: z.string(),
@@ -186,51 +192,32 @@ async function updateAlert(input: z.infer<typeof UpdateAlertSchema>) {
       .returning({ id: alerts.id });
     if (updated.length === 0) throw new NotFoundError("Alert not found.");
 
-    // Fetch existing email targets belonging to OTHER users so we can preserve them.
-    // The frontend only manages the current user's own email target + Slack targets.
-    const existingTargets = await tx
-      .select({
-        id: alertTargets.id,
-        type: alertTargets.type,
-        integrationId: alertTargets.integrationId,
-        channelId: alertTargets.channelId,
-        channelName: alertTargets.channelName,
-        email: alertTargets.email,
-      })
-      .from(alertTargets)
-      .where(and(eq(alertTargets.alertId, alertId), eq(alertTargets.projectId, projectId)));
+    // The caller only manages Slack targets and their own email target. Leave other users' rows in place
+    // instead of rewriting them, so a target deleted by a concurrent transaction is never re-inserted.
+    // When userEmail is unknown, keep ALL email targets as a safeguard.
+    const isNotEmail = ne(alertTargets.type, ALERT_TARGET_TYPE.EMAIL);
+    await tx
+      .delete(alertTargets)
+      .where(
+        and(
+          eq(alertTargets.alertId, alertId),
+          eq(alertTargets.projectId, projectId),
+          userEmail ? or(isNotEmail, eq(alertTargets.email, userEmail)) : isNotEmail
+        )
+      );
 
-    // When userEmail is known, preserve other users' email targets.
-    // When userEmail is unknown, preserve ALL email targets as a safeguard.
-    const preservedEmailTargets = existingTargets.filter(
-      (t) => t.type === "EMAIL" && (!userEmail || t.email !== userEmail)
-    );
-
-    await tx.delete(alertTargets).where(and(eq(alertTargets.alertId, alertId), eq(alertTargets.projectId, projectId)));
-
-    const allTargets = [
-      ...targets.map((t) => ({
-        alertId,
-        projectId,
-        type: t.type,
-        integrationId: t.integrationId ?? null,
-        channelId: t.channelId ?? null,
-        channelName: t.channelName ?? null,
-        email: t.email ?? null,
-      })),
-      ...preservedEmailTargets.map((t) => ({
-        alertId,
-        projectId,
-        type: t.type,
-        integrationId: t.integrationId ?? null,
-        channelId: t.channelId ?? null,
-        channelName: t.channelName ?? null,
-        email: t.email,
-      })),
-    ];
-
-    if (allTargets.length > 0) {
-      await tx.insert(alertTargets).values(allTargets);
+    if (targets.length > 0) {
+      await tx.insert(alertTargets).values(
+        targets.map((t) => ({
+          alertId,
+          projectId,
+          type: t.type,
+          integrationId: t.integrationId ?? null,
+          channelId: t.channelId ?? null,
+          channelName: t.channelName ?? null,
+          email: t.email ?? null,
+        }))
+      );
     }
 
     return { id: alertId };
