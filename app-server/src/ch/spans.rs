@@ -18,7 +18,7 @@ use crate::{
 
 use super::{
     ClickhouseInsertable, DataPlaneBatch, SPANS_CH_ASYNC_INSERT_BUSY_TIMEOUT_MAX_MS, Table,
-    utils::chrono_to_nanoseconds,
+    utils::{chrono_to_nanoseconds, tenant_query_id},
 };
 
 /// for inserting into clickhouse
@@ -395,6 +395,7 @@ pub async fn query_debug_cache_spans_page(
         .param("trace_id", trace_id)
         .param("limit", limit)
         .param("offset", offset)
+        .with_setting("query_id", tenant_query_id(project_id))
         .fetch_all::<DebugCacheSpanRow>()
         .await?;
 
@@ -498,6 +499,7 @@ pub async fn fetch_system_prompts(
         .param("project_id", project_id)
         .param("trace_ids", &trace_ids)
         .param("span_ids", &rebuild)
+        .with_setting("query_id", tenant_query_id(project_id))
         .fetch_all::<SpanInputRow>()
         .await?;
     for row in rows {
