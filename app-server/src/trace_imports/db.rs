@@ -392,3 +392,112 @@ pub async fn complete_finished_imports(pool: &PgPool, import_id: Option<Uuid>) -
     .rows_affected();
     Ok(completed)
 }
+
+/// Records an upload: an import whose traces arrive with the request instead of
+/// being read from a source. It has no credentials and starts at `copying`, so
+/// the sweep covers a replica that dies half-way.
+pub async fn insert_upload(
+    pool: &PgPool,
+    id: Uuid,
+    project_id: Uuid,
+    source: &str,
+    traces: i32,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO trace_imports (id, project_id, source, status, start_time, max_traces)
+         VALUES ($1, $2, $3, 'copying', NOW(), $4)",
+    )
+    .bind(id)
+    .bind(project_id)
+    .bind(source)
+    .bind(traces)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub enum UploadClaim {
+    /// The caller publishes the trace.
+    Claimed,
+    /// Another import or upload of the project holds it, in this state.
+    Held(ItemStatus),
+}
+
+/// Claims a trace right before its first span is published, see [`claim_item`].
+/// The partial unique index on `(project_id, trace_id)` lets one upload win.
+pub async fn claim_uploaded_item(
+    pool: &PgPool,
+    import_id: Uuid,
+    project_id: Uuid,
+    source_trace_id: &str,
+    trace_id: Uuid,
+    start_time: DateTime<Utc>,
+) -> Result<UploadClaim> {
+    let inserted = sqlx::query(
+        "INSERT INTO trace_import_items
+             (import_id, project_id, source_trace_id, trace_id, status, start_time)
+         VALUES ($1, $2, $3, $4, 'copying', $5)
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(import_id)
+    .bind(project_id)
+    .bind(source_trace_id)
+    .bind(trace_id)
+    .bind(start_time)
+    .execute(pool)
+    .await?
+    .rows_affected()
+        > 0;
+    if inserted {
+        return Ok(UploadClaim::Claimed);
+    }
+    let holder: Option<ItemStatus> = sqlx::query_scalar(
+        "SELECT status FROM trace_import_items
+         WHERE project_id = $1 AND trace_id = $2
+           AND (status <> 'failed' OR start_time IS NOT NULL)",
+    )
+    .bind(project_id)
+    .bind(trace_id)
+    .fetch_optional(pool)
+    .await?;
+    // Released between the two statements, or listed twice in one upload.
+    Ok(UploadClaim::Held(holder.unwrap_or(ItemStatus::Failed)))
+}
+
+/// Fails a claimed trace none of whose spans were published. Clearing
+/// `start_time` lets a later upload claim it.
+pub async fn release_item(
+    pool: &PgPool,
+    import_id: Uuid,
+    source_trace_id: &str,
+    error: &str,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE trace_import_items
+         SET status = 'failed', start_time = NULL, error = $3, updated_at = NOW()
+         WHERE import_id = $1 AND source_trace_id = $2",
+    )
+    .bind(import_id)
+    .bind(source_trace_id)
+    .bind(error)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Completes an upload with its counts. A cancelled one stays cancelled.
+pub async fn finish_upload(pool: &PgPool, import_id: Uuid, skipped: i32) -> Result<()> {
+    sqlx::query(
+        "UPDATE trace_imports
+         SET status = CASE WHEN status = 'copying' THEN 'completed' ELSE status END,
+             total_traces = (SELECT COUNT(*) FROM trace_import_items WHERE import_id = $1),
+             skipped_traces = $2, updated_at = NOW(),
+             finished_at = COALESCE(finished_at, NOW())
+         WHERE id = $1",
+    )
+    .bind(import_id)
+    .bind(skipped)
+    .execute(pool)
+    .await?;
+    Ok(())
+}

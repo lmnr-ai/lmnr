@@ -4,8 +4,9 @@
 
 use std::sync::Arc;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, Utc};
+use serde_json::Value;
 use uuid::Uuid;
 
 use super::{IMPORT_ID_ATTRIBUTE, trace::ImportedTrace};
@@ -17,7 +18,7 @@ use crate::{
     opentelemetry_proto::opentelemetry_proto_common_v1::{
         AnyValue, KeyValue, any_value::Value as ProtoValue,
     },
-    traces::producer::publish_span_messages,
+    traces::producer::{SpanMessageBatch, publish_span_messages},
 };
 
 #[derive(Clone)]
@@ -82,6 +83,73 @@ pub async fn write_trace(
         span_count,
         start_time,
     })
+}
+
+/// A write that stopped part-way.
+#[derive(thiserror::Error, Debug)]
+#[error("{source}")]
+pub struct WriteError {
+    /// Whether any span may have been ingested before the failure. Without one
+    /// the trace can safely be written again.
+    pub partly_stored: bool,
+    source: anyhow::Error,
+}
+
+/// [`write_trace`] for a converter that builds spans one by one. Spans are
+/// consumed lazily and share their content within a message, so a trace whose
+/// LLM spans repeat the whole history neither has to fit in memory nor goes
+/// over the queue several times. Returns the number of spans written.
+pub async fn write_spans(
+    ctx: &IngestContext,
+    project_id: Uuid,
+    import_id: Uuid,
+    spans: impl Iterator<Item = Span>,
+) -> Result<usize, WriteError> {
+    // Checked after a span joins, so there must be room for the last one.
+    let budget = mq_max_payload() / 2;
+    let mut written = 0;
+    let mut spans = spans.filter(Span::should_save).peekable();
+    while spans.peek().is_some() {
+        let mut batch = SpanMessageBatch::across_spans(project_id, &ctx.db, &ctx.cache);
+        let mut batch_bytes = 0;
+        while batch_bytes < budget
+            && let Some(mut span) = spans.next()
+        {
+            span.attributes.raw_attributes.insert(
+                IMPORT_ID_ATTRIBUTE.to_string(),
+                Value::String(import_id.to_string()),
+            );
+            batch
+                .push(RabbitMqSpanMessage {
+                    span,
+                    ..Default::default()
+                })
+                .await;
+            batch_bytes += serde_json::to_vec(&batch.last()).map_or(0, |bytes| bytes.len());
+        }
+        let batch_len = batch.len();
+        let published = batch
+            .publish(
+                ctx.queue.clone(),
+                ctx.db.clone(),
+                ctx.cache.clone(),
+                ctx.spans_stream_publisher.clone(),
+            )
+            .await;
+        let error = match published {
+            Ok(0) => {
+                written += batch_len;
+                continue;
+            }
+            Ok(_) => anyhow!("A span is larger than the ingestion queue accepts"),
+            Err(e) => e,
+        };
+        return Err(WriteError {
+            partly_stored: written > 0,
+            source: error,
+        });
+    }
+    Ok(written)
 }
 
 fn import_marker(import_id: Uuid) -> KeyValue {

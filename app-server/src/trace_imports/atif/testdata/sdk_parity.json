@@ -1,0 +1,7500 @@
+[
+ {
+  "name": "basic-agent-loop",
+  "trajectory": {
+   "schema_version": "ATIF-v1.8",
+   "session_id": "4f1c2b7e-9a3d-4e5f-8b6a-1c2d3e4f5a6b",
+   "trajectory_id": "4f1c2b7e-9a3d-4e5f-8b6a-1c2d3e4f5a6b",
+   "agent": {
+    "name": "support-agent",
+    "version": "1a7f518",
+    "model_name": "anthropic/claude-sonnet-4-5-20250929",
+    "tool_definitions": [
+     {
+      "type": "function",
+      "function": {
+       "name": "get_order",
+       "description": "Look up an order by id.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "order_id": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "order_id"
+        ]
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "refund_order",
+       "description": "Refund an order that hasn't shipped.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "order_id": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "order_id"
+        ]
+       }
+      }
+     }
+    ]
+   },
+   "steps": [
+    {
+     "step_id": 1,
+     "source": "system",
+     "message": "You are a support agent. Look orders up before answering.",
+     "timestamp": "2026-10-28T12:00:00.010000Z",
+     "extra": {
+      "lmnr": {
+       "source_span_id": "00000000-0000-0000-0000-000000000002"
+      }
+     }
+    },
+    {
+     "step_id": 2,
+     "source": "user",
+     "message": "Refund my order A-1042",
+     "timestamp": "2026-10-28T12:00:00.010000Z",
+     "extra": {
+      "lmnr": {
+       "source_span_id": "00000000-0000-0000-0000-000000000002"
+      }
+     }
+    },
+    {
+     "step_id": 3,
+     "source": "agent",
+     "timestamp": "2026-10-28T12:00:01.900000Z",
+     "model_name": "claude-sonnet-4-5-20250929",
+     "llm_call_count": 1,
+     "message": "",
+     "reasoning_content": "The user wants a refund. I should check whether the order has shipped.",
+     "tool_calls": [
+      {
+       "tool_call_id": "toolu_01",
+       "function_name": "get_order",
+       "arguments": {
+        "order_id": "A-1042"
+       },
+       "extra": {
+        "lmnr": {
+         "span_id": "00000000-0000-0000-0000-000000000003",
+         "start_time": "2026-10-28T12:00:02.000000Z",
+         "end_time": "2026-10-28T12:00:02.350000Z",
+         "mocked": true
+        }
+       }
+      }
+     ],
+     "observation": {
+      "results": [
+       {
+        "source_call_id": "toolu_01",
+        "content": "{\"order_id\": \"A-1042\", \"status\": \"shipped\"}",
+        "extra": {
+         "lmnr": {
+          "status": "ok"
+         }
+        }
+       }
+      ]
+     },
+     "metrics": {
+      "prompt_tokens": 1830,
+      "completion_tokens": 64,
+      "cached_tokens": 1500,
+      "cost_usd": 0.00228,
+      "extra": {
+       "lmnr": {
+        "cache_creation_tokens": 300,
+        "input_cost_usd": 0.00132,
+        "output_cost_usd": 0.00096
+       }
+      }
+     },
+     "extra": {
+      "lmnr": {
+       "span_id": "00000000-0000-0000-0000-000000000002",
+       "start_time": "2026-10-28T12:00:00.010000Z",
+       "end_time": "2026-10-28T12:00:01.900000Z",
+       "provider": "anthropic",
+       "request": {
+        "max_tokens": 4096,
+        "temperature": 0
+       },
+       "finish_reason": "tool_use",
+       "response_id": "msg_01",
+       "status": "ok"
+      }
+     }
+    },
+    {
+     "step_id": 4,
+     "source": "agent",
+     "timestamp": "2026-10-28T12:00:03.800000Z",
+     "model_name": "claude-sonnet-4-5-20250929",
+     "llm_call_count": 1,
+     "message": "Your order A-1042 has already shipped, so I can't refund it yet. Once it arrives you can request a return.",
+     "metrics": {
+      "prompt_tokens": 1910,
+      "completion_tokens": 41,
+      "cached_tokens": 1800,
+      "cost_usd": 0.00117,
+      "extra": {
+       "lmnr": {
+        "cache_creation_tokens": 0,
+        "input_cost_usd": 0.00055,
+        "output_cost_usd": 0.00062
+       }
+      }
+     },
+     "extra": {
+      "lmnr": {
+       "span_id": "00000000-0000-0000-0000-000000000004",
+       "start_time": "2026-10-28T12:00:02.400000Z",
+       "end_time": "2026-10-28T12:00:03.800000Z",
+       "provider": "anthropic",
+       "request": {
+        "max_tokens": 4096,
+        "temperature": 0
+       },
+       "finish_reason": "end_turn",
+       "response_id": "msg_02",
+       "status": "ok"
+      }
+     }
+    }
+   ],
+   "final_metrics": {
+    "total_prompt_tokens": 3740,
+    "total_completion_tokens": 105,
+    "total_cached_tokens": 3300,
+    "total_cost_usd": 0.00345,
+    "total_steps": 4,
+    "extra": {
+     "lmnr": {
+      "duration_ms": 3790,
+      "llm_calls": 2,
+      "tool_calls": 1,
+      "errors": 0
+     }
+    }
+   },
+   "extra": {
+    "lmnr": {
+     "spec_version": "0.1.1",
+     "producer": {
+      "name": "lmnr-python",
+      "version": "0.8.4"
+     },
+     "trace_ids": [
+      "4f1c2b7e-9a3d-4e5f-8b6a-1c2d3e4f5a6b"
+     ],
+     "root_span_id": "00000000-0000-0000-0000-000000000001",
+     "exported": true,
+     "complete": true
+    }
+   }
+  },
+  "inputs": [
+   {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a support agent. Look orders up before answering."
+     },
+     {
+      "role": "user",
+      "content": "Refund my order A-1042"
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "get_order",
+       "description": "Look up an order by id.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "order_id": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "order_id"
+        ]
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "refund_order",
+       "description": "Refund an order that hasn't shipped.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "order_id": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "order_id"
+        ]
+       }
+      }
+     }
+    ]
+   },
+   {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a support agent. Look orders up before answering."
+     },
+     {
+      "role": "user",
+      "content": "Refund my order A-1042"
+     },
+     {
+      "role": "assistant",
+      "content": "",
+      "reasoning_content": "The user wants a refund. I should check whether the order has shipped.",
+      "tool_calls": [
+       {
+        "tool_call_id": "toolu_01",
+        "function_name": "get_order",
+        "arguments": {
+         "order_id": "A-1042"
+        },
+        "extra": {
+         "lmnr": {
+          "span_id": "00000000-0000-0000-0000-000000000003",
+          "start_time": "2026-10-28T12:00:02.000000Z",
+          "end_time": "2026-10-28T12:00:02.350000Z",
+          "mocked": true
+         }
+        }
+       }
+      ]
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "toolu_01",
+      "content": "{\"order_id\": \"A-1042\", \"status\": \"shipped\"}"
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "get_order",
+       "description": "Look up an order by id.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "order_id": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "order_id"
+        ]
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "refund_order",
+       "description": "Refund an order that hasn't shipped.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "order_id": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "order_id"
+        ]
+       }
+      }
+     }
+    ]
+   }
+  ],
+  "spans": [
+   {
+    "path": [
+     "claude-sonnet-4-5-20250929"
+    ],
+    "start_ns": 1793188800009999872,
+    "end_ns": 1793188801900000000,
+    "error": null,
+    "attributes": {
+     "gen_ai.request.max_tokens": 4096,
+     "gen_ai.request.model": "claude-sonnet-4-5-20250929",
+     "gen_ai.request.temperature": 0,
+     "gen_ai.response.finish_reasons": [
+      "tool_use"
+     ],
+     "gen_ai.response.id": "msg_01",
+     "gen_ai.response.model": "claude-sonnet-4-5-20250929",
+     "gen_ai.system": "anthropic",
+     "gen_ai.usage.cache_read.input_tokens": 1500,
+     "gen_ai.usage.cache_write.input_tokens": 300,
+     "gen_ai.usage.cost": 0.00228,
+     "gen_ai.usage.input_cost": 0.00132,
+     "gen_ai.usage.input_tokens": 1830,
+     "gen_ai.usage.output_cost": 0.00096,
+     "gen_ai.usage.output_tokens": 64,
+     "llm.usage.total_tokens": 1894,
+     "lmnr.span.type": "LLM",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000002"
+    }
+   },
+   {
+    "path": [
+     "get_order"
+    ],
+    "start_ns": 1793188802000000000,
+    "end_ns": 1793188802349999872,
+    "error": null,
+    "attributes": {
+     "lmnr.span.mocked": true,
+     "lmnr.span.type": "TOOL",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000003"
+    }
+   },
+   {
+    "path": [
+     "claude-sonnet-4-5-20250929"
+    ],
+    "start_ns": 1793188802400000000,
+    "end_ns": 1793188803800000000,
+    "error": null,
+    "attributes": {
+     "gen_ai.request.max_tokens": 4096,
+     "gen_ai.request.model": "claude-sonnet-4-5-20250929",
+     "gen_ai.request.temperature": 0,
+     "gen_ai.response.finish_reasons": [
+      "end_turn"
+     ],
+     "gen_ai.response.id": "msg_02",
+     "gen_ai.response.model": "claude-sonnet-4-5-20250929",
+     "gen_ai.system": "anthropic",
+     "gen_ai.usage.cache_read.input_tokens": 1800,
+     "gen_ai.usage.cache_write.input_tokens": 0,
+     "gen_ai.usage.cost": 0.00117,
+     "gen_ai.usage.input_cost": 0.00055,
+     "gen_ai.usage.input_tokens": 1910,
+     "gen_ai.usage.output_cost": 0.00062,
+     "gen_ai.usage.output_tokens": 41,
+     "llm.usage.total_tokens": 1951,
+     "lmnr.span.type": "LLM",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000004"
+    }
+   }
+  ]
+ },
+ {
+  "name": "errors-and-dispatch",
+  "trajectory": {
+   "schema_version": "ATIF-v1.8",
+   "session_id": "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+   "agent": {
+    "name": "ci-fixer",
+    "version": "9c41d2e",
+    "model_name": "anthropic/claude-opus-4-1",
+    "tool_definitions": [
+     {
+      "type": "function",
+      "function": {
+       "name": "run_tests",
+       "description": "Run the test suite.",
+       "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": []
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "description": "Read a file.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "path": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "path"
+        ]
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "notify_slack",
+       "description": "Post a message to Slack.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "channel": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "channel"
+        ]
+       }
+      }
+     }
+    ]
+   },
+   "steps": [
+    {
+     "step_id": 1,
+     "source": "user",
+     "message": "Run the test suite and fix any failures.",
+     "timestamp": "2026-10-28T12:00:00.000000Z",
+     "extra": {
+      "lmnr": {
+       "source_span_id": "00000000-0000-0000-0000-000000000021"
+      }
+     }
+    },
+    {
+     "step_id": 2,
+     "source": "agent",
+     "timestamp": "2026-10-28T12:00:02.000000Z",
+     "model_name": "claude-opus-4-1",
+     "llm_call_count": 1,
+     "message": "Running the tests and reading the entrypoint.",
+     "tool_calls": [
+      {
+       "tool_call_id": "toolu_t1",
+       "function_name": "run_tests",
+       "arguments": {},
+       "extra": {
+        "lmnr": {
+         "span_id": "00000000-0000-0000-0000-000000000022",
+         "start_time": "2026-10-28T12:00:02.100000Z",
+         "end_time": "2026-10-28T12:01:02.100000Z"
+        }
+       }
+      },
+      {
+       "tool_call_id": "toolu_t2",
+       "function_name": "read_file",
+       "arguments": {},
+       "extra": {
+        "lmnr": {
+         "span_id": "00000000-0000-0000-0000-000000000023",
+         "start_time": "2026-10-28T12:00:02.100000Z",
+         "end_time": "2026-10-28T12:00:02.110000Z",
+         "raw_arguments": "{\"path\": \"src/app.py\""
+        }
+       }
+      }
+     ],
+     "observation": {
+      "results": [
+       {
+        "source_call_id": "toolu_t1",
+        "content": "TimeoutError: tests did not finish in 60s",
+        "extra": {
+         "lmnr": {
+          "status": "error",
+          "error": {
+           "type": "TimeoutError",
+           "message": "tests did not finish in 60s"
+          }
+         }
+        }
+       },
+       {
+        "source_call_id": "toolu_t2",
+        "content": "Invalid arguments: could not parse JSON",
+        "extra": {
+         "lmnr": {
+          "status": "error",
+          "error": {
+           "type": "JSONDecodeError",
+           "message": "Expecting ',' delimiter: line 1 column 23 (char 22)"
+          }
+         }
+        }
+       }
+      ]
+     },
+     "metrics": {
+      "prompt_tokens": 900,
+      "completion_tokens": 55
+     },
+     "extra": {
+      "lmnr": {
+       "span_id": "00000000-0000-0000-0000-000000000021",
+       "trace_id": "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+       "start_time": "2026-10-28T12:00:00.000000Z",
+       "end_time": "2026-10-28T12:00:02.000000Z",
+       "provider": "anthropic",
+       "finish_reason": "tool_use",
+       "status": "ok"
+      }
+     }
+    },
+    {
+     "step_id": 3,
+     "source": "agent",
+     "timestamp": "2026-10-28T12:01:02.600000Z",
+     "llm_call_count": 0,
+     "message": "",
+     "tool_calls": [
+      {
+       "tool_call_id": "lmnr-00000000-0000-0000-0000-000000000031",
+       "function_name": "notify_slack",
+       "arguments": {
+        "channel": "#ci"
+       },
+       "extra": {
+        "lmnr": {
+         "span_id": "00000000-0000-0000-0000-000000000031",
+         "start_time": "2026-10-28T12:01:02.200000Z",
+         "end_time": "2026-10-28T12:01:02.600000Z",
+         "synthetic_id": true
+        }
+       }
+      }
+     ],
+     "observation": {
+      "results": [
+       {
+        "source_call_id": "lmnr-00000000-0000-0000-0000-000000000031",
+        "content": "ok",
+        "extra": {
+         "lmnr": {
+          "status": "ok"
+         }
+        }
+       }
+      ]
+     },
+     "extra": {
+      "lmnr": {
+       "synthetic": true,
+       "span_id": "00000000-0000-0000-0000-000000000031",
+       "trace_id": "6e7f8091-a2b3-4c4d-9e5f-60718293a4b5",
+       "start_time": "2026-10-28T12:01:02.200000Z",
+       "end_time": "2026-10-28T12:01:02.600000Z"
+      }
+     }
+    },
+    {
+     "step_id": 4,
+     "source": "agent",
+     "timestamp": "2026-10-28T12:01:03.000000Z",
+     "model_name": "claude-opus-4-1",
+     "llm_call_count": 1,
+     "message": "",
+     "extra": {
+      "lmnr": {
+       "span_id": "00000000-0000-0000-0000-000000000024",
+       "trace_id": "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+       "start_time": "2026-10-28T12:01:02.700000Z",
+       "end_time": "2026-10-28T12:01:03.000000Z",
+       "provider": "anthropic",
+       "status": "error",
+       "error": {
+        "type": "RateLimitError",
+        "message": "Error code: 429 - rate_limit_error"
+       }
+      }
+     }
+    }
+   ],
+   "final_metrics": {
+    "total_prompt_tokens": 900,
+    "total_completion_tokens": 55,
+    "total_steps": 4,
+    "extra": {
+     "lmnr": {
+      "duration_ms": 63000,
+      "llm_calls": 2,
+      "tool_calls": 3,
+      "errors": 3
+     }
+    }
+   },
+   "extra": {
+    "lmnr": {
+     "spec_version": "0.1.1",
+     "producer": {
+      "name": "lmnr-python",
+      "version": "0.8.4"
+     },
+     "trace_ids": [
+      "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+      "6e7f8091-a2b3-4c4d-9e5f-60718293a4b5"
+     ],
+     "exported": false,
+     "complete": false
+    }
+   }
+  },
+  "inputs": [
+   {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Run the test suite and fix any failures."
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "run_tests",
+       "description": "Run the test suite.",
+       "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": []
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "description": "Read a file.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "path": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "path"
+        ]
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "notify_slack",
+       "description": "Post a message to Slack.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "channel": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "channel"
+        ]
+       }
+      }
+     }
+    ]
+   },
+   {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Run the test suite and fix any failures."
+     },
+     {
+      "role": "assistant",
+      "content": "Running the tests and reading the entrypoint.",
+      "tool_calls": [
+       {
+        "tool_call_id": "toolu_t1",
+        "function_name": "run_tests",
+        "arguments": {},
+        "extra": {
+         "lmnr": {
+          "span_id": "00000000-0000-0000-0000-000000000022",
+          "start_time": "2026-10-28T12:00:02.100000Z",
+          "end_time": "2026-10-28T12:01:02.100000Z"
+         }
+        }
+       },
+       {
+        "tool_call_id": "toolu_t2",
+        "function_name": "read_file",
+        "arguments": {},
+        "extra": {
+         "lmnr": {
+          "span_id": "00000000-0000-0000-0000-000000000023",
+          "start_time": "2026-10-28T12:00:02.100000Z",
+          "end_time": "2026-10-28T12:00:02.110000Z",
+          "raw_arguments": "{\"path\": \"src/app.py\""
+         }
+        }
+       }
+      ]
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "toolu_t1",
+      "content": "TimeoutError: tests did not finish in 60s"
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "toolu_t2",
+      "content": "Invalid arguments: could not parse JSON"
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "run_tests",
+       "description": "Run the test suite.",
+       "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": []
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "read_file",
+       "description": "Read a file.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "path": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "path"
+        ]
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "notify_slack",
+       "description": "Post a message to Slack.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "channel": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "channel"
+        ]
+       }
+      }
+     }
+    ]
+   }
+  ],
+  "spans": [
+   {
+    "path": [
+     "claude-opus-4-1"
+    ],
+    "start_ns": 1793188800000000000,
+    "end_ns": 1793188802000000000,
+    "error": null,
+    "attributes": {
+     "gen_ai.request.model": "claude-opus-4-1",
+     "gen_ai.response.finish_reasons": [
+      "tool_use"
+     ],
+     "gen_ai.response.model": "claude-opus-4-1",
+     "gen_ai.system": "anthropic",
+     "gen_ai.usage.input_tokens": 900,
+     "gen_ai.usage.output_tokens": 55,
+     "llm.usage.total_tokens": 955,
+     "lmnr.span.type": "LLM",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000021"
+    }
+   },
+   {
+    "path": [
+     "run_tests"
+    ],
+    "start_ns": 1793188802100000000,
+    "end_ns": 1793188862100000000,
+    "error": "tests did not finish in 60s",
+    "attributes": {
+     "lmnr.span.type": "TOOL",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000022"
+    }
+   },
+   {
+    "path": [
+     "read_file"
+    ],
+    "start_ns": 1793188802100000000,
+    "end_ns": 1793188802109999872,
+    "error": "Expecting ',' delimiter: line 1 column 23 (char 22)",
+    "attributes": {
+     "lmnr.span.type": "TOOL",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000023"
+    }
+   },
+   {
+    "path": [
+     "notify_slack"
+    ],
+    "start_ns": 1793188862200000000,
+    "end_ns": 1793188862600000000,
+    "error": null,
+    "attributes": {
+     "lmnr.span.type": "TOOL",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000031"
+    }
+   },
+   {
+    "path": [
+     "claude-opus-4-1"
+    ],
+    "start_ns": 1793188862700000000,
+    "end_ns": 1793188863000000000,
+    "error": "Error code: 429 - rate_limit_error",
+    "attributes": {
+     "gen_ai.request.model": "claude-opus-4-1",
+     "gen_ai.response.model": "claude-opus-4-1",
+     "gen_ai.system": "anthropic",
+     "lmnr.span.type": "LLM",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000024"
+    }
+   }
+  ]
+ },
+ {
+  "name": "overrides",
+  "trajectory": {
+   "schema_version": "ATIF-v1.8",
+   "session_id": "trip-planner-session-7",
+   "trajectory_id": "8d0e6a51-3b2c-4d1e-9f7a-0b1c2d3e4f50",
+   "agent": {
+    "name": "travel-agent",
+    "version": "unknown",
+    "model_name": "openai/gpt-5.5",
+    "tool_definitions": [
+     {
+      "type": "function",
+      "function": {
+       "name": "search_flights",
+       "description": "Search flights to a destination.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "destination": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "destination"
+        ]
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "search_hotels",
+       "description": "Search hotels near a place.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "near": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "near"
+        ]
+       }
+      }
+     }
+    ]
+   },
+   "steps": [
+    {
+     "step_id": 1,
+     "source": "system",
+     "message": "You are a travel agent.",
+     "timestamp": "2026-10-28T12:00:00.000000Z"
+    },
+    {
+     "step_id": 2,
+     "source": "system",
+     "message": "Always quote prices in EUR.",
+     "timestamp": "2026-10-28T12:00:00.000000Z",
+     "extra": {
+      "lmnr": {
+       "source_span_id": "00000000-0000-0000-0000-000000000011",
+       "role": "developer"
+      }
+     }
+    },
+    {
+     "step_id": 3,
+     "source": "user",
+     "message": "Plan a trip to Lisbon.",
+     "timestamp": "2026-10-28T12:00:00.000000Z",
+     "extra": {
+      "lmnr": {
+       "source_span_id": "00000000-0000-0000-0000-000000000011"
+      }
+     }
+    },
+    {
+     "step_id": 4,
+     "source": "agent",
+     "timestamp": "2026-10-28T12:00:01.200000Z",
+     "model_name": "gpt-5.5",
+     "llm_call_count": 1,
+     "message": "",
+     "tool_calls": [
+      {
+       "tool_call_id": "call_f1",
+       "function_name": "search_flights",
+       "arguments": {
+        "destination": "LIS"
+       },
+       "extra": {
+        "lmnr": {
+         "span_id": "00000000-0000-0000-0000-000000000012",
+         "start_time": "2026-10-28T12:00:01.250000Z",
+         "end_time": "2026-10-28T12:00:02.000000Z"
+        }
+       }
+      }
+     ],
+     "observation": {
+      "results": [
+       {
+        "source_call_id": "call_f1",
+        "content": "TP1234 €180; FR8821 €95",
+        "extra": {
+         "lmnr": {
+          "status": "ok"
+         }
+        }
+       }
+      ]
+     },
+     "metrics": {
+      "prompt_tokens": 420,
+      "completion_tokens": 18
+     },
+     "extra": {
+      "lmnr": {
+       "span_id": "00000000-0000-0000-0000-000000000011",
+       "start_time": "2026-10-28T12:00:00.000000Z",
+       "end_time": "2026-10-28T12:00:01.200000Z",
+       "provider": "openai",
+       "finish_reason": "tool_calls",
+       "status": "ok"
+      }
+     }
+    },
+    {
+     "step_id": 5,
+     "source": "agent",
+     "timestamp": "2026-10-28T12:00:03.100000Z",
+     "model_name": "gpt-5.5",
+     "llm_call_count": 1,
+     "message": "I found TP1234 (€180, lounge access included) and FR8821 (€95). Which one do you prefer?",
+     "metrics": {
+      "prompt_tokens": 470,
+      "completion_tokens": 26
+     },
+     "extra": {
+      "lmnr": {
+       "span_id": "00000000-0000-0000-0000-000000000013",
+       "start_time": "2026-10-28T12:00:02.050000Z",
+       "end_time": "2026-10-28T12:00:03.100000Z",
+       "provider": "openai",
+       "finish_reason": "stop",
+       "status": "ok",
+       "system_prompt": {
+        "$ref": "sha256:6a9ea42087cc3bf06e5e2d0badcc066290630add310bb632296546f48cb41a1d"
+       },
+       "tool_definitions": []
+      }
+     }
+    },
+    {
+     "step_id": 6,
+     "source": "user",
+     "message": "TP1234 please. Then find a hotel near Alfama.",
+     "timestamp": "2026-10-28T12:00:10.000000Z",
+     "extra": {
+      "lmnr": {
+       "source_span_id": "00000000-0000-0000-0000-000000000014"
+      }
+     }
+    },
+    {
+     "step_id": 7,
+     "source": "agent",
+     "timestamp": "2026-10-28T12:00:11.000000Z",
+     "model_name": "gpt-5.5",
+     "llm_call_count": 1,
+     "message": "",
+     "tool_calls": [
+      {
+       "tool_call_id": "call_h1",
+       "function_name": "search_hotels",
+       "arguments": {
+        "near": "Alfama"
+       },
+       "extra": {
+        "lmnr": {
+         "span_id": "00000000-0000-0000-0000-000000000015",
+         "start_time": "2026-10-28T12:00:11.050000Z",
+         "end_time": "2026-10-28T12:00:11.800000Z"
+        }
+       }
+      }
+     ],
+     "observation": {
+      "results": [
+       {
+        "source_call_id": "call_h1",
+        "content": "Casa Alfama €120/night; Memmo Alfama €210/night",
+        "extra": {
+         "lmnr": {
+          "status": "ok"
+         }
+        }
+       }
+      ]
+     },
+     "metrics": {
+      "prompt_tokens": 530,
+      "completion_tokens": 17
+     },
+     "extra": {
+      "lmnr": {
+       "span_id": "00000000-0000-0000-0000-000000000014",
+       "start_time": "2026-10-28T12:00:10.000000Z",
+       "end_time": "2026-10-28T12:00:11.000000Z",
+       "provider": "openai",
+       "finish_reason": "tool_calls",
+       "status": "ok",
+       "tool_definitions": {
+        "$ref": "sha256:75cd5fd97c9c3ea6d87c87d952c1f645913a59dc091d379af5c32a05a2bc698c"
+       }
+      }
+     }
+    },
+    {
+     "step_id": 8,
+     "source": "system",
+     "message": "Earlier turns were compacted into a summary.",
+     "timestamp": "2026-10-28T12:00:12.000000Z",
+     "extra": {
+      "lmnr": {
+       "source_span_id": "00000000-0000-0000-0000-000000000016"
+      }
+     }
+    },
+    {
+     "step_id": 9,
+     "source": "user",
+     "message": "Summary so far: flying TP1234 to Lisbon; hotels near Alfama are Casa Alfama (€120/night) and Memmo Alfama (€210/night).",
+     "timestamp": "2026-10-28T12:00:12.000000Z",
+     "extra": {
+      "lmnr": {
+       "source_span_id": "00000000-0000-0000-0000-000000000016"
+      }
+     }
+    },
+    {
+     "step_id": 10,
+     "source": "agent",
+     "timestamp": "2026-10-28T12:00:13.400000Z",
+     "model_name": "gpt-5.5",
+     "llm_call_count": 1,
+     "message": "I recommend Casa Alfama at €120/night: it's the cheaper of the two and a short walk from the tram.",
+     "metrics": {
+      "prompt_tokens": 160,
+      "completion_tokens": 30
+     },
+     "extra": {
+      "lmnr": {
+       "span_id": "00000000-0000-0000-0000-000000000016",
+       "start_time": "2026-10-28T12:00:12.000000Z",
+       "end_time": "2026-10-28T12:00:13.400000Z",
+       "provider": "openai",
+       "finish_reason": "stop",
+       "status": "ok",
+       "input_messages": {
+        "$ref": "sha256:30769c09529321fc7e6aba2dee295834ca1083f967394dc4fa5b12d3103df819"
+       }
+      }
+     }
+    },
+    {
+     "step_id": 11,
+     "source": "user",
+     "message": "Any cheaper one?",
+     "timestamp": "2026-10-28T12:00:15.000000Z",
+     "extra": {
+      "lmnr": {
+       "source_span_id": "00000000-0000-0000-0000-000000000017"
+      }
+     }
+    },
+    {
+     "step_id": 12,
+     "source": "agent",
+     "timestamp": "2026-10-28T12:00:16.000000Z",
+     "model_name": "gpt-5.5",
+     "llm_call_count": 1,
+     "message": "Casa Alfama is the cheapest option near Alfama.",
+     "metrics": {
+      "prompt_tokens": 190,
+      "completion_tokens": 12
+     },
+     "extra": {
+      "lmnr": {
+       "span_id": "00000000-0000-0000-0000-000000000017",
+       "start_time": "2026-10-28T12:00:15.000000Z",
+       "end_time": "2026-10-28T12:00:16.000000Z",
+       "provider": "openai",
+       "finish_reason": "stop",
+       "status": "ok"
+      }
+     }
+    }
+   ],
+   "final_metrics": {
+    "total_prompt_tokens": 1770,
+    "total_completion_tokens": 103,
+    "total_steps": 12,
+    "extra": {
+     "lmnr": {
+      "duration_ms": 16000,
+      "llm_calls": 5,
+      "tool_calls": 2,
+      "errors": 0
+     }
+    }
+   },
+   "extra": {
+    "lmnr": {
+     "spec_version": "0.1.1",
+     "producer": {
+      "name": "lmnr-python",
+      "version": "0.8.4"
+     },
+     "trace_ids": [
+      "8d0e6a51-3b2c-4d1e-9f7a-0b1c2d3e4f50"
+     ],
+     "root_span_id": "00000000-0000-0000-0000-000000000010",
+     "exported": false,
+     "defs": {
+      "system_prompts": {
+       "sha256:6a9ea42087cc3bf06e5e2d0badcc066290630add310bb632296546f48cb41a1d": "You are a travel agent.\n\nAlways quote prices in EUR.\n\nThe user is a premium member: mention lounge access."
+      },
+      "tool_definitions": {
+       "sha256:75cd5fd97c9c3ea6d87c87d952c1f645913a59dc091d379af5c32a05a2bc698c": [
+        {
+         "type": "function",
+         "function": {
+          "name": "search_hotels",
+          "description": "Search hotels near a place.",
+          "parameters": {
+           "type": "object",
+           "properties": {
+            "near": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "near"
+           ]
+          }
+         }
+        }
+       ]
+      },
+      "input_messages": {
+       "sha256:30769c09529321fc7e6aba2dee295834ca1083f967394dc4fa5b12d3103df819": [
+        {
+         "role": "system",
+         "content": "Earlier turns were compacted into a summary."
+        },
+        {
+         "role": "user",
+         "content": "Summary so far: flying TP1234 to Lisbon; hotels near Alfama are Casa Alfama (€120/night) and Memmo Alfama (€210/night)."
+        }
+       ]
+      }
+     }
+    }
+   }
+  },
+  "inputs": [
+   {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a travel agent."
+     },
+     {
+      "role": "developer",
+      "content": "Always quote prices in EUR."
+     },
+     {
+      "role": "user",
+      "content": "Plan a trip to Lisbon."
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "search_flights",
+       "description": "Search flights to a destination.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "destination": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "destination"
+        ]
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "search_hotels",
+       "description": "Search hotels near a place.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "near": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "near"
+        ]
+       }
+      }
+     }
+    ]
+   },
+   {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a travel agent.\n\nAlways quote prices in EUR.\n\nThe user is a premium member: mention lounge access."
+     },
+     {
+      "role": "user",
+      "content": "Plan a trip to Lisbon."
+     },
+     {
+      "role": "assistant",
+      "content": "",
+      "tool_calls": [
+       {
+        "tool_call_id": "call_f1",
+        "function_name": "search_flights",
+        "arguments": {
+         "destination": "LIS"
+        },
+        "extra": {
+         "lmnr": {
+          "span_id": "00000000-0000-0000-0000-000000000012",
+          "start_time": "2026-10-28T12:00:01.250000Z",
+          "end_time": "2026-10-28T12:00:02.000000Z"
+         }
+        }
+       }
+      ]
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "call_f1",
+      "content": "TP1234 €180; FR8821 €95"
+     }
+    ],
+    "tools": []
+   },
+   {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a travel agent."
+     },
+     {
+      "role": "developer",
+      "content": "Always quote prices in EUR."
+     },
+     {
+      "role": "user",
+      "content": "Plan a trip to Lisbon."
+     },
+     {
+      "role": "assistant",
+      "content": "",
+      "tool_calls": [
+       {
+        "tool_call_id": "call_f1",
+        "function_name": "search_flights",
+        "arguments": {
+         "destination": "LIS"
+        },
+        "extra": {
+         "lmnr": {
+          "span_id": "00000000-0000-0000-0000-000000000012",
+          "start_time": "2026-10-28T12:00:01.250000Z",
+          "end_time": "2026-10-28T12:00:02.000000Z"
+         }
+        }
+       }
+      ]
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "call_f1",
+      "content": "TP1234 €180; FR8821 €95"
+     },
+     {
+      "role": "assistant",
+      "content": "I found TP1234 (€180, lounge access included) and FR8821 (€95). Which one do you prefer?"
+     },
+     {
+      "role": "user",
+      "content": "TP1234 please. Then find a hotel near Alfama."
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "search_hotels",
+       "description": "Search hotels near a place.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "near": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "near"
+        ]
+       }
+      }
+     }
+    ]
+   },
+   {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a travel agent."
+     },
+     {
+      "role": "developer",
+      "content": "Always quote prices in EUR."
+     },
+     {
+      "role": "system",
+      "content": "Earlier turns were compacted into a summary."
+     },
+     {
+      "role": "user",
+      "content": "Summary so far: flying TP1234 to Lisbon; hotels near Alfama are Casa Alfama (€120/night) and Memmo Alfama (€210/night)."
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "search_flights",
+       "description": "Search flights to a destination.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "destination": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "destination"
+        ]
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "search_hotels",
+       "description": "Search hotels near a place.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "near": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "near"
+        ]
+       }
+      }
+     }
+    ]
+   },
+   {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a travel agent."
+     },
+     {
+      "role": "developer",
+      "content": "Always quote prices in EUR."
+     },
+     {
+      "role": "system",
+      "content": "Earlier turns were compacted into a summary."
+     },
+     {
+      "role": "user",
+      "content": "Summary so far: flying TP1234 to Lisbon; hotels near Alfama are Casa Alfama (€120/night) and Memmo Alfama (€210/night)."
+     },
+     {
+      "role": "assistant",
+      "content": "I recommend Casa Alfama at €120/night: it's the cheaper of the two and a short walk from the tram."
+     },
+     {
+      "role": "user",
+      "content": "Any cheaper one?"
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "search_flights",
+       "description": "Search flights to a destination.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "destination": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "destination"
+        ]
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "search_hotels",
+       "description": "Search hotels near a place.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "near": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "near"
+        ]
+       }
+      }
+     }
+    ]
+   }
+  ],
+  "spans": [
+   {
+    "path": [
+     "gpt-5.5"
+    ],
+    "start_ns": 1793188800000000000,
+    "end_ns": 1793188801200000000,
+    "error": null,
+    "attributes": {
+     "gen_ai.request.model": "gpt-5.5",
+     "gen_ai.response.finish_reasons": [
+      "tool_calls"
+     ],
+     "gen_ai.response.model": "gpt-5.5",
+     "gen_ai.system": "openai",
+     "gen_ai.usage.input_tokens": 420,
+     "gen_ai.usage.output_tokens": 18,
+     "llm.usage.total_tokens": 438,
+     "lmnr.span.type": "LLM",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000011"
+    }
+   },
+   {
+    "path": [
+     "search_flights"
+    ],
+    "start_ns": 1793188801249999872,
+    "end_ns": 1793188802000000000,
+    "error": null,
+    "attributes": {
+     "lmnr.span.type": "TOOL",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000012"
+    }
+   },
+   {
+    "path": [
+     "gpt-5.5"
+    ],
+    "start_ns": 1793188802049999872,
+    "end_ns": 1793188803100000000,
+    "error": null,
+    "attributes": {
+     "gen_ai.request.model": "gpt-5.5",
+     "gen_ai.response.finish_reasons": [
+      "stop"
+     ],
+     "gen_ai.response.model": "gpt-5.5",
+     "gen_ai.system": "openai",
+     "gen_ai.usage.input_tokens": 470,
+     "gen_ai.usage.output_tokens": 26,
+     "llm.usage.total_tokens": 496,
+     "lmnr.span.type": "LLM",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000013"
+    }
+   },
+   {
+    "path": [
+     "gpt-5.5"
+    ],
+    "start_ns": 1793188810000000000,
+    "end_ns": 1793188811000000000,
+    "error": null,
+    "attributes": {
+     "gen_ai.request.model": "gpt-5.5",
+     "gen_ai.response.finish_reasons": [
+      "tool_calls"
+     ],
+     "gen_ai.response.model": "gpt-5.5",
+     "gen_ai.system": "openai",
+     "gen_ai.usage.input_tokens": 530,
+     "gen_ai.usage.output_tokens": 17,
+     "llm.usage.total_tokens": 547,
+     "lmnr.span.type": "LLM",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000014"
+    }
+   },
+   {
+    "path": [
+     "search_hotels"
+    ],
+    "start_ns": 1793188811049999872,
+    "end_ns": 1793188811800000000,
+    "error": null,
+    "attributes": {
+     "lmnr.span.type": "TOOL",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000015"
+    }
+   },
+   {
+    "path": [
+     "gpt-5.5"
+    ],
+    "start_ns": 1793188812000000000,
+    "end_ns": 1793188813400000000,
+    "error": null,
+    "attributes": {
+     "gen_ai.request.model": "gpt-5.5",
+     "gen_ai.response.finish_reasons": [
+      "stop"
+     ],
+     "gen_ai.response.model": "gpt-5.5",
+     "gen_ai.system": "openai",
+     "gen_ai.usage.input_tokens": 160,
+     "gen_ai.usage.output_tokens": 30,
+     "llm.usage.total_tokens": 190,
+     "lmnr.span.type": "LLM",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000016"
+    }
+   },
+   {
+    "path": [
+     "gpt-5.5"
+    ],
+    "start_ns": 1793188815000000000,
+    "end_ns": 1793188816000000000,
+    "error": null,
+    "attributes": {
+     "gen_ai.request.model": "gpt-5.5",
+     "gen_ai.response.finish_reasons": [
+      "stop"
+     ],
+     "gen_ai.response.model": "gpt-5.5",
+     "gen_ai.system": "openai",
+     "gen_ai.usage.input_tokens": 190,
+     "gen_ai.usage.output_tokens": 12,
+     "llm.usage.total_tokens": 202,
+     "lmnr.span.type": "LLM",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000017"
+    }
+   }
+  ]
+ },
+ {
+  "name": "subagents",
+  "trajectory": {
+   "schema_version": "ATIF-v1.8",
+   "session_id": "c0ffee00-1234-4567-89ab-cdef01234567",
+   "trajectory_id": "c0ffee00-1234-4567-89ab-cdef01234567",
+   "agent": {
+    "name": "orchestrator",
+    "version": "unknown",
+    "model_name": "anthropic/claude-sonnet-4-5",
+    "tool_definitions": [
+     {
+      "type": "function",
+      "function": {
+       "name": "delegate_research",
+       "description": "Ask the researcher subagent about a topic.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "topic": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "topic"
+        ]
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "summarize_sources",
+       "description": "Summarize a list of sources.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "urls": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          }
+         }
+        },
+        "required": [
+         "urls"
+        ]
+       }
+      }
+     }
+    ]
+   },
+   "steps": [
+    {
+     "step_id": 1,
+     "source": "system",
+     "message": "You coordinate research. Delegate, then compare.",
+     "timestamp": "2026-10-28T12:00:00.000000Z"
+    },
+    {
+     "step_id": 2,
+     "source": "user",
+     "message": "Compare Postgres and ClickHouse for analytics.",
+     "timestamp": "2026-10-28T12:00:00.000000Z",
+     "extra": {
+      "lmnr": {
+       "source_span_id": "00000000-0000-0000-0000-000000000041"
+      }
+     }
+    },
+    {
+     "step_id": 3,
+     "source": "agent",
+     "timestamp": "2026-10-28T12:00:01.500000Z",
+     "model_name": "claude-sonnet-4-5",
+     "llm_call_count": 1,
+     "message": "",
+     "tool_calls": [
+      {
+       "tool_call_id": "toolu_d1",
+       "function_name": "delegate_research",
+       "arguments": {
+        "topic": "ClickHouse"
+       },
+       "extra": {
+        "lmnr": {
+         "span_id": "00000000-0000-0000-0000-000000000042",
+         "start_time": "2026-10-28T12:00:01.550000Z",
+         "end_time": "2026-10-28T12:00:04.700000Z"
+        }
+       }
+      },
+      {
+       "tool_call_id": "toolu_s1",
+       "function_name": "summarize_sources",
+       "arguments": {
+        "urls": [
+         "https://clickhouse.com/docs",
+         "https://www.postgresql.org/docs/"
+        ]
+       },
+       "extra": {
+        "lmnr": {
+         "span_id": "00000000-0000-0000-0000-000000000044",
+         "start_time": "2026-10-28T12:00:01.560000Z",
+         "end_time": "2026-10-28T12:00:03.000000Z"
+        }
+       }
+      }
+     ],
+     "observation": {
+      "results": [
+       {
+        "source_call_id": "toolu_d1",
+        "content": "ClickHouse is a columnar database built for analytical queries over large tables.",
+        "subagent_trajectory_ref": [
+         {
+          "trajectory_id": "lmnr-00000000-0000-0000-0000-000000000043",
+          "extra": {
+           "lmnr": {
+            "span_id": "00000000-0000-0000-0000-000000000043"
+           }
+          }
+         }
+        ],
+        "extra": {
+         "lmnr": {
+          "status": "ok"
+         }
+        }
+       },
+       {
+        "source_call_id": "toolu_s1",
+        "content": "Both are mature; ClickHouse targets analytics, Postgres targets transactions.",
+        "subagent_trajectory_ref": [
+         {
+          "trajectory_id": "lmnr-00000000-0000-0000-0000-000000000044",
+          "extra": {
+           "lmnr": {
+            "span_id": "00000000-0000-0000-0000-000000000044"
+           }
+          }
+         }
+        ],
+        "extra": {
+         "lmnr": {
+          "status": "ok"
+         }
+        }
+       }
+      ]
+     },
+     "extra": {
+      "lmnr": {
+       "span_id": "00000000-0000-0000-0000-000000000041",
+       "start_time": "2026-10-28T12:00:00.000000Z",
+       "end_time": "2026-10-28T12:00:01.500000Z",
+       "provider": "anthropic",
+       "status": "ok"
+      }
+     }
+    },
+    {
+     "step_id": 4,
+     "source": "agent",
+     "timestamp": "2026-10-28T12:00:05.800000Z",
+     "llm_call_count": 0,
+     "message": "",
+     "tool_calls": [
+      {
+       "tool_call_id": "lmnr-00000000-0000-0000-0000-000000000050",
+       "function_name": "fact_checker",
+       "arguments": {},
+       "extra": {
+        "lmnr": {
+         "span_id": "00000000-0000-0000-0000-000000000050",
+         "start_time": "2026-10-28T12:00:04.900000Z",
+         "end_time": "2026-10-28T12:00:05.800000Z",
+         "synthetic_id": true
+        }
+       }
+      }
+     ],
+     "observation": {
+      "results": [
+       {
+        "source_call_id": "lmnr-00000000-0000-0000-0000-000000000050",
+        "content": "All claims verified.",
+        "subagent_trajectory_ref": [
+         {
+          "trajectory_id": "lmnr-00000000-0000-0000-0000-000000000050",
+          "extra": {
+           "lmnr": {
+            "span_id": "00000000-0000-0000-0000-000000000050"
+           }
+          }
+         }
+        ],
+        "extra": {
+         "lmnr": {
+          "status": "ok"
+         }
+        }
+       }
+      ]
+     },
+     "extra": {
+      "lmnr": {
+       "synthetic": true,
+       "span_id": "00000000-0000-0000-0000-000000000050",
+       "start_time": "2026-10-28T12:00:04.900000Z",
+       "end_time": "2026-10-28T12:00:05.800000Z"
+      }
+     }
+    },
+    {
+     "step_id": 5,
+     "source": "agent",
+     "timestamp": "2026-10-28T12:00:07.200000Z",
+     "model_name": "claude-sonnet-4-5",
+     "llm_call_count": 1,
+     "message": "For analytics, ClickHouse is the better fit: it is columnar and leads ClickBench. Postgres is better for transactional workloads.",
+     "extra": {
+      "lmnr": {
+       "span_id": "00000000-0000-0000-0000-000000000052",
+       "start_time": "2026-10-28T12:00:05.900000Z",
+       "end_time": "2026-10-28T12:00:07.200000Z",
+       "provider": "anthropic",
+       "status": "ok"
+      }
+     }
+    }
+   ],
+   "final_metrics": {
+    "total_steps": 5,
+    "extra": {
+     "lmnr": {
+      "duration_ms": 7200,
+      "llm_calls": 6,
+      "tool_calls": 4,
+      "errors": 0
+     }
+    }
+   },
+   "extra": {
+    "lmnr": {
+     "spec_version": "0.1.1",
+     "producer": {
+      "name": "lmnr-python",
+      "version": "0.8.4"
+     },
+     "trace_ids": [
+      "c0ffee00-1234-4567-89ab-cdef01234567"
+     ],
+     "root_span_id": "00000000-0000-0000-0000-000000000040",
+     "exported": true,
+     "defs": {
+      "tool_definitions": {
+       "sha256:01cd2dbfe5b5e13c3ee929508e577fca7360e6cac996954407af462a4737ddbc": [
+        {
+         "type": "function",
+         "function": {
+          "name": "web_search",
+          "description": "Search the web.",
+          "parameters": {
+           "type": "object",
+           "properties": {
+            "query": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "query"
+           ]
+          }
+         }
+        }
+       ]
+      }
+     }
+    }
+   },
+   "subagent_trajectories": [
+    {
+     "schema_version": "ATIF-v1.8",
+     "session_id": "c0ffee00-1234-4567-89ab-cdef01234567",
+     "trajectory_id": "lmnr-00000000-0000-0000-0000-000000000043",
+     "agent": {
+      "name": "researcher",
+      "version": "unknown",
+      "model_name": "openai/gpt-5.5-mini"
+     },
+     "steps": [
+      {
+       "step_id": 1,
+       "source": "system",
+       "message": "You research databases. Cite sources.",
+       "timestamp": "2026-10-28T12:00:01.600000Z"
+      },
+      {
+       "step_id": 2,
+       "source": "user",
+       "message": "Research: ClickHouse",
+       "timestamp": "2026-10-28T12:00:01.600000Z",
+       "extra": {
+        "lmnr": {
+         "source_span_id": "00000000-0000-0000-0000-000000000045"
+        }
+       }
+      },
+      {
+       "step_id": 3,
+       "source": "agent",
+       "timestamp": "2026-10-28T12:00:02.500000Z",
+       "model_name": "gpt-5.5-mini",
+       "llm_call_count": 1,
+       "message": "",
+       "tool_calls": [
+        {
+         "tool_call_id": "call_w1",
+         "function_name": "web_search",
+         "arguments": {
+          "query": "ClickHouse analytics benchmarks"
+         },
+         "extra": {
+          "lmnr": {
+           "span_id": "00000000-0000-0000-0000-000000000046",
+           "start_time": "2026-10-28T12:00:02.550000Z",
+           "end_time": "2026-10-28T12:00:03.400000Z"
+          }
+         }
+        }
+       ],
+       "observation": {
+        "results": [
+         {
+          "source_call_id": "call_w1",
+          "content": "ClickBench results: ClickHouse leads on most queries.",
+          "extra": {
+           "lmnr": {
+            "status": "ok"
+           }
+          }
+         }
+        ]
+       },
+       "extra": {
+        "lmnr": {
+         "span_id": "00000000-0000-0000-0000-000000000045",
+         "start_time": "2026-10-28T12:00:01.600000Z",
+         "end_time": "2026-10-28T12:00:02.500000Z",
+         "provider": "openai",
+         "status": "ok",
+         "tool_definitions": {
+          "$ref": "sha256:01cd2dbfe5b5e13c3ee929508e577fca7360e6cac996954407af462a4737ddbc"
+         }
+        }
+       }
+      },
+      {
+       "step_id": 4,
+       "source": "agent",
+       "timestamp": "2026-10-28T12:00:04.600000Z",
+       "model_name": "gpt-5.5-mini",
+       "llm_call_count": 1,
+       "message": "ClickHouse is a columnar database built for analytical queries over large tables.",
+       "extra": {
+        "lmnr": {
+         "span_id": "00000000-0000-0000-0000-000000000047",
+         "start_time": "2026-10-28T12:00:03.450000Z",
+         "end_time": "2026-10-28T12:00:04.600000Z",
+         "provider": "openai",
+         "status": "ok",
+         "tool_definitions": {
+          "$ref": "sha256:01cd2dbfe5b5e13c3ee929508e577fca7360e6cac996954407af462a4737ddbc"
+         }
+        }
+       }
+      }
+     ],
+     "final_metrics": {
+      "total_steps": 4,
+      "extra": {
+       "lmnr": {
+        "duration_ms": 3000,
+        "llm_calls": 2,
+        "tool_calls": 1,
+        "errors": 0
+       }
+      }
+     },
+     "extra": {
+      "lmnr": {
+       "spec_version": "0.1.1",
+       "agent_span_id": "00000000-0000-0000-0000-000000000043"
+      }
+     }
+    },
+    {
+     "schema_version": "ATIF-v1.8",
+     "session_id": "c0ffee00-1234-4567-89ab-cdef01234567",
+     "trajectory_id": "lmnr-00000000-0000-0000-0000-000000000044",
+     "agent": {
+      "name": "summarize_sources",
+      "version": "unknown",
+      "model_name": "openai/gpt-5.5-mini"
+     },
+     "steps": [
+      {
+       "step_id": 1,
+       "source": "user",
+       "message": "Summarize these sources: https://clickhouse.com/docs, https://www.postgresql.org/docs/",
+       "timestamp": "2026-10-28T12:00:01.700000Z",
+       "extra": {
+        "lmnr": {
+         "source_span_id": "00000000-0000-0000-0000-000000000048"
+        }
+       }
+      },
+      {
+       "step_id": 2,
+       "source": "agent",
+       "timestamp": "2026-10-28T12:00:02.900000Z",
+       "model_name": "gpt-5.5-mini",
+       "llm_call_count": 1,
+       "message": "Both are mature; ClickHouse targets analytics, Postgres targets transactions.",
+       "extra": {
+        "lmnr": {
+         "span_id": "00000000-0000-0000-0000-000000000048",
+         "start_time": "2026-10-28T12:00:01.700000Z",
+         "end_time": "2026-10-28T12:00:02.900000Z",
+         "provider": "openai",
+         "status": "ok"
+        }
+       }
+      }
+     ],
+     "extra": {
+      "lmnr": {
+       "spec_version": "0.1.1",
+       "agent_span_id": "00000000-0000-0000-0000-000000000044",
+       "implicit_subagent": true
+      }
+     }
+    },
+    {
+     "schema_version": "ATIF-v1.8",
+     "session_id": "c0ffee00-1234-4567-89ab-cdef01234567",
+     "trajectory_id": "lmnr-00000000-0000-0000-0000-000000000050",
+     "agent": {
+      "name": "fact_checker",
+      "version": "unknown",
+      "model_name": "openai/gpt-5.5-mini"
+     },
+     "steps": [
+      {
+       "step_id": 1,
+       "source": "user",
+       "message": "Check: ClickHouse is columnar. Postgres is row-oriented.",
+       "timestamp": "2026-10-28T12:00:05.000000Z",
+       "extra": {
+        "lmnr": {
+         "source_span_id": "00000000-0000-0000-0000-000000000051"
+        }
+       }
+      },
+      {
+       "step_id": 2,
+       "source": "agent",
+       "timestamp": "2026-10-28T12:00:05.800000Z",
+       "model_name": "gpt-5.5-mini",
+       "llm_call_count": 1,
+       "message": "All claims verified.",
+       "extra": {
+        "lmnr": {
+         "span_id": "00000000-0000-0000-0000-000000000051",
+         "start_time": "2026-10-28T12:00:05.000000Z",
+         "end_time": "2026-10-28T12:00:05.800000Z",
+         "provider": "openai",
+         "status": "ok"
+        }
+       }
+      }
+     ],
+     "extra": {
+      "lmnr": {
+       "spec_version": "0.1.1",
+       "agent_span_id": "00000000-0000-0000-0000-000000000050"
+      }
+     }
+    }
+   ]
+  },
+  "inputs": [
+   {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You coordinate research. Delegate, then compare."
+     },
+     {
+      "role": "user",
+      "content": "Compare Postgres and ClickHouse for analytics."
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "delegate_research",
+       "description": "Ask the researcher subagent about a topic.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "topic": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "topic"
+        ]
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "summarize_sources",
+       "description": "Summarize a list of sources.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "urls": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          }
+         }
+        },
+        "required": [
+         "urls"
+        ]
+       }
+      }
+     }
+    ]
+   },
+   {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You coordinate research. Delegate, then compare."
+     },
+     {
+      "role": "user",
+      "content": "Compare Postgres and ClickHouse for analytics."
+     },
+     {
+      "role": "assistant",
+      "content": "",
+      "tool_calls": [
+       {
+        "tool_call_id": "toolu_d1",
+        "function_name": "delegate_research",
+        "arguments": {
+         "topic": "ClickHouse"
+        },
+        "extra": {
+         "lmnr": {
+          "span_id": "00000000-0000-0000-0000-000000000042",
+          "start_time": "2026-10-28T12:00:01.550000Z",
+          "end_time": "2026-10-28T12:00:04.700000Z"
+         }
+        }
+       },
+       {
+        "tool_call_id": "toolu_s1",
+        "function_name": "summarize_sources",
+        "arguments": {
+         "urls": [
+          "https://clickhouse.com/docs",
+          "https://www.postgresql.org/docs/"
+         ]
+        },
+        "extra": {
+         "lmnr": {
+          "span_id": "00000000-0000-0000-0000-000000000044",
+          "start_time": "2026-10-28T12:00:01.560000Z",
+          "end_time": "2026-10-28T12:00:03.000000Z"
+         }
+        }
+       }
+      ]
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "toolu_d1",
+      "content": "ClickHouse is a columnar database built for analytical queries over large tables."
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "toolu_s1",
+      "content": "Both are mature; ClickHouse targets analytics, Postgres targets transactions."
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "delegate_research",
+       "description": "Ask the researcher subagent about a topic.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "topic": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "topic"
+        ]
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "summarize_sources",
+       "description": "Summarize a list of sources.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "urls": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          }
+         }
+        },
+        "required": [
+         "urls"
+        ]
+       }
+      }
+     }
+    ]
+   },
+   {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You research databases. Cite sources."
+     },
+     {
+      "role": "user",
+      "content": "Research: ClickHouse"
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "web_search",
+       "description": "Search the web.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "query": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "query"
+        ]
+       }
+      }
+     }
+    ]
+   },
+   {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You research databases. Cite sources."
+     },
+     {
+      "role": "user",
+      "content": "Research: ClickHouse"
+     },
+     {
+      "role": "assistant",
+      "content": "",
+      "tool_calls": [
+       {
+        "tool_call_id": "call_w1",
+        "function_name": "web_search",
+        "arguments": {
+         "query": "ClickHouse analytics benchmarks"
+        },
+        "extra": {
+         "lmnr": {
+          "span_id": "00000000-0000-0000-0000-000000000046",
+          "start_time": "2026-10-28T12:00:02.550000Z",
+          "end_time": "2026-10-28T12:00:03.400000Z"
+         }
+        }
+       }
+      ]
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "call_w1",
+      "content": "ClickBench results: ClickHouse leads on most queries."
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "web_search",
+       "description": "Search the web.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "query": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "query"
+        ]
+       }
+      }
+     }
+    ]
+   },
+   {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Summarize these sources: https://clickhouse.com/docs, https://www.postgresql.org/docs/"
+     }
+    ],
+    "tools": []
+   },
+   {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Check: ClickHouse is columnar. Postgres is row-oriented."
+     }
+    ],
+    "tools": []
+   }
+  ],
+  "spans": [
+   {
+    "path": [
+     "claude-sonnet-4-5"
+    ],
+    "start_ns": 1793188800000000000,
+    "end_ns": 1793188801500000000,
+    "error": null,
+    "attributes": {
+     "gen_ai.request.model": "claude-sonnet-4-5",
+     "gen_ai.response.model": "claude-sonnet-4-5",
+     "gen_ai.system": "anthropic",
+     "lmnr.span.type": "LLM",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000041"
+    }
+   },
+   {
+    "path": [
+     "delegate_research",
+     "researcher",
+     "gpt-5.5-mini"
+    ],
+    "start_ns": 1793188801600000000,
+    "end_ns": 1793188802500000000,
+    "error": null,
+    "attributes": {
+     "gen_ai.request.model": "gpt-5.5-mini",
+     "gen_ai.response.model": "gpt-5.5-mini",
+     "gen_ai.system": "openai",
+     "lmnr.span.type": "LLM",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000045"
+    }
+   },
+   {
+    "path": [
+     "delegate_research",
+     "researcher",
+     "web_search"
+    ],
+    "start_ns": 1793188802549999872,
+    "end_ns": 1793188803400000000,
+    "error": null,
+    "attributes": {
+     "lmnr.span.type": "TOOL",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000046"
+    }
+   },
+   {
+    "path": [
+     "delegate_research",
+     "researcher",
+     "gpt-5.5-mini"
+    ],
+    "start_ns": 1793188803450000128,
+    "end_ns": 1793188804600000000,
+    "error": null,
+    "attributes": {
+     "gen_ai.request.model": "gpt-5.5-mini",
+     "gen_ai.response.model": "gpt-5.5-mini",
+     "gen_ai.system": "openai",
+     "lmnr.span.type": "LLM",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000047"
+    }
+   },
+   {
+    "path": [
+     "delegate_research",
+     "researcher"
+    ],
+    "start_ns": 1793188801600000000,
+    "end_ns": 1793188804600000000,
+    "error": null,
+    "attributes": {
+     "lmnr.span.type": "DEFAULT",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000043"
+    }
+   },
+   {
+    "path": [
+     "delegate_research"
+    ],
+    "start_ns": 1793188801549999872,
+    "end_ns": 1793188804700000000,
+    "error": null,
+    "attributes": {
+     "lmnr.span.type": "TOOL",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000042"
+    }
+   },
+   {
+    "path": [
+     "summarize_sources",
+     "summarize_sources",
+     "gpt-5.5-mini"
+    ],
+    "start_ns": 1793188801700000000,
+    "end_ns": 1793188802900000000,
+    "error": null,
+    "attributes": {
+     "gen_ai.request.model": "gpt-5.5-mini",
+     "gen_ai.response.model": "gpt-5.5-mini",
+     "gen_ai.system": "openai",
+     "lmnr.span.type": "LLM",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000048"
+    }
+   },
+   {
+    "path": [
+     "summarize_sources",
+     "summarize_sources"
+    ],
+    "start_ns": 1793188801700000000,
+    "end_ns": 1793188802900000000,
+    "error": null,
+    "attributes": {
+     "lmnr.span.type": "DEFAULT",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000044"
+    }
+   },
+   {
+    "path": [
+     "summarize_sources"
+    ],
+    "start_ns": 1793188801560000000,
+    "end_ns": 1793188803000000000,
+    "error": null,
+    "attributes": {
+     "lmnr.span.type": "TOOL",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000044"
+    }
+   },
+   {
+    "path": [
+     "fact_checker",
+     "fact_checker",
+     "gpt-5.5-mini"
+    ],
+    "start_ns": 1793188805000000000,
+    "end_ns": 1793188805800000000,
+    "error": null,
+    "attributes": {
+     "gen_ai.request.model": "gpt-5.5-mini",
+     "gen_ai.response.model": "gpt-5.5-mini",
+     "gen_ai.system": "openai",
+     "lmnr.span.type": "LLM",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000051"
+    }
+   },
+   {
+    "path": [
+     "fact_checker",
+     "fact_checker"
+    ],
+    "start_ns": 1793188805000000000,
+    "end_ns": 1793188805800000000,
+    "error": null,
+    "attributes": {
+     "lmnr.span.type": "DEFAULT",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000050"
+    }
+   },
+   {
+    "path": [
+     "fact_checker"
+    ],
+    "start_ns": 1793188804900000000,
+    "end_ns": 1793188805800000000,
+    "error": null,
+    "attributes": {
+     "lmnr.span.type": "TOOL",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000050"
+    }
+   },
+   {
+    "path": [
+     "claude-sonnet-4-5"
+    ],
+    "start_ns": 1793188805900000000,
+    "end_ns": 1793188807200000000,
+    "error": null,
+    "attributes": {
+     "gen_ai.request.model": "claude-sonnet-4-5",
+     "gen_ai.response.model": "claude-sonnet-4-5",
+     "gen_ai.system": "anthropic",
+     "lmnr.span.type": "LLM",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000052"
+    }
+   }
+  ]
+ },
+ {
+  "name": "golden-aisdk-v7-agent",
+  "trajectory": {
+   "schema_version": "ATIF-v1.8",
+   "session_id": "7c1e5a2b-3d4f-4a6b-9c8d-0e1f2a3b4c5d",
+   "trajectory_id": "7c1e5a2b-3d4f-4a6b-9c8d-0e1f2a3b4c5d",
+   "agent": {
+    "name": "trip-planner",
+    "version": "4f2a9c1",
+    "model_name": "openai/gpt-5.4",
+    "tool_definitions": [
+     {
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "description": "Current weather in a city",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "city": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "city"
+        ]
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "research",
+       "description": "Delegate research to a sub-agent",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "topic": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "topic"
+        ]
+       }
+      }
+     }
+    ]
+   },
+   "steps": [
+    {
+     "step_id": 1,
+     "timestamp": "2026-10-28T10:00:34.000000Z",
+     "source": "system",
+     "message": "You are a travel assistant.",
+     "extra": {
+      "lmnr": {
+       "source_span_id": "00000000-0000-0000-0000-000000000003"
+      }
+     }
+    },
+    {
+     "step_id": 2,
+     "timestamp": "2026-10-28T10:00:34.000000Z",
+     "source": "user",
+     "message": "Plan a day in Paris, and check the weather in Paris and Atlantis.",
+     "extra": {
+      "lmnr": {
+       "source_span_id": "00000000-0000-0000-0000-000000000003"
+      }
+     }
+    },
+    {
+     "step_id": 3,
+     "timestamp": "2026-10-28T10:00:58.425000Z",
+     "source": "agent",
+     "model_name": "gpt-5.4",
+     "message": "Checking the weather.",
+     "reasoning_content": "I need the weather for both cities.",
+     "tool_calls": [
+      {
+       "tool_call_id": "call_w1",
+       "function_name": "get_weather",
+       "arguments": {
+        "city": "Paris"
+       },
+       "extra": {
+        "lmnr": {
+         "span_id": "00000000-0000-0000-0000-000000000004",
+         "start_time": "2026-10-28T10:01:00.000000Z",
+         "end_time": "2026-10-28T10:01:03.797000Z"
+        }
+       }
+      },
+      {
+       "tool_call_id": "call_w2",
+       "function_name": "get_weather",
+       "arguments": {
+        "city": "Atlantis"
+       },
+       "extra": {
+        "lmnr": {
+         "span_id": "00000000-0000-0000-0000-000000000005",
+         "start_time": "2026-10-28T10:01:01.000000Z",
+         "end_time": "2026-10-28T10:01:44.812000Z"
+        }
+       }
+      }
+     ],
+     "observation": {
+      "results": [
+       {
+        "source_call_id": "call_w1",
+        "content": "{\"city\": \"Paris\", \"temp_c\": 22, \"sky\": \"sunny\"}",
+        "extra": {
+         "lmnr": {
+          "status": "ok"
+         }
+        }
+       },
+       {
+        "source_call_id": "call_w2",
+        "content": "Error: City not found: Atlantis",
+        "extra": {
+         "lmnr": {
+          "status": "error",
+          "error": {
+           "type": "Error",
+           "message": "City not found: Atlantis"
+          }
+         }
+        }
+       }
+      ]
+     },
+     "metrics": {
+      "prompt_tokens": 120,
+      "completion_tokens": 48,
+      "cached_tokens": 0,
+      "extra": {
+       "lmnr": {
+        "reasoning_tokens": 16
+       }
+      }
+     },
+     "llm_call_count": 1,
+     "extra": {
+      "lmnr": {
+       "span_id": "00000000-0000-0000-0000-000000000003",
+       "start_time": "2026-10-28T10:00:34.000000Z",
+       "end_time": "2026-10-28T10:00:58.425000Z",
+       "provider": "openai",
+       "response_id": "resp_gpt-5.4_1",
+       "status": "ok"
+      }
+     }
+    },
+    {
+     "step_id": 4,
+     "timestamp": "2026-10-28T10:01:56.420000Z",
+     "source": "agent",
+     "model_name": "gpt-5.4",
+     "message": "",
+     "tool_calls": [
+      {
+       "tool_call_id": "call_r1",
+       "function_name": "research",
+       "arguments": {
+        "topic": "Paris museums"
+       },
+       "extra": {
+        "lmnr": {
+         "span_id": "00000000-0000-0000-0000-000000000007",
+         "start_time": "2026-10-28T10:01:57.000000Z",
+         "end_time": "2026-10-28T10:02:16.620000Z"
+        }
+       }
+      }
+     ],
+     "observation": {
+      "results": [
+       {
+        "source_call_id": "call_r1",
+        "content": "Visit the Louvre and the Musée d'Orsay.",
+        "subagent_trajectory_ref": [
+         {
+          "trajectory_id": "lmnr-00000000-0000-0000-0000-000000000007",
+          "extra": {
+           "lmnr": {
+            "span_id": "00000000-0000-0000-0000-000000000007"
+           }
+          }
+         }
+        ],
+        "extra": {
+         "lmnr": {
+          "status": "ok"
+         }
+        }
+       }
+      ]
+     },
+     "metrics": {
+      "prompt_tokens": 210,
+      "completion_tokens": 20,
+      "cached_tokens": 0
+     },
+     "llm_call_count": 1,
+     "extra": {
+      "lmnr": {
+       "span_id": "00000000-0000-0000-0000-000000000006",
+       "start_time": "2026-10-28T10:01:48.000000Z",
+       "end_time": "2026-10-28T10:01:56.420000Z",
+       "provider": "openai",
+       "response_id": "resp_gpt-5.4_2",
+       "status": "ok"
+      }
+     }
+    },
+    {
+     "step_id": 5,
+     "timestamp": "2026-10-28T10:02:22.742000Z",
+     "source": "agent",
+     "model_name": "gpt-5.4",
+     "message": "Paris: sunny, 22°C. Atlantis isn't a real city. Visit the Louvre and the Musée d'Orsay.",
+     "metrics": {
+      "prompt_tokens": 260,
+      "completion_tokens": 30,
+      "cached_tokens": 0
+     },
+     "llm_call_count": 1,
+     "extra": {
+      "lmnr": {
+       "span_id": "00000000-0000-0000-0000-00000000000c",
+       "start_time": "2026-10-28T10:02:17.000000Z",
+       "end_time": "2026-10-28T10:02:22.742000Z",
+       "provider": "openai",
+       "response_id": "resp_gpt-5.4_3",
+       "status": "ok"
+      }
+     }
+    },
+    {
+     "step_id": 6,
+     "timestamp": "2026-10-28T10:02:31.000000Z",
+     "source": "user",
+     "message": "And tomorrow?",
+     "extra": {
+      "lmnr": {
+       "source_span_id": "00000000-0000-0000-0000-00000000000d"
+      }
+     }
+    },
+    {
+     "step_id": 7,
+     "timestamp": "2026-10-28T10:02:37.456000Z",
+     "source": "agent",
+     "model_name": "gpt-5.4",
+     "message": "",
+     "llm_call_count": 1,
+     "extra": {
+      "lmnr": {
+       "span_id": "00000000-0000-0000-0000-00000000000d",
+       "start_time": "2026-10-28T10:02:31.000000Z",
+       "end_time": "2026-10-28T10:02:37.456000Z",
+       "provider": "openai",
+       "status": "error",
+       "error": {
+        "type": "APICallError",
+        "message": "Rate limit exceeded"
+       }
+      }
+     }
+    }
+   ],
+   "final_metrics": {
+    "total_prompt_tokens": 590,
+    "total_completion_tokens": 98,
+    "total_cached_tokens": 0,
+    "total_steps": 7,
+    "extra": {
+     "lmnr": {
+      "duration_ms": 123456.0,
+      "llm_calls": 6,
+      "tool_calls": 4,
+      "errors": 2
+     }
+    }
+   },
+   "extra": {
+    "lmnr": {
+     "spec_version": "0.1.1",
+     "producer": {
+      "name": "lmnr-golden",
+      "version": "0"
+     },
+     "trace_ids": [
+      "7c1e5a2b-3d4f-4a6b-9c8d-0e1f2a3b4c5d"
+     ],
+     "root_span_id": "00000000-0000-0000-0000-000000000001",
+     "exported": false,
+     "complete": true
+    }
+   },
+   "subagent_trajectories": [
+    {
+     "schema_version": "ATIF-v1.8",
+     "session_id": "7c1e5a2b-3d4f-4a6b-9c8d-0e1f2a3b4c5d",
+     "trajectory_id": "lmnr-00000000-0000-0000-0000-000000000007",
+     "agent": {
+      "name": "research",
+      "version": "4f2a9c1",
+      "model_name": "openai/gpt-5.4-mini",
+      "tool_definitions": [
+       {
+        "type": "function",
+        "function": {
+         "name": "search",
+         "description": "Search the web",
+         "parameters": {
+          "type": "object",
+          "properties": {
+           "q": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "q"
+          ]
+         }
+        }
+       }
+      ]
+     },
+     "steps": [
+      {
+       "step_id": 1,
+       "timestamp": "2026-10-28T10:01:59.000000Z",
+       "source": "system",
+       "message": "You are a research sub-agent.",
+       "extra": {
+        "lmnr": {
+         "source_span_id": "00000000-0000-0000-0000-000000000009"
+        }
+       }
+      },
+      {
+       "step_id": 2,
+       "timestamp": "2026-10-28T10:01:59.000000Z",
+       "source": "user",
+       "message": "Research: Paris museums",
+       "extra": {
+        "lmnr": {
+         "source_span_id": "00000000-0000-0000-0000-000000000009"
+        }
+       }
+      },
+      {
+       "step_id": 3,
+       "timestamp": "2026-10-28T10:02:05.002000Z",
+       "source": "agent",
+       "model_name": "gpt-5.4-mini",
+       "message": "",
+       "tool_calls": [
+        {
+         "tool_call_id": "call_s1",
+         "function_name": "search",
+         "arguments": {
+          "q": "Paris museums"
+         },
+         "extra": {
+          "lmnr": {
+           "span_id": "00000000-0000-0000-0000-00000000000a",
+           "start_time": "2026-10-28T10:02:05.000000Z",
+           "end_time": "2026-10-28T10:02:07.751000Z"
+          }
+         }
+        }
+       ],
+       "observation": {
+        "results": [
+         {
+          "source_call_id": "call_s1",
+          "content": "[\"Louvre\", \"Musée d'Orsay\"]",
+          "extra": {
+           "lmnr": {
+            "status": "ok"
+           }
+          }
+         }
+        ]
+       },
+       "metrics": {
+        "prompt_tokens": 40,
+        "completion_tokens": 12,
+        "cached_tokens": 0
+       },
+       "llm_call_count": 1,
+       "extra": {
+        "lmnr": {
+         "span_id": "00000000-0000-0000-0000-000000000009",
+         "start_time": "2026-10-28T10:01:59.000000Z",
+         "end_time": "2026-10-28T10:02:05.002000Z",
+         "provider": "openai",
+         "response_id": "resp_gpt-5.4-mini_1",
+         "status": "ok"
+        }
+       }
+      },
+      {
+       "step_id": 4,
+       "timestamp": "2026-10-28T10:02:14.712000Z",
+       "source": "agent",
+       "model_name": "gpt-5.4-mini",
+       "message": "Visit the Louvre and the Musée d'Orsay.",
+       "metrics": {
+        "prompt_tokens": 70,
+        "completion_tokens": 14,
+        "cached_tokens": 0
+       },
+       "llm_call_count": 1,
+       "extra": {
+        "lmnr": {
+         "span_id": "00000000-0000-0000-0000-00000000000b",
+         "start_time": "2026-10-28T10:02:09.000000Z",
+         "end_time": "2026-10-28T10:02:14.712000Z",
+         "provider": "openai",
+         "response_id": "resp_gpt-5.4-mini_2",
+         "status": "ok"
+        }
+       }
+      }
+     ],
+     "final_metrics": {
+      "total_prompt_tokens": 110,
+      "total_completion_tokens": 26,
+      "total_cached_tokens": 0,
+      "total_steps": 4,
+      "extra": {
+       "lmnr": {
+        "duration_ms": 15712.0,
+        "llm_calls": 2,
+        "tool_calls": 1,
+        "errors": 0
+       }
+      }
+     },
+     "extra": {
+      "lmnr": {
+       "spec_version": "0.1.1",
+       "agent_span_id": "00000000-0000-0000-0000-000000000007",
+       "implicit_subagent": true
+      }
+     }
+    }
+   ]
+  },
+  "inputs": [
+   {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a travel assistant."
+     },
+     {
+      "role": "user",
+      "content": "Plan a day in Paris, and check the weather in Paris and Atlantis."
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "description": "Current weather in a city",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "city": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "city"
+        ]
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "research",
+       "description": "Delegate research to a sub-agent",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "topic": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "topic"
+        ]
+       }
+      }
+     }
+    ]
+   },
+   {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a travel assistant."
+     },
+     {
+      "role": "user",
+      "content": "Plan a day in Paris, and check the weather in Paris and Atlantis."
+     },
+     {
+      "role": "assistant",
+      "content": "Checking the weather.",
+      "reasoning_content": "I need the weather for both cities.",
+      "tool_calls": [
+       {
+        "tool_call_id": "call_w1",
+        "function_name": "get_weather",
+        "arguments": {
+         "city": "Paris"
+        },
+        "extra": {
+         "lmnr": {
+          "span_id": "00000000-0000-0000-0000-000000000004",
+          "start_time": "2026-10-28T10:01:00.000000Z",
+          "end_time": "2026-10-28T10:01:03.797000Z"
+         }
+        }
+       },
+       {
+        "tool_call_id": "call_w2",
+        "function_name": "get_weather",
+        "arguments": {
+         "city": "Atlantis"
+        },
+        "extra": {
+         "lmnr": {
+          "span_id": "00000000-0000-0000-0000-000000000005",
+          "start_time": "2026-10-28T10:01:01.000000Z",
+          "end_time": "2026-10-28T10:01:44.812000Z"
+         }
+        }
+       }
+      ]
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "call_w1",
+      "content": "{\"city\": \"Paris\", \"temp_c\": 22, \"sky\": \"sunny\"}"
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "call_w2",
+      "content": "Error: City not found: Atlantis"
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "description": "Current weather in a city",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "city": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "city"
+        ]
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "research",
+       "description": "Delegate research to a sub-agent",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "topic": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "topic"
+        ]
+       }
+      }
+     }
+    ]
+   },
+   {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a travel assistant."
+     },
+     {
+      "role": "user",
+      "content": "Plan a day in Paris, and check the weather in Paris and Atlantis."
+     },
+     {
+      "role": "assistant",
+      "content": "Checking the weather.",
+      "reasoning_content": "I need the weather for both cities.",
+      "tool_calls": [
+       {
+        "tool_call_id": "call_w1",
+        "function_name": "get_weather",
+        "arguments": {
+         "city": "Paris"
+        },
+        "extra": {
+         "lmnr": {
+          "span_id": "00000000-0000-0000-0000-000000000004",
+          "start_time": "2026-10-28T10:01:00.000000Z",
+          "end_time": "2026-10-28T10:01:03.797000Z"
+         }
+        }
+       },
+       {
+        "tool_call_id": "call_w2",
+        "function_name": "get_weather",
+        "arguments": {
+         "city": "Atlantis"
+        },
+        "extra": {
+         "lmnr": {
+          "span_id": "00000000-0000-0000-0000-000000000005",
+          "start_time": "2026-10-28T10:01:01.000000Z",
+          "end_time": "2026-10-28T10:01:44.812000Z"
+         }
+        }
+       }
+      ]
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "call_w1",
+      "content": "{\"city\": \"Paris\", \"temp_c\": 22, \"sky\": \"sunny\"}"
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "call_w2",
+      "content": "Error: City not found: Atlantis"
+     },
+     {
+      "role": "assistant",
+      "content": "",
+      "tool_calls": [
+       {
+        "tool_call_id": "call_r1",
+        "function_name": "research",
+        "arguments": {
+         "topic": "Paris museums"
+        },
+        "extra": {
+         "lmnr": {
+          "span_id": "00000000-0000-0000-0000-000000000007",
+          "start_time": "2026-10-28T10:01:57.000000Z",
+          "end_time": "2026-10-28T10:02:16.620000Z"
+         }
+        }
+       }
+      ]
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "call_r1",
+      "content": "Visit the Louvre and the Musée d'Orsay."
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "description": "Current weather in a city",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "city": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "city"
+        ]
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "research",
+       "description": "Delegate research to a sub-agent",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "topic": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "topic"
+        ]
+       }
+      }
+     }
+    ]
+   },
+   {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a travel assistant."
+     },
+     {
+      "role": "user",
+      "content": "Plan a day in Paris, and check the weather in Paris and Atlantis."
+     },
+     {
+      "role": "assistant",
+      "content": "Checking the weather.",
+      "reasoning_content": "I need the weather for both cities.",
+      "tool_calls": [
+       {
+        "tool_call_id": "call_w1",
+        "function_name": "get_weather",
+        "arguments": {
+         "city": "Paris"
+        },
+        "extra": {
+         "lmnr": {
+          "span_id": "00000000-0000-0000-0000-000000000004",
+          "start_time": "2026-10-28T10:01:00.000000Z",
+          "end_time": "2026-10-28T10:01:03.797000Z"
+         }
+        }
+       },
+       {
+        "tool_call_id": "call_w2",
+        "function_name": "get_weather",
+        "arguments": {
+         "city": "Atlantis"
+        },
+        "extra": {
+         "lmnr": {
+          "span_id": "00000000-0000-0000-0000-000000000005",
+          "start_time": "2026-10-28T10:01:01.000000Z",
+          "end_time": "2026-10-28T10:01:44.812000Z"
+         }
+        }
+       }
+      ]
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "call_w1",
+      "content": "{\"city\": \"Paris\", \"temp_c\": 22, \"sky\": \"sunny\"}"
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "call_w2",
+      "content": "Error: City not found: Atlantis"
+     },
+     {
+      "role": "assistant",
+      "content": "",
+      "tool_calls": [
+       {
+        "tool_call_id": "call_r1",
+        "function_name": "research",
+        "arguments": {
+         "topic": "Paris museums"
+        },
+        "extra": {
+         "lmnr": {
+          "span_id": "00000000-0000-0000-0000-000000000007",
+          "start_time": "2026-10-28T10:01:57.000000Z",
+          "end_time": "2026-10-28T10:02:16.620000Z"
+         }
+        }
+       }
+      ]
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "call_r1",
+      "content": "Visit the Louvre and the Musée d'Orsay."
+     },
+     {
+      "role": "assistant",
+      "content": "Paris: sunny, 22°C. Atlantis isn't a real city. Visit the Louvre and the Musée d'Orsay."
+     },
+     {
+      "role": "user",
+      "content": "And tomorrow?"
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "description": "Current weather in a city",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "city": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "city"
+        ]
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "research",
+       "description": "Delegate research to a sub-agent",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "topic": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "topic"
+        ]
+       }
+      }
+     }
+    ]
+   },
+   {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a research sub-agent."
+     },
+     {
+      "role": "user",
+      "content": "Research: Paris museums"
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "search",
+       "description": "Search the web",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "q": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "q"
+        ]
+       }
+      }
+     }
+    ]
+   },
+   {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a research sub-agent."
+     },
+     {
+      "role": "user",
+      "content": "Research: Paris museums"
+     },
+     {
+      "role": "assistant",
+      "content": "",
+      "tool_calls": [
+       {
+        "tool_call_id": "call_s1",
+        "function_name": "search",
+        "arguments": {
+         "q": "Paris museums"
+        },
+        "extra": {
+         "lmnr": {
+          "span_id": "00000000-0000-0000-0000-00000000000a",
+          "start_time": "2026-10-28T10:02:05.000000Z",
+          "end_time": "2026-10-28T10:02:07.751000Z"
+         }
+        }
+       }
+      ]
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "call_s1",
+      "content": "[\"Louvre\", \"Musée d'Orsay\"]"
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "search",
+       "description": "Search the web",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "q": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "q"
+        ]
+       }
+      }
+     }
+    ]
+   }
+  ],
+  "spans": [
+   {
+    "path": [
+     "gpt-5.4"
+    ],
+    "start_ns": 1793181634000000000,
+    "end_ns": 1793181658424999936,
+    "error": null,
+    "attributes": {
+     "gen_ai.request.model": "gpt-5.4",
+     "gen_ai.response.id": "resp_gpt-5.4_1",
+     "gen_ai.response.model": "gpt-5.4",
+     "gen_ai.system": "openai",
+     "gen_ai.usage.cache_read.input_tokens": 0,
+     "gen_ai.usage.input_tokens": 120,
+     "gen_ai.usage.output_tokens": 48,
+     "gen_ai.usage.reasoning.output_tokens": 16,
+     "llm.usage.total_tokens": 168,
+     "lmnr.span.type": "LLM",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000003"
+    }
+   },
+   {
+    "path": [
+     "get_weather"
+    ],
+    "start_ns": 1793181660000000000,
+    "end_ns": 1793181663796999936,
+    "error": null,
+    "attributes": {
+     "lmnr.span.type": "TOOL",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000004"
+    }
+   },
+   {
+    "path": [
+     "get_weather"
+    ],
+    "start_ns": 1793181661000000000,
+    "end_ns": 1793181704812000000,
+    "error": "City not found: Atlantis",
+    "attributes": {
+     "lmnr.span.type": "TOOL",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000005"
+    }
+   },
+   {
+    "path": [
+     "gpt-5.4"
+    ],
+    "start_ns": 1793181708000000000,
+    "end_ns": 1793181716420000000,
+    "error": null,
+    "attributes": {
+     "gen_ai.request.model": "gpt-5.4",
+     "gen_ai.response.id": "resp_gpt-5.4_2",
+     "gen_ai.response.model": "gpt-5.4",
+     "gen_ai.system": "openai",
+     "gen_ai.usage.cache_read.input_tokens": 0,
+     "gen_ai.usage.input_tokens": 210,
+     "gen_ai.usage.output_tokens": 20,
+     "llm.usage.total_tokens": 230,
+     "lmnr.span.type": "LLM",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000006"
+    }
+   },
+   {
+    "path": [
+     "research",
+     "research",
+     "gpt-5.4-mini"
+    ],
+    "start_ns": 1793181719000000000,
+    "end_ns": 1793181725002000128,
+    "error": null,
+    "attributes": {
+     "gen_ai.request.model": "gpt-5.4-mini",
+     "gen_ai.response.id": "resp_gpt-5.4-mini_1",
+     "gen_ai.response.model": "gpt-5.4-mini",
+     "gen_ai.system": "openai",
+     "gen_ai.usage.cache_read.input_tokens": 0,
+     "gen_ai.usage.input_tokens": 40,
+     "gen_ai.usage.output_tokens": 12,
+     "llm.usage.total_tokens": 52,
+     "lmnr.span.type": "LLM",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000009"
+    }
+   },
+   {
+    "path": [
+     "research",
+     "research",
+     "search"
+    ],
+    "start_ns": 1793181725000000000,
+    "end_ns": 1793181727750999808,
+    "error": null,
+    "attributes": {
+     "lmnr.span.type": "TOOL",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-00000000000a"
+    }
+   },
+   {
+    "path": [
+     "research",
+     "research",
+     "gpt-5.4-mini"
+    ],
+    "start_ns": 1793181729000000000,
+    "end_ns": 1793181734712000000,
+    "error": null,
+    "attributes": {
+     "gen_ai.request.model": "gpt-5.4-mini",
+     "gen_ai.response.id": "resp_gpt-5.4-mini_2",
+     "gen_ai.response.model": "gpt-5.4-mini",
+     "gen_ai.system": "openai",
+     "gen_ai.usage.cache_read.input_tokens": 0,
+     "gen_ai.usage.input_tokens": 70,
+     "gen_ai.usage.output_tokens": 14,
+     "llm.usage.total_tokens": 84,
+     "lmnr.span.type": "LLM",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-00000000000b"
+    }
+   },
+   {
+    "path": [
+     "research",
+     "research"
+    ],
+    "start_ns": 1793181719000000000,
+    "end_ns": 1793181734712000000,
+    "error": null,
+    "attributes": {
+     "lmnr.span.type": "DEFAULT",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000007"
+    }
+   },
+   {
+    "path": [
+     "research"
+    ],
+    "start_ns": 1793181717000000000,
+    "end_ns": 1793181736620000000,
+    "error": null,
+    "attributes": {
+     "lmnr.span.type": "TOOL",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000007"
+    }
+   },
+   {
+    "path": [
+     "gpt-5.4"
+    ],
+    "start_ns": 1793181737000000000,
+    "end_ns": 1793181742742000128,
+    "error": null,
+    "attributes": {
+     "gen_ai.request.model": "gpt-5.4",
+     "gen_ai.response.id": "resp_gpt-5.4_3",
+     "gen_ai.response.model": "gpt-5.4",
+     "gen_ai.system": "openai",
+     "gen_ai.usage.cache_read.input_tokens": 0,
+     "gen_ai.usage.input_tokens": 260,
+     "gen_ai.usage.output_tokens": 30,
+     "llm.usage.total_tokens": 290,
+     "lmnr.span.type": "LLM",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-00000000000c"
+    }
+   },
+   {
+    "path": [
+     "gpt-5.4"
+    ],
+    "start_ns": 1793181751000000000,
+    "end_ns": 1793181757456000000,
+    "error": "Rate limit exceeded",
+    "attributes": {
+     "gen_ai.request.model": "gpt-5.4",
+     "gen_ai.response.model": "gpt-5.4",
+     "gen_ai.system": "openai",
+     "lmnr.span.type": "LLM",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-00000000000d"
+    }
+   }
+  ]
+ },
+ {
+  "name": "golden-anthropic-tool-loop",
+  "trajectory": {
+   "schema_version": "ATIF-v1.8",
+   "session_id": "4f1c2b7e-9a3d-4e5f-8b6a-1c2d3e4f5a6b",
+   "trajectory_id": "4f1c2b7e-9a3d-4e5f-8b6a-1c2d3e4f5a6b",
+   "agent": {
+    "name": "support-agent",
+    "version": "1a7f518",
+    "model_name": "anthropic/claude-sonnet-4-5-20250929",
+    "tool_definitions": [
+     {
+      "type": "function",
+      "function": {
+       "name": "get_order",
+       "description": "Look up an order by id.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "order_id": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "order_id"
+        ]
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "refund_order",
+       "description": "Refund an order that hasn't shipped.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "order_id": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "order_id"
+        ]
+       }
+      }
+     }
+    ]
+   },
+   "steps": [
+    {
+     "step_id": 1,
+     "timestamp": "2026-10-28T09:00:00.010000Z",
+     "source": "system",
+     "message": "You are a support agent. Look orders up before answering.",
+     "extra": {
+      "lmnr": {
+       "source_span_id": "00000000-0000-0000-0000-000000000002"
+      }
+     }
+    },
+    {
+     "step_id": 2,
+     "timestamp": "2026-10-28T09:00:00.010000Z",
+     "source": "user",
+     "message": "Refund my order A-1042",
+     "extra": {
+      "lmnr": {
+       "source_span_id": "00000000-0000-0000-0000-000000000002"
+      }
+     }
+    },
+    {
+     "step_id": 3,
+     "timestamp": "2026-10-28T09:00:01.900000Z",
+     "source": "agent",
+     "model_name": "claude-sonnet-4-5-20250929",
+     "message": "",
+     "reasoning_content": "The user wants a refund. I should check whether the order has shipped.",
+     "tool_calls": [
+      {
+       "tool_call_id": "toolu_01",
+       "function_name": "get_order",
+       "arguments": {
+        "order_id": "A-1042"
+       },
+       "extra": {
+        "lmnr": {
+         "span_id": "00000000-0000-0000-0000-000000000003",
+         "start_time": "2026-10-28T09:00:02.000000Z",
+         "end_time": "2026-10-28T09:00:02.350000Z",
+         "mocked": true
+        }
+       }
+      }
+     ],
+     "observation": {
+      "results": [
+       {
+        "source_call_id": "toolu_01",
+        "content": "{\"order_id\": \"A-1042\", \"status\": \"shipped\"}",
+        "extra": {
+         "lmnr": {
+          "status": "ok"
+         }
+        }
+       }
+      ]
+     },
+     "metrics": {
+      "prompt_tokens": 1830,
+      "completion_tokens": 64,
+      "cached_tokens": 1500,
+      "cost_usd": 0.00228,
+      "extra": {
+       "lmnr": {
+        "cache_creation_tokens": 300,
+        "input_cost_usd": 0.00132,
+        "output_cost_usd": 0.00096
+       }
+      }
+     },
+     "llm_call_count": 1,
+     "extra": {
+      "lmnr": {
+       "span_id": "00000000-0000-0000-0000-000000000002",
+       "start_time": "2026-10-28T09:00:00.010000Z",
+       "end_time": "2026-10-28T09:00:01.900000Z",
+       "provider": "anthropic",
+       "request": {
+        "max_tokens": 4096,
+        "temperature": 0
+       },
+       "finish_reason": "tool_use",
+       "response_id": "msg_01",
+       "status": "ok"
+      }
+     }
+    },
+    {
+     "step_id": 4,
+     "timestamp": "2026-10-28T09:00:03.800000Z",
+     "source": "agent",
+     "model_name": "claude-sonnet-4-5-20250929",
+     "message": "Your order A-1042 has already shipped, so I can't refund it yet. Once it arrives you can request a return.",
+     "metrics": {
+      "prompt_tokens": 1910,
+      "completion_tokens": 41,
+      "cached_tokens": 1800,
+      "cost_usd": 0.00117
+     },
+     "llm_call_count": 1,
+     "extra": {
+      "lmnr": {
+       "span_id": "00000000-0000-0000-0000-000000000004",
+       "start_time": "2026-10-28T09:00:02.400000Z",
+       "end_time": "2026-10-28T09:00:03.800000Z",
+       "provider": "anthropic",
+       "request": {
+        "max_tokens": 4096,
+        "temperature": 0
+       },
+       "finish_reason": "end_turn",
+       "response_id": "msg_02",
+       "status": "ok"
+      }
+     }
+    }
+   ],
+   "final_metrics": {
+    "total_prompt_tokens": 3740,
+    "total_completion_tokens": 105,
+    "total_cached_tokens": 3300,
+    "total_cost_usd": 0.00345,
+    "total_steps": 4,
+    "extra": {
+     "lmnr": {
+      "duration_ms": 3790.0,
+      "llm_calls": 2,
+      "tool_calls": 1,
+      "errors": 0
+     }
+    }
+   },
+   "extra": {
+    "lmnr": {
+     "spec_version": "0.1.1",
+     "producer": {
+      "name": "lmnr-golden",
+      "version": "0"
+     },
+     "trace_ids": [
+      "4f1c2b7e-9a3d-4e5f-8b6a-1c2d3e4f5a6b"
+     ],
+     "root_span_id": "00000000-0000-0000-0000-000000000001",
+     "exported": false,
+     "complete": true
+    }
+   }
+  },
+  "inputs": [
+   {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a support agent. Look orders up before answering."
+     },
+     {
+      "role": "user",
+      "content": "Refund my order A-1042"
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "get_order",
+       "description": "Look up an order by id.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "order_id": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "order_id"
+        ]
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "refund_order",
+       "description": "Refund an order that hasn't shipped.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "order_id": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "order_id"
+        ]
+       }
+      }
+     }
+    ]
+   },
+   {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a support agent. Look orders up before answering."
+     },
+     {
+      "role": "user",
+      "content": "Refund my order A-1042"
+     },
+     {
+      "role": "assistant",
+      "content": "",
+      "reasoning_content": "The user wants a refund. I should check whether the order has shipped.",
+      "tool_calls": [
+       {
+        "tool_call_id": "toolu_01",
+        "function_name": "get_order",
+        "arguments": {
+         "order_id": "A-1042"
+        },
+        "extra": {
+         "lmnr": {
+          "span_id": "00000000-0000-0000-0000-000000000003",
+          "start_time": "2026-10-28T09:00:02.000000Z",
+          "end_time": "2026-10-28T09:00:02.350000Z",
+          "mocked": true
+         }
+        }
+       }
+      ]
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "toolu_01",
+      "content": "{\"order_id\": \"A-1042\", \"status\": \"shipped\"}"
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "get_order",
+       "description": "Look up an order by id.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "order_id": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "order_id"
+        ]
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "refund_order",
+       "description": "Refund an order that hasn't shipped.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "order_id": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "order_id"
+        ]
+       }
+      }
+     }
+    ]
+   }
+  ],
+  "spans": [
+   {
+    "path": [
+     "claude-sonnet-4-5-20250929"
+    ],
+    "start_ns": 1793178000009999872,
+    "end_ns": 1793178001900000000,
+    "error": null,
+    "attributes": {
+     "gen_ai.request.max_tokens": 4096,
+     "gen_ai.request.model": "claude-sonnet-4-5-20250929",
+     "gen_ai.request.temperature": 0,
+     "gen_ai.response.finish_reasons": [
+      "tool_use"
+     ],
+     "gen_ai.response.id": "msg_01",
+     "gen_ai.response.model": "claude-sonnet-4-5-20250929",
+     "gen_ai.system": "anthropic",
+     "gen_ai.usage.cache_read.input_tokens": 1500,
+     "gen_ai.usage.cache_write.input_tokens": 300,
+     "gen_ai.usage.cost": 0.00228,
+     "gen_ai.usage.input_cost": 0.00132,
+     "gen_ai.usage.input_tokens": 1830,
+     "gen_ai.usage.output_cost": 0.00096,
+     "gen_ai.usage.output_tokens": 64,
+     "llm.usage.total_tokens": 1894,
+     "lmnr.span.type": "LLM",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000002"
+    }
+   },
+   {
+    "path": [
+     "get_order"
+    ],
+    "start_ns": 1793178002000000000,
+    "end_ns": 1793178002349999872,
+    "error": null,
+    "attributes": {
+     "lmnr.span.mocked": true,
+     "lmnr.span.type": "TOOL",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000003"
+    }
+   },
+   {
+    "path": [
+     "claude-sonnet-4-5-20250929"
+    ],
+    "start_ns": 1793178002400000000,
+    "end_ns": 1793178003800000000,
+    "error": null,
+    "attributes": {
+     "gen_ai.request.max_tokens": 4096,
+     "gen_ai.request.model": "claude-sonnet-4-5-20250929",
+     "gen_ai.request.temperature": 0,
+     "gen_ai.response.finish_reasons": [
+      "end_turn"
+     ],
+     "gen_ai.response.id": "msg_02",
+     "gen_ai.response.model": "claude-sonnet-4-5-20250929",
+     "gen_ai.system": "anthropic",
+     "gen_ai.usage.cache_read.input_tokens": 1800,
+     "gen_ai.usage.cost": 0.00117,
+     "gen_ai.usage.input_tokens": 1910,
+     "gen_ai.usage.output_tokens": 41,
+     "llm.usage.total_tokens": 1951,
+     "lmnr.span.type": "LLM",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000004"
+    }
+   }
+  ]
+ },
+ {
+  "name": "golden-errors-dispatch-multitrace",
+  "trajectory": {
+   "schema_version": "ATIF-v1.8",
+   "session_id": "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+   "agent": {
+    "name": "ci-fixer",
+    "version": "unknown",
+    "model_name": "anthropic/claude-opus-4-1"
+   },
+   "steps": [
+    {
+     "step_id": 1,
+     "timestamp": "2026-10-28T09:00:00.000000Z",
+     "source": "user",
+     "message": "Run the test suite and fix any failures.",
+     "extra": {
+      "lmnr": {
+       "source_span_id": "00000000-0000-0000-0000-000000000021"
+      }
+     }
+    },
+    {
+     "step_id": 2,
+     "timestamp": "2026-10-28T09:00:02.000000Z",
+     "source": "agent",
+     "model_name": "claude-opus-4-1",
+     "message": "Running the tests and reading the entrypoint.",
+     "tool_calls": [
+      {
+       "tool_call_id": "toolu_t1",
+       "function_name": "run_tests",
+       "arguments": {},
+       "extra": {
+        "lmnr": {
+         "span_id": "00000000-0000-0000-0000-000000000022",
+         "start_time": "2026-10-28T09:00:02.100000Z",
+         "end_time": "2026-10-28T09:01:02.100000Z"
+        }
+       }
+      },
+      {
+       "tool_call_id": "toolu_t2",
+       "function_name": "read_file",
+       "arguments": {
+        "path": "src/app.py"
+       },
+       "extra": {
+        "lmnr": {
+         "span_id": "00000000-0000-0000-0000-000000000023",
+         "start_time": "2026-10-28T09:00:02.100000Z",
+         "end_time": "2026-10-28T09:00:02.110000Z"
+        }
+       }
+      }
+     ],
+     "observation": {
+      "results": [
+       {
+        "source_call_id": "toolu_t1",
+        "content": "TimeoutError: tests did not finish in 60s",
+        "extra": {
+         "lmnr": {
+          "status": "error",
+          "error": {
+           "type": "TimeoutError",
+           "message": "tests did not finish in 60s",
+           "stacktrace": "Traceback (most recent call last): ..."
+          }
+         }
+        }
+       },
+       {
+        "source_call_id": "toolu_t2",
+        "content": "print('hi')",
+        "extra": {
+         "lmnr": {
+          "status": "ok"
+         }
+        }
+       }
+      ]
+     },
+     "metrics": {
+      "prompt_tokens": 900,
+      "completion_tokens": 55
+     },
+     "llm_call_count": 1,
+     "extra": {
+      "lmnr": {
+       "span_id": "00000000-0000-0000-0000-000000000021",
+       "trace_id": "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+       "start_time": "2026-10-28T09:00:00.000000Z",
+       "end_time": "2026-10-28T09:00:02.000000Z",
+       "provider": "anthropic",
+       "finish_reason": "tool_use",
+       "status": "ok"
+      }
+     }
+    },
+    {
+     "step_id": 3,
+     "timestamp": "2026-10-28T09:01:02.600000Z",
+     "source": "agent",
+     "message": "",
+     "tool_calls": [
+      {
+       "tool_call_id": "lmnr-00000000-0000-0000-0000-000000000031",
+       "function_name": "notify_slack",
+       "arguments": {
+        "channel": "#ci"
+       },
+       "extra": {
+        "lmnr": {
+         "synthetic_id": true,
+         "span_id": "00000000-0000-0000-0000-000000000031",
+         "start_time": "2026-10-28T09:01:02.200000Z",
+         "end_time": "2026-10-28T09:01:02.600000Z",
+         "mocked": true
+        }
+       }
+      }
+     ],
+     "observation": {
+      "results": [
+       {
+        "source_call_id": "lmnr-00000000-0000-0000-0000-000000000031",
+        "content": "ok",
+        "extra": {
+         "lmnr": {
+          "status": "ok"
+         }
+        }
+       }
+      ]
+     },
+     "llm_call_count": 0,
+     "extra": {
+      "lmnr": {
+       "synthetic": true,
+       "span_id": "00000000-0000-0000-0000-000000000031",
+       "trace_id": "6e7f8091-a2b3-4c4d-9e5f-60718293a4b5",
+       "start_time": "2026-10-28T09:01:02.200000Z",
+       "end_time": "2026-10-28T09:01:02.600000Z"
+      }
+     }
+    },
+    {
+     "step_id": 4,
+     "timestamp": "2026-10-28T09:01:02.700000Z",
+     "source": "user",
+     "message": "<system-reminder>The test run timed out.</system-reminder>",
+     "extra": {
+      "lmnr": {
+       "source_span_id": "00000000-0000-0000-0000-000000000024"
+      }
+     }
+    },
+    {
+     "step_id": 5,
+     "timestamp": "2026-10-28T09:01:03.000000Z",
+     "source": "agent",
+     "model_name": "claude-opus-4-1",
+     "message": "",
+     "llm_call_count": 1,
+     "extra": {
+      "lmnr": {
+       "span_id": "00000000-0000-0000-0000-000000000024",
+       "trace_id": "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+       "start_time": "2026-10-28T09:01:02.700000Z",
+       "end_time": "2026-10-28T09:01:03.000000Z",
+       "provider": "anthropic",
+       "status": "error",
+       "error": {
+        "type": "RateLimitError",
+        "message": "Error code: 429 - rate_limit_error"
+       }
+      }
+     }
+    }
+   ],
+   "final_metrics": {
+    "total_prompt_tokens": 900,
+    "total_completion_tokens": 55,
+    "total_steps": 5,
+    "extra": {
+     "lmnr": {
+      "duration_ms": 63000.0,
+      "llm_calls": 2,
+      "tool_calls": 3,
+      "errors": 2
+     }
+    }
+   },
+   "extra": {
+    "lmnr": {
+     "spec_version": "0.1.1",
+     "producer": {
+      "name": "lmnr-golden",
+      "version": "0"
+     },
+     "trace_ids": [
+      "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+      "6e7f8091-a2b3-4c4d-9e5f-60718293a4b5"
+     ],
+     "exported": false,
+     "complete": true
+    }
+   }
+  },
+  "inputs": [
+   {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Run the test suite and fix any failures."
+     }
+    ],
+    "tools": []
+   },
+   {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Run the test suite and fix any failures."
+     },
+     {
+      "role": "assistant",
+      "content": "Running the tests and reading the entrypoint.",
+      "tool_calls": [
+       {
+        "tool_call_id": "toolu_t1",
+        "function_name": "run_tests",
+        "arguments": {},
+        "extra": {
+         "lmnr": {
+          "span_id": "00000000-0000-0000-0000-000000000022",
+          "start_time": "2026-10-28T09:00:02.100000Z",
+          "end_time": "2026-10-28T09:01:02.100000Z"
+         }
+        }
+       },
+       {
+        "tool_call_id": "toolu_t2",
+        "function_name": "read_file",
+        "arguments": {
+         "path": "src/app.py"
+        },
+        "extra": {
+         "lmnr": {
+          "span_id": "00000000-0000-0000-0000-000000000023",
+          "start_time": "2026-10-28T09:00:02.100000Z",
+          "end_time": "2026-10-28T09:00:02.110000Z"
+         }
+        }
+       }
+      ]
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "toolu_t1",
+      "content": "TimeoutError: tests did not finish in 60s"
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "toolu_t2",
+      "content": "print('hi')"
+     },
+     {
+      "role": "user",
+      "content": "<system-reminder>The test run timed out.</system-reminder>"
+     }
+    ],
+    "tools": []
+   }
+  ],
+  "spans": [
+   {
+    "path": [
+     "claude-opus-4-1"
+    ],
+    "start_ns": 1793178000000000000,
+    "end_ns": 1793178002000000000,
+    "error": null,
+    "attributes": {
+     "gen_ai.request.model": "claude-opus-4-1",
+     "gen_ai.response.finish_reasons": [
+      "tool_use"
+     ],
+     "gen_ai.response.model": "claude-opus-4-1",
+     "gen_ai.system": "anthropic",
+     "gen_ai.usage.input_tokens": 900,
+     "gen_ai.usage.output_tokens": 55,
+     "llm.usage.total_tokens": 955,
+     "lmnr.span.type": "LLM",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000021"
+    }
+   },
+   {
+    "path": [
+     "run_tests"
+    ],
+    "start_ns": 1793178002100000000,
+    "end_ns": 1793178062100000000,
+    "error": "tests did not finish in 60s",
+    "attributes": {
+     "lmnr.span.type": "TOOL",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000022"
+    }
+   },
+   {
+    "path": [
+     "read_file"
+    ],
+    "start_ns": 1793178002100000000,
+    "end_ns": 1793178002109999872,
+    "error": null,
+    "attributes": {
+     "lmnr.span.type": "TOOL",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000023"
+    }
+   },
+   {
+    "path": [
+     "notify_slack"
+    ],
+    "start_ns": 1793178062200000000,
+    "end_ns": 1793178062600000000,
+    "error": null,
+    "attributes": {
+     "lmnr.span.mocked": true,
+     "lmnr.span.type": "TOOL",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000031"
+    }
+   },
+   {
+    "path": [
+     "claude-opus-4-1"
+    ],
+    "start_ns": 1793178062700000000,
+    "end_ns": 1793178063000000000,
+    "error": "Error code: 429 - rate_limit_error",
+    "attributes": {
+     "gen_ai.request.model": "claude-opus-4-1",
+     "gen_ai.response.model": "claude-opus-4-1",
+     "gen_ai.system": "anthropic",
+     "lmnr.span.type": "LLM",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000024"
+    }
+   }
+  ]
+ },
+ {
+  "name": "golden-openai-chat-overrides",
+  "trajectory": {
+   "schema_version": "ATIF-v1.8",
+   "session_id": "trip-planner-session-7",
+   "trajectory_id": "8d0e6a51-3b2c-4d1e-9f7a-0b1c2d3e4f50",
+   "agent": {
+    "name": "plan_trip",
+    "version": "unknown",
+    "model_name": "openai/gpt-5.5-2026-08-01",
+    "tool_definitions": [
+     {
+      "type": "function",
+      "function": {
+       "name": "search_hotels",
+       "description": "Search hotels near a place.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "near": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "near"
+        ]
+       }
+      }
+     }
+    ]
+   },
+   "steps": [
+    {
+     "step_id": 1,
+     "timestamp": "2026-10-28T09:00:00.000000Z",
+     "source": "system",
+     "message": "You are a travel agent.",
+     "extra": {
+      "lmnr": {
+       "source_span_id": "00000000-0000-0000-0000-000000000011"
+      }
+     }
+    },
+    {
+     "step_id": 2,
+     "timestamp": "2026-10-28T09:00:00.000000Z",
+     "source": "system",
+     "message": "Always quote prices in EUR.",
+     "extra": {
+      "lmnr": {
+       "source_span_id": "00000000-0000-0000-0000-000000000011",
+       "role": "developer"
+      }
+     }
+    },
+    {
+     "step_id": 3,
+     "timestamp": "2026-10-28T09:00:00.000000Z",
+     "source": "user",
+     "message": "Plan a trip to Lisbon.",
+     "extra": {
+      "lmnr": {
+       "source_span_id": "00000000-0000-0000-0000-000000000011"
+      }
+     }
+    },
+    {
+     "step_id": 4,
+     "timestamp": "2026-10-28T09:00:01.200000Z",
+     "source": "agent",
+     "model_name": "gpt-5.5-2026-08-01",
+     "reasoning_effort": "low",
+     "message": "",
+     "tool_calls": [
+      {
+       "tool_call_id": "call_f1",
+       "function_name": "search_flights",
+       "arguments": {
+        "destination": "LIS"
+       },
+       "extra": {
+        "lmnr": {
+         "span_id": "00000000-0000-0000-0000-000000000012",
+         "start_time": "2026-10-28T09:00:01.250000Z",
+         "end_time": "2026-10-28T09:00:02.000000Z"
+        }
+       }
+      }
+     ],
+     "observation": {
+      "results": [
+       {
+        "source_call_id": "call_f1",
+        "content": "TP1234 €180; FR8821 €95",
+        "extra": {
+         "lmnr": {
+          "status": "ok"
+         }
+        }
+       }
+      ]
+     },
+     "metrics": {
+      "prompt_tokens": 420,
+      "completion_tokens": 18
+     },
+     "llm_call_count": 1,
+     "extra": {
+      "lmnr": {
+       "span_id": "00000000-0000-0000-0000-000000000011",
+       "start_time": "2026-10-28T09:00:00.000000Z",
+       "end_time": "2026-10-28T09:00:01.200000Z",
+       "provider": "openai",
+       "finish_reason": "tool_calls",
+       "status": "ok",
+       "tool_definitions": [
+        {
+         "type": "function",
+         "function": {
+          "name": "search_flights",
+          "description": "Search flights to a destination.",
+          "parameters": {
+           "type": "object",
+           "properties": {
+            "destination": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "destination"
+           ]
+          }
+         }
+        },
+        {
+         "type": "function",
+         "function": {
+          "name": "search_hotels",
+          "description": "Search hotels near a place.",
+          "parameters": {
+           "type": "object",
+           "properties": {
+            "near": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "near"
+           ]
+          }
+         }
+        }
+       ]
+      }
+     }
+    },
+    {
+     "step_id": 5,
+     "timestamp": "2026-10-28T09:00:03.100000Z",
+     "source": "agent",
+     "model_name": "gpt-5.5-2026-08-01",
+     "reasoning_effort": "low",
+     "message": "I found TP1234 (€180, lounge access included) and FR8821 (€95). Which one do you prefer?",
+     "metrics": {
+      "prompt_tokens": 470,
+      "completion_tokens": 26
+     },
+     "llm_call_count": 1,
+     "extra": {
+      "lmnr": {
+       "span_id": "00000000-0000-0000-0000-000000000013",
+       "start_time": "2026-10-28T09:00:02.050000Z",
+       "end_time": "2026-10-28T09:00:03.100000Z",
+       "provider": "openai",
+       "finish_reason": "stop",
+       "status": "ok",
+       "system_prompt": "You are a travel agent.\n\nAlways quote prices in EUR.\n\nThe user is a premium member: mention lounge access.",
+       "tool_definitions": []
+      }
+     }
+    },
+    {
+     "step_id": 6,
+     "timestamp": "2026-10-28T09:00:10.000000Z",
+     "source": "user",
+     "message": "TP1234 please. Then find a hotel near Alfama.",
+     "extra": {
+      "lmnr": {
+       "source_span_id": "00000000-0000-0000-0000-000000000014"
+      }
+     }
+    },
+    {
+     "step_id": 7,
+     "timestamp": "2026-10-28T09:00:11.000000Z",
+     "source": "agent",
+     "model_name": "gpt-5.5-2026-08-01",
+     "reasoning_effort": "low",
+     "message": "",
+     "tool_calls": [
+      {
+       "tool_call_id": "call_h1",
+       "function_name": "search_hotels",
+       "arguments": {
+        "near": "Alfama"
+       },
+       "extra": {
+        "lmnr": {
+         "span_id": "00000000-0000-0000-0000-000000000015",
+         "start_time": "2026-10-28T09:00:11.050000Z",
+         "end_time": "2026-10-28T09:00:11.800000Z"
+        }
+       }
+      },
+      {
+       "tool_call_id": "call_h2",
+       "function_name": "search_hotels",
+       "arguments": {},
+       "extra": {
+        "lmnr": {
+         "raw_arguments": "{\"near\": \"Baixa\""
+        }
+       }
+      }
+     ],
+     "observation": {
+      "results": [
+       {
+        "source_call_id": "call_h1",
+        "content": "Casa Alfama €120/night; Memmo Alfama €210/night",
+        "extra": {
+         "lmnr": {
+          "status": "ok"
+         }
+        }
+       }
+      ]
+     },
+     "metrics": {
+      "prompt_tokens": 530,
+      "completion_tokens": 17
+     },
+     "llm_call_count": 1,
+     "extra": {
+      "lmnr": {
+       "span_id": "00000000-0000-0000-0000-000000000014",
+       "start_time": "2026-10-28T09:00:10.000000Z",
+       "end_time": "2026-10-28T09:00:11.000000Z",
+       "provider": "openai",
+       "finish_reason": "tool_calls",
+       "status": "ok"
+      }
+     }
+    },
+    {
+     "step_id": 8,
+     "timestamp": "2026-10-28T09:00:12.000000Z",
+     "source": "system",
+     "message": "Earlier turns were compacted into a summary.",
+     "extra": {
+      "lmnr": {
+       "source_span_id": "00000000-0000-0000-0000-000000000016"
+      }
+     }
+    },
+    {
+     "step_id": 9,
+     "timestamp": "2026-10-28T09:00:12.000000Z",
+     "source": "user",
+     "message": "Summary so far: flying TP1234 to Lisbon; hotels near Alfama are Casa Alfama (€120/night) and Memmo Alfama (€210/night).",
+     "extra": {
+      "lmnr": {
+       "source_span_id": "00000000-0000-0000-0000-000000000016"
+      }
+     }
+    },
+    {
+     "step_id": 10,
+     "timestamp": "2026-10-28T09:00:13.400000Z",
+     "source": "agent",
+     "model_name": "gpt-5.5-2026-08-01",
+     "reasoning_effort": "low",
+     "message": "I recommend Casa Alfama at €120/night.",
+     "metrics": {
+      "prompt_tokens": 160,
+      "completion_tokens": 30
+     },
+     "llm_call_count": 1,
+     "extra": {
+      "lmnr": {
+       "span_id": "00000000-0000-0000-0000-000000000016",
+       "start_time": "2026-10-28T09:00:12.000000Z",
+       "end_time": "2026-10-28T09:00:13.400000Z",
+       "provider": "openai",
+       "finish_reason": "stop",
+       "status": "ok",
+       "input_messages": [
+        {
+         "role": "system",
+         "content": "Earlier turns were compacted into a summary."
+        },
+        {
+         "role": "user",
+         "content": "Summary so far: flying TP1234 to Lisbon; hotels near Alfama are Casa Alfama (€120/night) and Memmo Alfama (€210/night)."
+        }
+       ]
+      }
+     }
+    },
+    {
+     "step_id": 11,
+     "timestamp": "2026-10-28T09:00:15.000000Z",
+     "source": "user",
+     "message": "Any cheaper one?",
+     "extra": {
+      "lmnr": {
+       "source_span_id": "00000000-0000-0000-0000-000000000017"
+      }
+     }
+    },
+    {
+     "step_id": 12,
+     "timestamp": "2026-10-28T09:00:16.000000Z",
+     "source": "agent",
+     "model_name": "gpt-5.5-2026-08-01",
+     "reasoning_effort": "low",
+     "message": "Casa Alfama is the cheapest near Alfama.",
+     "metrics": {
+      "prompt_tokens": 190,
+      "completion_tokens": 12
+     },
+     "llm_call_count": 1,
+     "extra": {
+      "lmnr": {
+       "span_id": "00000000-0000-0000-0000-000000000017",
+       "start_time": "2026-10-28T09:00:15.000000Z",
+       "end_time": "2026-10-28T09:00:16.000000Z",
+       "provider": "openai",
+       "finish_reason": "stop",
+       "status": "ok"
+      }
+     }
+    }
+   ],
+   "final_metrics": {
+    "total_prompt_tokens": 1770,
+    "total_completion_tokens": 103,
+    "total_steps": 12,
+    "extra": {
+     "lmnr": {
+      "duration_ms": 16000.0,
+      "llm_calls": 5,
+      "tool_calls": 3,
+      "errors": 0
+     }
+    }
+   },
+   "extra": {
+    "lmnr": {
+     "spec_version": "0.1.1",
+     "producer": {
+      "name": "lmnr-golden",
+      "version": "0"
+     },
+     "trace_ids": [
+      "8d0e6a51-3b2c-4d1e-9f7a-0b1c2d3e4f50"
+     ],
+     "root_span_id": "00000000-0000-0000-0000-000000000010",
+     "exported": false,
+     "complete": true
+    }
+   }
+  },
+  "inputs": [
+   {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a travel agent."
+     },
+     {
+      "role": "developer",
+      "content": "Always quote prices in EUR."
+     },
+     {
+      "role": "user",
+      "content": "Plan a trip to Lisbon."
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "search_flights",
+       "description": "Search flights to a destination.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "destination": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "destination"
+        ]
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "search_hotels",
+       "description": "Search hotels near a place.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "near": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "near"
+        ]
+       }
+      }
+     }
+    ]
+   },
+   {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a travel agent.\n\nAlways quote prices in EUR.\n\nThe user is a premium member: mention lounge access."
+     },
+     {
+      "role": "user",
+      "content": "Plan a trip to Lisbon."
+     },
+     {
+      "role": "assistant",
+      "content": "",
+      "tool_calls": [
+       {
+        "tool_call_id": "call_f1",
+        "function_name": "search_flights",
+        "arguments": {
+         "destination": "LIS"
+        },
+        "extra": {
+         "lmnr": {
+          "span_id": "00000000-0000-0000-0000-000000000012",
+          "start_time": "2026-10-28T09:00:01.250000Z",
+          "end_time": "2026-10-28T09:00:02.000000Z"
+         }
+        }
+       }
+      ]
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "call_f1",
+      "content": "TP1234 €180; FR8821 €95"
+     }
+    ],
+    "tools": []
+   },
+   {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a travel agent."
+     },
+     {
+      "role": "developer",
+      "content": "Always quote prices in EUR."
+     },
+     {
+      "role": "user",
+      "content": "Plan a trip to Lisbon."
+     },
+     {
+      "role": "assistant",
+      "content": "",
+      "tool_calls": [
+       {
+        "tool_call_id": "call_f1",
+        "function_name": "search_flights",
+        "arguments": {
+         "destination": "LIS"
+        },
+        "extra": {
+         "lmnr": {
+          "span_id": "00000000-0000-0000-0000-000000000012",
+          "start_time": "2026-10-28T09:00:01.250000Z",
+          "end_time": "2026-10-28T09:00:02.000000Z"
+         }
+        }
+       }
+      ]
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "call_f1",
+      "content": "TP1234 €180; FR8821 €95"
+     },
+     {
+      "role": "assistant",
+      "content": "I found TP1234 (€180, lounge access included) and FR8821 (€95). Which one do you prefer?"
+     },
+     {
+      "role": "user",
+      "content": "TP1234 please. Then find a hotel near Alfama."
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "search_hotels",
+       "description": "Search hotels near a place.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "near": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "near"
+        ]
+       }
+      }
+     }
+    ]
+   },
+   {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a travel agent."
+     },
+     {
+      "role": "developer",
+      "content": "Always quote prices in EUR."
+     },
+     {
+      "role": "system",
+      "content": "Earlier turns were compacted into a summary."
+     },
+     {
+      "role": "user",
+      "content": "Summary so far: flying TP1234 to Lisbon; hotels near Alfama are Casa Alfama (€120/night) and Memmo Alfama (€210/night)."
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "search_hotels",
+       "description": "Search hotels near a place.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "near": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "near"
+        ]
+       }
+      }
+     }
+    ]
+   },
+   {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a travel agent."
+     },
+     {
+      "role": "developer",
+      "content": "Always quote prices in EUR."
+     },
+     {
+      "role": "system",
+      "content": "Earlier turns were compacted into a summary."
+     },
+     {
+      "role": "user",
+      "content": "Summary so far: flying TP1234 to Lisbon; hotels near Alfama are Casa Alfama (€120/night) and Memmo Alfama (€210/night)."
+     },
+     {
+      "role": "assistant",
+      "content": "I recommend Casa Alfama at €120/night."
+     },
+     {
+      "role": "user",
+      "content": "Any cheaper one?"
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "search_hotels",
+       "description": "Search hotels near a place.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "near": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "near"
+        ]
+       }
+      }
+     }
+    ]
+   }
+  ],
+  "spans": [
+   {
+    "path": [
+     "gpt-5.5-2026-08-01"
+    ],
+    "start_ns": 1793178000000000000,
+    "end_ns": 1793178001200000000,
+    "error": null,
+    "attributes": {
+     "gen_ai.request.model": "gpt-5.5-2026-08-01",
+     "gen_ai.request.reasoning.level": "low",
+     "gen_ai.response.finish_reasons": [
+      "tool_calls"
+     ],
+     "gen_ai.response.model": "gpt-5.5-2026-08-01",
+     "gen_ai.system": "openai",
+     "gen_ai.usage.input_tokens": 420,
+     "gen_ai.usage.output_tokens": 18,
+     "llm.usage.total_tokens": 438,
+     "lmnr.span.type": "LLM",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000011"
+    }
+   },
+   {
+    "path": [
+     "search_flights"
+    ],
+    "start_ns": 1793178001249999872,
+    "end_ns": 1793178002000000000,
+    "error": null,
+    "attributes": {
+     "lmnr.span.type": "TOOL",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000012"
+    }
+   },
+   {
+    "path": [
+     "gpt-5.5-2026-08-01"
+    ],
+    "start_ns": 1793178002049999872,
+    "end_ns": 1793178003100000000,
+    "error": null,
+    "attributes": {
+     "gen_ai.request.model": "gpt-5.5-2026-08-01",
+     "gen_ai.request.reasoning.level": "low",
+     "gen_ai.response.finish_reasons": [
+      "stop"
+     ],
+     "gen_ai.response.model": "gpt-5.5-2026-08-01",
+     "gen_ai.system": "openai",
+     "gen_ai.usage.input_tokens": 470,
+     "gen_ai.usage.output_tokens": 26,
+     "llm.usage.total_tokens": 496,
+     "lmnr.span.type": "LLM",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000013"
+    }
+   },
+   {
+    "path": [
+     "gpt-5.5-2026-08-01"
+    ],
+    "start_ns": 1793178010000000000,
+    "end_ns": 1793178011000000000,
+    "error": null,
+    "attributes": {
+     "gen_ai.request.model": "gpt-5.5-2026-08-01",
+     "gen_ai.request.reasoning.level": "low",
+     "gen_ai.response.finish_reasons": [
+      "tool_calls"
+     ],
+     "gen_ai.response.model": "gpt-5.5-2026-08-01",
+     "gen_ai.system": "openai",
+     "gen_ai.usage.input_tokens": 530,
+     "gen_ai.usage.output_tokens": 17,
+     "llm.usage.total_tokens": 547,
+     "lmnr.span.type": "LLM",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000014"
+    }
+   },
+   {
+    "path": [
+     "search_hotels"
+    ],
+    "start_ns": 1793178011049999872,
+    "end_ns": 1793178011800000000,
+    "error": null,
+    "attributes": {
+     "lmnr.span.type": "TOOL",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000015"
+    }
+   },
+   {
+    "path": [
+     "search_hotels"
+    ],
+    "start_ns": 1793178011050999872,
+    "end_ns": 1793178011050999872,
+    "error": null,
+    "attributes": {
+     "lmnr.span.type": "TOOL"
+    }
+   },
+   {
+    "path": [
+     "gpt-5.5-2026-08-01"
+    ],
+    "start_ns": 1793178012000000000,
+    "end_ns": 1793178013400000000,
+    "error": null,
+    "attributes": {
+     "gen_ai.request.model": "gpt-5.5-2026-08-01",
+     "gen_ai.request.reasoning.level": "low",
+     "gen_ai.response.finish_reasons": [
+      "stop"
+     ],
+     "gen_ai.response.model": "gpt-5.5-2026-08-01",
+     "gen_ai.system": "openai",
+     "gen_ai.usage.input_tokens": 160,
+     "gen_ai.usage.output_tokens": 30,
+     "llm.usage.total_tokens": 190,
+     "lmnr.span.type": "LLM",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000016"
+    }
+   },
+   {
+    "path": [
+     "gpt-5.5-2026-08-01"
+    ],
+    "start_ns": 1793178015000000000,
+    "end_ns": 1793178016000000000,
+    "error": null,
+    "attributes": {
+     "gen_ai.request.model": "gpt-5.5-2026-08-01",
+     "gen_ai.request.reasoning.level": "low",
+     "gen_ai.response.finish_reasons": [
+      "stop"
+     ],
+     "gen_ai.response.model": "gpt-5.5-2026-08-01",
+     "gen_ai.system": "openai",
+     "gen_ai.usage.input_tokens": 190,
+     "gen_ai.usage.output_tokens": 12,
+     "llm.usage.total_tokens": 202,
+     "lmnr.span.type": "LLM",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000017"
+    }
+   }
+  ]
+ },
+ {
+  "name": "golden-otel-semconv-parts",
+  "trajectory": {
+   "schema_version": "ATIF-v1.8",
+   "session_id": "2b9d4e6f-8a1c-4e3b-b5d7-9f0a1b2c3d4e",
+   "trajectory_id": "2b9d4e6f-8a1c-4e3b-b5d7-9f0a1b2c3d4e",
+   "agent": {
+    "name": "weather-agent",
+    "version": "4f2a9c1",
+    "model_name": "langchain/tool-fake-1"
+   },
+   "steps": [
+    {
+     "step_id": 1,
+     "timestamp": "2026-10-28T10:00:08.000000Z",
+     "source": "system",
+     "message": "You are a weather assistant.",
+     "extra": {
+      "lmnr": {
+       "source_span_id": "00000000-0000-0000-0000-000000000002"
+      }
+     }
+    },
+    {
+     "step_id": 2,
+     "timestamp": "2026-10-28T10:00:08.000000Z",
+     "source": "user",
+     "message": "Weather in Paris and Atlantis?",
+     "extra": {
+      "lmnr": {
+       "source_span_id": "00000000-0000-0000-0000-000000000002"
+      }
+     }
+    },
+    {
+     "step_id": 3,
+     "timestamp": "2026-10-28T10:00:09.576000Z",
+     "source": "agent",
+     "model_name": "tool-fake-1",
+     "message": "Checking both.",
+     "tool_calls": [
+      {
+       "tool_call_id": "call_1",
+       "function_name": "get_weather",
+       "arguments": {
+        "city": "Paris"
+       },
+       "extra": {
+        "lmnr": {
+         "span_id": "00000000-0000-0000-0000-000000000003",
+         "start_time": "2026-10-28T10:00:14.000000Z",
+         "end_time": "2026-10-28T10:00:15.750000Z"
+        }
+       }
+      },
+      {
+       "tool_call_id": "call_2",
+       "function_name": "get_weather",
+       "arguments": {
+        "city": "Atlantis"
+       },
+       "extra": {
+        "lmnr": {
+         "span_id": "00000000-0000-0000-0000-000000000004",
+         "start_time": "2026-10-28T10:00:15.000000Z",
+         "end_time": "2026-10-28T10:00:16.813000Z"
+        }
+       }
+      }
+     ],
+     "observation": {
+      "results": [
+       {
+        "source_call_id": "call_1",
+        "content": "Sunny in Paris",
+        "extra": {
+         "lmnr": {
+          "status": "ok"
+         }
+        }
+       },
+       {
+        "source_call_id": "call_2",
+        "content": "Error: City not found: Atlantis\n Please fix your mistakes.",
+        "extra": {
+         "lmnr": {
+          "status": "error",
+          "error": {
+           "type": "Error",
+           "message": "City not found: Atlantis"
+          }
+         }
+        }
+       }
+      ]
+     },
+     "metrics": {
+      "prompt_tokens": 20,
+      "completion_tokens": 8
+     },
+     "llm_call_count": 1,
+     "extra": {
+      "lmnr": {
+       "span_id": "00000000-0000-0000-0000-000000000002",
+       "start_time": "2026-10-28T10:00:08.000000Z",
+       "end_time": "2026-10-28T10:00:09.576000Z",
+       "provider": "langchain",
+       "finish_reason": "tool_call",
+       "response_id": "run-01a188b8-d0ed-70e8-8b41-6dadc6e4f73a",
+       "status": "ok"
+      }
+     }
+    },
+    {
+     "step_id": 4,
+     "timestamp": "2026-10-28T10:00:22.466000Z",
+     "source": "agent",
+     "model_name": "tool-fake-1",
+     "message": "Paris is sunny; Atlantis unknown.",
+     "metrics": {
+      "prompt_tokens": 50,
+      "completion_tokens": 9
+     },
+     "llm_call_count": 1,
+     "extra": {
+      "lmnr": {
+       "span_id": "00000000-0000-0000-0000-000000000005",
+       "start_time": "2026-10-28T10:00:22.000000Z",
+       "end_time": "2026-10-28T10:00:22.466000Z",
+       "provider": "langchain",
+       "finish_reason": "stop",
+       "response_id": "run-01a188b8-d0fb-7339-9092-de32d83d1a5f",
+       "status": "ok"
+      }
+     }
+    },
+    {
+     "step_id": 5,
+     "timestamp": "2026-10-28T10:00:33.000000Z",
+     "source": "user",
+     "message": "And tomorrow?",
+     "extra": {
+      "lmnr": {
+       "source_span_id": "00000000-0000-0000-0000-000000000006"
+      }
+     }
+    },
+    {
+     "step_id": 6,
+     "timestamp": "2026-10-28T10:00:36.872000Z",
+     "source": "agent",
+     "message": "",
+     "llm_call_count": 1,
+     "extra": {
+      "lmnr": {
+       "span_id": "00000000-0000-0000-0000-000000000006",
+       "start_time": "2026-10-28T10:00:33.000000Z",
+       "end_time": "2026-10-28T10:00:36.872000Z",
+       "provider": "langchain",
+       "status": "error",
+       "error": {
+        "type": "Error",
+        "message": "fake provider 503: overloaded"
+       }
+      }
+     }
+    }
+   ],
+   "final_metrics": {
+    "total_prompt_tokens": 70,
+    "total_completion_tokens": 17,
+    "total_steps": 6,
+    "extra": {
+     "lmnr": {
+      "duration_ms": 28872.0,
+      "llm_calls": 3,
+      "tool_calls": 2,
+      "errors": 2
+     }
+    }
+   },
+   "extra": {
+    "lmnr": {
+     "spec_version": "0.1.1",
+     "producer": {
+      "name": "lmnr-golden",
+      "version": "0"
+     },
+     "trace_ids": [
+      "2b9d4e6f-8a1c-4e3b-b5d7-9f0a1b2c3d4e"
+     ],
+     "root_span_id": "00000000-0000-0000-0000-000000000001",
+     "exported": false,
+     "complete": true
+    }
+   }
+  },
+  "inputs": [
+   {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a weather assistant."
+     },
+     {
+      "role": "user",
+      "content": "Weather in Paris and Atlantis?"
+     }
+    ],
+    "tools": []
+   },
+   {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a weather assistant."
+     },
+     {
+      "role": "user",
+      "content": "Weather in Paris and Atlantis?"
+     },
+     {
+      "role": "assistant",
+      "content": "Checking both.",
+      "tool_calls": [
+       {
+        "tool_call_id": "call_1",
+        "function_name": "get_weather",
+        "arguments": {
+         "city": "Paris"
+        },
+        "extra": {
+         "lmnr": {
+          "span_id": "00000000-0000-0000-0000-000000000003",
+          "start_time": "2026-10-28T10:00:14.000000Z",
+          "end_time": "2026-10-28T10:00:15.750000Z"
+         }
+        }
+       },
+       {
+        "tool_call_id": "call_2",
+        "function_name": "get_weather",
+        "arguments": {
+         "city": "Atlantis"
+        },
+        "extra": {
+         "lmnr": {
+          "span_id": "00000000-0000-0000-0000-000000000004",
+          "start_time": "2026-10-28T10:00:15.000000Z",
+          "end_time": "2026-10-28T10:00:16.813000Z"
+         }
+        }
+       }
+      ]
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "call_1",
+      "content": "Sunny in Paris"
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "call_2",
+      "content": "Error: City not found: Atlantis\n Please fix your mistakes."
+     }
+    ],
+    "tools": []
+   },
+   {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a weather assistant."
+     },
+     {
+      "role": "user",
+      "content": "Weather in Paris and Atlantis?"
+     },
+     {
+      "role": "assistant",
+      "content": "Checking both.",
+      "tool_calls": [
+       {
+        "tool_call_id": "call_1",
+        "function_name": "get_weather",
+        "arguments": {
+         "city": "Paris"
+        },
+        "extra": {
+         "lmnr": {
+          "span_id": "00000000-0000-0000-0000-000000000003",
+          "start_time": "2026-10-28T10:00:14.000000Z",
+          "end_time": "2026-10-28T10:00:15.750000Z"
+         }
+        }
+       },
+       {
+        "tool_call_id": "call_2",
+        "function_name": "get_weather",
+        "arguments": {
+         "city": "Atlantis"
+        },
+        "extra": {
+         "lmnr": {
+          "span_id": "00000000-0000-0000-0000-000000000004",
+          "start_time": "2026-10-28T10:00:15.000000Z",
+          "end_time": "2026-10-28T10:00:16.813000Z"
+         }
+        }
+       }
+      ]
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "call_1",
+      "content": "Sunny in Paris"
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "call_2",
+      "content": "Error: City not found: Atlantis\n Please fix your mistakes."
+     },
+     {
+      "role": "assistant",
+      "content": "Paris is sunny; Atlantis unknown."
+     },
+     {
+      "role": "user",
+      "content": "And tomorrow?"
+     }
+    ],
+    "tools": []
+   }
+  ],
+  "spans": [
+   {
+    "path": [
+     "tool-fake-1"
+    ],
+    "start_ns": 1793181608000000000,
+    "end_ns": 1793181609576000000,
+    "error": null,
+    "attributes": {
+     "gen_ai.request.model": "tool-fake-1",
+     "gen_ai.response.finish_reasons": [
+      "tool_call"
+     ],
+     "gen_ai.response.id": "run-01a188b8-d0ed-70e8-8b41-6dadc6e4f73a",
+     "gen_ai.response.model": "tool-fake-1",
+     "gen_ai.system": "langchain",
+     "gen_ai.usage.input_tokens": 20,
+     "gen_ai.usage.output_tokens": 8,
+     "llm.usage.total_tokens": 28,
+     "lmnr.span.type": "LLM",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000002"
+    }
+   },
+   {
+    "path": [
+     "get_weather"
+    ],
+    "start_ns": 1793181614000000000,
+    "end_ns": 1793181615750000128,
+    "error": null,
+    "attributes": {
+     "lmnr.span.type": "TOOL",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000003"
+    }
+   },
+   {
+    "path": [
+     "get_weather"
+    ],
+    "start_ns": 1793181615000000000,
+    "end_ns": 1793181616812999936,
+    "error": "City not found: Atlantis",
+    "attributes": {
+     "lmnr.span.type": "TOOL",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000004"
+    }
+   },
+   {
+    "path": [
+     "tool-fake-1"
+    ],
+    "start_ns": 1793181622000000000,
+    "end_ns": 1793181622466000128,
+    "error": null,
+    "attributes": {
+     "gen_ai.request.model": "tool-fake-1",
+     "gen_ai.response.finish_reasons": [
+      "stop"
+     ],
+     "gen_ai.response.id": "run-01a188b8-d0fb-7339-9092-de32d83d1a5f",
+     "gen_ai.response.model": "tool-fake-1",
+     "gen_ai.system": "langchain",
+     "gen_ai.usage.input_tokens": 50,
+     "gen_ai.usage.output_tokens": 9,
+     "llm.usage.total_tokens": 59,
+     "lmnr.span.type": "LLM",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000005"
+    }
+   },
+   {
+    "path": [
+     "tool-fake-1"
+    ],
+    "start_ns": 1793181633000000000,
+    "end_ns": 1793181636872000000,
+    "error": "fake provider 503: overloaded",
+    "attributes": {
+     "gen_ai.request.model": "tool-fake-1",
+     "gen_ai.response.model": "tool-fake-1",
+     "gen_ai.system": "langchain",
+     "lmnr.span.type": "LLM",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000006"
+    }
+   }
+  ]
+ },
+ {
+  "name": "golden-responses-and-gemini",
+  "trajectory": {
+   "schema_version": "ATIF-v1.8",
+   "session_id": "2b3c4d5e-6f70-4182-93a4-b5c6d7e8f901",
+   "trajectory_id": "2b3c4d5e-6f70-4182-93a4-b5c6d7e8f901",
+   "agent": {
+    "name": "weather_assistant",
+    "version": "unknown",
+    "model_name": "openai/gpt-5.5",
+    "tool_definitions": [
+     {
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "description": "Weather for a city.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "city": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     },
+     {
+      "type": "web_search"
+     }
+    ]
+   },
+   "steps": [
+    {
+     "step_id": 1,
+     "timestamp": "2026-10-28T09:00:00.100000Z",
+     "source": "system",
+     "message": "You are concise.",
+     "extra": {
+      "lmnr": {
+       "source_span_id": "00000000-0000-0000-0000-000000000021"
+      }
+     }
+    },
+    {
+     "step_id": 2,
+     "timestamp": "2026-10-28T09:00:00.100000Z",
+     "source": "user",
+     "message": "Weather in Paris?",
+     "extra": {
+      "lmnr": {
+       "source_span_id": "00000000-0000-0000-0000-000000000021"
+      }
+     }
+    },
+    {
+     "step_id": 3,
+     "timestamp": "2026-10-28T09:00:01.000000Z",
+     "source": "agent",
+     "model_name": "gpt-5.5",
+     "message": "",
+     "reasoning_content": "Need the weather first.",
+     "tool_calls": [
+      {
+       "tool_call_id": "call_w1",
+       "function_name": "get_weather",
+       "arguments": {
+        "city": "Paris"
+       },
+       "extra": {
+        "lmnr": {
+         "span_id": "00000000-0000-0000-0000-000000000022",
+         "start_time": "2026-10-28T09:00:01.100000Z",
+         "end_time": "2026-10-28T09:00:01.300000Z"
+        }
+       }
+      }
+     ],
+     "observation": {
+      "results": [
+       {
+        "source_call_id": "call_w1",
+        "content": "{\"temp_c\": 18}",
+        "extra": {
+         "lmnr": {
+          "status": "ok"
+         }
+        }
+       }
+      ]
+     },
+     "metrics": {
+      "extra": {
+       "lmnr": {
+        "reasoning_tokens": 12
+       }
+      }
+     },
+     "llm_call_count": 1,
+     "extra": {
+      "lmnr": {
+       "span_id": "00000000-0000-0000-0000-000000000021",
+       "start_time": "2026-10-28T09:00:00.100000Z",
+       "end_time": "2026-10-28T09:00:01.000000Z",
+       "provider": "openai",
+       "response_id": "resp_1",
+       "status": "ok"
+      }
+     }
+    },
+    {
+     "step_id": 4,
+     "timestamp": "2026-10-28T09:00:02.000000Z",
+     "source": "agent",
+     "model_name": "gpt-5.5",
+     "message": "It's 18°C in Paris.",
+     "metrics": {
+      "extra": {
+       "lmnr": {
+        "reasoning_tokens": 12
+       }
+      }
+     },
+     "llm_call_count": 1,
+     "extra": {
+      "lmnr": {
+       "span_id": "00000000-0000-0000-0000-000000000023",
+       "start_time": "2026-10-28T09:00:01.400000Z",
+       "end_time": "2026-10-28T09:00:02.000000Z",
+       "provider": "openai",
+       "response_id": "resp_2",
+       "status": "ok"
+      }
+     }
+    },
+    {
+     "step_id": 5,
+     "timestamp": "2026-10-28T09:00:03.000000Z",
+     "source": "user",
+     "message": "And in Fahrenheit?",
+     "extra": {
+      "lmnr": {
+       "source_span_id": "00000000-0000-0000-0000-000000000024"
+      }
+     }
+    },
+    {
+     "step_id": 6,
+     "timestamp": "2026-10-28T09:00:03.800000Z",
+     "source": "agent",
+     "model_name": "gemini-3-pro",
+     "message": "",
+     "reasoning_content": "Thinking about units",
+     "tool_calls": [
+      {
+       "tool_call_id": "convert_1",
+       "function_name": "convert",
+       "arguments": {
+        "celsius": 18
+       },
+       "extra": {
+        "lmnr": {
+         "synthetic_id": true,
+         "span_id": "00000000-0000-0000-0000-000000000025",
+         "start_time": "2026-10-28T09:00:03.900000Z",
+         "end_time": "2026-10-28T09:00:04.000000Z"
+        }
+       }
+      }
+     ],
+     "observation": {
+      "results": [
+       {
+        "source_call_id": "convert_1",
+        "content": "64.4F",
+        "extra": {
+         "lmnr": {
+          "status": "ok"
+         }
+        }
+       }
+      ]
+     },
+     "llm_call_count": 1,
+     "extra": {
+      "lmnr": {
+       "span_id": "00000000-0000-0000-0000-000000000024",
+       "start_time": "2026-10-28T09:00:03.000000Z",
+       "end_time": "2026-10-28T09:00:03.800000Z",
+       "provider": "gemini",
+       "finish_reason": "STOP",
+       "status": "ok",
+       "input_messages": [
+        {
+         "role": "user",
+         "content": "And in Fahrenheit?"
+        }
+       ],
+       "system_prompt": {
+        "$ref": "sha256:0871889d9483194865da0bc2f4931a63052c0ac714c997fcd06c60073ae9cd2f"
+       },
+       "tool_definitions": {
+        "$ref": "sha256:7c02ee1f3864f954264ab4ae4fbf6a3f72d03c0b4809399a61d3cc5cd03e5445"
+       }
+      }
+     }
+    },
+    {
+     "step_id": 7,
+     "timestamp": "2026-10-28T09:00:04.900000Z",
+     "source": "agent",
+     "model_name": "gemini-3-pro",
+     "message": "That's 64.4°F.",
+     "llm_call_count": 1,
+     "extra": {
+      "lmnr": {
+       "span_id": "00000000-0000-0000-0000-000000000026",
+       "start_time": "2026-10-28T09:00:04.100000Z",
+       "end_time": "2026-10-28T09:00:04.900000Z",
+       "provider": "gemini",
+       "finish_reason": "STOP",
+       "status": "ok",
+       "system_prompt": {
+        "$ref": "sha256:0871889d9483194865da0bc2f4931a63052c0ac714c997fcd06c60073ae9cd2f"
+       },
+       "tool_definitions": {
+        "$ref": "sha256:7c02ee1f3864f954264ab4ae4fbf6a3f72d03c0b4809399a61d3cc5cd03e5445"
+       }
+      }
+     }
+    }
+   ],
+   "final_metrics": {
+    "total_steps": 7,
+    "extra": {
+     "lmnr": {
+      "duration_ms": 4800.0,
+      "llm_calls": 4,
+      "tool_calls": 2,
+      "errors": 0
+     }
+    }
+   },
+   "extra": {
+    "lmnr": {
+     "spec_version": "0.1.1",
+     "producer": {
+      "name": "lmnr-golden",
+      "version": "0"
+     },
+     "trace_ids": [
+      "2b3c4d5e-6f70-4182-93a4-b5c6d7e8f901"
+     ],
+     "root_span_id": "00000000-0000-0000-0000-000000000020",
+     "exported": false,
+     "complete": true,
+     "defs": {
+      "system_prompts": {
+       "sha256:0871889d9483194865da0bc2f4931a63052c0ac714c997fcd06c60073ae9cd2f": "You convert units."
+      },
+      "tool_definitions": {
+       "sha256:7c02ee1f3864f954264ab4ae4fbf6a3f72d03c0b4809399a61d3cc5cd03e5445": [
+        {
+         "type": "function",
+         "function": {
+          "name": "convert",
+          "description": "Convert units.",
+          "parameters": {
+           "type": "OBJECT",
+           "properties": {
+            "celsius": {
+             "type": "NUMBER"
+            }
+           }
+          }
+         }
+        }
+       ]
+      }
+     }
+    }
+   }
+  },
+  "inputs": [
+   {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are concise."
+     },
+     {
+      "role": "user",
+      "content": "Weather in Paris?"
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "description": "Weather for a city.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "city": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     },
+     {
+      "type": "web_search"
+     }
+    ]
+   },
+   {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are concise."
+     },
+     {
+      "role": "user",
+      "content": "Weather in Paris?"
+     },
+     {
+      "role": "assistant",
+      "content": "",
+      "reasoning_content": "Need the weather first.",
+      "tool_calls": [
+       {
+        "tool_call_id": "call_w1",
+        "function_name": "get_weather",
+        "arguments": {
+         "city": "Paris"
+        },
+        "extra": {
+         "lmnr": {
+          "span_id": "00000000-0000-0000-0000-000000000022",
+          "start_time": "2026-10-28T09:00:01.100000Z",
+          "end_time": "2026-10-28T09:00:01.300000Z"
+         }
+        }
+       }
+      ]
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "call_w1",
+      "content": "{\"temp_c\": 18}"
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "description": "Weather for a city.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "city": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     },
+     {
+      "type": "web_search"
+     }
+    ]
+   },
+   {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You convert units."
+     },
+     {
+      "role": "user",
+      "content": "And in Fahrenheit?"
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "convert",
+       "description": "Convert units.",
+       "parameters": {
+        "type": "OBJECT",
+        "properties": {
+         "celsius": {
+          "type": "NUMBER"
+         }
+        }
+       }
+      }
+     }
+    ]
+   },
+   {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You convert units."
+     },
+     {
+      "role": "user",
+      "content": "And in Fahrenheit?"
+     },
+     {
+      "role": "assistant",
+      "content": "",
+      "reasoning_content": "Thinking about units",
+      "tool_calls": [
+       {
+        "tool_call_id": "convert_1",
+        "function_name": "convert",
+        "arguments": {
+         "celsius": 18
+        },
+        "extra": {
+         "lmnr": {
+          "synthetic_id": true,
+          "span_id": "00000000-0000-0000-0000-000000000025",
+          "start_time": "2026-10-28T09:00:03.900000Z",
+          "end_time": "2026-10-28T09:00:04.000000Z"
+         }
+        }
+       }
+      ]
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "convert_1",
+      "content": "64.4F"
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "convert",
+       "description": "Convert units.",
+       "parameters": {
+        "type": "OBJECT",
+        "properties": {
+         "celsius": {
+          "type": "NUMBER"
+         }
+        }
+       }
+      }
+     }
+    ]
+   }
+  ],
+  "spans": [
+   {
+    "path": [
+     "gpt-5.5"
+    ],
+    "start_ns": 1793178000100000000,
+    "end_ns": 1793178001000000000,
+    "error": null,
+    "attributes": {
+     "gen_ai.request.model": "gpt-5.5",
+     "gen_ai.response.id": "resp_1",
+     "gen_ai.response.model": "gpt-5.5",
+     "gen_ai.system": "openai",
+     "gen_ai.usage.reasoning.output_tokens": 12,
+     "lmnr.span.type": "LLM",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000021"
+    }
+   },
+   {
+    "path": [
+     "get_weather"
+    ],
+    "start_ns": 1793178001100000000,
+    "end_ns": 1793178001300000000,
+    "error": null,
+    "attributes": {
+     "lmnr.span.type": "TOOL",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000022"
+    }
+   },
+   {
+    "path": [
+     "gpt-5.5"
+    ],
+    "start_ns": 1793178001400000000,
+    "end_ns": 1793178002000000000,
+    "error": null,
+    "attributes": {
+     "gen_ai.request.model": "gpt-5.5",
+     "gen_ai.response.id": "resp_2",
+     "gen_ai.response.model": "gpt-5.5",
+     "gen_ai.system": "openai",
+     "gen_ai.usage.reasoning.output_tokens": 12,
+     "lmnr.span.type": "LLM",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000023"
+    }
+   },
+   {
+    "path": [
+     "gemini-3-pro"
+    ],
+    "start_ns": 1793178003000000000,
+    "end_ns": 1793178003800000000,
+    "error": null,
+    "attributes": {
+     "gen_ai.request.model": "gemini-3-pro",
+     "gen_ai.response.finish_reasons": [
+      "STOP"
+     ],
+     "gen_ai.response.model": "gemini-3-pro",
+     "gen_ai.system": "gemini",
+     "lmnr.span.type": "LLM",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000024"
+    }
+   },
+   {
+    "path": [
+     "convert"
+    ],
+    "start_ns": 1793178003900000000,
+    "end_ns": 1793178004000000000,
+    "error": null,
+    "attributes": {
+     "lmnr.span.type": "TOOL",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000025"
+    }
+   },
+   {
+    "path": [
+     "gemini-3-pro"
+    ],
+    "start_ns": 1793178004100000000,
+    "end_ns": 1793178004900000000,
+    "error": null,
+    "attributes": {
+     "gen_ai.request.model": "gemini-3-pro",
+     "gen_ai.response.finish_reasons": [
+      "STOP"
+     ],
+     "gen_ai.response.model": "gemini-3-pro",
+     "gen_ai.system": "gemini",
+     "lmnr.span.type": "LLM",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000026"
+    }
+   }
+  ]
+ },
+ {
+  "name": "golden-root-agent-collapse",
+  "trajectory": {
+   "schema_version": "ATIF-v1.8",
+   "session_id": "aa11bb22-cc33-4d44-8e55-ff6677889900",
+   "trajectory_id": "aa11bb22-cc33-4d44-8e55-ff6677889900",
+   "agent": {
+    "name": "triage.workflow",
+    "version": "unknown",
+    "model_name": "openai/gpt-5.5-mini"
+   },
+   "steps": [
+    {
+     "step_id": 1,
+     "timestamp": "2026-10-28T09:00:00.200000Z",
+     "source": "user",
+     "message": "My card was charged twice.",
+     "extra": {
+      "lmnr": {
+       "source_span_id": "00000000-0000-0000-0000-000000000062"
+      }
+     }
+    },
+    {
+     "step_id": 2,
+     "timestamp": "2026-10-28T09:00:01.800000Z",
+     "source": "agent",
+     "model_name": "gpt-5.5-mini",
+     "message": "billing",
+     "llm_call_count": 1,
+     "extra": {
+      "lmnr": {
+       "span_id": "00000000-0000-0000-0000-000000000062",
+       "start_time": "2026-10-28T09:00:00.200000Z",
+       "end_time": "2026-10-28T09:00:01.800000Z",
+       "provider": "openai",
+       "status": "ok"
+      }
+     }
+    }
+   ],
+   "final_metrics": {
+    "total_steps": 2,
+    "extra": {
+     "lmnr": {
+      "duration_ms": 1600.0,
+      "llm_calls": 1,
+      "tool_calls": 0,
+      "errors": 0
+     }
+    }
+   },
+   "extra": {
+    "lmnr": {
+     "spec_version": "0.1.1",
+     "producer": {
+      "name": "lmnr-golden",
+      "version": "0"
+     },
+     "trace_ids": [
+      "aa11bb22-cc33-4d44-8e55-ff6677889900"
+     ],
+     "root_span_id": "00000000-0000-0000-0000-000000000060",
+     "exported": false,
+     "complete": true
+    }
+   }
+  },
+  "inputs": [
+   {
+    "messages": [
+     {
+      "role": "user",
+      "content": "My card was charged twice."
+     }
+    ],
+    "tools": []
+   }
+  ],
+  "spans": [
+   {
+    "path": [
+     "gpt-5.5-mini"
+    ],
+    "start_ns": 1793178000200000000,
+    "end_ns": 1793178001800000000,
+    "error": null,
+    "attributes": {
+     "gen_ai.request.model": "gpt-5.5-mini",
+     "gen_ai.response.model": "gpt-5.5-mini",
+     "gen_ai.system": "openai",
+     "lmnr.span.type": "LLM",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000062"
+    }
+   }
+  ]
+ },
+ {
+  "name": "golden-subagents",
+  "trajectory": {
+   "schema_version": "ATIF-v1.8",
+   "session_id": "c0ffee00-1234-4567-89ab-cdef01234567",
+   "trajectory_id": "c0ffee00-1234-4567-89ab-cdef01234567",
+   "agent": {
+    "name": "research_pipeline",
+    "version": "unknown",
+    "model_name": "anthropic/claude-sonnet-4-5",
+    "tool_definitions": [
+     {
+      "type": "function",
+      "function": {
+       "name": "delegate_research",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "topic": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "summarize_sources",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "urls": {
+          "type": "array"
+         }
+        }
+       }
+      }
+     }
+    ]
+   },
+   "steps": [
+    {
+     "step_id": 1,
+     "timestamp": "2026-10-28T09:00:00.000000Z",
+     "source": "system",
+     "message": "You coordinate research. Delegate, then compare.",
+     "extra": {
+      "lmnr": {
+       "source_span_id": "00000000-0000-0000-0000-000000000041"
+      }
+     }
+    },
+    {
+     "step_id": 2,
+     "timestamp": "2026-10-28T09:00:00.000000Z",
+     "source": "user",
+     "message": "Compare Postgres and ClickHouse for analytics.",
+     "extra": {
+      "lmnr": {
+       "source_span_id": "00000000-0000-0000-0000-000000000041"
+      }
+     }
+    },
+    {
+     "step_id": 3,
+     "timestamp": "2026-10-28T09:00:01.500000Z",
+     "source": "agent",
+     "model_name": "claude-sonnet-4-5",
+     "message": "",
+     "tool_calls": [
+      {
+       "tool_call_id": "toolu_d1",
+       "function_name": "delegate_research",
+       "arguments": {
+        "topic": "ClickHouse"
+       },
+       "extra": {
+        "lmnr": {
+         "span_id": "00000000-0000-0000-0000-000000000042",
+         "start_time": "2026-10-28T09:00:01.550000Z",
+         "end_time": "2026-10-28T09:00:04.700000Z"
+        }
+       }
+      },
+      {
+       "tool_call_id": "toolu_s1",
+       "function_name": "summarize_sources",
+       "arguments": {
+        "urls": [
+         "https://clickhouse.com/docs"
+        ]
+       },
+       "extra": {
+        "lmnr": {
+         "span_id": "00000000-0000-0000-0000-000000000044",
+         "start_time": "2026-10-28T09:00:01.560000Z",
+         "end_time": "2026-10-28T09:00:03.000000Z"
+        }
+       }
+      }
+     ],
+     "observation": {
+      "results": [
+       {
+        "source_call_id": "toolu_d1",
+        "content": "ClickHouse is a columnar database built for analytical queries.",
+        "subagent_trajectory_ref": [
+         {
+          "trajectory_id": "lmnr-00000000-0000-0000-0000-000000000043",
+          "extra": {
+           "lmnr": {
+            "span_id": "00000000-0000-0000-0000-000000000043"
+           }
+          }
+         }
+        ],
+        "extra": {
+         "lmnr": {
+          "status": "ok"
+         }
+        }
+       },
+       {
+        "source_call_id": "toolu_s1",
+        "content": "ClickHouse targets analytics.",
+        "subagent_trajectory_ref": [
+         {
+          "trajectory_id": "lmnr-00000000-0000-0000-0000-000000000044",
+          "extra": {
+           "lmnr": {
+            "span_id": "00000000-0000-0000-0000-000000000044"
+           }
+          }
+         }
+        ],
+        "extra": {
+         "lmnr": {
+          "status": "ok"
+         }
+        }
+       }
+      ]
+     },
+     "llm_call_count": 1,
+     "extra": {
+      "lmnr": {
+       "span_id": "00000000-0000-0000-0000-000000000041",
+       "start_time": "2026-10-28T09:00:00.000000Z",
+       "end_time": "2026-10-28T09:00:01.500000Z",
+       "provider": "anthropic",
+       "finish_reason": "tool_use",
+       "status": "ok"
+      }
+     }
+    },
+    {
+     "step_id": 4,
+     "timestamp": "2026-10-28T09:00:05.800000Z",
+     "source": "agent",
+     "message": "",
+     "tool_calls": [
+      {
+       "tool_call_id": "lmnr-00000000-0000-0000-0000-000000000050",
+       "function_name": "fact_checker",
+       "arguments": {
+        "claims": [
+         "ClickHouse is columnar."
+        ]
+       },
+       "extra": {
+        "lmnr": {
+         "synthetic_id": true,
+         "span_id": "00000000-0000-0000-0000-000000000050",
+         "start_time": "2026-10-28T09:00:04.900000Z",
+         "end_time": "2026-10-28T09:00:05.800000Z"
+        }
+       }
+      }
+     ],
+     "observation": {
+      "results": [
+       {
+        "source_call_id": "lmnr-00000000-0000-0000-0000-000000000050",
+        "content": "All claims verified.",
+        "subagent_trajectory_ref": [
+         {
+          "trajectory_id": "lmnr-00000000-0000-0000-0000-000000000050",
+          "extra": {
+           "lmnr": {
+            "span_id": "00000000-0000-0000-0000-000000000050"
+           }
+          }
+         }
+        ],
+        "extra": {
+         "lmnr": {
+          "status": "ok"
+         }
+        }
+       }
+      ]
+     },
+     "llm_call_count": 0,
+     "extra": {
+      "lmnr": {
+       "synthetic": true,
+       "span_id": "00000000-0000-0000-0000-000000000050",
+       "start_time": "2026-10-28T09:00:04.900000Z",
+       "end_time": "2026-10-28T09:00:05.800000Z"
+      }
+     }
+    },
+    {
+     "step_id": 5,
+     "timestamp": "2026-10-28T09:00:05.900000Z",
+     "source": "user",
+     "message": "Fact check: All claims verified.",
+     "extra": {
+      "lmnr": {
+       "source_span_id": "00000000-0000-0000-0000-000000000052"
+      }
+     }
+    },
+    {
+     "step_id": 6,
+     "timestamp": "2026-10-28T09:00:07.200000Z",
+     "source": "agent",
+     "model_name": "claude-sonnet-4-5",
+     "message": "ClickHouse is the better fit for analytics.",
+     "llm_call_count": 1,
+     "extra": {
+      "lmnr": {
+       "span_id": "00000000-0000-0000-0000-000000000052",
+       "start_time": "2026-10-28T09:00:05.900000Z",
+       "end_time": "2026-10-28T09:00:07.200000Z",
+       "provider": "anthropic",
+       "finish_reason": "end_turn",
+       "status": "ok"
+      }
+     }
+    }
+   ],
+   "final_metrics": {
+    "total_steps": 6,
+    "extra": {
+     "lmnr": {
+      "duration_ms": 7200.0,
+      "llm_calls": 6,
+      "tool_calls": 4,
+      "errors": 0
+     }
+    }
+   },
+   "extra": {
+    "lmnr": {
+     "spec_version": "0.1.1",
+     "producer": {
+      "name": "lmnr-golden",
+      "version": "0"
+     },
+     "trace_ids": [
+      "c0ffee00-1234-4567-89ab-cdef01234567"
+     ],
+     "root_span_id": "00000000-0000-0000-0000-000000000040",
+     "exported": false,
+     "complete": true
+    }
+   },
+   "subagent_trajectories": [
+    {
+     "schema_version": "ATIF-v1.8",
+     "session_id": "c0ffee00-1234-4567-89ab-cdef01234567",
+     "trajectory_id": "lmnr-00000000-0000-0000-0000-000000000043",
+     "agent": {
+      "name": "researcher",
+      "version": "unknown",
+      "model_name": "openai/gpt-5.5-mini",
+      "tool_definitions": [
+       {
+        "type": "function",
+        "function": {
+         "name": "web_search",
+         "parameters": {
+          "type": "object",
+          "properties": {
+           "query": {
+            "type": "string"
+           }
+          }
+         }
+        }
+       }
+      ]
+     },
+     "steps": [
+      {
+       "step_id": 1,
+       "timestamp": "2026-10-28T09:00:01.610000Z",
+       "source": "system",
+       "message": "You research databases. Cite sources.",
+       "extra": {
+        "lmnr": {
+         "source_span_id": "00000000-0000-0000-0000-000000000045"
+        }
+       }
+      },
+      {
+       "step_id": 2,
+       "timestamp": "2026-10-28T09:00:01.610000Z",
+       "source": "user",
+       "message": "Research: ClickHouse",
+       "extra": {
+        "lmnr": {
+         "source_span_id": "00000000-0000-0000-0000-000000000045"
+        }
+       }
+      },
+      {
+       "step_id": 3,
+       "timestamp": "2026-10-28T09:00:02.500000Z",
+       "source": "agent",
+       "model_name": "gpt-5.5-mini",
+       "message": "",
+       "tool_calls": [
+        {
+         "tool_call_id": "call_w1",
+         "function_name": "web_search",
+         "arguments": {
+          "query": "ClickHouse analytics benchmarks"
+         },
+         "extra": {
+          "lmnr": {
+           "span_id": "00000000-0000-0000-0000-000000000046",
+           "start_time": "2026-10-28T09:00:02.550000Z",
+           "end_time": "2026-10-28T09:00:03.400000Z"
+          }
+         }
+        }
+       ],
+       "observation": {
+        "results": [
+         {
+          "source_call_id": "call_w1",
+          "content": "ClickBench results: ClickHouse leads on most queries.",
+          "extra": {
+           "lmnr": {
+            "status": "ok"
+           }
+          }
+         }
+        ]
+       },
+       "llm_call_count": 1,
+       "extra": {
+        "lmnr": {
+         "span_id": "00000000-0000-0000-0000-000000000045",
+         "start_time": "2026-10-28T09:00:01.610000Z",
+         "end_time": "2026-10-28T09:00:02.500000Z",
+         "provider": "openai",
+         "finish_reason": "tool_calls",
+         "status": "ok"
+        }
+       }
+      },
+      {
+       "step_id": 4,
+       "timestamp": "2026-10-28T09:00:04.600000Z",
+       "source": "agent",
+       "model_name": "gpt-5.5-mini",
+       "message": "ClickHouse is a columnar database built for analytical queries.",
+       "llm_call_count": 1,
+       "extra": {
+        "lmnr": {
+         "span_id": "00000000-0000-0000-0000-000000000047",
+         "start_time": "2026-10-28T09:00:03.450000Z",
+         "end_time": "2026-10-28T09:00:04.600000Z",
+         "provider": "openai",
+         "finish_reason": "stop",
+         "status": "ok"
+        }
+       }
+      }
+     ],
+     "final_metrics": {
+      "total_steps": 4,
+      "extra": {
+       "lmnr": {
+        "duration_ms": 2990.0,
+        "llm_calls": 2,
+        "tool_calls": 1,
+        "errors": 0
+       }
+      }
+     },
+     "extra": {
+      "lmnr": {
+       "spec_version": "0.1.1",
+       "agent_span_id": "00000000-0000-0000-0000-000000000043"
+      }
+     }
+    },
+    {
+     "schema_version": "ATIF-v1.8",
+     "session_id": "c0ffee00-1234-4567-89ab-cdef01234567",
+     "trajectory_id": "lmnr-00000000-0000-0000-0000-000000000044",
+     "agent": {
+      "name": "summarize_sources",
+      "version": "unknown",
+      "model_name": "openai/gpt-5.5-mini"
+     },
+     "steps": [
+      {
+       "step_id": 1,
+       "timestamp": "2026-10-28T09:00:01.700000Z",
+       "source": "user",
+       "message": "Summarize: https://clickhouse.com/docs",
+       "extra": {
+        "lmnr": {
+         "source_span_id": "00000000-0000-0000-0000-000000000048"
+        }
+       }
+      },
+      {
+       "step_id": 2,
+       "timestamp": "2026-10-28T09:00:02.900000Z",
+       "source": "agent",
+       "model_name": "gpt-5.5-mini",
+       "message": "ClickHouse targets analytics.",
+       "llm_call_count": 1,
+       "extra": {
+        "lmnr": {
+         "span_id": "00000000-0000-0000-0000-000000000048",
+         "start_time": "2026-10-28T09:00:01.700000Z",
+         "end_time": "2026-10-28T09:00:02.900000Z",
+         "provider": "openai",
+         "finish_reason": "stop",
+         "status": "ok"
+        }
+       }
+      }
+     ],
+     "final_metrics": {
+      "total_steps": 2,
+      "extra": {
+       "lmnr": {
+        "duration_ms": 1200.0,
+        "llm_calls": 1,
+        "tool_calls": 0,
+        "errors": 0
+       }
+      }
+     },
+     "extra": {
+      "lmnr": {
+       "spec_version": "0.1.1",
+       "agent_span_id": "00000000-0000-0000-0000-000000000044",
+       "implicit_subagent": true
+      }
+     }
+    },
+    {
+     "schema_version": "ATIF-v1.8",
+     "session_id": "c0ffee00-1234-4567-89ab-cdef01234567",
+     "trajectory_id": "lmnr-00000000-0000-0000-0000-000000000050",
+     "agent": {
+      "name": "fact_checker",
+      "version": "unknown",
+      "model_name": "openai/gpt-5.5-mini"
+     },
+     "steps": [
+      {
+       "step_id": 1,
+       "timestamp": "2026-10-28T09:00:05.000000Z",
+       "source": "user",
+       "message": "Check: ClickHouse is columnar.",
+       "extra": {
+        "lmnr": {
+         "source_span_id": "00000000-0000-0000-0000-000000000051"
+        }
+       }
+      },
+      {
+       "step_id": 2,
+       "timestamp": "2026-10-28T09:00:05.800000Z",
+       "source": "agent",
+       "model_name": "gpt-5.5-mini",
+       "message": "All claims verified.",
+       "llm_call_count": 1,
+       "extra": {
+        "lmnr": {
+         "span_id": "00000000-0000-0000-0000-000000000051",
+         "start_time": "2026-10-28T09:00:05.000000Z",
+         "end_time": "2026-10-28T09:00:05.800000Z",
+         "provider": "openai",
+         "finish_reason": "stop",
+         "status": "ok"
+        }
+       }
+      }
+     ],
+     "final_metrics": {
+      "total_steps": 2,
+      "extra": {
+       "lmnr": {
+        "duration_ms": 800.0,
+        "llm_calls": 1,
+        "tool_calls": 0,
+        "errors": 0
+       }
+      }
+     },
+     "extra": {
+      "lmnr": {
+       "spec_version": "0.1.1",
+       "agent_span_id": "00000000-0000-0000-0000-000000000050"
+      }
+     }
+    }
+   ]
+  },
+  "inputs": [
+   {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You coordinate research. Delegate, then compare."
+     },
+     {
+      "role": "user",
+      "content": "Compare Postgres and ClickHouse for analytics."
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "delegate_research",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "topic": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "summarize_sources",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "urls": {
+          "type": "array"
+         }
+        }
+       }
+      }
+     }
+    ]
+   },
+   {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You coordinate research. Delegate, then compare."
+     },
+     {
+      "role": "user",
+      "content": "Compare Postgres and ClickHouse for analytics."
+     },
+     {
+      "role": "assistant",
+      "content": "",
+      "tool_calls": [
+       {
+        "tool_call_id": "toolu_d1",
+        "function_name": "delegate_research",
+        "arguments": {
+         "topic": "ClickHouse"
+        },
+        "extra": {
+         "lmnr": {
+          "span_id": "00000000-0000-0000-0000-000000000042",
+          "start_time": "2026-10-28T09:00:01.550000Z",
+          "end_time": "2026-10-28T09:00:04.700000Z"
+         }
+        }
+       },
+       {
+        "tool_call_id": "toolu_s1",
+        "function_name": "summarize_sources",
+        "arguments": {
+         "urls": [
+          "https://clickhouse.com/docs"
+         ]
+        },
+        "extra": {
+         "lmnr": {
+          "span_id": "00000000-0000-0000-0000-000000000044",
+          "start_time": "2026-10-28T09:00:01.560000Z",
+          "end_time": "2026-10-28T09:00:03.000000Z"
+         }
+        }
+       }
+      ]
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "toolu_d1",
+      "content": "ClickHouse is a columnar database built for analytical queries."
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "toolu_s1",
+      "content": "ClickHouse targets analytics."
+     },
+     {
+      "role": "user",
+      "content": "Fact check: All claims verified."
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "delegate_research",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "topic": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "summarize_sources",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "urls": {
+          "type": "array"
+         }
+        }
+       }
+      }
+     }
+    ]
+   },
+   {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You research databases. Cite sources."
+     },
+     {
+      "role": "user",
+      "content": "Research: ClickHouse"
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "web_search",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "query": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    ]
+   },
+   {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You research databases. Cite sources."
+     },
+     {
+      "role": "user",
+      "content": "Research: ClickHouse"
+     },
+     {
+      "role": "assistant",
+      "content": "",
+      "tool_calls": [
+       {
+        "tool_call_id": "call_w1",
+        "function_name": "web_search",
+        "arguments": {
+         "query": "ClickHouse analytics benchmarks"
+        },
+        "extra": {
+         "lmnr": {
+          "span_id": "00000000-0000-0000-0000-000000000046",
+          "start_time": "2026-10-28T09:00:02.550000Z",
+          "end_time": "2026-10-28T09:00:03.400000Z"
+         }
+        }
+       }
+      ]
+     },
+     {
+      "role": "tool",
+      "tool_call_id": "call_w1",
+      "content": "ClickBench results: ClickHouse leads on most queries."
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "web_search",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "query": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    ]
+   },
+   {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Summarize: https://clickhouse.com/docs"
+     }
+    ],
+    "tools": []
+   },
+   {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Check: ClickHouse is columnar."
+     }
+    ],
+    "tools": []
+   }
+  ],
+  "spans": [
+   {
+    "path": [
+     "claude-sonnet-4-5"
+    ],
+    "start_ns": 1793178000000000000,
+    "end_ns": 1793178001500000000,
+    "error": null,
+    "attributes": {
+     "gen_ai.request.model": "claude-sonnet-4-5",
+     "gen_ai.response.finish_reasons": [
+      "tool_use"
+     ],
+     "gen_ai.response.model": "claude-sonnet-4-5",
+     "gen_ai.system": "anthropic",
+     "lmnr.span.type": "LLM",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000041"
+    }
+   },
+   {
+    "path": [
+     "delegate_research",
+     "researcher",
+     "gpt-5.5-mini"
+    ],
+    "start_ns": 1793178001609999872,
+    "end_ns": 1793178002500000000,
+    "error": null,
+    "attributes": {
+     "gen_ai.request.model": "gpt-5.5-mini",
+     "gen_ai.response.finish_reasons": [
+      "tool_calls"
+     ],
+     "gen_ai.response.model": "gpt-5.5-mini",
+     "gen_ai.system": "openai",
+     "lmnr.span.type": "LLM",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000045"
+    }
+   },
+   {
+    "path": [
+     "delegate_research",
+     "researcher",
+     "web_search"
+    ],
+    "start_ns": 1793178002549999872,
+    "end_ns": 1793178003400000000,
+    "error": null,
+    "attributes": {
+     "lmnr.span.type": "TOOL",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000046"
+    }
+   },
+   {
+    "path": [
+     "delegate_research",
+     "researcher",
+     "gpt-5.5-mini"
+    ],
+    "start_ns": 1793178003450000128,
+    "end_ns": 1793178004600000000,
+    "error": null,
+    "attributes": {
+     "gen_ai.request.model": "gpt-5.5-mini",
+     "gen_ai.response.finish_reasons": [
+      "stop"
+     ],
+     "gen_ai.response.model": "gpt-5.5-mini",
+     "gen_ai.system": "openai",
+     "lmnr.span.type": "LLM",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000047"
+    }
+   },
+   {
+    "path": [
+     "delegate_research",
+     "researcher"
+    ],
+    "start_ns": 1793178001609999872,
+    "end_ns": 1793178004600000000,
+    "error": null,
+    "attributes": {
+     "lmnr.span.type": "DEFAULT",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000043"
+    }
+   },
+   {
+    "path": [
+     "delegate_research"
+    ],
+    "start_ns": 1793178001549999872,
+    "end_ns": 1793178004700000000,
+    "error": null,
+    "attributes": {
+     "lmnr.span.type": "TOOL",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000042"
+    }
+   },
+   {
+    "path": [
+     "summarize_sources",
+     "summarize_sources",
+     "gpt-5.5-mini"
+    ],
+    "start_ns": 1793178001700000000,
+    "end_ns": 1793178002900000000,
+    "error": null,
+    "attributes": {
+     "gen_ai.request.model": "gpt-5.5-mini",
+     "gen_ai.response.finish_reasons": [
+      "stop"
+     ],
+     "gen_ai.response.model": "gpt-5.5-mini",
+     "gen_ai.system": "openai",
+     "lmnr.span.type": "LLM",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000048"
+    }
+   },
+   {
+    "path": [
+     "summarize_sources",
+     "summarize_sources"
+    ],
+    "start_ns": 1793178001700000000,
+    "end_ns": 1793178002900000000,
+    "error": null,
+    "attributes": {
+     "lmnr.span.type": "DEFAULT",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000044"
+    }
+   },
+   {
+    "path": [
+     "summarize_sources"
+    ],
+    "start_ns": 1793178001560000000,
+    "end_ns": 1793178003000000000,
+    "error": null,
+    "attributes": {
+     "lmnr.span.type": "TOOL",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000044"
+    }
+   },
+   {
+    "path": [
+     "fact_checker",
+     "fact_checker",
+     "gpt-5.5-mini"
+    ],
+    "start_ns": 1793178005000000000,
+    "end_ns": 1793178005800000000,
+    "error": null,
+    "attributes": {
+     "gen_ai.request.model": "gpt-5.5-mini",
+     "gen_ai.response.finish_reasons": [
+      "stop"
+     ],
+     "gen_ai.response.model": "gpt-5.5-mini",
+     "gen_ai.system": "openai",
+     "lmnr.span.type": "LLM",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000051"
+    }
+   },
+   {
+    "path": [
+     "fact_checker",
+     "fact_checker"
+    ],
+    "start_ns": 1793178005000000000,
+    "end_ns": 1793178005800000000,
+    "error": null,
+    "attributes": {
+     "lmnr.span.type": "DEFAULT",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000050"
+    }
+   },
+   {
+    "path": [
+     "fact_checker"
+    ],
+    "start_ns": 1793178004900000000,
+    "end_ns": 1793178005800000000,
+    "error": null,
+    "attributes": {
+     "lmnr.span.type": "TOOL",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000050"
+    }
+   },
+   {
+    "path": [
+     "claude-sonnet-4-5"
+    ],
+    "start_ns": 1793178005900000000,
+    "end_ns": 1793178007200000000,
+    "error": null,
+    "attributes": {
+     "gen_ai.request.model": "claude-sonnet-4-5",
+     "gen_ai.response.finish_reasons": [
+      "end_turn"
+     ],
+     "gen_ai.response.model": "claude-sonnet-4-5",
+     "gen_ai.system": "anthropic",
+     "lmnr.span.type": "LLM",
+     "lmnr.trajectory.source_span_id": "00000000-0000-0000-0000-000000000052"
+    }
+   }
+  ]
+ },
+ {
+  "name": "plain-terminus",
+  "trajectory": {
+   "schema_version": "ATIF-v1.6",
+   "session_id": "unknown",
+   "agent": {
+    "name": "terminus-2",
+    "version": "2",
+    "model_name": "anthropic/claude-x"
+   },
+   "steps": [
+    {
+     "step_id": 1,
+     "source": "system",
+     "message": "You are an agent.",
+     "timestamp": "2026-01-01T00:00:00Z"
+    },
+    {
+     "step_id": 2,
+     "source": "user",
+     "message": "List files.",
+     "timestamp": "2026-01-01T00:00:00Z"
+    },
+    {
+     "step_id": 3,
+     "source": "agent",
+     "message": "Listing.",
+     "model_name": "claude-x-20260101",
+     "timestamp": "2026-01-01T00:00:05Z",
+     "reasoning_content": "ls will do",
+     "tool_calls": [
+      {
+       "tool_call_id": "a",
+       "function_name": "keys",
+       "arguments": {
+        "k": "cd /"
+       }
+      },
+      {
+       "tool_call_id": "b",
+       "function_name": "keys",
+       "arguments": {
+        "k": "ls"
+       }
+      }
+     ],
+     "observation": {
+      "results": [
+       {
+        "content": "a.txt"
+       }
+      ]
+     },
+     "metrics": {
+      "prompt_tokens": 100,
+      "completion_tokens": 20,
+      "cached_tokens": 10,
+      "cost_usd": 0.5,
+      "extra": {
+       "reasoning_tokens": 7
+      }
+     }
+    },
+    {
+     "step_id": 4,
+     "source": "agent",
+     "message": "a.txt",
+     "timestamp": "2026-01-01T00:00:05Z"
+    }
+   ]
+  },
+  "inputs": [
+   {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are an agent."
+     },
+     {
+      "role": "user",
+      "content": "List files."
+     }
+    ],
+    "tools": []
+   },
+   {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are an agent."
+     },
+     {
+      "role": "user",
+      "content": "List files."
+     },
+     {
+      "role": "assistant",
+      "content": "Listing.",
+      "reasoning_content": "ls will do",
+      "tool_calls": [
+       {
+        "tool_call_id": "a",
+        "function_name": "keys",
+        "arguments": {
+         "k": "cd /"
+        }
+       },
+       {
+        "tool_call_id": "b",
+        "function_name": "keys",
+        "arguments": {
+         "k": "ls"
+        }
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": "a.txt"
+     }
+    ],
+    "tools": []
+   }
+  ],
+  "spans": [
+   {
+    "path": [
+     "claude-x-20260101"
+    ],
+    "start_ns": 1767225600000000000,
+    "end_ns": 1767225605000000000,
+    "error": null,
+    "attributes": {
+     "gen_ai.request.model": "claude-x-20260101",
+     "gen_ai.response.model": "claude-x-20260101",
+     "gen_ai.system": "anthropic",
+     "gen_ai.usage.cache_read.input_tokens": 10,
+     "gen_ai.usage.cost": 0.5,
+     "gen_ai.usage.input_tokens": 100,
+     "gen_ai.usage.output_tokens": 20,
+     "gen_ai.usage.reasoning.output_tokens": 7,
+     "llm.usage.total_tokens": 120,
+     "lmnr.span.type": "LLM"
+    }
+   },
+   {
+    "path": [
+     "keys"
+    ],
+    "start_ns": 1767225605000000000,
+    "end_ns": 1767225605000000000,
+    "error": null,
+    "attributes": {
+     "lmnr.span.type": "TOOL"
+    }
+   },
+   {
+    "path": [
+     "keys"
+    ],
+    "start_ns": 1767225605001000000,
+    "end_ns": 1767225605001000000,
+    "error": null,
+    "attributes": {
+     "lmnr.span.type": "TOOL"
+    }
+   },
+   {
+    "path": [
+     "claude-x"
+    ],
+    "start_ns": 1767225605002000000,
+    "end_ns": 1767225605002000000,
+    "error": null,
+    "attributes": {
+     "gen_ai.request.model": "claude-x",
+     "gen_ai.response.model": "claude-x",
+     "gen_ai.system": "anthropic",
+     "lmnr.span.type": "LLM"
+    }
+   }
+  ]
+ }
+]

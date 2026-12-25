@@ -72,6 +72,7 @@ pub(super) fn classify(method: &Method, path: &str) -> Option<Classification> {
             | "/logs"
             | "/metrics"
             | "/browser-sessions/events"
+            | "/trajectories"
             | "/tag",
         ) => Skip,
         ("POST", "/labeling_queues/{queue_id}/items") => Skip,
@@ -309,6 +310,7 @@ mod tests {
             (Method::POST, "/traces"),
             (Method::POST, "/traces/metadata"),
             (Method::POST, "/spans"),
+            (Method::POST, "/trajectories"),
             (Method::POST, "/tag"),
             (Method::POST, "/evals/{eval_id}/datapoints"),
             (Method::POST, "/rollouts/{session_id}/blocks"),
