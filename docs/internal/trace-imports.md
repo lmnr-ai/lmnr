@@ -183,7 +183,7 @@ Converts [ATIF](https://docs.harborframework.com/agents/atif) v1.x files (Harbor
 
 ### Conversion
 
-- `reader.rs` ports the SDKs' `trajectory/reader.py`, `convert.rs` the Harbor plugin's converter (`integrations/harbor/trajectory.py`). **Parity test:** `testdata/generate.py` (run in `lmnr-python`) stores what both read from every spec fixture and golden file; `converts_like_the_python_sdk` compares inputs, tools, tree, times, usage and errors. When the spec or the plugin changes, port it and regenerate.
+- `reader.rs` ports the SDKs' `trajectory/reader.py`, `convert.rs` the Harbor plugin's converter (`integrations/harbor/trajectory.py`). Nothing checks that they agree, so when the spec or the plugin changes, port the change by hand.
 - Beyond the plugin: compaction steps with `context_management.boundary = "replace"` restart the history (the system prompt stays: lmnr-atif treats it as configuration), subagents referenced outside a tool call or not at all are kept, and each embedded trajectory converts once, so refs can't cycle.
 - `step_id` is only stored (`atif.step_id`). Position in `steps` is what counts, so files numbered from 0 convert the same, though ATIF requires 1.
 - Plain ATIF's `session_id` does not set the Laminar session, for the same reason it isn't the identity. lmnr-atif's does, unless it is the trace id.

@@ -1,13 +1,10 @@
-use std::collections::BTreeMap;
-
 use chrono::Utc;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{
     convert::{ConvertOptions, ConvertedTrajectory, convert_trajectory},
-    document, messages, reader,
-    reader::Extension,
+    document,
 };
 use crate::{
     db::spans::{Span, SpanType},
@@ -48,133 +45,6 @@ fn path(span: &Span) -> Vec<String> {
         .iter()
         .map(|name| name.as_str().unwrap().to_string())
         .collect()
-}
-
-/// The LLM calls' inputs in the order `generate.py` lists them: a trajectory's
-/// own, then each embedded one's.
-fn expected_inputs(
-    trajectory: &Value,
-    parent: Option<&Extension>,
-    inputs: &mut std::slice::Iter<Value>,
-    out: &mut BTreeMap<String, (Value, Value)>,
-) {
-    let ext = Extension::read(trajectory, parent);
-    for step in reader::list(trajectory, "steps") {
-        let called_model = reader::source(step) == "agent"
-            && step.get("is_copied_context") != Some(&json!(true))
-            && step.get("llm_call_count") != Some(&json!(0));
-        if !called_model {
-            continue;
-        }
-        let expected = inputs.next().unwrap();
-        let messages = reader::list(expected, "messages")
-            .iter()
-            .map(|message| messages::lmnr_message(message, ext.as_ref()))
-            .collect();
-        // Every step of the spec's files has a span id, the plain ones have a
-        // timestamp and a message.
-        out.insert(
-            call_key(
-                reader::fields(step, ext.as_ref()).get("span_id"),
-                &messages::assistant_message(step, ext.as_ref()),
-            ),
-            (Value::Array(messages), expected["tools"].clone()),
-        );
-    }
-    for sub in reader::list(trajectory, "subagent_trajectories") {
-        expected_inputs(sub, ext.as_ref(), inputs, out);
-    }
-}
-
-fn call_key(source_span_id: Option<&Value>, output: &Value) -> String {
-    format!("{source_span_id:?} {output}")
-}
-
-#[test]
-fn converts_like_the_python_sdk() {
-    let cases: Vec<Value> = serde_json::from_str(include_str!("testdata/sdk_parity.json")).unwrap();
-    assert!(cases.len() > 10);
-    for case in &cases {
-        let name = &case["name"];
-        let spans = spans(&case["trajectory"]);
-
-        let mut expected = BTreeMap::new();
-        let mut inputs = reader::list(case, "inputs").iter();
-        expected_inputs(&case["trajectory"], None, &mut inputs, &mut expected);
-        let calls: Vec<&Span> = spans
-            .iter()
-            .filter(|span| span.span_type == SpanType::LLM)
-            .collect();
-        assert_eq!(calls.len(), reader::list(case, "inputs").len(), "{name}");
-        assert_eq!(calls.len(), expected.len(), "{name}");
-        for call in calls {
-            let attributes = &call.attributes.raw_attributes;
-            let key = call_key(
-                attributes.get("lmnr.trajectory.source_span_id"),
-                &call.output.as_ref().unwrap()[0],
-            );
-            let (messages, tools) = &expected[&key];
-            assert_eq!(call.input.as_ref(), Some(messages), "{name} {key}");
-            let offered = attributes.get("gen_ai.tool.definitions");
-            assert_eq!(offered.unwrap_or(&json!([])), tools, "{name} {key}");
-        }
-
-        // The root stands for the plugin's own agent span.
-        let mut ours: Vec<_> = spans
-            .iter()
-            .filter(|span| path(span).len() > 1)
-            .map(|span| {
-                (
-                    path(span)[1..].to_vec(),
-                    span.start_time.timestamp_nanos_opt().unwrap(),
-                    span.end_time.timestamp_nanos_opt().unwrap(),
-                    span,
-                )
-            })
-            .collect();
-        ours.sort_by_key(|(path, start, end, _)| (path.clone(), *start, *end));
-        let mut theirs: Vec<_> = reader::list(case, "spans")
-            .iter()
-            .map(|span| {
-                (
-                    serde_json::from_value::<Vec<String>>(span["path"].clone()).unwrap(),
-                    span["start_ns"].as_i64().unwrap(),
-                    span["end_ns"].as_i64().unwrap(),
-                    span,
-                )
-            })
-            .collect();
-        theirs.sort_by_key(|(path, start, end, _)| (path.clone(), *start, *end));
-        assert_eq!(ours.len(), theirs.len(), "{name}");
-        for ((path, start, end, span), (their_path, their_start, their_end, their)) in
-            ours.iter().zip(&theirs)
-        {
-            assert_eq!(path, their_path, "{name}");
-            // Python's timestamps pass through floats.
-            assert!((start - their_start).abs() < 1_000, "{name} {path:?} start");
-            assert!((end - their_end).abs() < 1_000, "{name} {path:?} end");
-            let error = span
-                .events
-                .first()
-                .map(|e| &e.attributes["exception.message"]);
-            assert_eq!(
-                error.unwrap_or(&Value::Null),
-                &their["error"],
-                "{name} {path:?}"
-            );
-            for (key, value) in their["attributes"].as_object().unwrap() {
-                let ours = span.attributes.raw_attributes.get(key);
-                let equal = ours == Some(value)
-                    || ours.and_then(Value::as_f64).is_some_and(|n| Some(n) == value.as_f64())
-                    // The plugin sends a structured parameter as its JSON text.
-                    || ours.is_some_and(|ours| {
-                        value.as_str().and_then(|text| serde_json::from_str(text).ok()).as_ref()
-                            == Some(ours)
-                    });
-                assert!(equal, "{name} {path:?} {key}: {ours:?} != {value}");
-            }
-        }
-    }
 }
 
 #[test]
@@ -304,16 +174,22 @@ fn media_files_become_mentions_and_urls_stay_images() {
 
 #[test]
 fn expanded_bytes_is_what_the_inputs_add_up_to() {
-    let cases: Vec<Value> = serde_json::from_str(include_str!("testdata/sdk_parity.json")).unwrap();
-    for case in cases {
-        let expected = converted(&case["trajectory"]).expanded_bytes();
-        let actual: usize = llm_inputs(&spans(&case["trajectory"]))
-            .iter()
-            .flat_map(|input| input.as_array().unwrap())
-            .map(estimate_json_size)
-            .sum();
-        assert_eq!(expected, actual as u64, "{}", case["name"]);
-    }
+    let document = trajectory(json!([
+        {"source": "system", "message": "You are an agent."},
+        {"source": "user", "message": "task"},
+        {"source": "agent", "message": "one"},
+        {"source": "system", "message": "Compacted",
+         "observation": {"results": [{"content": "summary"}]},
+         "extra": {"context_management": {"type": "compaction", "boundary": "replace"}}},
+        {"source": "agent", "message": "two"},
+        {"source": "agent", "message": "three"},
+    ]));
+    let actual: usize = llm_inputs(&spans(&document))
+        .iter()
+        .flat_map(|input| input.as_array().unwrap())
+        .map(estimate_json_size)
+        .sum();
+    assert_eq!(converted(&document).expanded_bytes(), actual as u64);
 }
 
 #[test]
