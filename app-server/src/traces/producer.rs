@@ -19,7 +19,6 @@ use super::{
     OBSERVATIONS_EXCHANGE, OBSERVATIONS_ROUTING_KEY, SPANS_DATA_PLANE_EXCHANGE,
     SPANS_DATA_PLANE_ROUTING_KEY, SPANS_PII_EXCHANGE, SPANS_PII_ROUTING_KEY,
     dedup::{
-        BatchSeen,
         messages::{MessageDedup, build_input_dedup, build_output_dedup},
         session::resolve_session,
         tools::{ToolDedup, build_tool_dedup},
@@ -38,7 +37,6 @@ use crate::{
         ExportTracePartialSuccess, ExportTraceServiceRequest, ExportTraceServiceResponse,
     },
     traces::{
-        input_extraction::{OutputCandidate, UserTaskCandidate},
         prompt_hash::{extract_system_message, prompt_hashes},
         span_attributes::{SPAN_AGENT_HASH, SPAN_PROMPT_HASH},
     },
@@ -62,8 +60,8 @@ struct DedupVerdicts {
     /// Present when the span carries a system message — feeds the span's
     /// `agent_prompts` row.
     system_prompt: Option<SystemPromptVerdict>,
-    user_task: Option<UserTaskCandidate>,
-    output_candidate: Option<OutputCandidate>,
+    user_task: Option<crate::traces::input_extraction::UserTaskCandidate>,
+    output_candidate: Option<crate::traces::input_extraction::OutputCandidate>,
 }
 
 /// Run the producer-side preprocessing pipeline that the consumer would
@@ -82,9 +80,8 @@ struct DedupVerdicts {
 /// storage-miss content, and the trace-new positions for search.
 async fn preprocess_for_queue(
     span: &mut Span,
-    cache: &Cache,
+    cache: Arc<Cache>,
     agents: &AgentResolver<'_>,
-    batch_seen: &mut BatchSeen,
 ) -> DedupVerdicts {
     span.parse_and_enrich_attributes();
     convert_span_to_provider_format(span);
@@ -124,12 +121,12 @@ async fn preprocess_for_queue(
     );
 
     // Session first: every verdict below keys storage by the span's group.
-    resolve_session(span, cache).await;
+    resolve_session(span, &cache).await;
     // Tool dedup runs next so its source attributes are stripped before
     // anything else looks at `raw_attributes`.
-    let tools = build_tool_dedup(span, cache, batch_seen).await;
-    let input = build_input_dedup(span, cache, batch_seen).await;
-    let output = build_output_dedup(span, cache, batch_seen).await;
+    let tools = build_tool_dedup(span, &cache).await;
+    let input = build_input_dedup(span, &cache).await;
+    let output = build_output_dedup(span, &cache).await;
 
     // Output-candidate capture runs AFTER the output dedup verdict exists —
     // it needs the per-message hashes (`output.hashes`), not the raw
@@ -157,125 +154,6 @@ async fn preprocess_for_queue(
     }
 }
 
-/// Extraction candidates of one span of a batch; those passes run after publish.
-struct ExtractionCandidates {
-    span_idx: usize,
-    user_task: Option<UserTaskCandidate>,
-    output: Option<OutputCandidate>,
-}
-
-/// One queue message under construction. [`Self::push`] preprocesses each span
-/// as it arrives, so a caller that generates spans lazily only ever holds the
-/// stripped wire form of the earlier ones.
-pub struct SpanMessageBatch<'a> {
-    project_id: Uuid,
-    cache: &'a Cache,
-    agents: AgentResolver<'a>,
-    messages: Vec<RabbitMqSpanMessage>,
-    extraction_candidates: Vec<ExtractionCandidates>,
-    batch_seen: BatchSeen,
-}
-
-impl<'a> SpanMessageBatch<'a> {
-    /// Dedups each span against Redis only: safe for any mix of spans.
-    pub fn new(project_id: Uuid, db: &'a DB, cache: &'a Cache) -> Self {
-        Self {
-            project_id,
-            cache,
-            agents: AgentResolver::new(db, cache, project_id),
-            messages: Vec::new(),
-            extraction_candidates: Vec::new(),
-            batch_seen: BatchSeen::per_span(),
-        }
-    }
-
-    /// Dedups each span also against the earlier spans of this batch, see
-    /// [`BatchSeen`].
-    pub fn across_spans(project_id: Uuid, db: &'a DB, cache: &'a Cache) -> Self {
-        Self {
-            batch_seen: BatchSeen::across_spans(),
-            ..Self::new(project_id, db, cache)
-        }
-    }
-
-    /// The spans pushed so far, as they will go on the wire.
-    pub fn messages(&self) -> &[RabbitMqSpanMessage] {
-        &self.messages
-    }
-
-    /// Sequential per span rather than parallel: each Redis check is cheap and
-    /// we don't want to flood Redis with a thundering herd on large batches.
-    pub async fn push(&mut self, mut msg: RabbitMqSpanMessage) {
-        if !msg.pre_processed {
-            // A span the consumer drops must not claim content for its siblings.
-            let mut unrecorded = BatchSeen::per_span();
-            let batch_seen = if msg.span.should_record_to_clickhouse() {
-                &mut self.batch_seen
-            } else {
-                &mut unrecorded
-            };
-            let verdicts =
-                preprocess_for_queue(&mut msg.span, self.cache, &self.agents, batch_seen).await;
-            msg.pre_processed = true;
-            msg.input_dedup = verdicts.input;
-            msg.output_dedup = verdicts.output;
-            msg.tool_dedup = verdicts.tools;
-            if let Some(verdict) = verdicts.system_prompt {
-                let tool_text = msg
-                    .tool_dedup
-                    .as_mut()
-                    .and_then(|tools| tools.versioning_text.take())
-                    .unwrap_or_default();
-                // An unlabelled span's prompt is stored with an empty agent:
-                // it is what detection samples.
-                msg.agent_prompt = agent_prompt(
-                    &msg.span,
-                    verdict.agent_hash.as_deref().unwrap_or_default(),
-                    &verdict.text,
-                    &tool_text,
-                );
-            }
-            if verdicts.user_task.is_some() || verdicts.output_candidate.is_some() {
-                self.extraction_candidates.push(ExtractionCandidates {
-                    span_idx: self.messages.len(),
-                    user_task: verdicts.user_task,
-                    output: verdicts.output_candidate,
-                });
-            }
-        }
-        self.messages.push(msg);
-    }
-
-    /// Takes back the span pushed last, to publish without it. Its claims stay
-    /// in [`BatchSeen`], so nothing may be pushed after this.
-    pub fn pop(&mut self) {
-        self.messages.pop();
-        self.extraction_candidates
-            .retain(|candidates| candidates.span_idx < self.messages.len());
-    }
-
-    /// Publishes to the queue of the workspace's deployment mode. Returns the
-    /// number of rejected spans (0 on success).
-    pub async fn publish(
-        self,
-        queue: Arc<MessageQueue>,
-        db: Arc<DB>,
-        cache: Arc<Cache>,
-        spans_stream_publisher: Option<Arc<StreamPublisher>>,
-    ) -> Result<usize> {
-        publish_preprocessed(
-            self.messages,
-            self.extraction_candidates,
-            self.project_id,
-            queue,
-            db,
-            cache,
-            spans_stream_publisher,
-        )
-        .await
-    }
-}
-
 /// Publish pre-built span messages to the appropriate queue based on workspace deployment mode.
 ///
 /// Returns the number of rejected spans (0 on success).
@@ -284,25 +162,7 @@ impl<'a> SpanMessageBatch<'a> {
     fields(batch_size = messages.len())
 )]
 pub async fn publish_span_messages(
-    messages: Vec<RabbitMqSpanMessage>,
-    project_id: Uuid,
-    queue: Arc<MessageQueue>,
-    db: Arc<DB>,
-    cache: Arc<Cache>,
-    spans_stream_publisher: Option<Arc<StreamPublisher>>,
-) -> Result<usize> {
-    let mut batch = SpanMessageBatch::new(project_id, &db, &cache);
-    for message in messages {
-        batch.push(message).await;
-    }
-    batch
-        .publish(queue, db.clone(), cache.clone(), spans_stream_publisher)
-        .await
-}
-
-async fn publish_preprocessed(
     mut messages: Vec<RabbitMqSpanMessage>,
-    extraction_candidates: Vec<ExtractionCandidates>,
     project_id: Uuid,
     queue: Arc<MessageQueue>,
     db: Arc<DB>,
@@ -310,6 +170,47 @@ async fn publish_preprocessed(
     spans_stream_publisher: Option<Arc<StreamPublisher>>,
 ) -> Result<usize> {
     let span_count = messages.len();
+
+    // Producer-side preprocessing: per-span, sequential rather than parallel
+    // because each Redis check is cheap and we don't want to flood Redis with
+    // a thundering herd on large batches. Most ingest calls carry 1-N spans.
+    // (span idx, input candidate, output candidate) for spans carrying
+    // either — the input/output extraction passes run after publish.
+    let mut extraction_candidates: Vec<(
+        usize,
+        Option<crate::traces::input_extraction::UserTaskCandidate>,
+        Option<crate::traces::input_extraction::OutputCandidate>,
+    )> = Vec::new();
+    let agents = AgentResolver::new(&db, &cache, project_id);
+    for (idx, msg) in messages.iter_mut().enumerate() {
+        if msg.pre_processed {
+            continue;
+        }
+        let verdicts = preprocess_for_queue(&mut msg.span, cache.clone(), &agents).await;
+        msg.pre_processed = true;
+        msg.input_dedup = verdicts.input;
+        msg.output_dedup = verdicts.output;
+        msg.tool_dedup = verdicts.tools;
+        if let Some(verdict) = verdicts.system_prompt {
+            let tool_text = msg
+                .tool_dedup
+                .as_mut()
+                .and_then(|tools| tools.versioning_text.take())
+                .unwrap_or_default();
+            // An unlabelled span's prompt is stored with an empty agent:
+            // it is what detection samples.
+            msg.agent_prompt = agent_prompt(
+                &msg.span,
+                verdict.agent_hash.as_deref().unwrap_or_default(),
+                &verdict.text,
+                &tool_text,
+            );
+        }
+        if verdicts.user_task.is_some() || verdicts.output_candidate.is_some() {
+            extraction_candidates.push((idx, verdicts.user_task, verdicts.output_candidate));
+        }
+    }
+
     let mq_message = serde_json::to_vec(&messages).unwrap();
 
     if mq_message.len() >= mq_max_payload() {
@@ -388,8 +289,8 @@ async fn publish_preprocessed(
     // hook can't affect the published payload. Never fails ingestion.
     let contexts = extraction_candidates
         .into_iter()
-        .filter_map(|candidates| {
-            let msg = messages.get_mut(candidates.span_idx)?;
+        .filter_map(|(idx, candidate, output_candidate)| {
+            let msg = messages.get_mut(idx)?;
             Some(crate::traces::input_extraction::UserTaskSpanContext {
                 trace_id: msg.span.trace_id,
                 span_id: msg.span.span_id,
@@ -400,8 +301,8 @@ async fn publish_preprocessed(
                     .timestamp_nanos_opt()
                     .unwrap_or(i64::MAX),
                 attributes: std::mem::take(&mut msg.span.attributes),
-                candidate: candidates.user_task,
-                output_candidate: candidates.output,
+                candidate,
+                output_candidate,
             })
         })
         .collect();

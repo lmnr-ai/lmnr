@@ -23,10 +23,7 @@ pub mod session;
 pub mod tool_normalize;
 pub mod tools;
 
-use std::{
-    collections::{HashMap, HashSet},
-    sync::LazyLock,
-};
+use std::{collections::HashMap, sync::LazyLock};
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -150,46 +147,6 @@ fn trace_new_key(project_id: Uuid, trace_id: Uuid, hash: &ContentHash) -> String
 /// ReplacingMergeTree collapses, never a missing row.
 async fn is_seen(cache: &Cache, key: &str) -> bool {
     cache.exists(key).await.unwrap_or(false)
-}
-
-/// Seen keys claimed by earlier spans of the same queue message. The consumer
-/// stamps Redis only after its flush, so without this every span of one
-/// publish ships the full content it shares with its siblings: O(n²) for a
-/// finished trajectory, where each LLM span repeats the whole history.
-///
-/// Only sound when every span sharing it reaches ClickHouse in one flush: a
-/// claimed hash rides later spans without content, relying on the claiming
-/// span's row. OTLP batches stay [`BatchSeen::per_span`].
-#[derive(Default)]
-pub struct BatchSeen {
-    keys: Option<HashSet<String>>,
-}
-
-impl BatchSeen {
-    /// Claims nothing: each span is checked against Redis alone.
-    pub fn per_span() -> Self {
-        Self::default()
-    }
-
-    pub fn across_spans() -> Self {
-        Self {
-            keys: Some(HashSet::new()),
-        }
-    }
-
-    fn contains(&self, key: &str) -> bool {
-        self.keys.as_ref().is_some_and(|keys| keys.contains(key))
-    }
-
-    fn claim(&mut self, key: String) {
-        if let Some(keys) = self.keys.as_mut() {
-            keys.insert(key);
-        }
-    }
-}
-
-async fn is_seen_or_claimed(cache: &Cache, batch_seen: &BatchSeen, key: &str) -> bool {
-    batch_seen.contains(key) || is_seen(cache, key).await
 }
 
 /// Redis stamps for one consumer flush. Stamped only after both backing tables

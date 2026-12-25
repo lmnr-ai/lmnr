@@ -126,8 +126,7 @@ impl ConvertedTrajectory {
             .fold(0, u64::saturating_add)
     }
 
-    /// Cloning the iterator costs nothing, so a caller can go back to a span.
-    pub fn spans(&self) -> impl Iterator<Item = Span> + Clone {
+    pub fn spans(&self) -> impl Iterator<Item = Span> {
         self.spans.iter().map(|pending| self.build(pending))
     }
 

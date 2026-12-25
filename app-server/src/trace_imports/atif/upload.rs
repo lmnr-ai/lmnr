@@ -215,10 +215,17 @@ fn check_size(converted: &ConvertedTrajectory) -> Result<(), String> {
             converted.span_count()
         ));
     }
-    if converted.expanded_bytes() > MAX_EXPANDED_TRAJECTORY_BYTES.get() {
-        return Err(
-            "the trajectory is too long: its model calls add up to too much input".to_string(),
-        );
+    let (expanded, max_expanded) = (
+        converted.expanded_bytes(),
+        MAX_EXPANDED_TRAJECTORY_BYTES.get(),
+    );
+    if expanded > max_expanded {
+        let mb = |bytes: u64| bytes.div_ceil(1024 * 1024);
+        return Err(format!(
+            "the trajectory is too long: its model calls add up to {} MB of input; at most {} MB is supported",
+            mb(expanded),
+            mb(max_expanded)
+        ));
     }
     Ok(())
 }
