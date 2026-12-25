@@ -59,39 +59,44 @@ struct QuickwitResponse {
     hits: Vec<QuickwitHit>,
 }
 
+/// The Quickwit query: free text, scoped to the project and optionally to traces.
+/// Ids are typed, so they need no escaping.
+fn spans_query(project_id: Uuid, query: &str, trace_ids: Option<&[Uuid]>) -> String {
+    let mut query_parts = vec![
+        format!("project_id:{project_id}"),
+        format!("({})", escape_quickwit_query(query)),
+    ];
+
+    match trace_ids.unwrap_or_default() {
+        [] => {}
+        [id] => query_parts.push(format!("trace_id:{id}")),
+        ids => {
+            let id_list = ids
+                .iter()
+                .map(Uuid::to_string)
+                .collect::<Vec<_>>()
+                .join(" ");
+            query_parts.push(format!("trace_id:IN [{id_list}]"));
+        }
+    }
+
+    query_parts.join(" AND ")
+}
+
 #[tracing::instrument(skip_all, name = "search_spans", fields(project_id))]
 pub async fn search_spans(
     quickwit_client: &QuickwitClient,
     clickhouse: &clickhouse::Client,
     project_id: Uuid,
     query: &str,
-    trace_ids: Option<&[String]>,
+    trace_ids: Option<&[Uuid]>,
     limit: usize,
     offset: usize,
     start_time: Option<DateTime<Utc>>,
     end_time: Option<DateTime<Utc>>,
     get_snippets: bool,
 ) -> Result<Vec<SearchSpanHit>, Error> {
-    let escaped_query = escape_quickwit_query(query);
-
-    // Filter by project_id and optionally by trace_id(s)
-    let mut query_parts = vec![
-        format!("project_id:{}", project_id),
-        format!("({})", escaped_query),
-    ];
-
-    if let Some(ids) = trace_ids {
-        match ids.len() {
-            0 => {}
-            1 => query_parts.push(format!("trace_id:{}", ids[0])),
-            _ => {
-                let id_list = ids.join(" ");
-                query_parts.push(format!("trace_id:IN [{}]", id_list));
-            }
-        }
-    }
-
-    let query_string = query_parts.join(" AND ");
+    let query_string = spans_query(project_id, query, trace_ids);
 
     let mut search_body = json!({
         "query": query_string,
@@ -181,4 +186,26 @@ async fn search_span_hits(
         })?;
 
     Ok(quickwit_response.hits)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spans_query_scopes_to_project_and_traces() {
+        let project = Uuid::from_u128(1);
+        let (a, b) = (Uuid::from_u128(2), Uuid::from_u128(3));
+        let base = format!("project_id:{project} AND (\"hi\")");
+        assert_eq!(spans_query(project, "hi", None), base);
+        assert_eq!(spans_query(project, "hi", Some(&[])), base);
+        assert_eq!(
+            spans_query(project, "hi", Some(&[a])),
+            format!("{base} AND trace_id:{a}")
+        );
+        assert_eq!(
+            spans_query(project, "hi", Some(&[a, b])),
+            format!("{base} AND trace_id:IN [{a} {b}]")
+        );
+    }
 }
