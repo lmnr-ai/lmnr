@@ -198,13 +198,9 @@ impl<'a> SpanMessageBatch<'a> {
         }
     }
 
-    pub fn len(&self) -> usize {
-        self.messages.len()
-    }
-
-    /// The span pushed last, as it will go on the wire.
-    pub fn last(&self) -> Option<&RabbitMqSpanMessage> {
-        self.messages.last()
+    /// The spans pushed so far, as they will go on the wire.
+    pub fn messages(&self) -> &[RabbitMqSpanMessage] {
+        &self.messages
     }
 
     /// Sequential per span rather than parallel: each Redis check is cheap and
@@ -248,6 +244,14 @@ impl<'a> SpanMessageBatch<'a> {
             }
         }
         self.messages.push(msg);
+    }
+
+    /// Takes back the span pushed last, to publish without it. Its claims stay
+    /// in [`BatchSeen`], so nothing may be pushed after this.
+    pub fn pop(&mut self) {
+        self.messages.pop();
+        self.extraction_candidates
+            .retain(|candidates| candidates.span_idx < self.messages.len());
     }
 
     /// Publishes to the queue of the workspace's deployment mode. Returns the

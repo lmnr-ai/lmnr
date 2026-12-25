@@ -18,6 +18,7 @@ use crate::{
     trace_imports::{
         db::{self as imports_db, ItemStatus, UploadClaim},
         sink::{IngestContext, write_spans},
+        worker::retried,
     },
 };
 
@@ -45,6 +46,11 @@ pub enum Outcome {
     },
     /// Nothing was written.
     AlreadyPresent {
+        trace_id: Uuid,
+    },
+    /// Nothing was written: another upload is storing it right now, and may
+    /// still fail.
+    InProgress {
         trace_id: Uuid,
     },
     /// The document can't be converted, so sending it again won't help.
@@ -97,7 +103,12 @@ pub async fn upload_trajectories(
 
     let skipped = results
         .iter()
-        .filter(|result| matches!(result.outcome, Outcome::AlreadyPresent { .. }))
+        .filter(|result| {
+            matches!(
+                result.outcome,
+                Outcome::AlreadyPresent { .. } | Outcome::InProgress { .. }
+            )
+        })
         .count();
     // The traces are stored; the sweep completes an upload left open.
     if let Err(e) = imports_db::finish_upload(pool, upload_id, skipped as i32).await {
@@ -146,28 +157,36 @@ async fn store(
     .await?;
     match claim {
         UploadClaim::Claimed => {}
+        UploadClaim::Held(ItemStatus::Copied) => {
+            return Ok(Outcome::AlreadyPresent { trace_id });
+        }
+        UploadClaim::Held(ItemStatus::Pending | ItemStatus::Copying) => {
+            return Ok(Outcome::InProgress { trace_id });
+        }
         UploadClaim::Held(ItemStatus::Failed) => {
             return Ok(Outcome::Failed {
                 error: format!(
-                    "An earlier upload stopped part-way and left trace {trace_id} incomplete"
+                    "An earlier upload did not finish, so trace {trace_id} may be incomplete"
                 ),
             });
         }
-        UploadClaim::Held(_) => return Ok(Outcome::AlreadyPresent { trace_id }),
     }
 
-    match write_spans(ingest, project_id, upload_id, converted.into_spans()).await {
+    match write_spans(ingest, project_id, upload_id, converted.spans()).await {
         Ok(span_count) => {
-            // The spans are out, so a failure here must not read as one.
-            if let Err(e) = imports_db::mark_item_copied(
-                pool,
-                upload_id,
-                &identity,
-                span_count as i32,
-                start_time,
-            )
-            .await
-            {
+            // The spans are out, so a failure here must not read as one. But the
+            // sweep fails an item left `copying`, and later uploads with it.
+            let marked = retried(|| {
+                imports_db::mark_item_copied(
+                    pool,
+                    upload_id,
+                    &identity,
+                    span_count as i32,
+                    start_time,
+                )
+            })
+            .await;
+            if let Err(e) = marked {
                 log::warn!("Trajectory upload {upload_id}: marking {trace_id} failed: {e:?}");
             }
             Ok(Outcome::Imported {
@@ -181,7 +200,7 @@ async fn store(
                 imports_db::fail_item(pool, upload_id, &identity, ItemStatus::Copying, &error)
                     .await?;
             } else {
-                imports_db::release_item(pool, upload_id, &identity, &error).await?;
+                retried(|| imports_db::release_item(pool, upload_id, &identity, &error)).await?;
             }
             Err(e.into())
         }

@@ -1397,7 +1397,7 @@ async fn atif_trajectory_dedups_history_across_spans() {
 
     let mut batch_seen = BatchSeen::across_spans();
     let mut messages = Vec::new();
-    for span in converted.into_spans() {
+    for span in converted.spans() {
         messages.push(h.produce_with(span, &mut batch_seen).await);
     }
     let llm_ids: Vec<Uuid> = messages

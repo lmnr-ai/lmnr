@@ -247,7 +247,9 @@ impl TraceImportHandler {
     }
 }
 
-async fn retried<F, Fut>(mut write: F) -> anyhow::Result<()>
+/// For a write that records what already happened to a trace, so losing it
+/// would leave the record wrong.
+pub async fn retried<F, Fut>(mut write: F) -> anyhow::Result<()>
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = anyhow::Result<()>>,

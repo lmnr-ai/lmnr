@@ -171,14 +171,14 @@ Both handlers are idempotent and rely on RabbitMQ for delivery: a handler acks o
 Converts [ATIF](https://docs.harborframework.com/agents/atif) v1.x files (Harbor's trajectory format), with Laminar's lmnr-atif fields, into traces. The caller sends the documents, so there is no `TraceSource`, `Discover` or `Copy`.
 
 - **Surface:** `POST /v1/cli/trajectories` (CLI user token, `x-lmnr-project-id`), body `{ "trajectories": [<raw ATIF document>, ...] }`.
-  - Answers 200 with one result per document, in order: `{ trajectoryId?, status, ... }`. `status` is `imported` (`traceId`, `spanCount`), `already_present` (`traceId`), `invalid` (`error`, sending it again won't help) or `failed` (`error`).
+  - Answers 200 with one result per document, in order: `{ trajectoryId?, status, ... }`. `status` is `imported` (`traceId`, `spanCount`), `already_present` (`traceId`), `in_progress` (`traceId`; another upload is storing it right now and may still fail, so ask again), `invalid` (`error`, sending it again won't help) or `failed` (`error`).
   - The body limit is `TRAJECTORY_PAYLOAD_LIMIT` (25 MB), not `HTTP_PAYLOAD_LIMIT`. A proxy in front has its own.
 - `atif::upload::upload_trajectories` takes a project and documents and knows nothing of HTTP. Other surfaces (`/v1`, `/api/v1`) should call it.
 - **A trajectory is stored once per project and never changed.**
   - Identity (`document::identity`) is `trajectory_id`, else a hash of the canonical content. **Never `session_id`**: ATIF lets continuations and sibling runs share one, and several Harbor agents write a constant (`"unknown"`, `"copilot-cli"`), so distinct runs would be dropped as copies. So a file without a `trajectory_id` that grew since its last upload becomes a second trace.
   - The trace id is a UUIDv5 of project and identity. It is never one of the file's own `trace_ids`: a live trace may hold that one, and spans would double.
   - An lmnr-atif file with `exported: true` whose trace is in the project is `already_present` with that live trace.
-  - The claim is a `trace_import_items` row (`source_trace_id` = the identity) under a `trace_imports` row per request, `source = 'atif'`. It uses the same unique index as imports, and the sweep covers a replica that dies half-way. A failure before anything was published releases the claim; one after keeps it, and later uploads answer `failed`.
+  - The claim is a `trace_import_items` row (`source_trace_id` = the identity) under a `trace_imports` row per request, `source = 'atif'`. It uses the same unique index as imports, and the sweep covers a replica that dies half-way. A failure before anything was published releases the claim; one after keeps it, and later uploads answer `failed`. So does a replica that dies between publishing and `mark_item_copied`, although the trace is whole.
 - Spans carry `lmnr.import.id` like any import. The root's trace metadata has `atif_trajectory_id` and `atif_session_id`.
 
 ### Conversion
@@ -188,5 +188,5 @@ Converts [ATIF](https://docs.harborframework.com/agents/atif) v1.x files (Harbor
 - `step_id` is only stored (`atif.step_id`). Position in `steps` is what counts, so files numbered from 0 convert the same, though ATIF requires 1.
 - Plain ATIF's `session_id` does not set the Laminar session, for the same reason it isn't the identity. lmnr-atif's does, unless it is the trace id.
 - Files next to the trajectory (images, `trajectory_path` subagents, `continued_trajectory_ref`) never reach us. They are left as mentions or `atif.*` attributes.
-- **LLM inputs are quadratic in the trajectory's length**, so `ConvertedTrajectory` keeps each call's input as a range over shared messages and `into_spans` builds them one at a time. `sink::write_spans` consumes that lazily, with dedup across the message's spans (`dedup-search.md`). `TRAJECTORY_MAX_EXPANDED_BYTES` bounds the summed inputs, which are hashed within the request.
+- **LLM inputs are quadratic in the trajectory's length**, so `ConvertedTrajectory` keeps each call's input as a range over shared messages and `spans` builds them one at a time. `sink::write_spans` consumes that lazily, with dedup across the message's spans (`dedup-search.md`). A span that would take a message over `RABBITMQ_MAX_PAYLOAD` is built and deduped again for the next one; moving it as it is would lose the content its message-mates carry. `TRAJECTORY_MAX_EXPANDED_BYTES` bounds the summed inputs, which are hashed within the request.
 - **ATIF v2** (NDJSON, released 2026-12-18, Harbor's default from 2027-04-01) is refused with a hint to `atif convert --to atif@1.8`. It is a different schema (`content`, `actions`, sibling trajectories by `parent_trajectory_id`), so it needs its own reader.

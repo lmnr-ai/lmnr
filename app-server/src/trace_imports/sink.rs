@@ -103,31 +103,17 @@ pub async fn write_spans(
     ctx: &IngestContext,
     project_id: Uuid,
     import_id: Uuid,
-    spans: impl Iterator<Item = Span>,
+    spans: impl Iterator<Item = Span> + Clone,
 ) -> Result<usize, WriteError> {
-    // Checked after a span joins, so there must be room for the last one.
-    let budget = mq_max_payload() / 2;
     let mut written = 0;
-    let mut spans = spans.filter(Span::should_save).peekable();
-    while spans.peek().is_some() {
+    let mut spans = spans.filter(Span::should_save);
+    loop {
         let mut batch = SpanMessageBatch::across_spans(project_id, &ctx.db, &ctx.cache);
-        let mut batch_bytes = 0;
-        while batch_bytes < budget
-            && let Some(mut span) = spans.next()
-        {
-            span.attributes.raw_attributes.insert(
-                IMPORT_ID_ATTRIBUTE.to_string(),
-                Value::String(import_id.to_string()),
-            );
-            batch
-                .push(RabbitMqSpanMessage {
-                    span,
-                    ..Default::default()
-                })
-                .await;
-            batch_bytes += serde_json::to_vec(&batch.last()).map_or(0, |bytes| bytes.len());
+        fill_batch(&mut batch, &mut spans, import_id, mq_max_payload()).await;
+        let batch_len = batch.messages().len();
+        if batch_len == 0 {
+            return Ok(written);
         }
-        let batch_len = batch.len();
         let published = batch
             .publish(
                 ctx.queue.clone(),
@@ -149,7 +135,43 @@ pub async fn write_spans(
             source: error,
         });
     }
-    Ok(written)
+}
+
+/// Moves spans into an empty batch until it holds half of `max_payload`. A span
+/// that would take it to the limit stays in `spans`: it has to be deduped again
+/// for the next message, since content claimed in this one isn't stored yet.
+/// Only a span too large on its own makes a batch the producer rejects.
+async fn fill_batch(
+    batch: &mut SpanMessageBatch<'_>,
+    spans: &mut (impl Iterator<Item = Span> + Clone),
+    import_id: Uuid,
+    max_payload: usize,
+) {
+    // The size of the JSON array: its brackets, and a comma between spans.
+    let mut batch_bytes = 1;
+    while batch_bytes < max_payload / 2 {
+        let before = spans.clone();
+        let Some(mut span) = spans.next() else {
+            return;
+        };
+        span.attributes.raw_attributes.insert(
+            IMPORT_ID_ATTRIBUTE.to_string(),
+            Value::String(import_id.to_string()),
+        );
+        batch
+            .push(RabbitMqSpanMessage {
+                span,
+                ..Default::default()
+            })
+            .await;
+        batch_bytes +=
+            serde_json::to_vec(&batch.messages().last()).map_or(0, |bytes| bytes.len()) + 1;
+        if batch_bytes >= max_payload && batch.messages().len() > 1 {
+            batch.pop();
+            *spans = before;
+            return;
+        }
+    }
 }
 
 fn import_marker(import_id: Uuid) -> KeyValue {
@@ -186,7 +208,106 @@ fn batches(messages: Vec<RabbitMqSpanMessage>, budget: usize) -> Vec<Vec<RabbitM
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use serde_json::json;
+    use sqlx::postgres::PgPoolOptions;
+
     use super::*;
+    use crate::{
+        cache::in_memory::InMemoryCache,
+        trace_imports::atif::convert::{ConvertOptions, convert_trajectory},
+    };
+
+    const MAX_PAYLOAD: usize = 20_000;
+
+    /// Publish-ready batches of a trajectory with one model call per output
+    /// length, and its spans' ids in order.
+    async fn filled(output_lens: &[usize]) -> (Vec<Vec<RabbitMqSpanMessage>>, Vec<Uuid>) {
+        // Never connected.
+        let db = DB {
+            pool: PgPoolOptions::new()
+                .acquire_timeout(Duration::from_millis(100))
+                .connect_lazy("postgres://127.0.0.1:1/unused")
+                .unwrap(),
+        };
+        let cache = Cache::InMemory(InMemoryCache::new(None));
+        let mut steps = vec![json!({"source": "user", "message": "Go."})];
+        steps.extend(output_lens.iter().enumerate().map(|(i, len)| {
+            // Costs given, so usage never looks up prices.
+            json!({
+                "source": "agent",
+                "message": format!("{i}{}", "x".repeat(*len)),
+                "metrics": {"prompt_tokens": 1, "completion_tokens": 1, "cost_usd": 0.01}
+            })
+        }));
+        let converted = convert_trajectory(
+            &json!({"agent": {"name": "a", "model_name": "openai/gpt-4o"}, "steps": steps}),
+            &ConvertOptions {
+                project_id: Uuid::from_u128(1),
+                trace_id: Uuid::from_u128(2),
+                received_at: Utc::now(),
+            },
+        );
+        let ids = converted.spans().map(|span| span.span_id).collect();
+
+        let mut spans = converted.spans();
+        let mut batches = Vec::new();
+        loop {
+            let mut batch = SpanMessageBatch::across_spans(Uuid::from_u128(1), &db, &cache);
+            fill_batch(&mut batch, &mut spans, Uuid::nil(), MAX_PAYLOAD).await;
+            if batch.messages().is_empty() {
+                return (batches, ids);
+            }
+            batches.push(batch.messages().to_vec());
+        }
+    }
+
+    fn wire_size(batch: &[RabbitMqSpanMessage]) -> usize {
+        serde_json::to_vec(batch).unwrap().len()
+    }
+
+    fn span_ids(batches: &[Vec<RabbitMqSpanMessage>]) -> Vec<Uuid> {
+        batches.iter().flatten().map(|m| m.span.span_id).collect()
+    }
+
+    #[tokio::test]
+    async fn a_span_that_would_overflow_a_batch_starts_the_next() {
+        let (batches, ids) = filled(&[5_000, 12_500, 100]).await;
+
+        assert_eq!(span_ids(&batches), ids);
+        assert!(batches.iter().all(|batch| wire_size(batch) < MAX_PAYLOAD));
+        // Closed below the half it aims for: the next span didn't fit.
+        assert!(wire_size(&batches[0]) < MAX_PAYLOAD / 2);
+        // Nothing is stored yet, so each message must carry all its content.
+        for batch in &batches {
+            let dedups = || {
+                batch
+                    .iter()
+                    .flat_map(|m| [&m.input_dedup, &m.output_dedup])
+                    .flatten()
+            };
+            let carried: Vec<_> = dedups()
+                .flat_map(|dedup| dedup.contents.keys().map(|i| dedup.hashes[*i as usize]))
+                .collect();
+            assert!(
+                dedups()
+                    .flat_map(|dedup| &dedup.hashes)
+                    .all(|hash| carried.contains(hash))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_span_over_the_limit_goes_alone() {
+        let (batches, ids) = filled(&[100, 30_000, 100]).await;
+
+        assert_eq!(span_ids(&batches), ids);
+        let sizes: Vec<usize> = batches.iter().map(Vec::len).collect();
+        // The root and the first call; the long call; the last one, whose
+        // history repeats it.
+        assert_eq!(sizes, vec![2, 1, 1]);
+    }
 
     fn message(name_len: usize) -> RabbitMqSpanMessage {
         RabbitMqSpanMessage {

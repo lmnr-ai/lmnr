@@ -27,7 +27,7 @@ fn converted(trajectory: &Value) -> ConvertedTrajectory {
 }
 
 fn spans(trajectory: &Value) -> Vec<Span> {
-    converted(trajectory).into_spans().collect()
+    converted(trajectory).spans().collect()
 }
 
 fn llm_inputs(spans: &[Span]) -> Vec<&Value> {

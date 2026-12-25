@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Result, bail};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::Value;
@@ -416,6 +416,9 @@ pub async fn insert_upload(
     Ok(())
 }
 
+/// Tries to claim an upload whose holder keeps releasing its own claim.
+const UPLOAD_CLAIM_ATTEMPTS: usize = 3;
+
 pub enum UploadClaim {
     /// The caller publishes the trace.
     Claimed,
@@ -425,6 +428,8 @@ pub enum UploadClaim {
 
 /// Claims a trace right before its first span is published, see [`claim_item`].
 /// The partial unique index on `(project_id, trace_id)` lets one upload win.
+/// Errs when nobody holds the trace but it can't be claimed either: it is
+/// listed again in the upload that just released it.
 pub async fn claim_uploaded_item(
     pool: &PgPool,
     import_id: Uuid,
@@ -433,35 +438,40 @@ pub async fn claim_uploaded_item(
     trace_id: Uuid,
     start_time: DateTime<Utc>,
 ) -> Result<UploadClaim> {
-    let inserted = sqlx::query(
-        "INSERT INTO trace_import_items
-             (import_id, project_id, source_trace_id, trace_id, status, start_time)
-         VALUES ($1, $2, $3, $4, 'copying', $5)
-         ON CONFLICT DO NOTHING",
-    )
-    .bind(import_id)
-    .bind(project_id)
-    .bind(source_trace_id)
-    .bind(trace_id)
-    .bind(start_time)
-    .execute(pool)
-    .await?
-    .rows_affected()
-        > 0;
-    if inserted {
-        return Ok(UploadClaim::Claimed);
+    for _ in 0..UPLOAD_CLAIM_ATTEMPTS {
+        let inserted = sqlx::query(
+            "INSERT INTO trace_import_items
+                 (import_id, project_id, source_trace_id, trace_id, status, start_time)
+             VALUES ($1, $2, $3, $4, 'copying', $5)
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(import_id)
+        .bind(project_id)
+        .bind(source_trace_id)
+        .bind(trace_id)
+        .bind(start_time)
+        .execute(pool)
+        .await?
+        .rows_affected()
+            > 0;
+        if inserted {
+            return Ok(UploadClaim::Claimed);
+        }
+        let holder: Option<ItemStatus> = sqlx::query_scalar(
+            "SELECT status FROM trace_import_items
+             WHERE project_id = $1 AND trace_id = $2
+               AND (status <> 'failed' OR start_time IS NOT NULL)",
+        )
+        .bind(project_id)
+        .bind(trace_id)
+        .fetch_optional(pool)
+        .await?;
+        // None: released between the two statements, so it is free again.
+        if let Some(status) = holder {
+            return Ok(UploadClaim::Held(status));
+        }
     }
-    let holder: Option<ItemStatus> = sqlx::query_scalar(
-        "SELECT status FROM trace_import_items
-         WHERE project_id = $1 AND trace_id = $2
-           AND (status <> 'failed' OR start_time IS NOT NULL)",
-    )
-    .bind(project_id)
-    .bind(trace_id)
-    .fetch_optional(pool)
-    .await?;
-    // Released between the two statements, or listed twice in one upload.
-    Ok(UploadClaim::Held(holder.unwrap_or(ItemStatus::Failed)))
+    bail!("Trace {trace_id} could not be claimed, though no upload holds it")
 }
 
 /// Fails a claimed trace none of whose spans were published. Clearing

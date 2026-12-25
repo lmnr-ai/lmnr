@@ -12,8 +12,8 @@
 //!
 //! An LLM span's input repeats the whole history, so building them all up front
 //! takes O(steps²) memory. Spans hold a [`Conversation`] into shared messages
-//! instead, and [`ConvertedTrajectory::into_spans`] builds each input as its
-//! span is consumed.
+//! instead, and [`ConvertedTrajectory::spans`] builds each input as its span
+//! is consumed.
 
 use std::collections::{HashMap, HashSet};
 
@@ -126,36 +126,33 @@ impl ConvertedTrajectory {
             .fold(0, u64::saturating_add)
     }
 
-    pub fn into_spans(self) -> impl Iterator<Item = Span> {
-        let Self {
-            spans,
-            logs,
-            lists,
-            tool_sets,
-        } = self;
-        spans.into_iter().map(move |pending| {
-            let mut span = pending.span;
-            if let Some(conversation) = pending.conversation {
-                let mut input = Vec::new();
-                for list in [conversation.prompt, conversation.base]
-                    .into_iter()
-                    .flatten()
-                {
-                    input.extend_from_slice(&lists[list]);
-                }
-                input.extend_from_slice(
-                    &logs[conversation.log][conversation.start..conversation.end],
-                );
-                span.input = Some(Value::Array(input));
+    /// Cloning the iterator costs nothing, so a caller can go back to a span.
+    pub fn spans(&self) -> impl Iterator<Item = Span> + Clone {
+        self.spans.iter().map(|pending| self.build(pending))
+    }
+
+    fn build(&self, pending: &PendingSpan) -> Span {
+        let mut span = pending.span.clone();
+        if let Some(conversation) = pending.conversation {
+            let mut input = Vec::new();
+            for list in [conversation.prompt, conversation.base]
+                .into_iter()
+                .flatten()
+            {
+                input.extend_from_slice(&self.lists[list]);
             }
-            if let Some(tools) = pending.tools {
-                span.attributes.raw_attributes.insert(
-                    GEN_AI_TOOL_DEFINITIONS.to_string(),
-                    tool_sets[tools].clone(),
-                );
-            }
-            span
-        })
+            input.extend_from_slice(
+                &self.logs[conversation.log][conversation.start..conversation.end],
+            );
+            span.input = Some(Value::Array(input));
+        }
+        if let Some(tools) = pending.tools {
+            span.attributes.raw_attributes.insert(
+                GEN_AI_TOOL_DEFINITIONS.to_string(),
+                self.tool_sets[tools].clone(),
+            );
+        }
+        span
     }
 }
 
