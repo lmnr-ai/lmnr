@@ -58,6 +58,8 @@ export function sanitizeCallbackUrl(raw: string | string[] | undefined, defaultU
     // that already carries the prefix (stale link / hand-crafted query) would
     // otherwise double-stamp to `/lmnr/lmnr/...`.
     const path = stripBasePath(url.pathname) + url.search + url.hash;
+    // Only same-origin paths; checked on the parsed path, which is what gets used.
+    if (path.startsWith("//")) return defaultUrl;
     return path === "/" ? defaultUrl : path;
   } catch {
     return defaultUrl;

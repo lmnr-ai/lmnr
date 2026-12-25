@@ -16,7 +16,7 @@ use crate::{
         events::Event,
         spans::{Span, SpanType},
         trace::TraceType,
-        utils::span_id_to_uuid,
+        utils::otel_id_to_uuid,
     },
     language_model::{
         ChatMessage, ChatMessageContent, ChatMessageContentPart, ChatMessageText,
@@ -774,14 +774,14 @@ impl Span {
     /// This is called on the producer side of the MQ, i.e. at the OTel ingester
     /// side, so it must be lightweight.
     pub fn from_otel_span(otel_span: OtelSpan, project_id: Uuid) -> Self {
-        let trace_id = Uuid::from_slice(&otel_span.trace_id).unwrap();
+        let trace_id = otel_id_to_uuid(&otel_span.trace_id);
 
-        let span_id = span_id_to_uuid(&otel_span.span_id);
+        let span_id = otel_id_to_uuid(&otel_span.span_id);
 
         let parent_span_id = if otel_span.parent_span_id.is_empty() {
             None
         } else {
-            Some(span_id_to_uuid(&otel_span.parent_span_id))
+            Some(otel_id_to_uuid(&otel_span.parent_span_id))
         };
 
         let events = otel_span

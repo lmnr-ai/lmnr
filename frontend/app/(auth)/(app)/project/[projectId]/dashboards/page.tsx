@@ -2,6 +2,7 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 
 import { getOrCreateDefaultDashboard } from "@/lib/actions/dashboard/dashboards";
+import { requireProjectAccess } from "@/lib/authorization";
 import { LAST_DASHBOARD_ID } from "@/lib/cookies";
 
 export default async function DashboardsPage(props: {
@@ -9,6 +10,7 @@ export default async function DashboardsPage(props: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const { projectId } = await props.params;
+  await requireProjectAccess(projectId);
   const searchParams = await props.searchParams;
 
   const dashboard = await getOrCreateDefaultDashboard({

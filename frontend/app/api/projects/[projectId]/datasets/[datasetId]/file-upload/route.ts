@@ -2,6 +2,7 @@ import { type NextRequest } from "next/server";
 import Papa from "papaparse";
 
 import { clientErrorMessage } from "@/lib/api/client-error";
+import { assertDatasetInProject } from "@/lib/actions/dataset/assert-in-project";
 import { handlerWithAudit } from "@/lib/audit";
 import { createDatapoints } from "@/lib/clickhouse/datapoints";
 import { generateSequentialUuidsV7 } from "@/lib/utils";
@@ -19,6 +20,8 @@ export const POST = handlerWithAudit(
     const params = await props.params;
     const projectId = params.projectId;
     const datasetId = params.datasetId;
+    // Outside the try, which would turn the 404 into a 500.
+    await assertDatasetInProject(projectId, datasetId);
 
     try {
       const formData = await req.formData();

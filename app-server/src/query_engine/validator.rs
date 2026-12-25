@@ -12,11 +12,11 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::ControlFlow;
 
 use sqlparser::ast::{
-    BinaryOperator, Cte, CteAsMaterialized, Expr, Function, FunctionArg, FunctionArgExpr,
-    FunctionArgumentList, FunctionArguments, Ident, InTarget, JoinOperator, ObjectName,
-    ObjectNamePart, OrderBy, OrderByExpr, OrderByKind, OrderByOptions, Query, Select, SelectItem,
-    SetExpr, Statement, TableAlias, TableFactor, TableFunctionArgs, TableWithJoins, Value,
-    ValueWithSpan, Visit, VisitMut, Visitor, VisitorMut,
+    AccessExpr, BinaryOperator, Cte, CteAsMaterialized, Expr, Function, FunctionArg,
+    FunctionArgExpr, FunctionArgumentList, FunctionArguments, Ident, InTarget, JoinOperator,
+    ObjectName, ObjectNamePart, OrderBy, OrderByExpr, OrderByKind, OrderByOptions, Query, Select,
+    SelectItem, SetExpr, Statement, TableAlias, TableFactor, TableFunctionArgs, TableWithJoins,
+    UnaryOperator, Value, ValueWithSpan, Visit, VisitMut, Visitor, VisitorMut,
 };
 use sqlparser::dialect::{ClickHouseDialect, Dialect};
 use sqlparser::keywords::Keyword;
@@ -150,6 +150,7 @@ fn blocked_functions() -> &'static HashSet<&'static str> {
             "urlcluster",
             "remote",
             "remotesecure",
+            "hascolumnintable",
             // S3 / cloud storage. The lakehouse readers (`iceberg*`, `deltaLake*`,
             // `hudi*`, `paimon*`) and `arrowFlight` are prefix-blocked instead —
             // each is a family of ~10 per-backend variants.
@@ -212,12 +213,6 @@ fn blocked_functions() -> &'static HashSet<&'static str> {
             "dicthas",
             "joinget",
             "joingetornull",
-            // Server / session info disclosure
-            "getsetting",
-            "currentdatabase",
-            "currentuser",
-            "hostname",
-            "getmacro",
             // Server memory layout disclosure
             "addresstoline",
             "addresstolinewithinlines",
@@ -228,6 +223,72 @@ fn blocked_functions() -> &'static HashSet<&'static str> {
         .collect()
     })
 }
+
+/// Functions that tell the caller about our server, its configuration or its session.
+/// Kept apart from `blocked_functions` because some are ordinary words (`version`,
+/// `user`): they are matched on calls only, so a CTE may still have such a name.
+/// Names are lowercased and include every alias (`system.functions.alias_to`, checked
+/// on 26.5) — re-derive the list from there when bumping ClickHouse.
+const SERVER_INFO_FUNCTIONS: &[&str] = &[
+    // Server identity and build
+    "version",
+    "revision",
+    "buildid",
+    "serveruuid",
+    "hostname",
+    "fqdn",
+    "fullhostname",
+    "displayname",
+    "uptime",
+    "zookeepersessionuptime",
+    "servertimezone",
+    "getoskernelversion",
+    "tcpport",
+    "getserverport",
+    "showcertificate",
+    "shardnum",
+    "shardcount",
+    "tid",
+    "filesystemavailable",
+    "filesystemcapacity",
+    "filesystemunreserved",
+    // Configuration
+    "getsetting",
+    "getsettingordefault",
+    "getserversetting",
+    "getmergetreesetting",
+    "getmacro",
+    "globalvariable",
+    "getmaxtablenamelengthfordatabase",
+    // User, roles and database
+    "user",
+    "currentuser",
+    "current_user",
+    "authuser",
+    "authenticateduser",
+    "currentroles",
+    "enabledroles",
+    "defaultroles",
+    "currentprofiles",
+    "enabledprofiles",
+    "defaultprofiles",
+    "database",
+    "schema",
+    "currentdatabase",
+    "current_database",
+    "currentschemas",
+    "current_schemas",
+    // Query and connection
+    "queryid",
+    "query_id",
+    "currentqueryid",
+    "current_query_id",
+    "initialqueryid",
+    "initial_query_id",
+    "connectionid",
+    "connection_id",
+    "getclienthttpheader",
+];
 
 /// Function-name prefixes that cover an entire family of dangerous functions
 /// whose typed/suffixed variants would otherwise slip past the exact-match set
@@ -264,6 +325,11 @@ fn is_blocked_function(name: &str) -> bool {
         || BLOCKED_FUNCTION_PREFIXES
             .iter()
             .any(|p| name.starts_with(p))
+}
+
+/// `is_blocked_function` for a name that is being called.
+fn is_blocked_call(name: &str) -> bool {
+    is_blocked_function(name) || SERVER_INFO_FUNCTIONS.contains(&name)
 }
 
 /// Scan an expression subtree for any blocked function call (used by the
@@ -1386,6 +1452,11 @@ impl QueryValidator {
             _ => return Err("Only SELECT statements are allowed".to_string()),
         }
 
+        // `WITH ... INSERT INTO ...` parses as a query whose body is the write.
+        if statement.visit(&mut WriteBodyScanner).is_break() {
+            return Err("Only SELECT statements are allowed".to_string());
+        }
+
         // Block dangerous functions / table functions that can access external
         // resources. They appear either as call expressions or as relation
         // names (table functions like remote / s3 / mysql).
@@ -1471,7 +1542,8 @@ fn is_in_function(name: &str) -> bool {
 
 /// The right operand of `x IN y` / `in(x, y)` when it is a single expression.
 /// ClickHouse reads a lone name there as a whole table (`x IN default.traces_agg`
-/// scans it unscoped) unless a column in scope has that name.
+/// scans it unscoped) unless a column in scope has that name, so the operand is checked
+/// against an allowlist ([`is_in_set`]).
 fn in_set_operand(expr: &Expr) -> Option<&Expr> {
     match expr {
         Expr::In {
@@ -1486,6 +1558,50 @@ fn in_set_operand(expr: &Expr) -> Option<&Expr> {
             _ => None,
         },
         _ => None,
+    }
+}
+
+const IN_FUNCTION_ARGUMENTS: &str = "The function form of IN takes a value and a set";
+
+/// `in(...)` called with anything but a value and a set expression (an aliased or
+/// named argument, a subquery in place of the list): the set can't be checked.
+fn is_malformed_in_function(expr: &Expr) -> bool {
+    matches!(expr, Expr::Function(f) if is_in_function(&relation_table_name(&f.name)))
+        && in_set_operand(expr).is_none()
+}
+
+/// Expressions ClickHouse evaluates as a set of values, never as a table name.
+fn is_in_set(set: &Expr) -> bool {
+    match deparen(set) {
+        Expr::Value(_)
+        | Expr::TypedString(_)
+        | Expr::Interval(_)
+        | Expr::Function(_)
+        | Expr::Cast { .. }
+        | Expr::Case { .. }
+        | Expr::Tuple(_)
+        | Expr::Array(_)
+        | Expr::Dictionary(_)
+        | Expr::Subquery(_)
+        | Expr::BinaryOp { .. } => true,
+        // A sign doesn't make a name an expression.
+        Expr::UnaryOp {
+            op: UnaryOperator::Plus,
+            expr,
+        } => is_in_set(expr),
+        Expr::UnaryOp { .. } => true,
+        // `f(x)[1]` is `arrayElement` and `t.1` is `tupleElement`; a chain of names alone
+        // could print as `db.table`.
+        Expr::CompoundFieldAccess { access_chain, .. } => {
+            access_chain.iter().any(|access| match access {
+                AccessExpr::Subscript(_) => true,
+                AccessExpr::Dot(field) => matches!(
+                    field,
+                    Expr::Value(v) if matches!(v.value, Value::Number(..))
+                ),
+            })
+        }
+        _ => false,
     }
 }
 
@@ -1776,6 +1892,30 @@ fn collect_array_join_operands(
     }
 }
 
+/// Breaks on a query, at any level, whose body is not a read.
+struct WriteBodyScanner;
+
+impl Visitor for WriteBodyScanner {
+    type Break = ();
+
+    fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
+        if is_read_body(&query.body) {
+            ControlFlow::Continue(())
+        } else {
+            ControlFlow::Break(())
+        }
+    }
+}
+
+/// `SetExpr::Query` bodies are visited as queries of their own.
+fn is_read_body(body: &SetExpr) -> bool {
+    match body {
+        SetExpr::Select(_) | SetExpr::Query(_) | SetExpr::Values(_) => true,
+        SetExpr::SetOperation { left, right, .. } => is_read_body(left) && is_read_body(right),
+        _ => false,
+    }
+}
+
 #[derive(Default)]
 struct BlockedScanner<'a> {
     blocked: Option<String>,
@@ -1794,7 +1934,7 @@ impl Visitor for BlockedScanner<'_> {
                 && self
                     .answer_keys
                     .is_some_and(|keys| signal::is_answer_lookup(f, keys));
-            if is_blocked_function(&name) && !answer_lookup {
+            if is_blocked_call(&name) && !answer_lookup {
                 self.blocked = Some(name);
                 return ControlFlow::Break(());
             }
@@ -1807,6 +1947,24 @@ impl Visitor for BlockedScanner<'_> {
         if is_blocked_function(&table) {
             self.blocked = Some(table);
             return ControlFlow::Break(());
+        }
+        ControlFlow::Continue(())
+    }
+
+    /// `ARRAY JOIN currentRoles() AS r` is a call, but parses as a relation.
+    fn pre_visit_table_factor(&mut self, table_factor: &TableFactor) -> ControlFlow<()> {
+        if let TableFactor::Table {
+            name,
+            args: Some(_),
+            ..
+        }
+        | TableFactor::Function { name, .. } = table_factor
+        {
+            let name = relation_table_name(name);
+            if is_blocked_call(&name) {
+                self.blocked = Some(name);
+                return ControlFlow::Break(());
+            }
         }
         ControlFlow::Continue(())
     }
@@ -1878,10 +2036,14 @@ impl Visitor for TableColumnChecker<'_> {
             self.error = Some("Identifier query parameters are not allowed".to_string());
             return ControlFlow::Break(());
         }
+        if is_malformed_in_function(expr) {
+            self.error = Some(IN_FUNCTION_ARGUMENTS.to_string());
+            return ControlFlow::Break(());
+        }
         if let Some(set) = in_set_operand(expr) {
             let names_cte = matches!(set, Expr::Identifier(ident)
                 if self.cte_names.contains(&ident.value.to_lowercase()));
-            if !names_cte && matches!(set, Expr::Identifier(_) | Expr::CompoundIdentifier(_)) {
+            if !names_cte && !is_in_set(set) {
                 self.error = Some(format!(
                     "IN must be followed by a list of values or a subquery, not the name '{set}'"
                 ));
@@ -2019,8 +2181,12 @@ impl Visitor for PostRewriteChecker<'_> {
     fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
         let renamed_cte =
             |set: &Expr| matches!(set, Expr::Identifier(i) if i.value.starts_with(CTE_PREFIX));
-        if let Some(set @ (Expr::Identifier(_) | Expr::CompoundIdentifier(_))) =
-            in_set_operand(expr)
+        if is_malformed_in_function(expr) {
+            self.error = Some(IN_FUNCTION_ARGUMENTS.to_string());
+            return ControlFlow::Break(());
+        }
+        if let Some(set) = in_set_operand(expr)
+            && !is_in_set(set)
             && !renamed_cte(set)
         {
             self.error = Some(format!(

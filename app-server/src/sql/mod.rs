@@ -125,23 +125,23 @@ impl ClickhouseReadonlyClient {
     /// takes values only via server-side `{name:Type}` parameters. The query id
     /// carries the tenant for the row policies boot puts on the read-only user
     /// (`frontend/lib/clickhouse/tenant-policies.ts`): unlike a setting, no SQL can change it.
+    /// `readonly = 2` allows reads only; `1` would reject our per-query settings.
     pub fn query(&self, project_id: Uuid, sql: &str) -> clickhouse::query::Query {
         self.0
             .query(&escape_bind_markers(sql))
             .with_setting("query_id", tenant_query_id(project_id))
+            .with_setting("readonly", "2")
     }
 
     /// This client, but ClickHouse cancels a query once its future is dropped, for a caller
     /// that drops queries it no longer needs (the SQL-analysis stream). ClickHouse does that
-    /// only with BOTH settings, `readonly` above 0 included; `2` still lets the per-query
-    /// settings through, `1` would reject them. Not the default: the check probes the client
+    /// only with `readonly` above 0 as well, which `query` sends. Not the default: the check probes the client
     /// socket on every progress callback, and actix-web never drops a plain request's handler.
     #[cfg_attr(not(feature = "signals"), allow(dead_code))]
     pub fn cancelled_on_drop(&self) -> Self {
         Self(
             self.0
                 .clone()
-                .with_setting("readonly", "2")
                 .with_setting("cancel_http_readonly_queries_on_client_close", "1"),
         )
     }

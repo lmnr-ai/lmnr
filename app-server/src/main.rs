@@ -513,7 +513,10 @@ fn main() -> anyhow::Result<()> {
         //    the validation in the SDK would require us to make it a String
         .with_validation(false)
         .with_setting("async_insert", "1")
-        .with_setting("wait_for_async_insert", "1");
+        .with_setting("wait_for_async_insert", "1")
+        // Client timestamps pick the partition, so an insert may span any number of them
+        // (e.g. imports of old traces).
+        .with_setting("throw_on_max_partitions_per_insert_block", "0");
 
     let clickhouse = match clickhouse_password {
         Ok(password) => clickhouse_client.with_password(password),
@@ -2210,18 +2213,22 @@ fn main() -> anyhow::Result<()> {
                     );
 
                     Server::builder()
-                        .add_service(
+                        .add_service(auth::grpc::RequireProjectKey::new(
                             TraceServiceServer::new(process_traces_service)
                                 .accept_compressed(tonic::codec::CompressionEncoding::Gzip)
                                 .send_compressed(tonic::codec::CompressionEncoding::Gzip)
                                 .max_decoding_message_size(grpc_payload_limit),
-                        )
-                        .add_service(
+                            db.clone(),
+                            cache.clone(),
+                        ))
+                        .add_service(auth::grpc::RequireProjectKey::new(
                             LogsServiceServer::new(process_logs_service)
                                 .accept_compressed(tonic::codec::CompressionEncoding::Gzip)
                                 .send_compressed(tonic::codec::CompressionEncoding::Gzip)
                                 .max_decoding_message_size(grpc_payload_limit),
-                        )
+                            db.clone(),
+                            cache.clone(),
+                        ))
                         .serve_with_shutdown(grpc_address, shutdown_for_grpc.cancelled_owned())
                         .await
                         .map_err(tonic_error_to_io_error)

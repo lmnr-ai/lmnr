@@ -2,10 +2,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-pub fn span_id_to_uuid(span_id: &[u8]) -> Uuid {
-    let mut padded_vec = vec![0; 8];
-    padded_vec.extend_from_slice(&span_id.to_vec());
-    Uuid::from_slice(&padded_vec).unwrap()
+/// An OTLP trace or span id as a UUID. OTLP says 16 bytes for a trace and 8 for a span,
+/// but protobuf doesn't enforce it and nothing of ours needs it, so any length is taken:
+/// a shorter id is left-padded with zeros, a longer one keeps its last 16 bytes.
+pub fn otel_id_to_uuid(id: &[u8]) -> Uuid {
+    let id = &id[id.len().saturating_sub(16)..];
+    let mut bytes = [0; 16];
+    bytes[16 - id.len()..].copy_from_slice(id);
+    Uuid::from_bytes(bytes)
 }
 
 #[cfg_attr(not(feature = "signals"), allow(dead_code))]
@@ -166,6 +170,20 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn otel_ids_of_any_length_become_uuids() {
+        let bytes: Vec<u8> = (1..=20).collect();
+        for (len, uuid) in [
+            (0, "00000000-0000-0000-0000-000000000000"),
+            (3, "00000000-0000-0000-0000-000000010203"),
+            (8, "00000000-0000-0000-0102-030405060708"),
+            (16, "01020304-0506-0708-090a-0b0c0d0e0f10"),
+            (20, "05060708-090a-0b0c-0d0e-0f1011121314"),
+        ] {
+            assert_eq!(otel_id_to_uuid(&bytes[..len]).to_string(), uuid);
+        }
+    }
 
     fn names() -> Vec<String> {
         vec!["agent.run".to_string(), "tool.call".to_string()]

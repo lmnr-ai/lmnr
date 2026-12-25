@@ -203,18 +203,20 @@ fn test_raw_sql_metric_rejects_subquery() {
 
 #[test]
 fn test_raw_sql_metric_rejects_blocked_functions() {
-    let q = QueryStructure {
-        table: "spans".to_string(),
-        metrics: vec![metric("raw", "url('http://evil.com')", Some("bad"))],
-        dimensions: vec!["name".to_string()],
-        filters: time_filters(),
-        time_range: None,
-        order_by: vec![],
-        limit: None,
-    };
+    for expr in ["url('http://evil.com')", "any(version())"] {
+        let q = QueryStructure {
+            table: "spans".to_string(),
+            metrics: vec![metric("raw", expr, Some("bad"))],
+            dimensions: vec!["name".to_string()],
+            filters: time_filters(),
+            time_range: None,
+            order_by: vec![],
+            limit: None,
+        };
 
-    let err = convert_json_to_sql(&q).unwrap_err();
-    assert!(err.contains("not allowed"), "got: {err}");
+        let err = convert_json_to_sql(&q).unwrap_err();
+        assert!(err.contains("not allowed"), "{expr} gave: {err}");
+    }
 }
 
 #[test]

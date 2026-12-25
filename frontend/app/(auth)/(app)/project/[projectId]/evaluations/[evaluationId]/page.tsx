@@ -4,6 +4,7 @@ import { notFound } from "next/navigation";
 
 import Evaluation from "@/components/evaluation/evaluation";
 import { getEvaluationDatasets, getEvaluationScoreNames } from "@/lib/actions/evaluation";
+import { requireProjectAccess } from "@/lib/authorization";
 import { db } from "@/lib/db/drizzle";
 import { datasetsV2, evaluations } from "@/lib/db/migrations/schema";
 import { type Evaluation as EvaluationType } from "@/lib/evaluation/types";
@@ -14,6 +15,7 @@ export const metadata: Metadata = {
 
 export default async function EvaluationPage(props: { params: Promise<{ projectId: string; evaluationId: string }> }) {
   const params = await props.params;
+  await requireProjectAccess(params.projectId);
 
   const evaluationInfo = await db.query.evaluations.findFirst({
     where: and(eq(evaluations.projectId, params.projectId), eq(evaluations.id, params.evaluationId)),
