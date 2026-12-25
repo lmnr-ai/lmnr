@@ -21,8 +21,9 @@ pub struct UploadTrajectoriesRequest {
     trajectories: Vec<Value>,
 }
 
-/// `POST /v1/cli/trajectories`. Answers 200 with one result per trajectory, in
-/// order: a bad or already stored one doesn't fail the request.
+/// `POST /v1/cli/trajectories`. Answers 200 with a result per trajectory, whose
+/// `index` is its position in the request: a bad or already stored one doesn't
+/// fail the request.
 #[post("")]
 pub async fn upload(
     auth: CliProjectAuth,

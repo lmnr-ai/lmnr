@@ -25,6 +25,9 @@ use crate::{
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct TrajectoryResult {
+    /// Position of the uploaded document this is about. One document gives one
+    /// result today; an ATIF v2 file can hold several trajectories.
+    pub index: usize,
     /// The document's own `trajectory_id`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trajectory_id: Option<String>,
@@ -62,7 +65,7 @@ pub enum Outcome {
     },
 }
 
-/// Stores each document as a trace. Results are in the documents' order; one
+/// Stores each document as a trace. Results name their document by index; one
 /// that can't be stored doesn't stop the others.
 pub async fn upload_trajectories(
     ingest: &IngestContext,
@@ -82,7 +85,7 @@ pub async fn upload_trajectories(
     .await?;
 
     let mut results = Vec::with_capacity(documents.len());
-    for document in documents {
+    for (index, document) in documents.into_iter().enumerate() {
         let trajectory_id = document
             .get("trajectory_id")
             .and_then(Value::as_str)
@@ -96,6 +99,7 @@ pub async fn upload_trajectories(
                 }
             });
         results.push(TrajectoryResult {
+            index,
             trajectory_id,
             outcome,
         });

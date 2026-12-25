@@ -11,18 +11,14 @@ const MAX_ID_BYTES: usize = 256;
 
 /// Why a document can't be converted, for the uploader. Never quotes content.
 pub fn validate(document: &Value) -> Result<(), String> {
-    if !document.is_object() {
-        return Err("the trajectory must be a JSON object".to_string());
-    }
-    let is_v2 = |version: &str| version.starts_with("ATIF-v2");
-    // A v2 file is NDJSON; its records carry a `type`, the first one the version.
-    if document.get("type").is_some_and(Value::is_string) && document.get("steps").is_none()
-        || reader::text(document, "schema_version").is_some_and(is_v2)
-    {
+    if is_v2(document) {
         return Err(
             "ATIF v2 is not supported yet; convert it with `atif convert <file> --to atif@1.8`"
                 .to_string(),
         );
+    }
+    if !document.is_object() {
+        return Err("the trajectory must be a JSON object".to_string());
     }
     match document.get("schema_version") {
         // Harbor's own model defaults a missing version.
@@ -34,6 +30,29 @@ pub fn validate(document: &Value) -> Result<(), String> {
         }
     }
     validate_steps(document)
+}
+
+/// A v2 file is NDJSON, so it may arrive as its text, as an array of its
+/// records, or as its first record alone. That one is a `meta` record with the
+/// version, or an `event` in a stream without a header.
+fn is_v2(document: &Value) -> bool {
+    let starts_v2 = |record: &Value| {
+        matches!(reader::text(record, "type"), Some("meta" | "event"))
+            && record.get("steps").is_none()
+    };
+    match document {
+        Value::String(text) => text
+            .lines()
+            .next()
+            .and_then(|line| serde_json::from_str(line).ok())
+            .is_some_and(|record| starts_v2(&record)),
+        Value::Array(records) => records.first().is_some_and(starts_v2),
+        _ => {
+            starts_v2(document)
+                || reader::text(document, "schema_version")
+                    .is_some_and(|version| version.starts_with("ATIF-v2"))
+        }
+    }
 }
 
 fn validate_steps(document: &Value) -> Result<(), String> {

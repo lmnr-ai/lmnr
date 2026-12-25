@@ -5,6 +5,7 @@ use uuid::Uuid;
 use super::{
     convert::{ConvertOptions, ConvertedTrajectory, convert_trajectory},
     document,
+    upload::{Outcome, TrajectoryResult},
 };
 use crate::{
     db::spans::{Span, SpanType},
@@ -198,10 +199,17 @@ fn unreadable_documents_say_why() {
     for v2 in [
         json!({"type": "meta", "meta": {"schema_version": "ATIF-v2.0", "document_type": "trajectories"}}),
         json!({"schema_version": "ATIF-v2.0", "steps": [{"source": "user"}]}),
+        json!(
+            "{\"type\":\"meta\",\"meta\":{\"schema_version\":\"ATIF-v2.0\"}}\n{\"type\":\"step\"}\n"
+        ),
+        json!([{"type": "meta", "meta": {"schema_version": "ATIF-v2.0"}}, {"type": "step"}]),
+        json!([{"type": "event", "event": {}}]),
     ] {
         assert!(error(v2).contains("atif@1.8"));
     }
-    assert!(error(json!([])).contains("JSON object"));
+    for other in [json!([]), json!("not json"), json!("{}"), json!(null)] {
+        assert!(error(other).contains("JSON object"));
+    }
     assert!(error(json!({"schema_version": "OTLP", "steps": []})).contains("ATIF-v1.x"));
     assert!(error(json!({"agent": {}})).contains("steps"));
     assert!(error(trajectory(json!([]))).contains("no steps"));
@@ -245,4 +253,19 @@ fn only_exported_files_name_a_live_trace() {
     assert_eq!(document::exported_trace_ids(&document), [id]);
     document["extra"]["lmnr"]["spec_version"] = json!("0.2.0");
     assert!(document::exported_trace_ids(&document).is_empty());
+}
+
+#[test]
+fn a_result_names_its_document_by_index() {
+    let result = TrajectoryResult {
+        index: 2,
+        trajectory_id: Some("t".to_string()),
+        outcome: Outcome::AlreadyPresent {
+            trace_id: Uuid::nil(),
+        },
+    };
+    assert_eq!(
+        serde_json::to_value(result).unwrap(),
+        json!({"index": 2, "trajectoryId": "t", "status": "already_present", "traceId": Uuid::nil()})
+    );
 }
