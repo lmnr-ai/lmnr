@@ -7,6 +7,7 @@
 //! `sink.rs`, which writes converted traces through normal ingestion. Design
 //! notes: `docs/internal/trace-imports.md`.
 
+pub mod atif;
 pub mod attributes;
 pub mod braintrust;
 pub mod db;

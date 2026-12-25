@@ -36,3 +36,14 @@ pub const ESTIMATE_SAMPLE_TRACES: NumEnv<usize> =
 /// import's data usage.
 pub const MAX_SPANS_PER_TRACE: NumEnv<usize> =
     NumEnv::new("TRACE_IMPORT_MAX_SPANS_PER_TRACE", 10_000);
+
+/// Max body of a trajectory upload. A finished trajectory arrives in one
+/// request, so it gets more room than `HTTP_PAYLOAD_LIMIT`. Default 25 MB.
+pub const TRAJECTORY_PAYLOAD_LIMIT: NumEnv<usize> =
+    NumEnv::new("TRAJECTORY_PAYLOAD_LIMIT", 26_214_400);
+
+/// Most input an uploaded trajectory's LLM calls may add up to. Each call's
+/// input repeats the history before it, and may go over the queue in full, so a
+/// small file can cost a lot of traffic and Redis lookups. Default 256 MB.
+pub const MAX_EXPANDED_TRAJECTORY_BYTES: NumEnv<u64> =
+    NumEnv::new("TRAJECTORY_MAX_EXPANDED_BYTES", 268_435_456);

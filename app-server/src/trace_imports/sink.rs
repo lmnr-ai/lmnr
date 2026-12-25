@@ -4,8 +4,9 @@
 
 use std::sync::Arc;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, Utc};
+use serde_json::Value;
 use uuid::Uuid;
 
 use super::{IMPORT_ID_ATTRIBUTE, trace::ImportedTrace};
@@ -19,6 +20,10 @@ use crate::{
     },
     traces::producer::publish_span_messages,
 };
+
+/// Most a batch of [`write_spans`] holds, whatever the queue accepts: each is in
+/// memory at once.
+const MAX_LAZY_BATCH_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct IngestContext {
@@ -84,6 +89,66 @@ pub async fn write_trace(
     })
 }
 
+/// A write that stopped part-way.
+#[derive(thiserror::Error, Debug)]
+#[error("{source}")]
+pub struct WriteError {
+    /// Whether any span may have been ingested before the failure. Without one
+    /// the trace can safely be written again.
+    pub partly_stored: bool,
+    source: anyhow::Error,
+}
+
+/// [`write_trace`] for a converter that builds spans one by one: they are
+/// consumed a batch at a time, so a trace whose LLM spans repeat the whole
+/// history doesn't have to fit in memory. Returns the number of spans written.
+pub async fn write_spans(
+    ctx: &IngestContext,
+    project_id: Uuid,
+    import_id: Uuid,
+    spans: impl Iterator<Item = Span>,
+) -> Result<usize, WriteError> {
+    let messages = spans.filter(Span::should_save).map(|mut span| {
+        span.attributes.raw_attributes.insert(
+            IMPORT_ID_ATTRIBUTE.to_string(),
+            Value::String(import_id.to_string()),
+        );
+        RabbitMqSpanMessage {
+            span,
+            ..Default::default()
+        }
+    });
+    // More headroom than `write_trace`: these spans are mostly LLM inputs, which
+    // the producer turns into hashes plus content escaped once more.
+    let budget = (mq_max_payload() / 4).min(MAX_LAZY_BATCH_BYTES);
+    let mut written = 0;
+    for batch in batches(messages, budget) {
+        let batch_len = batch.len();
+        let published = publish_span_messages(
+            batch,
+            project_id,
+            ctx.queue.clone(),
+            ctx.db.clone(),
+            ctx.cache.clone(),
+            ctx.spans_stream_publisher.clone(),
+        )
+        .await;
+        let source = match published {
+            Ok(0) => {
+                written += batch_len;
+                continue;
+            }
+            Ok(_) => anyhow!("A span is larger than the ingestion queue accepts"),
+            Err(e) => e,
+        };
+        return Err(WriteError {
+            partly_stored: written > 0,
+            source,
+        });
+    }
+    Ok(written)
+}
+
 fn import_marker(import_id: Uuid) -> KeyValue {
     KeyValue {
         key: IMPORT_ID_ATTRIBUTE.to_string(),
@@ -96,24 +161,32 @@ fn import_marker(import_id: Uuid) -> KeyValue {
 /// Groups messages so each batch serializes under `budget` bytes; the
 /// headroom left below the queue's limit covers the dedup verdicts the
 /// producer adds. A message over budget on its own goes alone, and the
-/// producer rejects it.
-fn batches(messages: Vec<RabbitMqSpanMessage>, budget: usize) -> Vec<Vec<RabbitMqSpanMessage>> {
-    let mut batches: Vec<Vec<RabbitMqSpanMessage>> = Vec::new();
-    let mut current: Vec<RabbitMqSpanMessage> = Vec::new();
-    let mut current_bytes = 0;
-    for message in messages {
-        let bytes = serde_json::to_vec(&message).map(|v| v.len()).unwrap_or(0);
-        if !current.is_empty() && current_bytes + bytes > budget {
-            batches.push(std::mem::take(&mut current));
-            current_bytes = 0;
+/// producer rejects it if it is over the queue's limit too. Lazy: takes one
+/// message more than the batch it returns.
+fn batches(
+    messages: impl IntoIterator<Item = RabbitMqSpanMessage>,
+    budget: usize,
+) -> impl Iterator<Item = Vec<RabbitMqSpanMessage>> {
+    let mut messages = messages.into_iter();
+    // The message that didn't fit the previous batch.
+    let mut held: Option<(RabbitMqSpanMessage, usize)> = None;
+    std::iter::from_fn(move || {
+        let mut batch = Vec::new();
+        let mut batch_bytes = 0;
+        while let Some((message, bytes)) = held.take().or_else(|| {
+            let message = messages.next()?;
+            let bytes = serde_json::to_vec(&message).map_or(0, |v| v.len());
+            Some((message, bytes))
+        }) {
+            if !batch.is_empty() && batch_bytes + bytes > budget {
+                held = Some((message, bytes));
+                break;
+            }
+            batch_bytes += bytes;
+            batch.push(message);
         }
-        current_bytes += bytes;
-        current.push(message);
-    }
-    if !current.is_empty() {
-        batches.push(current);
-    }
-    batches
+        (!batch.is_empty()).then_some(batch)
+    })
 }
 
 #[cfg(test)]
@@ -138,8 +211,7 @@ mod tests {
     fn splits_at_the_budget() {
         let budget = size(100) * 2;
         let sizes: Vec<usize> = batches(vec![message(100); 5], budget)
-            .iter()
-            .map(Vec::len)
+            .map(|batch| batch.len())
             .collect();
         assert_eq!(sizes, vec![2, 2, 1]);
     }
@@ -148,9 +220,21 @@ mod tests {
     fn an_oversized_message_goes_alone() {
         let budget = size(100) * 2;
         let sizes: Vec<usize> = batches(vec![message(100), message(10_000), message(100)], budget)
-            .iter()
-            .map(Vec::len)
+            .map(|batch| batch.len())
             .collect();
         assert_eq!(sizes, vec![1, 1, 1]);
+    }
+
+    #[test]
+    fn batches_take_messages_as_they_are_needed() {
+        let taken = std::cell::Cell::new(0);
+        let messages = (0..5).map(|_| {
+            taken.set(taken.get() + 1);
+            message(100)
+        });
+        let mut batches = batches(messages, size(100) * 2);
+        assert_eq!(batches.next().unwrap().len(), 2);
+        assert_eq!(taken.get(), 3);
+        assert_eq!(batches.map(|batch| batch.len()).sum::<usize>(), 3);
     }
 }

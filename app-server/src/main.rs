@@ -250,6 +250,8 @@ fn main() -> anyhow::Result<()> {
 
     log::info!("HTTP payload limit: {}", http_payload_limit);
 
+    let trajectory_payload_limit = env::trace_imports::TRAJECTORY_PAYLOAD_LIMIT.get();
+
     let grpc_payload_limit: usize = env::server::GRPC_PAYLOAD_LIMIT.get();
 
     log::info!("GRPC payload limit: {}", grpc_payload_limit);
@@ -1904,6 +1906,13 @@ fn main() -> anyhow::Result<()> {
                                 scope
                             })
                             .service(web::scope("/tag").service(api::v1::cli::tag::tag_trace))
+                            .service(
+                                web::scope("/trajectories")
+                                    .app_data(
+                                        JsonConfig::default().limit(trajectory_payload_limit),
+                                    )
+                                    .service(api::v1::cli::trajectories::upload),
+                            )
                             .service(api::v1::cli::datasets::create_dataset)
                             .service(api::v1::cli::datasets::get_datasets)
                             .service(api::v1::cli::datasets::get_datapoints)

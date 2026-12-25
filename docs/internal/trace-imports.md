@@ -12,6 +12,7 @@ Copies a project's existing traces out of another observability tool into Lamina
   - `POST /{id}/cancel`.
 - Body: `{ source, credentials, config?, startTime?, maxTraces? }`. `credentials` and `config` are the connector's to parse; a missing or null one arrives as `{}`. `startTime` defaults to 7 days ago.
 - There is no `/v1` (project API key) surface yet.
+- Uploaded ATIF trajectories have their own surface, see [ATIF trajectories](#atif-trajectories-trace_importsatif).
 
 ## Connector vs. shared pipeline
 
@@ -164,3 +165,28 @@ Both handlers are idempotent and rely on RabbitMQ for delivery: a handler acks o
 - A parent outside the trace (an app root under another service's span) is dropped. A backfilled trace's `t-<traceId>` root adopts any parentless observation, and ends with the trace's last span instead of being marked incomplete. An unfinished observation ends at its start, with `langfuse.observation.incomplete`.
 - **Parity test.** `langfuse/testdata/generate.py` (run in `lmnr-python` with `uv run`, against a Langfuse v4) records scenarios with the Langfuse SDK (the bridge's recorded LLM payloads, decorators, metadata keys, every observation type), sends them to Langfuse and reads them back from the v2 API. It stores those observations with the spans the bridge builds from the same exported spans. `imports_match_the_python_bridge` compares Laminar's attributes (`lmnr.*`, `gen_ai.*`, `llm.*`) per span, association properties per trace, times to the millisecond, and skips costs the bridge didn't see.
 - Not mapped: Langfuse scores, media references (`@@@langfuseMedia:...@@@` stay as text), and the trace name.
+
+## ATIF trajectories (`trace_imports/atif/`)
+
+Converts [ATIF](https://docs.harborframework.com/agents/atif) v1.x files (Harbor's trajectory format), with Laminar's lmnr-atif fields, into traces. The caller sends the documents, so there is no `TraceSource`, `Discover` or `Copy`.
+
+- **Surface:** `POST /v1/cli/trajectories` (CLI user token, `x-lmnr-project-id`), body `{ "trajectories": [<raw ATIF document>, ...] }`.
+  - Answers 200 with one result per document: `{ index, trajectoryId?, status, ... }`. `index` is the document's position in the request. Clients must match on it, not on order: one ATIF v2 file can hold several root trajectories, so a document may later give several results. `status` is `imported` (`traceId`, `spanCount`), `already_present` (`traceId`), `in_progress` (`traceId`; another upload is storing it right now and may still fail, so ask again), `invalid` (`error`, sending it again won't help) or `failed` (`error`).
+  - The body limit is `TRAJECTORY_PAYLOAD_LIMIT` (25 MB), not `HTTP_PAYLOAD_LIMIT`. A proxy in front has its own.
+- `atif::upload::upload_trajectories` takes a project and documents and knows nothing of HTTP. Other surfaces (`/v1`, `/api/v1`) should call it.
+- **A trajectory is stored once per project and never changed.**
+  - Identity (`document::identity`) is `trajectory_id`, else a hash of the canonical content. **Never `session_id`**: ATIF lets continuations and sibling runs share one, and several Harbor agents write a constant (`"unknown"`, `"copilot-cli"`), so distinct runs would be dropped as copies. So a file without a `trajectory_id` that grew since its last upload becomes a second trace.
+  - The trace id is a UUIDv5 of project and identity. It is never one of the file's own `trace_ids`: a live trace may hold that one, and spans would double.
+  - An lmnr-atif file with `exported: true` whose trace is in the project is `already_present` with that live trace.
+  - The claim is a `trace_import_items` row (`source_trace_id` = the identity) under a `trace_imports` row per request, `source = 'atif'`. It uses the same unique index as imports, and the sweep covers a replica that dies half-way. A failure before anything was published releases the claim; one after keeps it, and later uploads answer `failed`. So does a replica that dies between publishing and `mark_item_copied`, although the trace is whole.
+- Spans carry `lmnr.import.id` like any import. The root's trace metadata has `atif_trajectory_id` and `atif_session_id`.
+
+### Conversion
+
+- `reader.rs` ports the SDKs' `trajectory/reader.py`, `convert.rs` the Harbor plugin's converter (`integrations/harbor/trajectory.py`). Nothing checks that they agree, so when the spec or the plugin changes, port the change by hand.
+- Beyond the plugin: compaction steps with `context_management.boundary = "replace"` restart the history (the system prompt stays: lmnr-atif treats it as configuration), subagents referenced outside a tool call or not at all are kept, and each embedded trajectory converts once, so refs can't cycle.
+- `step_id` is only stored (`atif.step_id`). Position in `steps` is what counts, so files numbered from 0 convert the same, though ATIF requires 1.
+- Plain ATIF's `session_id` does not set the Laminar session, for the same reason it isn't the identity. lmnr-atif's does, unless it is the trace id.
+- Files next to the trajectory (images, `trajectory_path` subagents, `continued_trajectory_ref`) never reach us. They are left as mentions or `atif.*` attributes.
+- **LLM inputs are quadratic in the trajectory's length**, so `ConvertedTrajectory` keeps each call's input as a range over shared messages and `spans` builds them one at a time. `sink::write_spans` consumes that lazily, a batch at a time. The producer dedups only against Redis, which the consumer stamps after its flush, so an upload can send its history over the queue once per call (a 1.2 MB file with 200 calls: about 150 MB) and look up every message of every call in Redis. `TRAJECTORY_MAX_EXPANDED_BYTES` (256 MB) bounds the summed inputs. Sharing content between the spans of one queue message would lift that, but means changing `traces/producer.rs` and `traces/dedup/`.
+- **ATIF v2** (NDJSON, released 2026-12-18, Harbor's default from 2027-04-01) is refused with a hint to `atif convert --to atif@1.8`. It is a different schema (`content`, `actions`, sibling trajectories by `parent_trajectory_id`), so it needs its own reader. No version field in the request: every ATIF file states its own version. A v2 file can later be accepted as a string entry holding its text.
