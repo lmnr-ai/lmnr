@@ -1,9 +1,9 @@
 import { z } from "zod/v4";
 
 import { checkUserWorkspaceRole } from "@/lib/actions/workspace/utils";
-import { callAppServer } from "@/lib/api/backend";
 import { type WorkspaceRole } from "@/lib/workspaces/types";
 
+import { callLlmProfiles } from "./app-server";
 import { LLM_PROFILE_PROVIDERS } from "./schema";
 
 const MEMBER_ROLES: WorkspaceRole[] = ["member", "admin", "owner"];
@@ -29,7 +29,7 @@ export async function testLlmProfile(input: TestLlmProfileInput): Promise<TestLl
   const { workspaceId, profileId, profile, secrets, model } = TestLlmProfileSchema.parse(input);
   await checkUserWorkspaceRole({ workspaceId, roles: MEMBER_ROLES });
 
-  return callAppServer<TestLlmProfileResult>(`/workspaces/${workspaceId}/llm-profiles/test`, {
+  return callLlmProfiles<TestLlmProfileResult>(`/workspaces/${workspaceId}/llm-profiles/test`, {
     method: "POST",
     body: { profileId, provider: profile.provider, config: profile.config, secrets, model },
   });

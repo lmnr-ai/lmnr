@@ -1,6 +1,7 @@
 import { type NextRequest } from "next/server";
 import Papa from "papaparse";
 
+import { clientErrorMessage } from "@/lib/api/client-error";
 import { assertDatasetInProject } from "@/lib/actions/dataset/assert-in-project";
 import { handlerWithAudit } from "@/lib/audit";
 import { createDatapoints } from "@/lib/clickhouse/datapoints";
@@ -140,10 +141,7 @@ export const POST = handlerWithAudit(
       });
     } catch (error) {
       console.error("Error uploading file:", error);
-      return Response.json(
-        { error: error instanceof Error ? error.message : "Internal server error" },
-        { status: 500 }
-      );
+      return Response.json({ error: clientErrorMessage(error) }, { status: 500 });
     }
   }
 );

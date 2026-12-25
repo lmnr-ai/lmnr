@@ -2,6 +2,7 @@ import { type NextRequest } from "next/server";
 import { prettifyError, ZodError } from "zod/v4";
 
 import { jsonToSql } from "@/lib/actions/sql";
+import { clientErrorMessage } from "@/lib/api/client-error";
 import { handlerNoAudit } from "@/lib/audit";
 
 export const POST = handlerNoAudit(
@@ -20,7 +21,7 @@ export const POST = handlerNoAudit(
       }
 
       return Response.json(
-        { success: false, error: error instanceof Error ? error.message : "Failed to convert JSON to SQL." },
+        { success: false, error: clientErrorMessage(error, "Failed to convert JSON to SQL.") },
         { status: 500 }
       );
     }

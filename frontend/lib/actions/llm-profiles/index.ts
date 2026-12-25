@@ -3,11 +3,11 @@ import { asc, count, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod/v4";
 
 import { checkUserWorkspaceRole } from "@/lib/actions/workspace/utils";
-import { callAppServer } from "@/lib/api/backend";
 import { db } from "@/lib/db/drizzle";
 import { llmFeatureRoutes, llmProfileModels, llmProfiles, projects, signals } from "@/lib/db/migrations/schema";
 import { type WorkspaceRole } from "@/lib/workspaces/types";
 
+import { callLlmProfiles } from "./app-server";
 import {
   type ListedLlmProfile,
   LLM_PROFILE_PROVIDERS,
@@ -181,7 +181,7 @@ function toAppServerBody({ name, profile, secrets, models }: z.infer<typeof Draf
 export async function createLlmProfile(input: CreateLlmProfileInput): Promise<LlmProfile> {
   const { workspaceId, ...draft } = CreateLlmProfileSchema.parse(input);
   await checkUserWorkspaceRole({ workspaceId, roles: MEMBER_ROLES });
-  return callAppServer<LlmProfile>(`/workspaces/${workspaceId}/llm-profiles`, {
+  return callLlmProfiles<LlmProfile>(`/workspaces/${workspaceId}/llm-profiles`, {
     method: "POST",
     body: toAppServerBody(draft),
   });
@@ -190,7 +190,7 @@ export async function createLlmProfile(input: CreateLlmProfileInput): Promise<Ll
 export async function updateLlmProfile(input: UpdateLlmProfileInput): Promise<LlmProfile> {
   const { workspaceId, profileId, ...draft } = UpdateLlmProfileSchema.parse(input);
   await checkUserWorkspaceRole({ workspaceId, roles: MEMBER_ROLES });
-  return callAppServer<LlmProfile>(`/workspaces/${workspaceId}/llm-profiles/${profileId}`, {
+  return callLlmProfiles<LlmProfile>(`/workspaces/${workspaceId}/llm-profiles/${profileId}`, {
     method: "PATCH",
     body: toAppServerBody(draft),
   });
@@ -199,5 +199,5 @@ export async function updateLlmProfile(input: UpdateLlmProfileInput): Promise<Ll
 export async function deleteLlmProfile(input: z.infer<typeof DeleteLlmProfileSchema>): Promise<LlmProfile> {
   const { workspaceId, profileId } = DeleteLlmProfileSchema.parse(input);
   await checkUserWorkspaceRole({ workspaceId, roles: MEMBER_ROLES });
-  return callAppServer<LlmProfile>(`/workspaces/${workspaceId}/llm-profiles/${profileId}`, { method: "DELETE" });
+  return callLlmProfiles<LlmProfile>(`/workspaces/${workspaceId}/llm-profiles/${profileId}`, { method: "DELETE" });
 }

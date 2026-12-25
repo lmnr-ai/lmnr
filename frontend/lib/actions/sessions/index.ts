@@ -71,11 +71,10 @@ export async function getSessions(input: z.infer<typeof GetSessionsSchema>): Pro
     customColumns,
   });
 
-  const items = await executeQuery<Omit<SessionRow, "subRows">>({
-    query: mainQuery,
-    parameters: mainParams,
-    projectId,
-  });
+  const items = await executeQuery<Omit<SessionRow, "subRows">>(
+    { query: mainQuery, parameters: mainParams, projectId },
+    { userSql: customColumns.length > 0 }
+  );
 
   const sessionItems = items.map((item) => ({ ...item, subRows: [] }));
 

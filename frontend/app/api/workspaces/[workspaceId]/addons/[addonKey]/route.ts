@@ -1,4 +1,5 @@
 import { addAddon, isAddonActive, removeAddon, resolveAndValidate } from "@/lib/actions/checkout/addons";
+import { clientErrorMessage } from "@/lib/api/client-error";
 import { handlerWithAudit } from "@/lib/audit";
 
 type Params = { workspaceId: string; addonKey: string };
@@ -31,7 +32,7 @@ export const POST = handlerWithAudit<Params>(
       await addAddon(workspaceId, addonKey);
       return Response.json({ success: true });
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Failed to add addon";
+      const message = clientErrorMessage(error, "Failed to add addon");
       return Response.json({ error: message }, { status: 400 });
     }
   }
@@ -65,7 +66,7 @@ export const DELETE = handlerWithAudit<Params>(
       await removeAddon(workspaceId, addonKey);
       return Response.json({ success: true });
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Failed to remove addon";
+      const message = clientErrorMessage(error, "Failed to remove addon");
       return Response.json({ error: message }, { status: 400 });
     }
   }

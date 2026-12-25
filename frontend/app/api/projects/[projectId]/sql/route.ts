@@ -16,7 +16,7 @@ export const POST = handlerWithAudit<{ projectId: string }>(
       return runAnalysisQuery({ ...body, projectId });
     }
 
-    const { rows, tables } = await executeQueryWithTables({ ...body, projectId });
+    const { rows, tables } = await executeQueryWithTables({ ...body, projectId }, { userSql: true });
     audit.set({ metadata: { query: body?.query, tables } });
 
     return Response.json(rows);

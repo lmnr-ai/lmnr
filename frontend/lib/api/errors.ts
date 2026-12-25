@@ -13,6 +13,14 @@ export class ApiError extends Error {
   }
 }
 
+/** App-server failed (5xx). Its text is for our logs, not for clients: `clientErrorMessage` hides it. */
+export class UpstreamError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "UpstreamError";
+  }
+}
+
 /** A scoped resource doesn't exist (404), as opposed to a server error. */
 export class NotFoundError extends ApiError {
   constructor(message = "Not found") {
