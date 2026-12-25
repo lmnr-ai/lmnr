@@ -1,6 +1,7 @@
 import { and, asc, eq } from "drizzle-orm";
 import { z } from "zod/v4";
 
+import { assertDatasetInProject } from "@/lib/actions/dataset/assert-in-project";
 import { db } from "@/lib/db/drizzle";
 import { datasetParquets, datasets } from "@/lib/db/migrations/schema";
 import { getExportsMetadataByPath, streamExportDataByPath } from "@/lib/s3";
@@ -54,6 +55,8 @@ export const startParquetExportJob = async (
   if (!process.env.DATASET_EXPORT_WORKER_URL || !process.env.DATASET_EXPORT_SECRET_KEY) {
     throw new Error("DATASET_EXPORT_WORKER_URL or DATASET_EXPORT_SECRET_KEY is not set");
   }
+
+  await assertDatasetInProject(projectId, datasetId);
 
   const response = await fetch(`${process.env.DATASET_EXPORT_WORKER_URL}`, {
     method: "POST",

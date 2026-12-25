@@ -2,9 +2,11 @@ import { redirect } from "next/navigation";
 
 import { findChartDashboardId } from "@/lib/actions/dashboard";
 import { getDashboard, getOrCreateDefaultDashboard } from "@/lib/actions/dashboard/dashboards";
+import { requireProjectAccess } from "@/lib/authorization";
 
 export default async function DashboardPage(props: { params: Promise<{ projectId: string; dashboardId: string }> }) {
   const { projectId, dashboardId } = await props.params;
+  await requireProjectAccess(projectId);
 
   const dashboard = await getDashboard({ projectId, dashboardId });
 
