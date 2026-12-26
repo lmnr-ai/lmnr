@@ -12,6 +12,20 @@ use serde_json::{Map, Value};
 /// The lmnr-atif `major.minor` this reads. While the major is 0, a different
 /// minor is a breaking change (§2).
 const SPEC_VERSION: (u64, u64) = (0, 1);
+pub const SPEC_VERSION_TEXT: &str = "0.1.1";
+/// In a trajectory's lmnr-atif fields: they were filled from ATIF v2's core
+/// fields ([`super::v2`]), so no Laminar SDK wrote the file.
+pub const CORE_ONLY: &str = "core_only";
+/// On an embedded trajectory: it goes on from its parent's history, up to the
+/// step with this `step_id`. Only [`super::v2`] writes it.
+pub const INHERITS_BEFORE_STEP: &str = "inherits_before_step";
+/// On an agent step whose reasoning, text and tool calls don't come in that
+/// order: all of them as the model gave them, a call as `{type: "tool_call",
+/// tool_call_id}`. Only [`super::v2`] writes it.
+pub const ORDERED_CONTENT: &str = "ordered_content";
+/// On a tool call that called a model itself: that call, with the fields of an
+/// agent step. Only [`super::v2`] writes it.
+pub const LLM_CALL: &str = "llm_call";
 /// The oldest ATIF minor the extension can live in.
 const MIN_ATIF_MINOR: u64 = 7;
 
@@ -73,10 +87,10 @@ impl<'a> Extension<'a> {
         };
         let atif_ok = match trajectory.get("schema_version") {
             None | Some(Value::Null) => true,
-            Some(version) => version
-                .as_str()
-                .and_then(atif_v1_minor)
-                .is_some_and(|minor| minor >= MIN_ATIF_MINOR),
+            Some(version) => version.as_str().is_some_and(|version| {
+                version.starts_with("ATIF-v2.")
+                    || atif_v1_minor(version).is_some_and(|minor| minor >= MIN_ATIF_MINOR)
+            }),
         };
         (compatible && atif_ok).then_some(Self {
             fields: fields.unwrap_or(&Value::Null),
@@ -86,6 +100,10 @@ impl<'a> Extension<'a> {
 
     pub fn fields(&self) -> &'a Value {
         self.fields
+    }
+
+    pub fn is_core_only(&self) -> bool {
+        self.fields.get(CORE_ONLY) == Some(&Value::Bool(true))
     }
 
     /// A step's `extra.lmnr.<key>` override, following a `{"$ref": key}` into
@@ -119,11 +137,13 @@ pub fn source(step: &Value) -> &str {
 }
 
 /// `system` steps before the first `user` or `agent` step: the system prompt
-/// (§6.3).
+/// (§6.3). One that changes the context is part of the history instead.
 pub fn leading_system_count(steps: &[Value]) -> usize {
     steps
         .iter()
-        .take_while(|step| source(step) == "system")
+        .take_while(|step| {
+            source(step) == "system" && step.pointer("/extra/context_management").is_none()
+        })
         .count()
 }
 
@@ -224,9 +244,8 @@ pub fn usage<'a>(
         })
 }
 
-/// What a context-replacing system step leaves the agent with, `None` for any
-/// other step. ATIF v1.7 §VII: the observation's content replaces everything
-/// before it.
+/// Whether the step's observation replaces everything before it. ATIF v1.7
+/// §VII: only a system step can.
 pub fn replaces_context(step: &Value) -> bool {
     source(step) == "system"
         && step

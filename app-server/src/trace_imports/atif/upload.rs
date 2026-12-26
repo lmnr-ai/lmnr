@@ -10,7 +10,8 @@ use uuid::Uuid;
 use super::{
     SOURCE_KIND,
     convert::{ConvertOptions, ConvertedTrajectory, convert_trajectory},
-    document,
+    document::{self, Document},
+    reader,
 };
 use crate::{
     ch::traces_agg::trace_exists,
@@ -25,8 +26,8 @@ use crate::{
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct TrajectoryResult {
-    /// Position of the uploaded document this is about. One document gives one
-    /// result today; an ATIF v2 file can hold several trajectories.
+    /// Position of the uploaded document this is about. An ATIF v2 file gives a
+    /// result per root trajectory.
     pub index: usize,
     /// The document's own `trajectory_id`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -65,8 +66,8 @@ pub enum Outcome {
     },
 }
 
-/// Stores each document as a trace. Results name their document by index; one
-/// that can't be stored doesn't stop the others.
+/// Stores each trajectory of the documents as a trace. Results name their
+/// document by index; one that can't be stored doesn't stop the others.
 pub async fn upload_trajectories(
     ingest: &IngestContext,
     clickhouse: &clickhouse::Client,
@@ -86,23 +87,34 @@ pub async fn upload_trajectories(
 
     let mut results = Vec::with_capacity(documents.len());
     for (index, document) in documents.into_iter().enumerate() {
-        let trajectory_id = document
-            .get("trajectory_id")
-            .and_then(Value::as_str)
-            .map(str::to_string);
-        let outcome = store(ingest, clickhouse, project_id, upload_id, document)
-            .await
-            .unwrap_or_else(|e| {
-                log::error!("Trajectory upload {upload_id}: storing one failed: {e:?}");
-                Outcome::Failed {
-                    error: "Storing the trajectory failed. Try again.".to_string(),
-                }
+        let trajectories = match document::read(document) {
+            Ok(trajectories) => trajectories,
+            Err(error) => {
+                results.push(TrajectoryResult {
+                    index,
+                    trajectory_id: None,
+                    outcome: Outcome::Invalid { error },
+                });
+                continue;
+            }
+        };
+        for trajectory in trajectories {
+            let trajectory_id =
+                reader::text(&trajectory.trajectory, "trajectory_id").map(str::to_string);
+            let outcome = store(ingest, clickhouse, project_id, upload_id, trajectory)
+                .await
+                .unwrap_or_else(|e| {
+                    log::error!("Trajectory upload {upload_id}: storing one failed: {e:?}");
+                    Outcome::Failed {
+                        error: "Storing the trajectory failed. Try again.".to_string(),
+                    }
+                });
+            results.push(TrajectoryResult {
+                index,
+                trajectory_id,
+                outcome,
             });
-        results.push(TrajectoryResult {
-            index,
-            trajectory_id,
-            outcome,
-        });
+        }
     }
 
     let skipped = results
@@ -126,29 +138,32 @@ async fn store(
     clickhouse: &clickhouse::Client,
     project_id: Uuid,
     upload_id: Uuid,
-    document: Value,
+    document: Document,
 ) -> anyhow::Result<Outcome> {
-    if let Err(error) = document::validate(&document) {
+    let Document {
+        trajectory,
+        identity,
+    } = document;
+    if let Err(error) = document::validate(&trajectory) {
         return Ok(Outcome::Invalid { error });
     }
     // Written by an SDK that also sent its spans here: they are the trace.
-    for trace_id in document::exported_trace_ids(&document) {
+    for trace_id in document::exported_trace_ids(&trajectory) {
         if trace_exists(clickhouse, project_id, trace_id).await? {
             return Ok(Outcome::AlreadyPresent { trace_id });
         }
     }
 
-    let identity = document::identity(&document);
     let trace_id = document::trace_id(project_id, &identity);
     let converted = convert_trajectory(
-        &document,
+        &trajectory,
         &ConvertOptions {
             project_id,
             trace_id,
             received_at: Utc::now(),
         },
     );
-    drop(document);
+    drop(trajectory);
     if let Err(error) = check_span_count(&converted) {
         return Ok(Outcome::Invalid { error });
     }

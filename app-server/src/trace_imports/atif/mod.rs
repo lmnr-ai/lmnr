@@ -1,5 +1,5 @@
-//! ATIF, Harbor's Agent Trajectory Interchange Format (v1.x), with Laminar's
-//! lmnr-atif fields. Unlike the other sources there is nothing to connect to:
+//! ATIF, Harbor's Agent Trajectory Interchange Format (v1.x and v2.x), with
+//! Laminar's lmnr-atif fields. Unlike the other sources there is nothing to connect to:
 //! the caller sends the documents ([`upload`]). Design notes:
 //! `docs/internal/trace-imports.md`.
 
@@ -8,6 +8,7 @@ pub mod document;
 mod messages;
 mod reader;
 pub mod upload;
+mod v2;
 
 #[cfg(test)]
 mod tests;
