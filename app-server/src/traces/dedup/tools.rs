@@ -14,12 +14,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    ContentHash, ContentOrigin, SharedContentBatch, content_hash, is_seen, span_group_id,
+    ContentHash, ContentOrigin, SeenLookup, SharedContentBatch, content_hash, span_group_id,
     storage_seen_key,
 };
 use crate::{
     agent_versioning,
-    cache::Cache,
     ch::trajectory_content::TOOL_DEFINITIONS_ROLE,
     db::spans::Span,
     traces::sp_versioning::tool_text,
@@ -27,7 +26,7 @@ use crate::{
 };
 
 /// Producer's verdict for a span's tool definitions. `content` is `Some` only
-/// on a storage miss; otherwise the hash alone rides the wire. `size_bytes`
+/// on a storage miss no earlier span of the queue message carries; otherwise the hash alone rides the wire. `size_bytes`
 /// is the blob's raw JSON size either way, for `original_size_bytes`.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct ToolDedup {
@@ -131,7 +130,7 @@ fn indexed_function(attrs: &HashMap<String, Value>, idx: u32) -> Option<Value> {
 
 /// Producer-side: extract, hash and consult storage for one LLM span's tool
 /// definitions. `None` when the span isn't an LLM span or has no tools.
-pub async fn build_tool_dedup(span: &mut Span, cache: &Cache) -> Option<ToolDedup> {
+pub async fn build_tool_dedup(span: &mut Span, lookup: &mut SeenLookup<'_>) -> Option<ToolDedup> {
     if !span.is_llm_span() {
         return None;
     }
@@ -140,11 +139,9 @@ pub async fn build_tool_dedup(span: &mut Span, cache: &Cache) -> Option<ToolDedu
     let tools = Value::Array(tools);
     let hash = content_hash(&tools);
     let key = storage_seen_key(span.project_id, &span_group_id(span), &hash);
-    let content = if is_seen(cache, &key).await {
-        None
-    } else {
-        Some(sanitize_string(&tools.to_string()))
-    };
+    let seen = lookup.is_seen(&key).await;
+    lookup.record(key, seen, span.should_record_to_clickhouse());
+    let content = (!seen).then(|| sanitize_string(&tools.to_string()));
     Some(ToolDedup {
         hash,
         content,
@@ -181,7 +178,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        cache::{CacheTrait, in_memory::InMemoryCache},
+        cache::{Cache, CacheTrait, in_memory::InMemoryCache},
         db::spans::SpanType,
         traces::spans::SpanAttributes,
     };
@@ -210,7 +207,9 @@ mod tests {
             ]),
         )]);
         let mut span = llm_span_with_attrs(attrs);
-        let dedup = build_tool_dedup(&mut span, &make_cache()).await.unwrap();
+        let dedup = build_tool_dedup(&mut span, &mut SeenLookup::new(&make_cache()))
+            .await
+            .unwrap();
         assert!(dedup.content.is_some());
         assert!(
             !span
@@ -241,7 +240,9 @@ mod tests {
             ),
         ]);
         let mut span = llm_span_with_attrs(attrs);
-        let dedup = build_tool_dedup(&mut span, &make_cache()).await.unwrap();
+        let dedup = build_tool_dedup(&mut span, &mut SeenLookup::new(&make_cache()))
+            .await
+            .unwrap();
         let parsed: Value = serde_json::from_str(dedup.content.as_ref().unwrap()).unwrap();
         let arr = parsed.as_array().unwrap();
         assert_eq!(arr.len(), 2);
@@ -262,7 +263,11 @@ mod tests {
     #[tokio::test]
     async fn returns_none_when_no_tools_present() {
         let mut span = llm_span_with_attrs(HashMap::new());
-        assert!(build_tool_dedup(&mut span, &make_cache()).await.is_none());
+        assert!(
+            build_tool_dedup(&mut span, &mut SeenLookup::new(&make_cache()))
+                .await
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -273,7 +278,11 @@ mod tests {
             ("ai.prompt.tools", json!({"unexpected": "shape"})),
         ] {
             let mut span = llm_span_with_attrs(HashMap::from([(key.to_string(), value)]));
-            assert!(build_tool_dedup(&mut span, &make_cache()).await.is_none());
+            assert!(
+                build_tool_dedup(&mut span, &mut SeenLookup::new(&make_cache()))
+                    .await
+                    .is_none()
+            );
             assert!(
                 span.attributes.raw_attributes.contains_key(key),
                 "{key} must not be silently dropped"
@@ -289,7 +298,9 @@ mod tests {
         )]);
         let mut first_span = llm_span_with_attrs(attrs.clone());
         let cache = make_cache();
-        let first = build_tool_dedup(&mut first_span, &cache).await.unwrap();
+        let first = build_tool_dedup(&mut first_span, &mut SeenLookup::new(&cache))
+            .await
+            .unwrap();
 
         // Same project and trace (hence group) as the first span.
         let mut second_span = Span {
@@ -308,7 +319,9 @@ mod tests {
             )
             .await
             .unwrap();
-        let second = build_tool_dedup(&mut second_span, &cache).await.unwrap();
+        let second = build_tool_dedup(&mut second_span, &mut SeenLookup::new(&cache))
+            .await
+            .unwrap();
         assert_eq!(second.hash, first.hash);
         assert!(second.content.is_none());
     }

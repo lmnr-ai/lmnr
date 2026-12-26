@@ -5,9 +5,11 @@
 //! run provider conversion, compute the prompt hash, settle the span's dedup
 //! group (session, else trace — see `dedup::session`), and consult Redis to
 //! drop already-seen LLM input messages BEFORE the message hits Rabbit.
-//! Already-seen messages ride the wire as 32-byte hashes only, so the queue
-//! payload shrinks proportionally with conversation history depth. The
-//! consumer trusts the producer's dedup verdict and never re-hashes.
+//! Already-seen messages, and ones an earlier span of the same queue message
+//! carries, ride the wire as 32-byte hashes only, so the queue payload shrinks
+//! proportionally with conversation history depth. The consumer never
+//! re-hashes; it only drops from the verdicts what was stored in the meantime
+//! (`dedup::recheck`).
 
 use std::sync::Arc;
 
@@ -19,9 +21,10 @@ use super::{
     OBSERVATIONS_EXCHANGE, OBSERVATIONS_ROUTING_KEY, SPANS_DATA_PLANE_EXCHANGE,
     SPANS_DATA_PLANE_ROUTING_KEY, SPANS_PII_EXCHANGE, SPANS_PII_ROUTING_KEY,
     dedup::{
-        messages::{MessageDedup, build_input_dedup, build_output_dedup},
+        SeenLookup, fields_by_content_time,
+        messages::{build_input_dedup, build_output_dedup},
         session::resolve_session,
-        tools::{ToolDedup, build_tool_dedup},
+        tools::build_tool_dedup,
     },
     provider::convert_span_to_provider_format,
 };
@@ -50,39 +53,27 @@ struct SystemPromptVerdict {
     text: String,
 }
 
-/// Producer's per-span dedup verdicts. Each is `None` when the span isn't
-/// an LLM span, the field isn't present, or the field isn't a non-empty
-/// JSON array.
-struct DedupVerdicts {
-    input: Option<MessageDedup>,
-    output: Option<MessageDedup>,
-    tools: Option<ToolDedup>,
+/// What the producer reads off a span before dedup strips its content.
+struct SpanCapture {
     /// Present when the span carries a system message — feeds the span's
     /// `agent_prompts` row.
     system_prompt: Option<SystemPromptVerdict>,
     user_task: Option<crate::traces::input_extraction::UserTaskCandidate>,
-    output_candidate: Option<crate::traces::input_extraction::OutputCandidate>,
 }
 
-/// Run the producer-side preprocessing pipeline that the consumer would
-/// otherwise run in-process:
+/// The per-span half of the producer-side preprocessing that the consumer would
+/// otherwise run in-process; [`dedup_contents`] is the other half:
 ///
 ///   1. parse + enrich attributes (input/output extraction from OTel attrs)
 ///   2. provider conversion (LangChain rewrites `input`)
 ///   3. prompt-hash extraction (system message → `lmnr.span.prompt_hash`)
 ///   4. session resolution — publishes or adopts the trace→session hint so
 ///      the span's dedup group is settled before any verdict is built
-///   5. group-scoped dedup verdicts: input messages, output messages,
-///      and tool definitions
-///
-/// On success, replaces `span.input` / `span.output` with `None` whenever a
-/// dedup verdict was produced — the verdict carries the full hash list, the
-/// storage-miss content, and the trace-new positions for search.
 async fn preprocess_for_queue(
     span: &mut Span,
-    cache: Arc<Cache>,
+    cache: &Cache,
     agents: &AgentResolver<'_>,
-) -> DedupVerdicts {
+) -> SpanCapture {
     span.parse_and_enrich_attributes();
     convert_span_to_provider_format(span);
 
@@ -110,7 +101,7 @@ async fn preprocess_for_queue(
     }
 
     // Capture the user-task candidate while `span.input` is still
-    // populated (the dedup strip below may null it). It keys on the agent,
+    // populated (the dedup strip may null it). It keys on the agent,
     // not the skeleton, so permutations of the system prompt's XML
     // scaffolding don't re-trigger regex generation.
     let user_task = crate::traces::input_extraction::capture_user_task_candidate(
@@ -120,37 +111,45 @@ async fn preprocess_for_queue(
             .and_then(|sp| sp.agent_hash.as_deref()),
     );
 
-    // Session first: every verdict below keys storage by the span's group.
-    resolve_session(span, &cache).await;
-    // Tool dedup runs next so its source attributes are stripped before
-    // anything else looks at `raw_attributes`.
-    let tools = build_tool_dedup(span, &cache).await;
-    let input = build_input_dedup(span, &cache).await;
-    let output = build_output_dedup(span, &cache).await;
+    resolve_session(span, cache).await;
 
-    // Output-candidate capture runs AFTER the output dedup verdict exists —
-    // it needs the per-message hashes (`output.hashes`), not the raw
-    // `span.output` value (LAM-1953 rework: output is stored as hashes into
-    // `deduped_content`, not a rendered string).
-    let output_candidate = crate::traces::input_extraction::capture_output_candidate(
-        output.as_ref(),
-        span.end_time.timestamp_nanos_opt().unwrap_or(i64::MAX),
-    );
-
-    if input.is_some() {
-        span.input = None;
-    }
-    if output.is_some() {
-        span.output = None;
-    }
-
-    DedupVerdicts {
-        input,
-        output,
-        tools,
+    SpanCapture {
         system_prompt,
         user_task,
-        output_candidate,
+    }
+}
+
+/// Builds the dedup verdicts of a whole queue message: input messages, output
+/// messages and tool definitions, each content carried only by the span where
+/// it appeared first. A verdict replaces the field it was built from: it has
+/// the full hash list, the storage-miss content, and the trace-new positions
+/// for search. It stays `None` when the span isn't an LLM span or the field
+/// isn't a non-empty JSON array.
+///
+/// Every span's session must be resolved first: storage is keyed by its group.
+pub(super) async fn dedup_contents(messages: &mut [RabbitMqSpanMessage], cache: &Cache) {
+    let mut lookup = SeenLookup::new(cache);
+    for field in fields_by_content_time(messages.iter().map(|m| &m.span)) {
+        let msg = &mut messages[field.span_idx];
+        if msg.pre_processed {
+            continue;
+        }
+        if field.is_output {
+            msg.output_dedup = build_output_dedup(&mut msg.span, &mut lookup).await;
+        } else {
+            msg.tool_dedup = build_tool_dedup(&mut msg.span, &mut lookup).await;
+            msg.input_dedup = build_input_dedup(&mut msg.span, &mut lookup).await;
+        }
+    }
+    // After the loop: whether a span is stored can depend on its input.
+    for msg in messages.iter_mut().filter(|m| !m.pre_processed) {
+        if msg.input_dedup.is_some() {
+            msg.span.input = None;
+        }
+        if msg.output_dedup.is_some() {
+            msg.span.output = None;
+        }
+        msg.pre_processed = true;
     }
 }
 
@@ -182,16 +181,24 @@ pub async fn publish_span_messages(
         Option<crate::traces::input_extraction::OutputCandidate>,
     )> = Vec::new();
     let agents = AgentResolver::new(&db, &cache, project_id);
+    let mut captures: Vec<(usize, SpanCapture)> = Vec::with_capacity(messages.len());
     for (idx, msg) in messages.iter_mut().enumerate() {
         if msg.pre_processed {
             continue;
         }
-        let verdicts = preprocess_for_queue(&mut msg.span, cache.clone(), &agents).await;
-        msg.pre_processed = true;
-        msg.input_dedup = verdicts.input;
-        msg.output_dedup = verdicts.output;
-        msg.tool_dedup = verdicts.tools;
-        if let Some(verdict) = verdicts.system_prompt {
+        let capture = preprocess_for_queue(&mut msg.span, &cache, &agents).await;
+        captures.push((idx, capture));
+    }
+    dedup_contents(&mut messages, &cache).await;
+    for (idx, capture) in captures {
+        let msg = &mut messages[idx];
+        // Needs the verdict's per-message hashes: a trace's output is stored as
+        // hashes, not as text.
+        let output_candidate = crate::traces::input_extraction::capture_output_candidate(
+            msg.output_dedup.as_ref(),
+            msg.span.end_time.timestamp_nanos_opt().unwrap_or(i64::MAX),
+        );
+        if let Some(verdict) = capture.system_prompt {
             let tool_text = msg
                 .tool_dedup
                 .as_mut()
@@ -206,8 +213,8 @@ pub async fn publish_span_messages(
                 &tool_text,
             );
         }
-        if verdicts.user_task.is_some() || verdicts.output_candidate.is_some() {
-            extraction_candidates.push((idx, verdicts.user_task, verdicts.output_candidate));
+        if capture.user_task.is_some() || output_candidate.is_some() {
+            extraction_candidates.push((idx, capture.user_task, output_candidate));
         }
     }
 

@@ -6,11 +6,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::{
-    ContentHash, ContentOrigin, SeenMarks, SharedContentBatch, ai_sdk_turn, content_hash,
-    debug_input_hash, is_seen, span_group_id, storage_seen_key, trace_new_key,
+    ContentHash, ContentOrigin, SeenLookup, SeenMarks, SharedContentBatch, ai_sdk_turn,
+    content_hash, debug_input_hash, span_group_id, storage_seen_key, trace_new_key,
 };
 use crate::{
-    cache::Cache,
     db::spans::Span,
     traces::{
         prompt_hash::{self, Role},
@@ -27,7 +26,9 @@ use crate::{
 /// under the span's group (insert). Neither implies the other: the group can
 /// change mid-trace (late session adopt, expired hint), so a trace-seen hash
 /// may still be missing under the current group. `contents` carries the JSON
-/// for every position in either list; everything else rides as hashes only.
+/// for every position in either list; everything else rides as hashes only,
+/// because it is stored already or an earlier span of the same queue message
+/// carries it ([`SeenLookup`]).
 /// `size_bytes` is the whole array's raw JSON size: the producer strips the
 /// field off the span, so this is all the consumer has for
 /// `original_size_bytes`. `roles` is aligned with `hashes` (`Role` values);
@@ -58,7 +59,10 @@ const CACHE_CONTROL_KEY: &str = "cache_control";
 /// on each message. When that changed a message, the stored input no longer
 /// hashes to the debugger replay key the SDK computes from the input as sent,
 /// so that key is stamped on the span first (`lmnr.span.debug_input_hash`).
-pub async fn build_input_dedup(span: &mut Span, cache: &Cache) -> Option<MessageDedup> {
+pub async fn build_input_dedup(
+    span: &mut Span,
+    lookup: &mut SeenLookup<'_>,
+) -> Option<MessageDedup> {
     if span.is_llm_span()
         && let Some(input) = span.input.as_mut()
         && let Value::Array(items) = &*input
@@ -74,7 +78,7 @@ pub async fn build_input_dedup(span: &mut Span, cache: &Cache) -> Option<Message
             }
         }
     }
-    build_message_dedup(span, span.input.as_ref(), cache, false).await
+    build_message_dedup(span, span.input.as_ref(), lookup, false).await
 }
 
 /// [`build_message_dedup`] for an LLM span's output, after [`normalize_turn`]
@@ -82,7 +86,10 @@ pub async fn build_input_dedup(span: &mut Span, cache: &Cache) -> Option<Message
 /// `gen_ai.response.finish_reasons` unless the span already sets it, and the
 /// positions whose text block became a string are stamped for debugger replay
 /// (`lmnr.span.debug_output_text_blocks`).
-pub async fn build_output_dedup(span: &mut Span, cache: &Cache) -> Option<MessageDedup> {
+pub async fn build_output_dedup(
+    span: &mut Span,
+    lookup: &mut SeenLookup<'_>,
+) -> Option<MessageDedup> {
     if span.is_llm_span()
         && let Some(Value::Array(items)) = span.output.as_mut()
     {
@@ -108,7 +115,7 @@ pub async fn build_output_dedup(span: &mut Span, cache: &Cache) -> Option<Messag
                 .or_insert(Value::Array(reasons));
         }
     }
-    build_message_dedup(span, span.output.as_ref(), cache, true).await
+    build_message_dedup(span, span.output.as_ref(), lookup, true).await
 }
 
 /// What [`normalize_turn`] took off a message that the span still needs.
@@ -241,7 +248,7 @@ fn is_direct_tool_use(part: &Map<String, Value>) -> bool {
 pub async fn build_message_dedup(
     span: &Span,
     value: Option<&Value>,
-    cache: &Cache,
+    lookup: &mut SeenLookup<'_>,
     is_output: bool,
 ) -> Option<MessageDedup> {
     if !span.is_llm_span() {
@@ -252,6 +259,7 @@ pub async fn build_message_dedup(
         _ => return None,
     };
     let group_id = span_group_id(span);
+    let recorded = span.should_record_to_clickhouse();
 
     let mut hashes: Vec<ContentHash> = Vec::with_capacity(items.len());
     let roles: Vec<i8> = items
@@ -278,7 +286,9 @@ pub async fn build_message_dedup(
         let trace_key = trace_new_key(span.project_id, span.trace_id, &hash);
         let storage_key = storage_seen_key(span.project_id, &group_id, &hash);
         let (trace_seen, storage_seen) =
-            tokio::join!(is_seen(cache, &trace_key), is_seen(cache, &storage_key));
+            tokio::join!(lookup.is_seen(&trace_key), lookup.is_seen(&storage_key));
+        lookup.record(trace_key, trace_seen, recorded);
+        lookup.record(storage_key, storage_seen, recorded);
         if !trace_seen {
             trace_new_indices.push(pos);
         }
@@ -438,7 +448,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        cache::{CacheTrait, in_memory::InMemoryCache},
+        cache::{Cache, CacheTrait, in_memory::InMemoryCache},
         db::spans::SpanType,
     };
 
@@ -500,9 +510,14 @@ mod tests {
     async fn returns_none_for_empty_input_array() {
         let span = llm_span(Uuid::new_v4(), Uuid::new_v4(), json!([]));
         assert!(
-            build_message_dedup(&span, span.input.as_ref(), &make_cache(), false)
-                .await
-                .is_none()
+            build_message_dedup(
+                &span,
+                span.input.as_ref(),
+                &mut SeenLookup::new(&make_cache()),
+                false
+            )
+            .await
+            .is_none()
         );
     }
 
@@ -520,7 +535,9 @@ mod tests {
             {"role": "assistant", "parts": [{"type": "text", "content": "a"}], "finish_reason": "stop"},
             {"role": "assistant", "parts": [{"type": "text", "content": "b"}], "finish_reason": ""},
         ]));
-        let dedup = build_output_dedup(&mut span, &make_cache()).await.unwrap();
+        let dedup = build_output_dedup(&mut span, &mut SeenLookup::new(&make_cache()))
+            .await
+            .unwrap();
         assert_eq!(dedup.hashes[0], content_hash(&next_input));
         assert_eq!(
             dedup.contents[&0],
@@ -542,7 +559,9 @@ mod tests {
             GEN_AI_RESPONSE_FINISH_REASONS.to_string(),
             json!(["end_turn"]),
         );
-        let dedup = build_output_dedup(&mut span, &make_cache()).await.unwrap();
+        let dedup = build_output_dedup(&mut span, &mut SeenLookup::new(&make_cache()))
+            .await
+            .unwrap();
         assert_eq!(dedup.contents[&0], r#"{"role":"assistant","content":"a"}"#);
         assert_eq!(
             span.attributes.raw_attributes[GEN_AI_RESPONSE_FINISH_REASONS],
@@ -557,7 +576,9 @@ mod tests {
             {"role": "assistant", "content": null, "tool_calls": []},
             {"role": "assistant", "content": ""},
         ]));
-        let dedup = build_output_dedup(&mut span, &make_cache()).await.unwrap();
+        let dedup = build_output_dedup(&mut span, &mut SeenLookup::new(&make_cache()))
+            .await
+            .unwrap();
         // Key order is kept: `shift_remove`, not `swap_remove`.
         assert_eq!(
             dedup.contents[&0],
@@ -581,7 +602,9 @@ mod tests {
         let choice = json!({"finish_reason": "stop", "index": 0, "message": {"role": "assistant", "content": "a"}});
         let part = json!({"type": "tool_use", "id": "t", "name": "n", "input": {}});
         let mut span = llm_output_span(json!([choice.clone(), part.clone()]));
-        let dedup = build_output_dedup(&mut span, &make_cache()).await.unwrap();
+        let dedup = build_output_dedup(&mut span, &mut SeenLookup::new(&make_cache()))
+            .await
+            .unwrap();
         assert_eq!(
             dedup.hashes,
             vec![content_hash(&choice), content_hash(&part)]
@@ -605,11 +628,11 @@ mod tests {
             {"role": "assistant", "content": null, "tool_calls": [{"id": "c"}]},
         ]);
         let mut out_span = llm_output_span(output);
-        let out = build_output_dedup(&mut out_span, &make_cache())
+        let out = build_output_dedup(&mut out_span, &mut SeenLookup::new(&make_cache()))
             .await
             .unwrap();
         let mut in_span = llm_span(Uuid::new_v4(), Uuid::new_v4(), input.clone());
-        let dedup = build_input_dedup(&mut in_span, &make_cache())
+        let dedup = build_input_dedup(&mut in_span, &mut SeenLookup::new(&make_cache()))
             .await
             .unwrap();
         assert_eq!(dedup.hashes, out.hashes);
@@ -670,7 +693,7 @@ mod tests {
                 as_resent.clone(),
             ]);
             let mut in_span = llm_span(Uuid::new_v4(), Uuid::new_v4(), input);
-            let dedup = build_input_dedup(&mut in_span, &make_cache())
+            let dedup = build_input_dedup(&mut in_span, &mut SeenLookup::new(&make_cache()))
                 .await
                 .unwrap();
             assert_eq!(dedup.hashes[1], content_hash(&as_resent));
@@ -683,7 +706,7 @@ mod tests {
             );
             for output in [as_returned, json!([as_resent.clone()])] {
                 let mut out_span = llm_output_span(output);
-                let out = build_output_dedup(&mut out_span, &make_cache())
+                let out = build_output_dedup(&mut out_span, &mut SeenLookup::new(&make_cache()))
                     .await
                     .unwrap();
                 assert_eq!(out.hashes[0], dedup.hashes[1]);
@@ -724,7 +747,7 @@ mod tests {
                 "output": {"type": "error-json", "value": {"error": "boom"}}},
         ]});
         let mut in_span = llm_span(Uuid::new_v4(), Uuid::new_v4(), json!([as_resent.clone()]));
-        let dedup = build_input_dedup(&mut in_span, &make_cache())
+        let dedup = build_input_dedup(&mut in_span, &mut SeenLookup::new(&make_cache()))
             .await
             .unwrap();
         assert_eq!(dedup.hashes[0], content_hash(&as_resent));
@@ -736,7 +759,7 @@ mod tests {
         );
         for output in [as_returned, json!([as_resent.clone()])] {
             let mut out_span = llm_output_span(output);
-            let out = build_output_dedup(&mut out_span, &make_cache())
+            let out = build_output_dedup(&mut out_span, &mut SeenLookup::new(&make_cache()))
                 .await
                 .unwrap();
             assert_eq!(out.hashes[0], dedup.hashes[0]);
@@ -754,7 +777,9 @@ mod tests {
             {"type": "tool-call", "toolCallId": "c1", "toolName": "search", "args": {"q": "x"}},
         ]});
         let mut span = llm_span(Uuid::new_v4(), Uuid::new_v4(), json!([msg.clone()]));
-        let dedup = build_input_dedup(&mut span, &make_cache()).await.unwrap();
+        let dedup = build_input_dedup(&mut span, &mut SeenLookup::new(&make_cache()))
+            .await
+            .unwrap();
         assert_eq!(dedup.hashes[0], content_hash(&msg));
         assert!(
             !span
@@ -773,7 +798,9 @@ mod tests {
             {"type": "reasoning", "content": "think", "signature": "s"},
         ]});
         let mut span = llm_output_span(json!([msg.clone()]));
-        let out = build_output_dedup(&mut span, &make_cache()).await.unwrap();
+        let out = build_output_dedup(&mut span, &mut SeenLookup::new(&make_cache()))
+            .await
+            .unwrap();
         assert_eq!(out.hashes[0], content_hash(&msg));
     }
 
@@ -796,7 +823,9 @@ mod tests {
             Uuid::new_v4(),
             json!([plain.clone(), marked.clone()]),
         );
-        let dedup = build_input_dedup(&mut span, &make_cache()).await.unwrap();
+        let dedup = build_input_dedup(&mut span, &mut SeenLookup::new(&make_cache()))
+            .await
+            .unwrap();
         assert_eq!(dedup.hashes[0], dedup.hashes[1]);
         assert_eq!(dedup.hashes[0], content_hash(&plain));
         assert!(
@@ -819,7 +848,9 @@ mod tests {
             ]},
         ]);
         let mut span = llm_span(Uuid::new_v4(), Uuid::new_v4(), input.clone());
-        let dedup = build_input_dedup(&mut span, &make_cache()).await.unwrap();
+        let dedup = build_input_dedup(&mut span, &mut SeenLookup::new(&make_cache()))
+            .await
+            .unwrap();
         assert_eq!(dedup.hashes, vec![content_hash(&input[0]); 3]);
         assert_eq!(
             dedup.contents,
@@ -845,7 +876,9 @@ mod tests {
             {"role": "user", "content": [{"type": "text", "text": "[{\"type\":\"tool_result\"}]"}]},
         ]);
         let mut span = llm_span(Uuid::new_v4(), Uuid::new_v4(), messages.clone());
-        let dedup = build_input_dedup(&mut span, &make_cache()).await.unwrap();
+        let dedup = build_input_dedup(&mut span, &mut SeenLookup::new(&make_cache()))
+            .await
+            .unwrap();
         let expected: Vec<_> = messages
             .as_array()
             .unwrap()
@@ -878,7 +911,9 @@ mod tests {
             {"role": "assistant", "content": [{"type": "text", "text": "a"}]},
             {"role": "assistant", "content": [{"type": "text", "text": ""}], "tool_calls": [{"id": "c"}]},
         ]));
-        let dedup = build_output_dedup(&mut span, &make_cache()).await.unwrap();
+        let dedup = build_output_dedup(&mut span, &mut SeenLookup::new(&make_cache()))
+            .await
+            .unwrap();
         assert_eq!(dedup.hashes[0], dedup.hashes[1]);
         assert_eq!(
             dedup.contents[&2],
@@ -901,7 +936,9 @@ mod tests {
             Uuid::new_v4(),
             json!([msg.clone(), {"type": "tool_use", "id": "t"}]),
         );
-        let dedup = build_input_dedup(&mut span, &make_cache()).await.unwrap();
+        let dedup = build_input_dedup(&mut span, &mut SeenLookup::new(&make_cache()))
+            .await
+            .unwrap();
         assert_eq!(dedup.hashes[0], content_hash(&msg));
         assert_eq!(dedup.roles, vec![Role::Assistant as i8, Role::Other as i8]);
         assert!(
@@ -919,9 +956,14 @@ mod tests {
             Uuid::new_v4(),
             json!([{"role": "user", "content": "hi"}]),
         );
-        let dedup = build_message_dedup(&span, span.input.as_ref(), &make_cache(), false)
-            .await
-            .unwrap();
+        let dedup = build_message_dedup(
+            &span,
+            span.input.as_ref(),
+            &mut SeenLookup::new(&make_cache()),
+            false,
+        )
+        .await
+        .unwrap();
         assert_eq!(dedup.hashes.len(), 1);
         assert_eq!(dedup.trace_new_indices, vec![0]);
         assert_eq!(dedup.storage_miss_indices, vec![0]);
@@ -939,9 +981,14 @@ mod tests {
         mark_seen(&cache, &storage_seen_key(project_id, "sess", &hash)).await;
 
         let span = session_span(project_id, Uuid::new_v4(), "sess", json!([msg]));
-        let dedup = build_message_dedup(&span, span.input.as_ref(), &cache, false)
-            .await
-            .unwrap();
+        let dedup = build_message_dedup(
+            &span,
+            span.input.as_ref(),
+            &mut SeenLookup::new(&cache),
+            false,
+        )
+        .await
+        .unwrap();
         assert_eq!(dedup.trace_new_indices, vec![0]);
         assert!(dedup.storage_miss_indices.is_empty());
         assert_eq!(dedup.contents.len(), 1);
@@ -958,9 +1005,14 @@ mod tests {
         mark_seen(&cache, &storage_seen_key(project_id, "other", &hash)).await;
 
         let span = llm_span(project_id, Uuid::new_v4(), json!([msg]));
-        let dedup = build_message_dedup(&span, span.input.as_ref(), &cache, false)
-            .await
-            .unwrap();
+        let dedup = build_message_dedup(
+            &span,
+            span.input.as_ref(),
+            &mut SeenLookup::new(&cache),
+            false,
+        )
+        .await
+        .unwrap();
         assert_eq!(dedup.storage_miss_indices, vec![0]);
     }
 
@@ -979,9 +1031,14 @@ mod tests {
         .await;
 
         let span = llm_span(project_id, trace_id, json!([msg.clone(), msg]));
-        let dedup = build_message_dedup(&span, span.input.as_ref(), &cache, false)
-            .await
-            .unwrap();
+        let dedup = build_message_dedup(
+            &span,
+            span.input.as_ref(),
+            &mut SeenLookup::new(&cache),
+            false,
+        )
+        .await
+        .unwrap();
         assert_eq!(dedup.hashes.len(), 2);
         assert!(dedup.trace_new_indices.is_empty());
         assert!(dedup.storage_miss_indices.is_empty());
@@ -1007,9 +1064,14 @@ mod tests {
         .await;
 
         let span = session_span(project_id, trace_id, "sess", json!([msg]));
-        let dedup = build_message_dedup(&span, span.input.as_ref(), &cache, false)
-            .await
-            .unwrap();
+        let dedup = build_message_dedup(
+            &span,
+            span.input.as_ref(),
+            &mut SeenLookup::new(&cache),
+            false,
+        )
+        .await
+        .unwrap();
         assert!(dedup.trace_new_indices.is_empty());
         assert_eq!(dedup.storage_miss_indices, vec![0]);
         assert!(dedup.contents[&0].contains("\"hi\""));
@@ -1040,9 +1102,14 @@ mod tests {
         .await;
 
         let span = llm_span(project_id, trace_id, json!([msg]));
-        let dedup = build_message_dedup(&span, span.input.as_ref(), &cache, false)
-            .await
-            .unwrap();
+        let dedup = build_message_dedup(
+            &span,
+            span.input.as_ref(),
+            &mut SeenLookup::new(&cache),
+            false,
+        )
+        .await
+        .unwrap();
 
         let mut shared = SharedContentBatch::default();
         let batch = MessageBatch::build(&[&span], &[Some(dedup)], false, &mut shared);
@@ -1125,9 +1192,14 @@ mod tests {
                 {"role": "user", "content": "u"},
             ]),
         );
-        let dedup = build_message_dedup(&span, span.input.as_ref(), &make_cache(), false)
-            .await
-            .unwrap();
+        let dedup = build_message_dedup(
+            &span,
+            span.input.as_ref(),
+            &mut SeenLookup::new(&make_cache()),
+            false,
+        )
+        .await
+        .unwrap();
         assert_eq!(
             dedup.roles,
             [

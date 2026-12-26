@@ -131,6 +131,10 @@ pub trait CacheTrait {
     /// Check if a key exists in the cache
     async fn exists(&self, key: &str) -> Result<bool, CacheError>;
 
+    /// Bulk [`Self::exists`], aligned with `keys`.
+    /// Uses pipelining for Redis, sequential for InMemory
+    async fn batch_exists(&self, keys: &[&str]) -> Result<Vec<bool>, CacheError>;
+
     /// Returns true when the underlying transport is healthy. The InMemory
     /// variant is always healthy; the Redis variant reflects the
     /// `ResilientRedisConnection`'s last-known PING outcome.

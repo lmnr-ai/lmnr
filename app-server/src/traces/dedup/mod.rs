@@ -16,9 +16,15 @@
 //! The producer only reads these; the consumer stamps them ([`SeenMarks`]) once
 //! the `unique_content` and `spans` inserts are both durable. The one
 //! producer-side write is the trace→session hint in [`session`].
+//!
+//! A key is stamped some time after the producer looked for it, so two more
+//! steps cover the gap: within one queue message only the first span carries a
+//! given content ([`SeenLookup`]), and the consumer looks again right before
+//! its flush ([`recheck`]).
 
 mod ai_sdk_turn;
 pub mod messages;
+pub mod recheck;
 pub mod session;
 pub mod tool_normalize;
 pub mod tools;
@@ -149,6 +155,78 @@ async fn is_seen(cache: &Cache, key: &str) -> bool {
     cache.exists(key).await.unwrap_or(false)
 }
 
+/// The producer's seen-lookups for one queue message. A content some span of the
+/// message already carries counts as seen for the spans after it: the consumer
+/// flushes or retries a queue message as a whole, so the reference can't land
+/// without the content. Redis is asked about each key once.
+pub struct SeenLookup<'a> {
+    cache: &'a Cache,
+    seen_by_key: HashMap<String, bool>,
+}
+
+impl<'a> SeenLookup<'a> {
+    pub fn new(cache: &'a Cache) -> Self {
+        Self {
+            cache,
+            seen_by_key: HashMap::new(),
+        }
+    }
+
+    async fn is_seen(&self, key: &str) -> bool {
+        match self.seen_by_key.get(key) {
+            Some(&seen) => seen,
+            None => is_seen(self.cache, key).await,
+        }
+    }
+
+    /// Keeps the verdict for the message's later spans. `carried`: this span
+    /// ships the content if it is unseen, and the consumer stores the span. One
+    /// it only bills never reaches the content tables, so nothing may rely on
+    /// what it carries.
+    fn record(&mut self, key: String, seen: bool, carried: bool) {
+        self.seen_by_key.insert(key, seen || carried);
+    }
+}
+
+/// One side of a span's content; tool definitions go with the input.
+pub struct ContentField {
+    pub span_idx: usize,
+    pub is_output: bool,
+}
+
+/// Every span's input and output in the order their content came to exist, so
+/// that of several copies the earliest is the one kept, whatever order the
+/// spans arrive in (an import may list the newest first).
+pub fn fields_by_content_time<'a>(spans: impl Iterator<Item = &'a Span>) -> Vec<ContentField> {
+    let mut timed: Vec<(DateTime<Utc>, ContentField)> = spans
+        .enumerate()
+        .flat_map(|(span_idx, span)| {
+            [false, true].map(|is_output| {
+                let field = ContentField {
+                    span_idx,
+                    is_output,
+                };
+                (content_time(span, is_output), field)
+            })
+        })
+        .collect();
+    // Stable: a tie keeps arrival order.
+    timed.sort_by_key(|(time, _)| *time);
+    timed.into_iter().map(|(_, field)| field).collect()
+}
+
+/// When a span's content came to exist: its start for the input, its end for
+/// the output, so a long agent-loop span's outputs sort after the spans nested
+/// inside it. The end is clamped to the start: an unset OTLP end (epoch) or a
+/// skewed one would otherwise win earliest-wins for good.
+fn content_time(span: &Span, is_output: bool) -> DateTime<Utc> {
+    if is_output {
+        span.end_time.max(span.start_time)
+    } else {
+        span.start_time
+    }
+}
+
 /// Redis stamps for one consumer flush. Stamped only after both backing tables
 /// are durable: `s2:` keys are backed by `unique_content`, `tn:` keys by
 /// `spans.*_new_message_indices`, and a key without its row would make later
@@ -193,11 +271,7 @@ async fn stamp_keys(cache: &Cache, keys: &[String], ttl_seconds: u64) {
 }
 
 /// Where a shared row's content appeared: the `trajectory_content` columns
-/// `unique_content` does not have. `start_time` is when the content came to
-/// exist: the span's start for its input, its end for its output, so a long
-/// agent-loop span's outputs sort after the spans nested inside it. The end is
-/// clamped to the start: an unset OTLP end (epoch) or a skewed one would
-/// otherwise win earliest-wins for good.
+/// `unique_content` does not have. `start_time` is the [`content_time`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ContentOrigin {
     pub start_time: DateTime<Utc>,
@@ -212,11 +286,7 @@ pub struct ContentOrigin {
 impl ContentOrigin {
     pub fn new(span: &Span, position: u32, is_output: bool, role: i8) -> Self {
         Self {
-            start_time: if is_output {
-                span.end_time.max(span.start_time)
-            } else {
-                span.start_time
-            },
+            start_time: content_time(span, is_output),
             trace_id: span.trace_id,
             span_id: span.span_id,
             position,

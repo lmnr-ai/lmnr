@@ -39,14 +39,9 @@ use crate::{
     pubsub::{PubSub, PubSubTrait, in_memory::InMemoryPubSub},
     quickwit::{SPANS_INDEXER_EXCHANGE, SPANS_INDEXER_ROUTING_KEY},
     traces::{
-        dedup::{
-            content_hash,
-            messages::{MessageDedup, build_input_dedup, build_output_dedup},
-            session::resolve_session,
-            span_group_id,
-            tools::build_tool_dedup,
-        },
+        dedup::{content_hash, messages::MessageDedup, session::resolve_session, span_group_id},
         processor::process_span_messages,
+        producer::dedup_contents,
         provider::convert_span_to_provider_format,
         span_attributes::{SPAN_METADATA_ONLY, SPAN_TRACE_INPUT, SPAN_TRACE_OUTPUT_HASHES},
         spans::SpanAttributes,
@@ -179,30 +174,26 @@ impl Harness {
             .unwrap();
     }
 
-    /// Producer side, as `producer::preprocess_for_queue` does it: enrich,
-    /// convert, settle the session, build the three verdicts, strip the
-    /// dedup'd fields off the wire.
-    async fn produce(&self, mut span: Span) -> RabbitMqSpanMessage {
-        span.parse_and_enrich_attributes();
-        convert_span_to_provider_format(&mut span);
-        resolve_session(&mut span, &self.cache).await;
-        let tool_dedup = build_tool_dedup(&mut span, &self.cache).await;
-        let input_dedup = build_input_dedup(&mut span, &self.cache).await;
-        let output_dedup = build_output_dedup(&mut span, &self.cache).await;
-        if input_dedup.is_some() {
-            span.input = None;
+    /// One span as a queue message of its own.
+    async fn produce(&self, span: Span) -> RabbitMqSpanMessage {
+        self.produce_batch(vec![span]).await.remove(0)
+    }
+
+    /// Producer side of one queue message, as `producer::publish_span_messages`
+    /// does it: enrich, convert, settle the session, then dedup the batch.
+    async fn produce_batch(&self, spans: Vec<Span>) -> Vec<RabbitMqSpanMessage> {
+        let mut messages = Vec::with_capacity(spans.len());
+        for mut span in spans {
+            span.parse_and_enrich_attributes();
+            convert_span_to_provider_format(&mut span);
+            resolve_session(&mut span, &self.cache).await;
+            messages.push(RabbitMqSpanMessage {
+                span,
+                ..Default::default()
+            });
         }
-        if output_dedup.is_some() {
-            span.output = None;
-        }
-        RabbitMqSpanMessage {
-            span,
-            pre_processed: true,
-            input_dedup,
-            output_dedup,
-            tool_dedup,
-            agent_prompt: None,
-        }
+        dedup_contents(&mut messages, &self.cache).await;
+        messages
     }
 
     async fn flush(&mut self, messages: Vec<RabbitMqSpanMessage>) -> Flush {
@@ -1346,6 +1337,228 @@ async fn trajectory_content_replaces_unique_content() {
     let f = h.flush_with(vec![message], Some(&data_plane)).await;
     assert!(!f.rows("unique_content").is_empty());
     assert!(f.rows("trajectory_content").is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Repetition between spans
+// ---------------------------------------------------------------------------
+
+/// The `n`th call of one conversation: the whole history, one new user
+/// message, and an answer the next call's input repeats.
+fn call(n: usize) -> Span {
+    let mut input = vec![msg("system", "You are helpful.")];
+    for i in 0..n {
+        input.push(msg("user", &format!("question {i}")));
+        input.push(msg("assistant", &format!("answer {i}")));
+    }
+    input.push(msg("user", &format!("question {n}")));
+    let start = 10 * n as i64;
+    build(SpanSpec {
+        project: P_OFF,
+        trace: T1,
+        id: S1 + n as u128,
+        parent: None,
+        name: "openai.chat",
+        span_type: SpanType::LLM,
+        attrs: llm_attrs(json!({ "ai.prompt.tools": tools() })),
+        input: Some(json!(input)),
+        output: Some(json!([msg("assistant", &format!("answer {n}"))])),
+        start,
+        end: start + 5,
+        events: vec![],
+    })
+}
+
+/// System prompt, a question and an answer per call.
+fn unique_messages(calls: usize) -> usize {
+    1 + 2 * calls
+}
+
+fn wire_contents(messages: &[RabbitMqSpanMessage]) -> usize {
+    messages
+        .iter()
+        .flat_map(|m| [&m.input_dedup, &m.output_dedup])
+        .flatten()
+        .map(|dedup| dedup.contents.len())
+        .sum()
+}
+
+fn wire_tools(messages: &[RabbitMqSpanMessage]) -> usize {
+    messages
+        .iter()
+        .filter(|m| {
+            m.tool_dedup
+                .as_ref()
+                .is_some_and(|tool| tool.content.is_some())
+        })
+        .count()
+}
+
+/// Which messages each span row records as new, as `(input, output)` positions.
+fn new_positions(flush: &Flush, n: usize) -> (Vec<u16>, Vec<u16>) {
+    let row = flush.span_row(id(S1 + n as u128));
+    (
+        u16s(&row["input_new_message_indices"]),
+        u16s(&row["output_new_message_indices"]),
+    )
+}
+
+fn indexed_messages(flush: &Flush) -> usize {
+    flush
+        .quickwit_docs("spans")
+        .iter()
+        .map(|doc| {
+            let text = doc.to_string();
+            text.matches("question").count() + text.matches("answer").count()
+        })
+        .sum()
+}
+
+async fn conversation_harness() -> Harness {
+    let mut h = Harness::new().await;
+    h.trajectory_content_enabled = true;
+    h.seed_project(id(P_OFF), PiiMode::Off).await;
+    h
+}
+
+/// Every hash a span row references has a content row in one of the flushes.
+fn assert_nothing_dangles(flushes: &[&Flush]) {
+    let stored: Vec<Value> = flushes
+        .iter()
+        .flat_map(|f| f.rows("trajectory_content"))
+        .map(|row| row["content_hash"].clone())
+        .collect();
+    for row in flushes.iter().flat_map(|f| f.rows("spans")) {
+        for column in ["input_message_hashes", "output_message_hashes"] {
+            for hash in row[column].as_array().unwrap() {
+                assert!(stored.contains(hash), "{column} without content");
+            }
+        }
+        assert!(stored.contains(&row["tool_definitions_hash"]), "tools");
+    }
+}
+
+/// One queue message carries each content once, on the span where it appeared
+/// first, even when the spans are listed newest first.
+#[tokio::test]
+async fn a_queue_message_carries_each_content_once() {
+    const CALLS: usize = 6;
+    let mut h = conversation_harness().await;
+    let messages = h.produce_batch((0..CALLS).rev().map(call).collect()).await;
+    assert_eq!(wire_contents(&messages), unique_messages(CALLS));
+    assert_eq!(wire_tools(&messages), 1);
+
+    let f = h.flush(messages).await;
+    assert_nothing_dangles(&[&f]);
+    let rows = f.rows("trajectory_content");
+    assert_eq!(rows.len(), unique_messages(CALLS) + 1);
+    assert_eq!(new_positions(&f, 0), (vec![0, 1], vec![0]));
+    for n in 1..CALLS {
+        // Only the call's own question and answer.
+        let question = 2 * n as u16 + 1;
+        assert_eq!(new_positions(&f, n), (vec![question], vec![0]));
+        assert_eq!(
+            f.span_row(id(S1 + n as u128))["input_message_hashes"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2 * n + 2
+        );
+    }
+    assert_eq!(indexed_messages(&f), 2 * CALLS);
+
+    let answer = serde_json::to_value(content_hash(&msg("assistant", "answer 0"))).unwrap();
+    let row = rows.iter().find(|r| r["content_hash"] == answer).unwrap();
+    assert_eq!(uuid_of(&row["span_id"]), id(S1));
+    assert_eq!(row["is_output"], true);
+    assert_eq!(row["start_time"], nanos(5));
+}
+
+/// A span the consumer bills but doesn't store never reaches the content
+/// tables, so a stored span after it must carry the content itself.
+#[tokio::test]
+async fn a_span_that_is_not_stored_carries_nothing_for_others() {
+    let mut h = conversation_harness().await;
+    let mut skipped = call(0);
+    skipped.span_id = id(S8);
+    skipped.name = "anthropic.messages".to_string();
+    skipped.start_time = at(-10);
+    skipped.end_time = at(-9);
+    for marker in [
+        "lmnr.internal.claude_code_proxy",
+        "lmnr.internal.cc_skip_span",
+    ] {
+        skipped
+            .attributes
+            .raw_attributes
+            .insert(marker.to_string(), json!(true));
+    }
+
+    let messages = h.produce_batch(vec![skipped, call(0), call(1)]).await;
+    let f = h.flush(messages).await;
+    assert_eq!(f.rows("spans").len(), 2);
+    assert_nothing_dangles(&[&f]);
+    assert_eq!(new_positions(&f, 0), (vec![0, 1], vec![0]));
+}
+
+/// Batches of one conversation that all arrive before the first is stored: the
+/// producer calls everything new each time, the consumer looks again.
+#[tokio::test]
+async fn a_batch_overtaken_by_a_flush_is_not_stored_or_billed_again() {
+    let mut paced = conversation_harness().await;
+    let mut expected = Vec::new();
+    for n in 0..3 {
+        let message = paced.produce(call(n)).await;
+        let f = paced.flush(vec![message]).await;
+        expected.push(f.span_row(id(S1 + n as u128)));
+    }
+
+    let mut h = conversation_harness().await;
+    let mut raced = Vec::new();
+    for n in 0..3 {
+        raced.push(h.produce(call(n)).await);
+    }
+    assert!(wire_contents(&raced) > unique_messages(3));
+
+    let mut flushes = Vec::new();
+    for message in raced {
+        flushes.push(h.flush(vec![message]).await);
+    }
+    assert_nothing_dangles(&flushes.iter().collect::<Vec<_>>());
+    let stored: usize = flushes
+        .iter()
+        .map(|f| f.rows("trajectory_content").len())
+        .sum();
+    assert_eq!(stored, unique_messages(3) + 1);
+    for (n, (f, expected)) in flushes.iter().zip(&expected).enumerate() {
+        let row = f.span_row(id(S1 + n as u128));
+        for column in [
+            "size_bytes",
+            "original_size_bytes",
+            "input_new_message_indices",
+            "output_new_message_indices",
+        ] {
+            assert_eq!(row[column], expected[column], "call {n}: {column}");
+        }
+        assert_eq!(indexed_messages(f), 2);
+    }
+}
+
+/// The same batches landing in one flush: nothing is stamped yet, so the flush
+/// itself leaves each message to the span where it appeared first.
+#[tokio::test]
+async fn a_flush_records_each_message_as_new_once() {
+    let mut h = conversation_harness().await;
+    let mut messages = Vec::new();
+    for n in [2, 0, 1] {
+        messages.push(h.produce(call(n)).await);
+    }
+    let f = h.flush(messages).await;
+    assert_nothing_dangles(&[&f]);
+    assert_eq!(new_positions(&f, 0), (vec![0, 1], vec![0]));
+    assert_eq!(new_positions(&f, 1), (vec![3], vec![0]));
+    assert_eq!(new_positions(&f, 2), (vec![5], vec![0]));
+    assert_eq!(indexed_messages(&f), 6);
 }
 
 fn nanos(secs: i64) -> Value {
