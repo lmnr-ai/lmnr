@@ -377,6 +377,24 @@ impl CacheTrait for RedisCache {
         })
     }
 
+    async fn batch_exists(&self, keys: &[&str]) -> Result<Vec<bool>, CacheError> {
+        if keys.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut pipe = redis::pipe();
+        for key in keys {
+            pipe.exists(*key);
+        }
+
+        pipe.query_async(&mut self.connection.current_clone())
+            .await
+            .map_err(|e| {
+                self.on_error("batch_exists", &e);
+                CacheError::InternalError(anyhow::Error::from(e))
+            })
+    }
+
     fn is_healthy(&self) -> bool {
         self.connection.is_connected()
     }
@@ -400,6 +418,18 @@ mod live_tests {
 
     fn test_key(name: &str) -> String {
         format!("increment_if_exists_test:{name}:{}", uuid::Uuid::new_v4())
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn batch_exists_is_aligned_with_the_keys() {
+        let cache = cache().await;
+        let (present, absent) = (test_key("present"), test_key("absent"));
+        cache.insert_with_ttl(&present, "1", 60).await.unwrap();
+
+        let found = cache.batch_exists(&[&absent, &present, &absent]).await;
+        assert_eq!(found.unwrap(), vec![false, true, false]);
+        assert!(cache.batch_exists(&[]).await.unwrap().is_empty());
     }
 
     #[tokio::test]

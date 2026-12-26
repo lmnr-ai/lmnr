@@ -203,6 +203,14 @@ impl CacheTrait for InMemoryCache {
         Ok(in_cache || in_sorted_sets)
     }
 
+    async fn batch_exists(&self, keys: &[&str]) -> Result<Vec<bool>, CacheError> {
+        let mut found = Vec::with_capacity(keys.len());
+        for key in keys {
+            found.push(self.exists(key).await?);
+        }
+        Ok(found)
+    }
+
     fn is_healthy(&self) -> bool {
         true
     }

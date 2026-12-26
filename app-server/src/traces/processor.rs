@@ -42,6 +42,7 @@ use crate::{
         dedup::{
             SeenMarks, SharedContentBatch,
             messages::{MessageBatch, MessageDedup},
+            recheck::recheck_verdicts,
             tools::{ToolDedup, resolve_tool_dedup},
         },
         large_io::{self, LargeIoLimits},
@@ -158,8 +159,9 @@ struct MetadataOnlySpans {
 }
 
 /// The regular-pipeline spans of one flush, every `Vec` aligned by span index.
-/// The dedup verdicts are the producer's and are authoritative; all three
-/// paths share one content batch downstream (see [`DedupBatches`]).
+/// The dedup verdicts are the producer's, less what was stored since
+/// (`dedup::recheck`); all three paths share one content batch downstream (see
+/// [`DedupBatches`]).
 struct SpanBatch {
     spans: Vec<Span>,
     usages: Vec<SpanUsage>,
@@ -299,6 +301,14 @@ pub async fn process_span_messages(
         .map(|(i, _)| i)
         .collect();
 
+    recheck_verdicts(
+        &batch.spans,
+        &mut batch.input_dedups,
+        &mut batch.output_dedups,
+        &mut batch.tool_dedups,
+        &cache,
+    )
+    .await;
     let mut dedup = resolve_dedup_batches(&batch, &recordable_indices);
     let pii_modes = resolve_pii_modes(
         &batch.spans,
