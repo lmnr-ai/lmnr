@@ -479,8 +479,13 @@ impl SpanAttributes {
 
     pub fn provider_name(&self) -> Option<String> {
         let name = if let Some(Value::String(provider)) = self.raw_attributes.get(GEN_AI_SYSTEM) {
-            // handling the cases when provider is sent like "anthropic.messages"
-            provider.split('.').next().map(String::from)
+            let mapped = semconv_provider_to_cost_provider(provider);
+            if mapped != provider {
+                Some(mapped.to_string())
+            } else {
+                // handling the cases when provider is sent like "anthropic.messages"
+                provider.split('.').next().map(String::from)
+            }
         } else if let Some(Value::String(provider)) = self.raw_attributes.get(GEN_AI_PROVIDER_NAME)
         {
             Some(semconv_provider_to_cost_provider(provider).to_string())
@@ -489,6 +494,17 @@ impl SpanAttributes {
         };
 
         name.map(|name| name.to_lowercase().trim().to_string())
+    }
+
+    /// The name `provider_name` used to return for a well-known `gen_ai.system` value, e.g. `aws`
+    /// for `aws.bedrock`. Custom model costs may be saved under it. `None` if it didn't change.
+    pub fn legacy_provider_name(&self) -> Option<String> {
+        let system = self.raw_attributes.get(GEN_AI_SYSTEM)?.as_str()?;
+        if semconv_provider_to_cost_provider(system) == system {
+            return None;
+        }
+        let legacy = system.split('.').next()?.to_lowercase().trim().to_string();
+        (self.provider_name().as_ref() != Some(&legacy)).then_some(legacy)
     }
 
     pub fn span_type(&self) -> SpanType {
@@ -1359,15 +1375,17 @@ impl Span {
     }
 }
 
-/// Maps the OTel well-known `gen_ai.provider.name` values that differ from the provider
-/// prefixes in `model_costs` (e.g. `aws.bedrock` -> `bedrock`). Other values pass through.
+/// Maps the OTel well-known `gen_ai.provider.name` and `gen_ai.system` values that differ from
+/// the provider prefixes in `model_costs` (e.g. `aws.bedrock` -> `bedrock`). Other values pass
+/// through.
 fn semconv_provider_to_cost_provider(provider: &str) -> &str {
     match provider.to_lowercase().trim() {
         "aws.bedrock" => "bedrock",
         "gcp.vertex_ai" => "vertex_ai",
         "gcp.gemini" => "gemini",
-        "azure.ai.openai" => "azure",
-        "azure.ai.inference" => "azure_ai",
+        // `az.ai.*` are the older `gen_ai.system` spellings of `azure.ai.*`.
+        "azure.ai.openai" | "az.ai.openai" => "azure",
+        "azure.ai.inference" | "az.ai.inference" => "azure_ai",
         "mistral_ai" => "mistral",
         "x_ai" => "xai",
         "ibm.watsonx.ai" => "watsonx",
@@ -5518,11 +5536,41 @@ mod tests {
             ]),
             Some("anthropic".to_string())
         );
-        // Dotted `gen_ai.system` values keep only the first segment.
+        // Dotted `gen_ai.system` values that are not well-known keep only the first segment.
         assert_eq!(
             provider(vec![(GEN_AI_SYSTEM, json!("openai.chat"))]),
             Some("openai".to_string())
         );
         assert_eq!(provider(vec![]), None);
+    }
+
+    #[test]
+    fn test_provider_name_maps_dotted_gen_ai_system_values() {
+        let provider = |attrs: Vec<(&str, Value)>| {
+            SpanAttributes::new(attrs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+                .provider_name()
+        };
+
+        for (system, expected) in [
+            // Well-known values map to the `model_costs` provider prefixes.
+            ("aws.bedrock", "bedrock"),
+            ("AWS.Bedrock", "bedrock"),
+            ("gcp.vertex_ai", "vertex_ai"),
+            ("gcp.gemini", "gemini"),
+            ("azure.ai.openai", "azure"),
+            ("az.ai.openai", "azure"),
+            ("azure.ai.inference", "azure_ai"),
+            ("az.ai.inference", "azure_ai"),
+            ("ibm.watsonx.ai", "watsonx"),
+            // Anything else is still cut at the first dot.
+            ("anthropic.messages", "anthropic"),
+            ("acme.llm", "acme"),
+        ] {
+            assert_eq!(
+                provider(vec![(GEN_AI_SYSTEM, json!(system))]),
+                Some(expected.to_string()),
+                "gen_ai.system = {system}"
+            );
+        }
     }
 }
