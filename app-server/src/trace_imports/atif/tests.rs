@@ -7,10 +7,7 @@ use super::{
     document,
     upload::{Outcome, TrajectoryResult},
 };
-use crate::{
-    db::spans::{Span, SpanType},
-    utils::estimate_json_size,
-};
+use crate::db::spans::{Span, SpanType};
 
 fn converted(trajectory: &Value) -> ConvertedTrajectory {
     document::validate(trajectory).unwrap();
@@ -24,8 +21,18 @@ fn converted(trajectory: &Value) -> ConvertedTrajectory {
     )
 }
 
+/// The spans as the producer sees them, shared inputs filled in.
 fn spans(trajectory: &Value) -> Vec<Span> {
-    converted(trajectory).spans().collect()
+    converted(trajectory)
+        .spans()
+        .map(|message| {
+            let mut span = message.span;
+            if let Some(input) = message.shared.input {
+                span.input = Some(input.iter().map(|m| m.value().clone()).collect());
+            }
+            span
+        })
+        .collect()
 }
 
 fn llm_inputs(spans: &[Span]) -> Vec<&Value> {
@@ -171,26 +178,6 @@ fn media_files_become_mentions_and_urls_stay_images() {
             {"type": "image_url", "image_url": {"url": "https://x.test/b.png"}},
         ])
     );
-}
-
-#[test]
-fn expanded_bytes_is_what_the_inputs_add_up_to() {
-    let document = trajectory(json!([
-        {"source": "system", "message": "You are an agent."},
-        {"source": "user", "message": "task"},
-        {"source": "agent", "message": "one"},
-        {"source": "system", "message": "Compacted",
-         "observation": {"results": [{"content": "summary"}]},
-         "extra": {"context_management": {"type": "compaction", "boundary": "replace"}}},
-        {"source": "agent", "message": "two"},
-        {"source": "agent", "message": "three"},
-    ]));
-    let actual: usize = llm_inputs(&spans(&document))
-        .iter()
-        .flat_map(|input| input.as_array().unwrap())
-        .map(estimate_json_size)
-        .sum();
-    assert_eq!(converted(&document).expanded_bytes(), actual as u64);
 }
 
 #[test]

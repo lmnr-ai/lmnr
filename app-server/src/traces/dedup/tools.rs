@@ -8,14 +8,16 @@
 //! they ride neither the wire nor `CHSpan.attributes`; `spans_v0` exposes the
 //! blob as the `tool_definitions` column.
 
-use std::collections::{BTreeSet, HashMap};
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::Arc,
+};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
     ContentHash, ContentOrigin, SeenLookup, SharedContentBatch, content_hash, span_group_id,
-    storage_seen_key,
 };
 use crate::{
     agent_versioning,
@@ -128,25 +130,60 @@ fn indexed_function(attrs: &HashMap<String, Value>, idx: u32) -> Option<Value> {
     (!tool.is_empty()).then_some(Value::Object(tool))
 }
 
+/// A tool set and what its verdict needs, computed once for every span that
+/// uses it.
+pub struct HashedTools {
+    tools: Value,
+    hash: ContentHash,
+    size_bytes: usize,
+    versioning_text: Option<String>,
+}
+
+impl HashedTools {
+    pub fn new(tools: Vec<Value>) -> Self {
+        let versioning_text = agent_versioning::is_enabled().then(|| tool_text::render(&tools));
+        let tools = Value::Array(tools);
+        Self {
+            hash: content_hash(&tools),
+            size_bytes: estimate_json_size(&tools),
+            versioning_text,
+            tools,
+        }
+    }
+
+    pub(super) fn hash(&self) -> &ContentHash {
+        &self.hash
+    }
+
+    pub(super) fn stored_content(&self) -> String {
+        sanitize_string(&self.tools.to_string())
+    }
+}
+
 /// Producer-side: extract, hash and consult storage for one LLM span's tool
 /// definitions. `None` when the span isn't an LLM span or has no tools.
-pub async fn build_tool_dedup(span: &mut Span, lookup: &mut SeenLookup<'_>) -> Option<ToolDedup> {
+/// `shared` takes the place of the span's own attributes.
+pub async fn build_tool_dedup(
+    span: &mut Span,
+    shared: Option<Arc<HashedTools>>,
+    lookup: &mut SeenLookup<'_>,
+) -> Option<ToolDedup> {
     if !span.is_llm_span() {
         return None;
     }
-    let tools = extract_tool_definitions(&mut span.attributes.raw_attributes)?;
-    let versioning_text = agent_versioning::is_enabled().then(|| tool_text::render(&tools));
-    let tools = Value::Array(tools);
-    let hash = content_hash(&tools);
-    let key = storage_seen_key(span.project_id, &span_group_id(span), &hash);
-    let seen = lookup.is_seen(&key).await;
-    lookup.record(key, seen, span.should_record_to_clickhouse());
-    let content = (!seen).then(|| sanitize_string(&tools.to_string()));
+    let tools = match shared {
+        Some(tools) => tools,
+        None => {
+            let tools = extract_tool_definitions(&mut span.attributes.raw_attributes)?;
+            Arc::new(HashedTools::new(tools))
+        }
+    };
+    let seen = lookup.for_span(span).tools_in_storage(&tools.hash).await;
     Some(ToolDedup {
-        hash,
-        content,
-        size_bytes: estimate_json_size(&tools),
-        versioning_text,
+        hash: tools.hash,
+        content: (!seen).then(|| tools.stored_content()),
+        size_bytes: tools.size_bytes,
+        versioning_text: tools.versioning_text.clone(),
     })
 }
 
@@ -171,12 +208,10 @@ pub fn resolve_tool_dedup(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use serde_json::json;
     use uuid::Uuid;
 
-    use super::*;
+    use super::{super::storage_seen_key, *};
     use crate::{
         cache::{Cache, CacheTrait, in_memory::InMemoryCache},
         db::spans::SpanType,
@@ -207,7 +242,7 @@ mod tests {
             ]),
         )]);
         let mut span = llm_span_with_attrs(attrs);
-        let dedup = build_tool_dedup(&mut span, &mut SeenLookup::new(&make_cache()))
+        let dedup = build_tool_dedup(&mut span, None, &mut SeenLookup::new(&make_cache()))
             .await
             .unwrap();
         assert!(dedup.content.is_some());
@@ -240,7 +275,7 @@ mod tests {
             ),
         ]);
         let mut span = llm_span_with_attrs(attrs);
-        let dedup = build_tool_dedup(&mut span, &mut SeenLookup::new(&make_cache()))
+        let dedup = build_tool_dedup(&mut span, None, &mut SeenLookup::new(&make_cache()))
             .await
             .unwrap();
         let parsed: Value = serde_json::from_str(dedup.content.as_ref().unwrap()).unwrap();
@@ -264,7 +299,7 @@ mod tests {
     async fn returns_none_when_no_tools_present() {
         let mut span = llm_span_with_attrs(HashMap::new());
         assert!(
-            build_tool_dedup(&mut span, &mut SeenLookup::new(&make_cache()))
+            build_tool_dedup(&mut span, None, &mut SeenLookup::new(&make_cache()))
                 .await
                 .is_none()
         );
@@ -279,7 +314,7 @@ mod tests {
         ] {
             let mut span = llm_span_with_attrs(HashMap::from([(key.to_string(), value)]));
             assert!(
-                build_tool_dedup(&mut span, &mut SeenLookup::new(&make_cache()))
+                build_tool_dedup(&mut span, None, &mut SeenLookup::new(&make_cache()))
                     .await
                     .is_none()
             );
@@ -298,7 +333,7 @@ mod tests {
         )]);
         let mut first_span = llm_span_with_attrs(attrs.clone());
         let cache = make_cache();
-        let first = build_tool_dedup(&mut first_span, &mut SeenLookup::new(&cache))
+        let first = build_tool_dedup(&mut first_span, None, &mut SeenLookup::new(&cache))
             .await
             .unwrap();
 
@@ -319,7 +354,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let second = build_tool_dedup(&mut second_span, &mut SeenLookup::new(&cache))
+        let second = build_tool_dedup(&mut second_span, None, &mut SeenLookup::new(&cache))
             .await
             .unwrap();
         assert_eq!(second.hash, first.hash);

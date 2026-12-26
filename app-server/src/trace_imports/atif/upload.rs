@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     ch::traces_agg::trace_exists,
-    env::trace_imports::{MAX_EXPANDED_TRAJECTORY_BYTES, MAX_SPANS_PER_TRACE},
+    env::trace_imports::MAX_SPANS_PER_TRACE,
     trace_imports::{
         db::{self as imports_db, ItemStatus, UploadClaim},
         sink::{IngestContext, write_spans},
@@ -149,7 +149,7 @@ async fn store(
         },
     );
     drop(document);
-    if let Err(error) = check_size(&converted) {
+    if let Err(error) = check_span_count(&converted) {
         return Ok(Outcome::Invalid { error });
     }
 
@@ -211,24 +211,12 @@ async fn store(
     }
 }
 
-fn check_size(converted: &ConvertedTrajectory) -> Result<(), String> {
+fn check_span_count(converted: &ConvertedTrajectory) -> Result<(), String> {
     let max_spans = MAX_SPANS_PER_TRACE.get();
     if converted.span_count() > max_spans {
         return Err(format!(
             "the trajectory converts to {} spans; at most {max_spans} are supported",
             converted.span_count()
-        ));
-    }
-    let (expanded, max_expanded) = (
-        converted.expanded_bytes(),
-        MAX_EXPANDED_TRAJECTORY_BYTES.get(),
-    );
-    if expanded > max_expanded {
-        let mb = |bytes: u64| bytes.div_ceil(1024 * 1024);
-        return Err(format!(
-            "the trajectory is too long: its model calls add up to {} MB of input; at most {} MB is supported",
-            mb(expanded),
-            mb(max_expanded)
         ));
     }
     Ok(())

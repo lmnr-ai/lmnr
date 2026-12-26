@@ -14,16 +14,13 @@ use crate::{
     api::v1::traces::RabbitMqSpanMessage,
     cache::Cache,
     db::{DB, spans::Span},
+    env,
     mq::{MessageQueue, stream::StreamPublisher, utils::mq_max_payload},
     opentelemetry_proto::opentelemetry_proto_common_v1::{
         AnyValue, KeyValue, any_value::Value as ProtoValue,
     },
-    traces::producer::publish_span_messages,
+    traces::{dedup::shared::SharedWireSize, producer::publish_span_messages},
 };
-
-/// Most a batch of [`write_spans`] holds, whatever the queue accepts: each is in
-/// memory at once.
-const MAX_LAZY_BATCH_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct IngestContext {
@@ -99,32 +96,29 @@ pub struct WriteError {
     source: anyhow::Error,
 }
 
-/// [`write_trace`] for a converter that builds spans one by one: they are
-/// consumed a batch at a time, so a trace whose LLM spans repeat the whole
-/// history doesn't have to fit in memory. Returns the number of spans written.
+/// [`write_trace`] for a converter that shares content between spans: they are
+/// consumed a batch at a time, and a batch counts shared content once, as the
+/// queue message will carry it. Returns the number of spans written.
 pub async fn write_spans(
     ctx: &IngestContext,
     project_id: Uuid,
     import_id: Uuid,
-    spans: impl Iterator<Item = Span>,
+    spans: impl Iterator<Item = RabbitMqSpanMessage>,
 ) -> Result<usize, WriteError> {
-    let messages = spans.filter(Span::should_save).map(|mut span| {
-        span.attributes.raw_attributes.insert(
-            IMPORT_ID_ATTRIBUTE.to_string(),
-            Value::String(import_id.to_string()),
-        );
-        RabbitMqSpanMessage {
-            span,
-            ..Default::default()
-        }
-    });
-    // More headroom than `write_trace`: these spans are mostly LLM inputs, which
-    // the producer turns into hashes plus content escaped once more.
-    let budget = (mq_max_payload() / 4).min(MAX_LAZY_BATCH_BYTES);
-    let mut written = 0;
-    for batch in batches(messages, budget) {
-        let batch_len = batch.len();
-        let published = publish_span_messages(
+    let messages = spans
+        .filter(|message| message.span.should_save())
+        .map(|mut message| {
+            message.span.attributes.raw_attributes.insert(
+                IMPORT_ID_ATTRIBUTE.to_string(),
+                Value::String(import_id.to_string()),
+            );
+            message
+        });
+    // Every batch repeats the history before it, so a smaller budget would send
+    // more bytes, not fewer. Not `mq_max_payload`: a batch is in memory at once.
+    let budget = env::mq::MAX_PAYLOAD.get() / 4 * 3;
+    publish_batches(batches(messages, budget), |batch| {
+        publish_span_messages(
             batch,
             project_id,
             ctx.queue.clone(),
@@ -132,19 +126,45 @@ pub async fn write_spans(
             ctx.cache.clone(),
             ctx.spans_stream_publisher.clone(),
         )
-        .await;
-        let source = match published {
-            Ok(0) => {
-                written += batch_len;
-                continue;
-            }
-            Ok(_) => anyhow!("A span is larger than the ingestion queue accepts"),
-            Err(e) => e,
-        };
-        return Err(WriteError {
-            partly_stored: written > 0,
-            source,
-        });
+    })
+    .await
+}
+
+/// Publishes the batches in order. The budget they were cut by is an estimate
+/// (it leaves out what the producer adds, like agent-version line hashes), so a
+/// batch the queue finds too large goes out in halves. `publish` returns how
+/// many spans it rejected for size: all of the batch or none.
+async fn publish_batches<F>(
+    batches: impl Iterator<Item = Vec<RabbitMqSpanMessage>>,
+    publish: impl Fn(Vec<RabbitMqSpanMessage>) -> F,
+) -> Result<usize, WriteError>
+where
+    F: Future<Output = Result<usize>>,
+{
+    let mut written = 0;
+    for batch in batches {
+        // The next to publish is last.
+        let mut parts = vec![batch];
+        while let Some(mut part) = parts.pop() {
+            let len = part.len();
+            let source = match publish(part.clone()).await {
+                Ok(0) => {
+                    written += len;
+                    continue;
+                }
+                Ok(_) if len > 1 => {
+                    let second_half = part.split_off(len / 2);
+                    parts.extend([second_half, part]);
+                    continue;
+                }
+                Ok(_) => anyhow!("A span is larger than the ingestion queue accepts"),
+                Err(e) => e,
+            };
+            return Err(WriteError {
+                partly_stored: written > 0,
+                source,
+            });
+        }
     }
     Ok(written)
 }
@@ -169,20 +189,18 @@ fn batches(
 ) -> impl Iterator<Item = Vec<RabbitMqSpanMessage>> {
     let mut messages = messages.into_iter();
     // The message that didn't fit the previous batch.
-    let mut held: Option<(RabbitMqSpanMessage, usize)> = None;
+    let mut held: Option<RabbitMqSpanMessage> = None;
     std::iter::from_fn(move || {
         let mut batch = Vec::new();
         let mut batch_bytes = 0;
-        while let Some((message, bytes)) = held.take().or_else(|| {
-            let message = messages.next()?;
-            let bytes = serde_json::to_vec(&message).map_or(0, |v| v.len());
-            Some((message, bytes))
-        }) {
-            if !batch.is_empty() && batch_bytes + bytes > budget {
-                held = Some((message, bytes));
+        let mut shared = SharedWireSize::default();
+        while let Some(message) = held.take().or_else(|| messages.next()) {
+            batch_bytes += serde_json::to_vec(&message).map_or(0, |v| v.len());
+            batch_bytes += shared.add(&message.shared);
+            if !batch.is_empty() && batch_bytes > budget {
+                held = Some(message);
                 break;
             }
-            batch_bytes += bytes;
             batch.push(message);
         }
         (!batch.is_empty()).then_some(batch)
@@ -191,7 +209,16 @@ fn batches(
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
+    use serde_json::json;
+
     use super::*;
+    use crate::{
+        cache::in_memory::InMemoryCache,
+        trace_imports::atif::convert::{ConvertOptions, convert_trajectory},
+        traces::producer::dedup_contents,
+    };
 
     fn message(name_len: usize) -> RabbitMqSpanMessage {
         RabbitMqSpanMessage {
@@ -236,5 +263,91 @@ mod tests {
         assert_eq!(batches.next().unwrap().len(), 2);
         assert_eq!(taken.get(), 3);
         assert_eq!(batches.map(|batch| batch.len()).sum::<usize>(), 3);
+    }
+
+    /// `calls` model calls over one growing history of ~3 KB messages.
+    fn long_trajectory(calls: usize) -> Vec<RabbitMqSpanMessage> {
+        let text = "a line of \"quoted\" text\n".repeat(120);
+        let mut steps = vec![json!({"source": "user", "message": "task"})];
+        for i in 0..calls {
+            steps.push(json!({
+                "source": "agent",
+                "message": format!("{i} {text}"),
+                "tool_calls": [{"tool_call_id": "c", "function_name": "f", "arguments": {}}],
+                "observation": {"results": [
+                    {"source_call_id": "c", "content": format!("result {i} {text}")},
+                ]},
+            }));
+        }
+        let trajectory = json!({
+            "schema_version": "ATIF-v1.8",
+            "agent": {"name": "bot", "version": "1"},
+            "steps": steps,
+        });
+        convert_trajectory(
+            &trajectory,
+            &ConvertOptions {
+                project_id: Uuid::nil(),
+                trace_id: Uuid::from_u128(7),
+                received_at: Utc::now(),
+            },
+        )
+        .spans()
+        .collect()
+    }
+
+    async fn wire_bytes(mut batch: Vec<RabbitMqSpanMessage>) -> usize {
+        let cache = Cache::InMemory(InMemoryCache::new(None));
+        dedup_contents(&mut batch, &cache).await;
+        serde_json::to_vec(&batch).unwrap().len()
+    }
+
+    /// Shared history counts once per batch, so batches fill the budget with
+    /// what goes on the wire, and never pass it.
+    #[tokio::test]
+    async fn batches_are_cut_by_their_size_on_the_wire() {
+        let spans = long_trajectory(100);
+        let count = spans.len();
+        let whole = wire_bytes(spans.clone()).await;
+
+        let one: Vec<_> = batches(spans.clone(), whole * 2).collect();
+        assert_eq!(one.len(), 1);
+
+        let budget = whole * 3 / 4;
+        let mut written = 0;
+        let mut sizes = Vec::new();
+        for batch in batches(spans, budget) {
+            written += batch.len();
+            sizes.push(wire_bytes(batch).await);
+        }
+        assert_eq!(written, count);
+        assert!(sizes.iter().all(|size| *size <= budget), "{sizes:?}");
+        assert!(sizes.len() <= 4, "{sizes:?} for {whole} in all");
+    }
+
+    #[tokio::test]
+    async fn a_batch_the_queue_finds_too_large_goes_out_in_halves_in_order() {
+        let names = |batch: &[RabbitMqSpanMessage]| -> Vec<usize> {
+            batch.iter().map(|m| m.span.name.len()).collect()
+        };
+        let published = RefCell::new(Vec::new());
+        let publish = |limit: usize| {
+            let published = &published;
+            move |batch: Vec<RabbitMqSpanMessage>| async move {
+                if batch.len() > limit {
+                    return Ok(batch.len());
+                }
+                published.borrow_mut().extend(names(&batch));
+                Ok(0)
+            }
+        };
+        let batch: Vec<_> = (1..=7).map(message).collect();
+        let written = publish_batches([batch.clone()].into_iter(), publish(2)).await;
+        assert_eq!(written.unwrap(), 7);
+        assert_eq!(published.take(), [1, 2, 3, 4, 5, 6, 7]);
+
+        // A single span over the limit can't be cut.
+        let error = publish_batches([batch].into_iter(), publish(0)).await;
+        assert!(!error.unwrap_err().partly_stored);
     }
 }
