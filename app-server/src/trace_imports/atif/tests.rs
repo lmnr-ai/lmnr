@@ -495,3 +495,73 @@ fn a_v2_compaction_replaces_the_history() {
         [&json!([{"role": "user", "content": "so far"}])]
     );
 }
+
+#[test]
+fn a_compacting_v2_agent_step_keeps_its_tool_output_and_its_summary() {
+    let step = |compaction: Value, content: Value| {
+        v2_file(vec![
+            json!({"type": "trajectory", "trajectory_id": "t", "trajectory": {"agent": {
+                "name": "bot", "system_instructions": "Be brief."}}}),
+            v2_step(
+                "t",
+                json!({"step_id": 1, "source": "user", "content": text("task")}),
+            ),
+            v2_step(
+                "t",
+                json!({"step_id": 2, "source": "agent", "content": content,
+                "compaction": compaction,
+                "actions": [{"action_id": "a", "name": "bash", "output": text("tool output")}]}),
+            ),
+            v2_step(
+                "t",
+                json!({"step_id": 3, "source": "agent", "content": text("next")}),
+            ),
+        ])
+    };
+    for file in [
+        step(
+            json!({"boundary": "replace", "summary": "so far"}),
+            text("compacting"),
+        ),
+        // The summary is only the model's answer.
+        step(json!({"boundary": "replace"}), text("so far")),
+    ] {
+        let spans = v2_spans(file);
+        let names: Vec<&str> = spans.iter().map(|span| span.name.as_str()).collect();
+        assert_eq!(names, ["bot", "llm", "bash", "llm"]);
+        assert_eq!(spans[2].output, Some(json!("tool output")));
+        assert_eq!(
+            llm_inputs(&spans)[1],
+            &json!([{"role": "system", "content": "Be brief."}, {"role": "user", "content": "so far"}])
+        );
+    }
+}
+
+#[test]
+fn a_leading_compaction_is_history_and_not_the_system_prompt() {
+    for instructions in [json!(null), json!("Be brief.")] {
+        let spans = v2_spans(v2_file(vec![
+            json!({"type": "trajectory", "trajectory_id": "t", "trajectory": {
+                "agent": {"name": "bot", "system_instructions": instructions}}}),
+            // Has content of its own, and a hook's output next to the summary.
+            v2_step(
+                "t",
+                json!({"step_id": 1, "source": "system", "content": text("Compacted"),
+                "compaction": {"boundary": "replace", "summary": "so far"},
+                "actions": [{"action_id": "h", "type": "system", "output": text("hook")}]}),
+            ),
+            v2_step(
+                "t",
+                json!({"step_id": 2, "source": "agent", "content": text("next")}),
+            ),
+        ]));
+        let mut expected = vec![
+            json!({"role": "user", "content": "so far"}),
+            json!({"role": "user", "content": "hook"}),
+        ];
+        if let Some(text) = instructions.as_str() {
+            expected.insert(0, json!({"role": "system", "content": text}));
+        }
+        assert_eq!(llm_inputs(&spans), [&json!(expected)]);
+    }
+}

@@ -399,8 +399,10 @@ impl StepContext<'_> {
     }
 }
 
-/// The step, and a second one for the actions its actions ran: the model never
-/// issued those, so they can't be among its tool calls.
+/// The step, and up to two more. One for the actions its actions ran: the model
+/// never issued those, so they can't be among its tool calls. One for the
+/// compaction of a step that isn't a `system` one, the only kind that can carry
+/// it in v1.
 fn map_step(mut step: Object, context: &StepContext) -> Vec<Value> {
     let mut carried = take_carried(&mut step);
     let mut extra = take_object(&mut carried, "extra");
@@ -469,25 +471,30 @@ fn map_step(mut step: Object, context: &StepContext) -> Vec<Value> {
     }
 
     let compaction = take_object(&mut step, "compaction");
+    let mut compaction_step = None;
     if !compaction.is_empty() {
-        map_compaction(
-            compaction,
-            context.from_v1,
-            &mut extra,
-            &mut content,
-            &mut results,
-        );
+        if source == "system" || context.from_v1 {
+            map_compaction(
+                compaction,
+                context.from_v1,
+                &mut extra,
+                &mut content,
+                &mut results,
+            );
+        } else {
+            compaction_step = separate_compaction(compaction, &mut content);
+        }
     }
 
     let mut out = Object::new();
-    put(&mut out, "step_id", step_id.clone());
+    put(&mut out, "step_id", step_id);
     out.insert("source".to_string(), json!(source));
     let timestamp = if is_agent {
         end.or(start)
     } else {
         start.or(end)
     };
-    put(&mut out, "timestamp", timestamp.clone());
+    put(&mut out, "timestamp", timestamp);
     out.insert("message".to_string(), content.message());
     put(&mut out, "reasoning_content", content.reasoning());
     for key in ["model_name", "reasoning_effort"] {
@@ -515,23 +522,24 @@ fn map_step(mut step: Object, context: &StepContext) -> Vec<Value> {
 
     let mut steps = vec![Value::Object(out)];
     if !nested_calls.is_empty() {
-        let mut nested = json!({
+        steps.push(json!({
             "source": "agent",
             "message": "",
             "llm_call_count": 0,
             "tool_calls": nested_calls,
             "observation": {"results": nested_results},
             "extra": {"lmnr": {"synthetic": true}},
-        });
-        for (key, value) in [("step_id", step_id), ("timestamp", timestamp)] {
-            if let Some(value) = value {
-                nested[key] = value;
+        }));
+    }
+    steps.extend(compaction_step);
+    if let [step, added @ ..] = steps.as_mut_slice() {
+        for key in ["step_id", "timestamp", "is_copied_context"] {
+            if let Some(value) = step.get(key) {
+                for added in added.iter_mut() {
+                    added[key] = value.clone();
+                }
             }
         }
-        if let Some(is_copied) = steps[0].get("is_copied_context") {
-            nested["is_copied_context"] = is_copied.clone();
-        }
-        steps.push(nested);
     }
     steps
 }
@@ -747,11 +755,12 @@ fn map_compaction(
     );
     let mut result = Object::new();
     if let Some(summary) = summary {
-        let has_result = results.iter().any(|result| result.get("content").is_some());
-        // The converter's summary is the v1 message when no result had one.
         let text = json!({"type": "text", "text": summary});
-        let is_message = from_v1 && content.parts == std::slice::from_ref(&text);
-        if replaces && !has_result && !is_message {
+        // The converter takes its summary from a v1 result, else the message.
+        let is_kept = from_v1
+            && (results.iter().any(|result| result.get("content").is_some())
+                || content.parts == std::slice::from_ref(&text));
+        if replaces && !is_kept {
             result.insert("content".to_string(), json!(summary));
         }
         if content.parts.is_empty() {
@@ -766,8 +775,36 @@ fn map_compaction(
         result.insert("subagent_trajectory_ref".to_string(), Value::Array(refs));
     }
     if !result.is_empty() {
-        results.push(Value::Object(result));
+        // The context begins with the summary, whatever else the step adds.
+        results.insert(0, Value::Object(result));
     }
+}
+
+/// A `system` step for the compaction of a step with content of its own, whose
+/// results belong to its tool calls. The model that compacts may give the
+/// summary only as its answer. `None` without a summary: there is nothing to go
+/// on from.
+fn separate_compaction(mut compaction: Object, content: &mut Content) -> Option<Value> {
+    let texts = content.parts.iter().filter_map(|p| reader::text(p, "text"));
+    let answer = texts.collect::<Vec<_>>().join("\n");
+    let summary = take_text(&mut compaction, "summary").unwrap_or(answer);
+    if summary.is_empty() {
+        return None;
+    }
+    if content.parts.is_empty() {
+        content.parts.push(json!({"type": "text", "text": summary}));
+    }
+    compaction.insert("summary".to_string(), json!(summary));
+
+    let (mut extra, mut results) = (Object::new(), Vec::new());
+    let mut message = Content::default();
+    map_compaction(compaction, false, &mut extra, &mut message, &mut results);
+    Some(json!({
+        "source": "system",
+        "message": message.message(),
+        "observation": {"results": results},
+        "extra": extra,
+    }))
 }
 
 /// lmnr-atif's `status` and `error`, from v2's `error` and `errored`.

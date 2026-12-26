@@ -184,7 +184,7 @@ Converts [ATIF](https://docs.harborframework.com/agents/atif) v1.x and v2.x file
 ### Conversion
 
 - `reader.rs` ports the SDKs' `trajectory/reader.py`, `convert.rs` the Harbor plugin's converter (`integrations/harbor/trajectory.py`). Nothing checks that they agree, so when the spec or the plugin changes, port the change by hand.
-- Beyond the plugin: compaction steps with `context_management.boundary = "replace"` restart the history (the system prompt stays: lmnr-atif treats it as configuration), subagents referenced outside a tool call or not at all are kept, and each embedded trajectory converts once, so refs can't cycle.
+- Beyond the plugin: compaction steps with `context_management.boundary = "replace"` restart the history (the system prompt stays: lmnr-atif treats it as configuration; a compaction step the file starts with is history, not prompt), subagents referenced outside a tool call or not at all are kept, and each embedded trajectory converts once, so refs can't cycle.
 - `step_id` is only stored (`atif.step_id`). Position in `steps` is what counts, so files numbered from 0 convert the same, though ATIF requires 1.
 - Plain ATIF's `session_id` does not set the Laminar session, for the same reason it isn't the identity. lmnr-atif's does, unless it is the trace id.
 - Files next to the trajectory (images, `trajectory_path` subagents, `continued_trajectory_ref`) never reach us. They are left as mentions or `atif.*` attributes.
@@ -199,5 +199,6 @@ Converts [ATIF](https://docs.harborframework.com/agents/atif) v1.x and v2.x file
   - Identity is v2's `trajectory_id`, except when the converter made it up (`omitted_trajectory_id`: it reuses a constant `session_id` such as `"unknown"`); then it is a hash of the records. So one run uploaded as v1 without a `trajectory_id` and again as v2 becomes two traces.
   - Children are embedded in their parent. Branches the run left (`retry`, `rewind`, `candidate`) become spans named `<agent> (<reason>)`, so their cost shows. One that omits its shared steps (`parent_steps_excluded`) reads its parent's history up to the fork (`INHERITS_BEFORE_STEP`, `Converter::fork_point`) without copying it.
   - A step copied from another trajectory (`original_trajectory_id`) is no model call. The exception is a winning candidate's step merged into the run when the candidate isn't in the file: it is the only record of that call.
+  - A compaction on an agent step becomes a `system` step after it, the only kind v1 lets replace the context. On the agent step itself, the summary would count as output of its last tool.
   - Event streams (`document_type: "events"`) are refused with a hint to `atif convert --to atif@2.0`.
   - Not carried over: the order of text, reasoning and tool calls within a step, a `truncate` compaction and the steps a compaction keeps, usage of LLM calls inside a tool, and contents stored outside the file (blobs, truncated fields). `extensions["sh.laminar"]` stays in `atif.*` attributes until the lmnr-atif spec defines it.

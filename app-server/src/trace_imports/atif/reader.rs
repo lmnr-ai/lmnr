@@ -130,11 +130,13 @@ pub fn source(step: &Value) -> &str {
 }
 
 /// `system` steps before the first `user` or `agent` step: the system prompt
-/// (§6.3).
+/// (§6.3). One that changes the context is part of the history instead.
 pub fn leading_system_count(steps: &[Value]) -> usize {
     steps
         .iter()
-        .take_while(|step| source(step) == "system")
+        .take_while(|step| {
+            source(step) == "system" && step.pointer("/extra/context_management").is_none()
+        })
         .count()
 }
 
@@ -236,12 +238,13 @@ pub fn usage<'a>(
 }
 
 /// Whether the step's observation replaces everything before it. ATIF v1.7
-/// §VII: a system step. In v2 an agent step can compact too, with the call that
-/// wrote the summary.
+/// §VII: only a system step can.
 pub fn replaces_context(step: &Value) -> bool {
-    step.pointer("/extra/context_management/boundary")
-        .and_then(Value::as_str)
-        == Some("replace")
+    source(step) == "system"
+        && step
+            .pointer("/extra/context_management/boundary")
+            .and_then(Value::as_str)
+            == Some("replace")
 }
 
 pub fn as_object(value: &Value) -> Option<&Map<String, Value>> {
