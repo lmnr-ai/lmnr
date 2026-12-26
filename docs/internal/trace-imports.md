@@ -201,4 +201,6 @@ Converts [ATIF](https://docs.harborframework.com/agents/atif) v1.x and v2.x file
   - A step copied from another trajectory (`original_trajectory_id`) is no model call. The exception is a winning candidate's step merged into the run when the candidate isn't in the file: it is the only record of that call.
   - A compaction on an agent step becomes a `system` step after it, the only kind v1 lets replace the context. On the agent step itself, the summary would count as output of its last tool.
   - Event streams (`document_type: "events"`) are refused with a hint to `atif convert --to atif@2.0`.
-  - Not carried over: the order of text, reasoning and tool calls within a step, a `truncate` compaction and the steps a compaction keeps, usage of LLM calls inside a tool, and contents stored outside the file (blobs, truncated fields). `extensions["sh.laminar"]` stays in `atif.*` attributes until the lmnr-atif spec defines it.
+  - A turn keeps the order the model gave its reasoning, text and tool calls (`ORDERED_CONTENT`, set only when it isn't v1's).
+  - A model call a tool made itself (`Action.metrics`) becomes an LLM span under the tool span (`LLM_CALL`), with model, usage and the tool's times. v2 doesn't record what it read or answered, so it has no input or output.
+  - Not carried over: a `truncate` compaction and the steps a compaction keeps, usage of model calls made by actions outside agent steps, and contents stored outside the file (blobs, truncated fields). `extensions["sh.laminar"]` stays in `atif.*` attributes until the lmnr-atif spec defines it.

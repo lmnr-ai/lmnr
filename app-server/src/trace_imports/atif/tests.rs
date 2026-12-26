@@ -565,3 +565,62 @@ fn a_leading_compaction_is_history_and_not_the_system_prompt() {
         assert_eq!(llm_inputs(&spans), [&json!(expected)]);
     }
 }
+
+#[test]
+fn a_v2_turn_keeps_the_order_the_model_gave_it() {
+    let reasoning = |text: &str| json!({"type": "reasoning", "reasoning": {"text": text}});
+    let part = |text: &str| json!({"type": "text", "text": text});
+    let call = |id: &str| json!({"type": "action", "action_id": id});
+    let spans = v2_spans(v2_file(vec![
+        json!({"type": "trajectory", "trajectory_id": "t", "trajectory": {"agent": {"name": "bot"}}}),
+        v2_step(
+            "t",
+            json!({"step_id": 1, "source": "agent",
+            "content": [reasoning("one"), call("a"), reasoning("two"), part("text"), call("b")],
+            // The content doesn't mention every action.
+            "actions": [{"action_id": "a", "name": "x"}, {"action_id": "b", "name": "y"},
+                        {"action_id": "c", "name": "z"}]}),
+        ),
+        v2_step(
+            "t",
+            json!({"step_id": 2, "source": "agent", "content": text("next")}),
+        ),
+    ]));
+    let call = |id: &str, name: &str| json!({"type": "tool_call", "id": id, "name": name, "arguments": {}});
+    let turn = json!({"role": "assistant", "content": [
+        {"type": "reasoning", "text": "one"}, call("a", "x"), {"type": "reasoning", "text": "two"},
+        part("text"), call("b", "y"), call("c", "z")]});
+    assert_eq!(spans[1].output, Some(json!([turn])));
+    // Later calls read the same turn.
+    assert_eq!(llm_inputs(&spans)[1][0], turn);
+}
+
+#[test]
+fn a_model_call_inside_a_v2_tool_has_its_own_span() {
+    let spans = v2_spans(v2_file(vec![
+        json!({"type": "trajectory", "trajectory_id": "t", "trajectory": {
+            "agent": {"name": "bot", "model": {"name": "big", "provider": "openai"}}}}),
+        v2_step(
+            "t",
+            json!({"step_id": 1, "source": "agent", "content": [],
+            "actions": [{"action_id": "a", "name": "summarize", "output": text("short"),
+                "start_time": "2026-01-01T00:00:01Z", "end_time": "2026-01-01T00:00:03Z",
+                "model": {"name": "small", "provider": "gemini"},
+                "metrics": {"input_tokens": 200, "output_tokens": 50, "cost_usd": 0.001}}]}),
+        ),
+    ]));
+    let names: Vec<&str> = spans.iter().map(|span| span.name.as_str()).collect();
+    assert_eq!(names, ["bot", "big", "summarize", "small"]);
+    let (tool, inner) = (&spans[2], &spans[3]);
+    assert_eq!(inner.span_type, SpanType::LLM);
+    assert_eq!(inner.parent_span_id, Some(tool.span_id));
+    assert_eq!(
+        (inner.start_time, inner.end_time),
+        (tool.start_time, tool.end_time)
+    );
+    let attributes = &inner.attributes.raw_attributes;
+    assert_eq!(attributes["gen_ai.system"], json!("gemini"));
+    assert_eq!(attributes["gen_ai.usage.input_tokens"], json!(200));
+    assert_eq!(attributes["gen_ai.usage.output_tokens"], json!(50));
+    assert_eq!(attributes["gen_ai.usage.cost"], json!(0.001));
+}

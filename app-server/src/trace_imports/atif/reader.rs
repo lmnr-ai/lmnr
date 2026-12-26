@@ -19,6 +19,13 @@ pub const CORE_ONLY: &str = "core_only";
 /// On an embedded trajectory: it goes on from its parent's history, up to the
 /// step with this `step_id`. Only [`super::v2`] writes it.
 pub const INHERITS_BEFORE_STEP: &str = "inherits_before_step";
+/// On an agent step whose reasoning, text and tool calls don't come in that
+/// order: all of them as the model gave them, a call as `{type: "tool_call",
+/// tool_call_id}`. Only [`super::v2`] writes it.
+pub const ORDERED_CONTENT: &str = "ordered_content";
+/// On a tool call that called a model itself: that call, with the fields of an
+/// agent step. Only [`super::v2`] writes it.
+pub const LLM_CALL: &str = "llm_call";
 /// The oldest ATIF minor the extension can live in.
 const MIN_ATIF_MINOR: u64 = 7;
 

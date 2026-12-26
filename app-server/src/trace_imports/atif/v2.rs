@@ -12,7 +12,9 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde_json::{Map, Value, json};
 
-use super::reader::{self, CORE_ONLY, INHERITS_BEFORE_STEP, SPEC_VERSION_TEXT};
+use super::reader::{
+    self, CORE_ONLY, INHERITS_BEFORE_STEP, LLM_CALL, ORDERED_CONTENT, SPEC_VERSION_TEXT,
+};
 use crate::traces::dedup::content_hash;
 
 /// Where the `atif` package keeps v1 fields that v2 has no place for.
@@ -495,6 +497,9 @@ fn map_step(mut step: Object, context: &StepContext) -> Vec<Value> {
         start.or(end)
     };
     put(&mut out, "timestamp", timestamp);
+    if is_agent {
+        put(&mut out, ORDERED_CONTENT, content.ordered());
+    }
     out.insert("message".to_string(), content.message());
     put(&mut out, "reasoning_content", content.reasoning());
     for key in ["model_name", "reasoning_effort"] {
@@ -650,12 +655,14 @@ fn map_action(mut action: Object, context: &StepContext) -> MappedAction {
     let mut call_extra = take_object(&mut carried, "tool_call_extra");
     let mut result_extra = take_object(&mut carried, "observation_extra");
     let errored = action.get("errored").and_then(Value::as_bool);
+    let mut llm_call = None;
     if !context.from_v1 {
         let mut lmnr = Object::new();
         for key in ["start_time", "end_time"] {
             put(&mut lmnr, key, action.remove(key));
         }
         call_extra.insert("lmnr".to_string(), Value::Object(lmnr));
+        llm_call = map_llm_call(&mut action);
         let mut lmnr = Object::new();
         set_failure(&mut lmnr, action.remove("error"), errored, "ToolError");
         if !lmnr.is_empty() {
@@ -691,6 +698,7 @@ fn map_action(mut action: Object, context: &StepContext) -> MappedAction {
         "arguments".to_string(),
         arguments.unwrap_or_else(|| json!({})),
     );
+    put(&mut call, LLM_CALL, llm_call);
     if !call_extra.is_empty() {
         call.insert("extra".to_string(), Value::Object(call_extra));
     }
@@ -700,6 +708,21 @@ fn map_action(mut action: Object, context: &StepContext) -> MappedAction {
         is_observation,
         is_nested: is_set(&action, "parent_action_id"),
     }
+}
+
+/// The model call an action made itself, which v2 only knows by its usage.
+fn map_llm_call(action: &mut Object) -> Option<Value> {
+    let mut metrics = take_object(action, "metrics");
+    if metrics.is_empty() {
+        return None;
+    }
+    let (mut step, mut lmnr) = (Object::new(), Object::new());
+    let model = take_object(action, "model");
+    map_model(model, &Object::new(), &mut step, &mut lmnr);
+    put(&mut lmnr, "response_id", metrics.remove("response_id"));
+    step.insert("metrics".to_string(), map_metrics(metrics));
+    step.insert("extra".to_string(), json!({"lmnr": lmnr}));
+    Some(Value::Object(step))
 }
 
 /// The trajectories an action spawned, as either side of the link names them.
@@ -764,7 +787,7 @@ fn map_compaction(
             result.insert("content".to_string(), json!(summary));
         }
         if content.parts.is_empty() {
-            content.parts.push(text);
+            content.push(text);
         }
     }
     if refs.is_empty() {
@@ -792,7 +815,7 @@ fn separate_compaction(mut compaction: Object, content: &mut Content) -> Option<
         return None;
     }
     if content.parts.is_empty() {
-        content.parts.push(json!({"type": "text", "text": summary}));
+        content.push(json!({"type": "text", "text": summary}));
     }
     compaction.insert("summary".to_string(), json!(summary));
 
@@ -825,26 +848,46 @@ fn set_failure(lmnr: &mut Object, error: Option<Value>, errored: Option<bool>, k
     );
 }
 
-/// A v2 content list. v1 keeps the reasoning apart from the message, and tool
-/// calls apart from both, so their order relative to each other is lost.
+/// A v2 content list. v1 keeps the reasoning, the message and the tool calls
+/// apart.
 #[derive(Default)]
 struct Content {
     parts: Vec<Value>,
     reasoning: Vec<String>,
+    /// How the list mixed them.
+    order: Vec<Slot>,
+}
+
+/// Ordered as v1 reads.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Slot {
+    /// Index into `reasoning`.
+    Reasoning(usize),
+    /// Index into `parts`.
+    Part(usize),
+    /// Its position in the list, and its action's id.
+    Action(usize, String),
 }
 
 impl Content {
+    fn push(&mut self, part: Value) {
+        self.order.push(Slot::Part(self.parts.len()));
+        self.parts.push(part);
+    }
+
     /// By payload, since `type` may be missing.
     fn add(&mut self, mut part: Object) {
         if let Some(Value::String(text)) = part.remove("text") {
-            self.parts.push(json!({"type": "text", "text": text}));
+            self.push(json!({"type": "text", "text": text}));
         } else if is_set(&part, "reasoning") {
             // Without a text it is only the provider's signature.
             let mut reasoning = take_object(&mut part, "reasoning");
-            self.reasoning.extend(take_text(&mut reasoning, "text"));
+            if let Some(text) = take_text(&mut reasoning, "text") {
+                self.order.push(Slot::Reasoning(self.reasoning.len()));
+                self.reasoning.push(text);
+            }
         } else if let Some(data) = part.remove("data") {
-            self.parts
-                .push(json!({"type": "text", "text": data.to_string()}));
+            self.push(json!({"type": "text", "text": data.to_string()}));
         } else if is_set(&part, "source") {
             let mut source = take_object(&mut part, "source");
             let path = take_text(&mut source, "uri")
@@ -852,9 +895,25 @@ impl Content {
                 .or_else(|| take_text(&mut source, "digest"));
             let kind = take_text(&mut part, "type").unwrap_or_else(|| "attachment".to_string());
             let media_type = source.remove("media_type");
-            self.parts
-                .push(json!({"type": kind, "source": {"media_type": media_type, "path": path}}));
+            self.push(json!({"type": kind, "source": {"media_type": media_type, "path": path}}));
+        } else if let Some(id) = take_text(&mut part, "action_id") {
+            self.order.push(Slot::Action(self.order.len(), id));
         }
+    }
+
+    /// The whole list, unless it is in v1's order.
+    fn ordered(&self) -> Option<Value> {
+        if self.order.is_sorted() {
+            return None;
+        }
+        let parts = self.order.iter().map(|slot| match slot {
+            Slot::Reasoning(index) => {
+                json!({"type": "reasoning", "text": self.reasoning[*index]})
+            }
+            Slot::Part(index) => self.parts[*index].clone(),
+            Slot::Action(_, id) => json!({"type": "tool_call", "tool_call_id": id}),
+        });
+        Some(parts.collect())
     }
 
     /// A lone text is a string, as v1 producers write it.

@@ -30,7 +30,7 @@ use super::{
         arguments, assistant_message, content, content_text, lmnr_message, observation_messages,
         step_messages, system_message,
     },
-    reader::{self, Extension, INHERITS_BEFORE_STEP, RecordedError},
+    reader::{self, Extension, INHERITS_BEFORE_STEP, LLM_CALL, RecordedError},
 };
 use crate::{
     api::v1::traces::RabbitMqSpanMessage,
@@ -550,97 +550,11 @@ impl<'o> Converter<'o> {
         (start_ns, end_ns): (i64, i64),
     ) {
         let ext = level.ext.as_ref();
-        let lmnr = reader::fields(step, ext);
         let default_model = level
             .trajectory
             .get("agent")
             .and_then(|agent| reader::text(agent, "model_name"));
-        let (own_provider, model) = split_model(reader::text(step, "model_name").or(default_model));
-        // Some agents record the bare model the API returned; the agent's
-        // `provider/model` has the provider.
-        let provider = reader::text(lmnr, "provider")
-            .or(own_provider)
-            .or(split_model(default_model).0);
-
-        let mut attributes = HashMap::new();
-        let mut set = |key: &str, value: Option<Value>| {
-            if let Some(value) = value.filter(|value| !value.is_null()) {
-                attributes.insert(key.to_string(), value);
-            }
-        };
-        set(GEN_AI_SYSTEM, provider.map(Value::from));
-        set(GEN_AI_REQUEST_MODEL, model.map(Value::from));
-        set(GEN_AI_RESPONSE_MODEL, model.map(Value::from));
-        for (key, value) in lmnr
-            .get("request")
-            .and_then(Value::as_object)
-            .into_iter()
-            .flatten()
-        {
-            set(&format!("gen_ai.request.{key}"), Some(value.clone()));
-        }
-        match step.get("reasoning_effort") {
-            Some(Value::String(level)) => set(GEN_AI_REQUEST_REASONING_LEVEL, Some(json!(level))),
-            // ATIF also allows a number, which is not a level.
-            other => set("gen_ai.request.reasoning_effort", other.cloned()),
-        }
-        set(
-            GEN_AI_RESPONSE_FINISH_REASONS,
-            reader::text(lmnr, "finish_reason").map(|reason| json!([reason])),
-        );
-        set(
-            GEN_AI_RESPONSE_ID,
-            reader::text(lmnr, "response_id").map(Value::from),
-        );
-
-        let metrics = step.get("metrics").unwrap_or(&Value::Null);
-        let number = |key: &str| metrics.get(key).filter(|value| value.is_number());
-        let tokens = |value: Option<&Value>| value.and_then(whole_number).map(Value::from);
-        // ATIF's prompt_tokens includes cached ones, as Laminar's does.
-        let input_tokens = number("prompt_tokens").and_then(whole_number);
-        let output_tokens = number("completion_tokens").and_then(whole_number);
-        set(GEN_AI_USAGE_INPUT_TOKENS, input_tokens.map(Value::from));
-        set(GEN_AI_USAGE_OUTPUT_TOKENS, output_tokens.map(Value::from));
-        if input_tokens.is_some() || output_tokens.is_some() {
-            let total = input_tokens
-                .unwrap_or(0)
-                .saturating_add(output_tokens.unwrap_or(0));
-            set(LLM_USAGE_TOTAL_TOKENS, Some(json!(total)));
-        }
-        set(
-            GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS,
-            tokens(number("cached_tokens")),
-        );
-        set(GEN_AI_USAGE_COST, number("cost_usd").cloned());
-        let usage = |key, bare_key| reader::usage(metrics, ext, key, bare_key);
-        set(
-            GEN_AI_USAGE_REASONING_OUTPUT_TOKENS,
-            tokens(usage("reasoning_tokens", Some("reasoning_tokens"))),
-        );
-        set(
-            GEN_AI_USAGE_CACHE_WRITE_INPUT_TOKENS,
-            tokens(usage(
-                "cache_creation_tokens",
-                Some("cache_creation_input_tokens"),
-            )),
-        );
-        set(
-            GEN_AI_USAGE_INPUT_COST,
-            usage("input_cost_usd", None).cloned(),
-        );
-        set(
-            GEN_AI_USAGE_OUTPUT_COST,
-            usage("output_cost_usd", None).cloned(),
-        );
-
-        set("atif.step_id", step.get("step_id").cloned());
-        // More than one: the step's usage covers several calls.
-        set("atif.llm_call_count", step.get("llm_call_count").cloned());
-        set(
-            SOURCE_SPAN_ID,
-            reader::text(lmnr, "span_id").map(Value::from),
-        );
-
+        let (model, attributes) = llm_attributes(step, default_model, ext);
         let mut pending = self.span(
             &level.placement,
             SpanDraft {
@@ -811,6 +725,25 @@ impl<'o> Converter<'o> {
         }
         let placement = level.placement.child(pending.span.span_id, name);
         self.spans.push(pending);
+
+        // What it read and answered isn't recorded, only its usage.
+        if let Some(step) = call.get(LLM_CALL) {
+            let (model, attributes) = llm_attributes(step, None, ext);
+            let pending = self.span(
+                &placement,
+                SpanDraft {
+                    scope: format!("{scope}/llm"),
+                    name: model.unwrap_or("llm").to_string(),
+                    span_type: SpanType::LLM,
+                    start_ns,
+                    end_ns,
+                    input: None,
+                    output: None,
+                    attributes,
+                },
+            );
+            self.spans.push(pending);
+        }
 
         let mut children_end = end_ns;
         let mut children = SiblingOrder::default();
@@ -1049,6 +982,101 @@ fn timestamp_ns(value: Option<&Value>) -> Option<i64> {
 }
 
 /// LiteLLM-style `provider/model`.
+/// The model of an agent step's call, and its span's attributes.
+fn llm_attributes<'a>(
+    step: &'a Value,
+    default_model: Option<&'a str>,
+    ext: Option<&Extension>,
+) -> (Option<&'a str>, HashMap<String, Value>) {
+    let lmnr = reader::fields(step, ext);
+    let (own_provider, model) = split_model(reader::text(step, "model_name").or(default_model));
+    // Some agents record the bare model the API returned; the agent's
+    // `provider/model` has the provider.
+    let provider = reader::text(lmnr, "provider")
+        .or(own_provider)
+        .or(split_model(default_model).0);
+
+    let mut attributes = HashMap::new();
+    let mut set = |key: &str, value: Option<Value>| {
+        if let Some(value) = value.filter(|value| !value.is_null()) {
+            attributes.insert(key.to_string(), value);
+        }
+    };
+    set(GEN_AI_SYSTEM, provider.map(Value::from));
+    set(GEN_AI_REQUEST_MODEL, model.map(Value::from));
+    set(GEN_AI_RESPONSE_MODEL, model.map(Value::from));
+    for (key, value) in lmnr
+        .get("request")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+    {
+        set(&format!("gen_ai.request.{key}"), Some(value.clone()));
+    }
+    match step.get("reasoning_effort") {
+        Some(Value::String(level)) => set(GEN_AI_REQUEST_REASONING_LEVEL, Some(json!(level))),
+        // ATIF also allows a number, which is not a level.
+        other => set("gen_ai.request.reasoning_effort", other.cloned()),
+    }
+    set(
+        GEN_AI_RESPONSE_FINISH_REASONS,
+        reader::text(lmnr, "finish_reason").map(|reason| json!([reason])),
+    );
+    set(
+        GEN_AI_RESPONSE_ID,
+        reader::text(lmnr, "response_id").map(Value::from),
+    );
+
+    let metrics = step.get("metrics").unwrap_or(&Value::Null);
+    let number = |key: &str| metrics.get(key).filter(|value| value.is_number());
+    let tokens = |value: Option<&Value>| value.and_then(whole_number).map(Value::from);
+    // ATIF's prompt_tokens includes cached ones, as Laminar's does.
+    let input_tokens = number("prompt_tokens").and_then(whole_number);
+    let output_tokens = number("completion_tokens").and_then(whole_number);
+    set(GEN_AI_USAGE_INPUT_TOKENS, input_tokens.map(Value::from));
+    set(GEN_AI_USAGE_OUTPUT_TOKENS, output_tokens.map(Value::from));
+    if input_tokens.is_some() || output_tokens.is_some() {
+        let total = input_tokens
+            .unwrap_or(0)
+            .saturating_add(output_tokens.unwrap_or(0));
+        set(LLM_USAGE_TOTAL_TOKENS, Some(json!(total)));
+    }
+    set(
+        GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS,
+        tokens(number("cached_tokens")),
+    );
+    set(GEN_AI_USAGE_COST, number("cost_usd").cloned());
+    let usage = |key, bare_key| reader::usage(metrics, ext, key, bare_key);
+    set(
+        GEN_AI_USAGE_REASONING_OUTPUT_TOKENS,
+        tokens(usage("reasoning_tokens", Some("reasoning_tokens"))),
+    );
+    set(
+        GEN_AI_USAGE_CACHE_WRITE_INPUT_TOKENS,
+        tokens(usage(
+            "cache_creation_tokens",
+            Some("cache_creation_input_tokens"),
+        )),
+    );
+    set(
+        GEN_AI_USAGE_INPUT_COST,
+        usage("input_cost_usd", None).cloned(),
+    );
+    set(
+        GEN_AI_USAGE_OUTPUT_COST,
+        usage("output_cost_usd", None).cloned(),
+    );
+
+    set("atif.step_id", step.get("step_id").cloned());
+    // More than one: the step's usage covers several calls.
+    set("atif.llm_call_count", step.get("llm_call_count").cloned());
+    set(
+        SOURCE_SPAN_ID,
+        reader::text(lmnr, "span_id").map(Value::from),
+    );
+    (model, attributes)
+}
+
 fn split_model(name: Option<&str>) -> (Option<&str>, Option<&str>) {
     match name.and_then(|name| name.split_once('/')) {
         Some((provider, model)) => (Some(provider), Some(model)),
