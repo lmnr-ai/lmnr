@@ -141,7 +141,8 @@ impl ModelInfo {
 /// Look up custom model costs for a specific project, then fall back to universal costs.
 ///
 /// Priority:
-/// 1. Project-specific custom model costs (cache → DB)
+/// 1. Project-specific custom model costs (cache → DB), under the provider name and then under
+///    `legacy_provider_name`, so entries saved before the provider was mapped keep applying
 /// 2. Universal model costs (cache → DB)
 pub async fn get_model_costs_for_project(
     db: Arc<DB>,
@@ -149,23 +150,25 @@ pub async fn get_model_costs_for_project(
     model_info: &ModelInfo,
     project_id: &Uuid,
     orig_provider_name: &str,
+    legacy_provider_name: Option<&str>,
     orig_model_name: &str,
 ) -> Option<ModelCosts> {
     // Lowercase to match the frontend which lowercases provider/model before DB storage
-    let orig_provider = orig_provider_name.to_lowercase();
     let orig_model = orig_model_name.to_lowercase();
 
     // First try project-specific custom model costs with the original model and provider names
-    if let Some(costs) = get_custom_model_costs(
-        db.clone(),
-        cache.clone(),
-        &orig_provider,
-        &orig_model,
-        project_id,
-    )
-    .await
-    {
-        return Some(costs);
+    for provider in std::iter::once(orig_provider_name).chain(legacy_provider_name) {
+        if let Some(costs) = get_custom_model_costs(
+            db.clone(),
+            cache.clone(),
+            &provider.to_lowercase(),
+            &orig_model,
+            project_id,
+        )
+        .await
+        {
+            return Some(costs);
+        }
     }
 
     // Fall back to universal model costs
