@@ -12,6 +12,13 @@ use serde_json::{Map, Value};
 /// The lmnr-atif `major.minor` this reads. While the major is 0, a different
 /// minor is a breaking change (§2).
 const SPEC_VERSION: (u64, u64) = (0, 1);
+pub const SPEC_VERSION_TEXT: &str = "0.1.1";
+/// In a trajectory's lmnr-atif fields: they were filled from ATIF v2's core
+/// fields ([`super::v2`]), so no Laminar SDK wrote the file.
+pub const CORE_ONLY: &str = "core_only";
+/// On an embedded trajectory: it goes on from its parent's history, up to the
+/// step with this `step_id`. Only [`super::v2`] writes it.
+pub const INHERITS_BEFORE_STEP: &str = "inherits_before_step";
 /// The oldest ATIF minor the extension can live in.
 const MIN_ATIF_MINOR: u64 = 7;
 
@@ -73,10 +80,10 @@ impl<'a> Extension<'a> {
         };
         let atif_ok = match trajectory.get("schema_version") {
             None | Some(Value::Null) => true,
-            Some(version) => version
-                .as_str()
-                .and_then(atif_v1_minor)
-                .is_some_and(|minor| minor >= MIN_ATIF_MINOR),
+            Some(version) => version.as_str().is_some_and(|version| {
+                version.starts_with("ATIF-v2.")
+                    || atif_v1_minor(version).is_some_and(|minor| minor >= MIN_ATIF_MINOR)
+            }),
         };
         (compatible && atif_ok).then_some(Self {
             fields: fields.unwrap_or(&Value::Null),
@@ -86,6 +93,10 @@ impl<'a> Extension<'a> {
 
     pub fn fields(&self) -> &'a Value {
         self.fields
+    }
+
+    pub fn is_core_only(&self) -> bool {
+        self.fields.get(CORE_ONLY) == Some(&Value::Bool(true))
     }
 
     /// A step's `extra.lmnr.<key>` override, following a `{"$ref": key}` into
@@ -224,15 +235,13 @@ pub fn usage<'a>(
         })
 }
 
-/// What a context-replacing system step leaves the agent with, `None` for any
-/// other step. ATIF v1.7 §VII: the observation's content replaces everything
-/// before it.
+/// Whether the step's observation replaces everything before it. ATIF v1.7
+/// §VII: a system step. In v2 an agent step can compact too, with the call that
+/// wrote the summary.
 pub fn replaces_context(step: &Value) -> bool {
-    source(step) == "system"
-        && step
-            .pointer("/extra/context_management/boundary")
-            .and_then(Value::as_str)
-            == Some("replace")
+    step.pointer("/extra/context_management/boundary")
+        .and_then(Value::as_str)
+        == Some("replace")
 }
 
 pub fn as_object(value: &Value) -> Option<&Map<String, Value>> {

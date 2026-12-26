@@ -47,6 +47,26 @@ fn trajectory(steps: Value) -> Value {
     json!({"schema_version": "ATIF-v1.8", "agent": {"name": "bot", "version": "1"}, "steps": steps})
 }
 
+fn v2_file(mut records: Vec<Value>) -> Value {
+    let meta = json!({"schema_version": "ATIF-v2.0", "document_type": "trajectories"});
+    records.insert(0, json!({"type": "meta", "meta": meta}));
+    Value::Array(records)
+}
+
+fn v2_step(trajectory_id: &str, step: Value) -> Value {
+    json!({"type": "step", "trajectory_id": trajectory_id, "step": step})
+}
+
+fn text(text: &str) -> Value {
+    json!([{"type": "text", "text": text}])
+}
+
+fn v2_spans(file: Value) -> Vec<Span> {
+    let documents = document::read(file).unwrap();
+    assert_eq!(documents.len(), 1);
+    spans(&documents[0].trajectory)
+}
+
 fn path(span: &Span) -> Vec<String> {
     let path = span.attributes.raw_attributes["lmnr.span.path"].as_array();
     path.unwrap()
@@ -182,52 +202,105 @@ fn media_files_become_mentions_and_urls_stay_images() {
 
 #[test]
 fn unreadable_documents_say_why() {
-    let error = |document: Value| document::validate(&document).unwrap_err();
-    for v2 in [
-        json!({"type": "meta", "meta": {"schema_version": "ATIF-v2.0", "document_type": "trajectories"}}),
-        json!({"schema_version": "ATIF-v2.0", "steps": [{"source": "user"}]}),
-        json!(
-            "{\"type\":\"meta\",\"meta\":{\"schema_version\":\"ATIF-v2.0\"}}\n{\"type\":\"step\"}\n"
-        ),
-        json!([{"type": "meta", "meta": {"schema_version": "ATIF-v2.0"}}, {"type": "step"}]),
-        json!([{"type": "event", "event": {}}]),
-    ] {
-        assert!(error(v2).contains("atif@1.8"));
-    }
-    for other in [json!([]), json!("not json"), json!("{}"), json!(null)] {
-        assert!(error(other).contains("JSON object"));
+    let error = |document: Value| {
+        let documents = document::read(document);
+        documents
+            .and_then(|documents| document::validate(&documents[0].trajectory))
+            .unwrap_err()
+    };
+    for other in [json!([]), json!("{} []"), json!("\"text\""), json!(null)] {
+        let error = error(other);
+        assert!(error.contains("JSON object") || error.contains("not an ATIF"));
     }
     assert!(error(json!({"schema_version": "OTLP", "steps": []})).contains("ATIF-v1.x"));
     assert!(error(json!({"agent": {}})).contains("steps"));
     assert!(error(trajectory(json!([]))).contains("no steps"));
     let bad_source = trajectory(json!([{"source": "user"}, {"source": "tool"}]));
     assert!(error(bad_source).contains("steps[1].source"));
+
+    let root = json!({"type": "trajectory", "trajectory_id": "t", "trajectory": {}});
+    let child = |id: &str, parent: &str| {
+        json!({"type": "trajectory", "trajectory_id": id,
+               "trajectory": {"parent_trajectory_id": parent}})
+    };
+    let chain: Vec<Value> = (0..40)
+        .map(|n| child(&format!("{}", n + 1), &format!("{n}")))
+        .collect();
+    let header = |version: &str, document_type: &str| json!({"type": "meta", "meta": {"schema_version": version, "document_type": document_type}});
+    for (file, message) in [
+        (header("ATIF-v2.0", "trajectories"), "NDJSON"),
+        (
+            json!({"schema_version": "ATIF-v2.0", "steps": []}),
+            "NDJSON",
+        ),
+        (json!([{"type": "event", "event": {}}]), "atif convert"),
+        (json!([header("ATIF-v2.0", "events")]), "atif convert"),
+        (json!([header("ATIF-v3.0", "trajectories")]), "ATIF-v2.x"),
+        (v2_file(vec![]), "no trajectory"),
+        (v2_file(vec![root.clone()]), "no steps"),
+        (v2_file(vec![root.clone(), root]), "same trajectory_id"),
+        (v2_file(vec![child("a", "b"), child("b", "a")]), "ancestors"),
+        (v2_file(chain), "deep"),
+        (
+            json!(format!(
+                "{}\n{{\"type\": \"secret",
+                header("ATIF-v2.0", "trajectories")
+            )),
+            "line 2 is not valid JSON",
+        ),
+    ] {
+        let error = error(file);
+        assert!(error.contains(message), "{error}");
+        assert!(!error.contains("secret"));
+    }
 }
 
 #[test]
 fn identity_is_the_trajectory_id_else_the_content() {
+    let identity = |document: &Value| document::read(document.clone()).unwrap().remove(0).identity;
     let mut first = trajectory(json!([{"source": "user", "message": "a"}]));
     first["session_id"] = json!("unknown");
     let mut second = first.clone();
     second["steps"][0]["message"] = json!("b");
-    assert_ne!(document::identity(&first), document::identity(&second));
+    assert_ne!(identity(&first), identity(&second));
     // Key order is not content.
     let reordered: Value = serde_json::from_str(
         r#"{"steps":[{"message":"a","source":"user"}],"session_id":"unknown",
             "agent":{"version":"1","name":"bot"},"schema_version":"ATIF-v1.8"}"#,
     )
     .unwrap();
-    assert_eq!(document::identity(&first), document::identity(&reordered));
+    assert_eq!(identity(&first), identity(&reordered));
 
     first["trajectory_id"] = json!("t");
     second["trajectory_id"] = json!("t");
-    assert_eq!(document::identity(&first), document::identity(&second));
+    assert_eq!(identity(&first), identity(&second));
     for id in ["x".repeat(10_000), "a\0b".to_string()] {
         first["trajectory_id"] = json!(id);
-        assert_eq!(document::identity(&first).len(), "blake3:".len() + 64);
+        assert_eq!(identity(&first).len(), "blake3:".len() + 64);
     }
     let (a, b) = (Uuid::from_u128(1), Uuid::from_u128(2));
     assert_ne!(document::trace_id(a, "t"), document::trace_id(b, "t"));
+}
+
+#[test]
+fn a_made_up_v2_id_is_no_identity() {
+    // What the `atif` package writes for a v1 file with `session_id: "unknown"`.
+    let file = |message: &str| {
+        let carried = json!({"schema_version": "ATIF-v1.8", "omitted_trajectory_id": true});
+        v2_file(vec![
+            json!({"type": "trajectory", "trajectory_id": "unknown", "session_id": "unknown",
+                   "trajectory": {"extensions": {"com.harborframework.v1": carried}}}),
+            v2_step(
+                "unknown",
+                json!({"step_id": 1, "source": "user",
+                                      "content": [{"type": "text", "text": message}]}),
+            ),
+        ])
+    };
+    let read = |message| document::read(file(message)).unwrap().remove(0);
+    assert_eq!(read("a").identity, read("a").identity);
+    assert_ne!(read("a").identity, read("b").identity);
+    assert_eq!(read("a").trajectory.get("trajectory_id"), None);
 }
 
 #[test]
@@ -254,5 +327,171 @@ fn a_result_names_its_document_by_index() {
     assert_eq!(
         serde_json::to_value(result).unwrap(),
         json!({"index": 2, "trajectoryId": "t", "status": "already_present", "traceId": Uuid::nil()})
+    );
+}
+
+#[test]
+fn a_v2_file_keeps_its_times_errors_and_usage() {
+    let file = v2_file(vec![
+        json!({"type": "trajectory", "trajectory_id": "t", "session_id": "s", "trajectory": {
+            "agent": {"name": "bot", "system_instructions": "Be brief.",
+                      "model": {"name": "claude-x", "provider": "anthropic"}}}}),
+        v2_step(
+            "t",
+            json!({"step_id": 1, "source": "user", "content": text("task"),
+                            "start_time": "2026-01-01T00:00:00Z"}),
+        ),
+        v2_step(
+            "t",
+            json!({"step_id": 2, "source": "agent",
+            "start_time": "2026-01-01T00:00:01Z", "end_time": "2026-01-01T00:00:09Z",
+            "content": [{"type": "reasoning", "reasoning": {"text": "hmm"}},
+                        {"type": "text", "text": "looking"}],
+            "metrics": {"input_tokens": "10", "output_tokens": 5, "duration_ms": 2000},
+            "actions": [{"action_id": "a", "name": "bash", "arguments": {"cmd": "ls"},
+                "start_time": "2026-01-01T00:00:04Z", "end_time": "2026-01-01T00:00:09Z",
+                "errored": true, "error": {"code": "ENOENT", "message": "no such file"}}]}),
+        ),
+        json!({"type": "from_a_later_version"}),
+    ]);
+    let lines: Vec<String> = file
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(Value::to_string)
+        .collect();
+    let spans = v2_spans(file);
+    let names: Vec<&str> = spans.iter().map(|span| span.name.as_str()).collect();
+    assert_eq!(names, ["bot", "claude-x", "bash"]);
+    let (root, llm, bash) = (&spans[0], &spans[1], &spans[2]);
+    // Not written by a Laminar SDK, so its session isn't a Laminar one.
+    assert_eq!(root.attributes.session_id(), None);
+    assert_eq!(
+        llm_inputs(&spans),
+        [&json!([{"role": "system", "content": "Be brief."}, {"role": "user", "content": "task"}])]
+    );
+    let seconds = |span: &Span| {
+        let start = "2026-01-01T00:00:00Z"
+            .parse::<chrono::DateTime<Utc>>()
+            .unwrap();
+        (
+            (span.start_time - start).num_seconds(),
+            (span.end_time - start).num_seconds(),
+        )
+    };
+    assert_eq!((seconds(llm), seconds(bash)), ((1, 3), (4, 9)));
+    let attributes = &llm.attributes.raw_attributes;
+    assert_eq!(attributes["gen_ai.usage.input_tokens"], json!(10));
+    assert_eq!(attributes["gen_ai.request.model"], json!("claude-x"));
+    assert_eq!(bash.events[0].attributes["exception.type"], json!("ENOENT"));
+
+    // The file's text is the same document as its records.
+    let from_text = v2_spans(json!(lines.join("\n")));
+    assert_eq!(from_text.len(), spans.len());
+    assert_eq!(from_text[1].input, spans[1].input);
+}
+
+#[test]
+fn a_v2_file_can_hold_several_trajectories() {
+    let root = |id: &str| json!({"type": "trajectory", "trajectory_id": id, "trajectory": {}});
+    let step = |id: &str| {
+        v2_step(
+            id,
+            json!({"step_id": 1, "source": "user", "content": text(id)}),
+        )
+    };
+    // Records of different trajectories may interleave.
+    let file = v2_file(vec![root("a"), root("b"), step("b"), step("a")]);
+    let documents = document::read(file).unwrap();
+    let identities: Vec<&str> = documents.iter().map(|d| d.identity.as_str()).collect();
+    assert_eq!(identities, ["a", "b"]);
+    assert_eq!(documents[0].trajectory["steps"][0]["message"], json!("a"));
+}
+
+#[test]
+fn a_discarded_v2_branch_goes_on_from_its_parents_history() {
+    let agent = |id: &str, step_id: u64, answer: &str| {
+        v2_step(
+            id,
+            json!({"step_id": step_id, "source": "agent", "content": text(answer)}),
+        )
+    };
+    let spans = v2_spans(v2_file(vec![
+        json!({"type": "trajectory", "trajectory_id": "t", "trajectory": {
+            "agent": {"name": "bot", "system_instructions": "Be brief."}}}),
+        v2_step(
+            "t",
+            json!({"step_id": 1, "source": "user", "content": text("task")}),
+        ),
+        agent("t", 2, "one"),
+        agent("t", 3, "kept"),
+        json!({"type": "trajectory", "trajectory_id": "t#retry-1", "trajectory": {
+            "agent": {"name": "bot", "system_instructions": "Be brief."},
+            "parent_trajectory_id": "t", "parent_reason": "retry", "parent_step_id": 2,
+            "parent_steps_excluded": true, "first_step_id": 3}}),
+        agent("t#retry-1", 3, "dropped"),
+        agent("t#retry-1", 4, "dropped too"),
+    ]));
+    let branch = spans
+        .iter()
+        .find(|span| span.name == "bot (retry)")
+        .unwrap();
+    assert_eq!(branch.parent_span_id, Some(spans[0].span_id));
+    let calls: Vec<&Span> = spans
+        .iter()
+        .filter(|span| span.parent_span_id == Some(branch.span_id))
+        .collect();
+    let inputs = llm_inputs(&spans);
+    let of = |call: &Span| call.input.clone().unwrap();
+    // The retry read what the kept step read, not the kept step itself.
+    assert_eq!(calls.len(), 2);
+    assert_eq!(&of(calls[0]), inputs[1]);
+    assert_eq!(of(calls[1]).as_array().unwrap().len(), 4);
+    assert_eq!(of(calls[1])[3]["content"], json!("dropped"));
+}
+
+#[test]
+fn a_v2_subagent_hangs_under_the_action_that_spawned_it() {
+    let spans = v2_spans(v2_file(vec![
+        json!({"type": "trajectory", "trajectory_id": "t", "trajectory": {"agent": {"name": "bot"}}}),
+        v2_step(
+            "t",
+            json!({"step_id": 1, "source": "agent", "content": [],
+                            "actions": [{"action_id": "a", "name": "task", "output": text("done")}]}),
+        ),
+        json!({"type": "trajectory", "trajectory_id": "sub", "trajectory": {
+            "agent": {"name": "helper"}, "parent_trajectory_id": "t",
+            "parent_reason": "subagent", "parent_action_id": "a"}}),
+        v2_step(
+            "sub",
+            json!({"step_id": 1, "source": "user", "content": text("go")}),
+        ),
+    ]));
+    let paths: Vec<Vec<String>> = spans.iter().map(path).collect();
+    assert!(paths.contains(&["bot", "task", "helper"].map(String::from).to_vec()));
+    assert_eq!(spans.iter().filter(|span| span.name == "helper").count(), 1);
+}
+
+#[test]
+fn a_v2_compaction_replaces_the_history() {
+    let spans = v2_spans(v2_file(vec![
+        json!({"type": "trajectory", "trajectory_id": "t", "trajectory": {"agent": {"name": "bot"}}}),
+        v2_step(
+            "t",
+            json!({"step_id": 1, "source": "user", "content": text("task")}),
+        ),
+        v2_step(
+            "t",
+            json!({"step_id": 2, "source": "system", "content": [],
+                            "compaction": {"boundary": "replace", "summary": "so far"}}),
+        ),
+        v2_step(
+            "t",
+            json!({"step_id": 3, "source": "agent", "content": text("two")}),
+        ),
+    ]));
+    assert_eq!(
+        llm_inputs(&spans),
+        [&json!([{"role": "user", "content": "so far"}])]
     );
 }

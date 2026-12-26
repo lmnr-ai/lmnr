@@ -1,4 +1,4 @@
-//! ATIF v1 trajectory → Laminar spans. Follows the Harbor plugin's converter
+//! ATIF trajectory, in the v1 shape → Laminar spans. Follows the Harbor plugin's converter
 //! (lmnr-python `integrations/harbor/trajectory.py`), so a trajectory looks the
 //! same whether the SDK replays it or it is uploaded:
 //!
@@ -30,7 +30,7 @@ use super::{
         arguments, assistant_message, content, content_text, lmnr_message, observation_messages,
         step_messages, system_message,
     },
-    reader::{self, Extension, RecordedError},
+    reader::{self, Extension, INHERITS_BEFORE_STEP, RecordedError},
 };
 use crate::{
     api::v1::traces::RabbitMqSpanMessage,
@@ -60,7 +60,7 @@ use crate::{
 const ORDER_GAP_NS: i64 = 1_000_000;
 /// A ref may point at any embedded trajectory of an enclosing document, so a
 /// chain of them can nest deeper than the JSON itself.
-const MAX_SUBAGENT_DEPTH: usize = 16;
+const MAX_SUBAGENT_DEPTH: usize = super::v2::MAX_DEPTH;
 /// Links a converted span to the span it was recorded from (lmnr-atif
 /// `span_id`), as the Harbor plugin names it.
 const SOURCE_SPAN_ID: &str = "lmnr.trajectory.source_span_id";
@@ -106,17 +106,17 @@ impl ConvertedTrajectory {
             input: None,
             tools: pending.tools.map(|tools| self.tool_sets[tools].clone()),
         };
-        if let Some(conversation) = pending.conversation {
+        if let Some(Conversation { prompt, history }) = &pending.conversation {
             let mut input = Vec::new();
-            for list in [conversation.prompt, conversation.base]
-                .into_iter()
-                .flatten()
-            {
-                input.extend_from_slice(&self.lists[list]);
+            if let Some(prompt) = prompt {
+                input.extend_from_slice(&self.lists[*prompt]);
             }
-            input.extend_from_slice(
-                &self.logs[conversation.log][conversation.start..conversation.end],
-            );
+            for segment in history.base.iter().copied().chain([history.own_segment()]) {
+                input.extend_from_slice(match segment {
+                    Segment::List(list) => &self.lists[list],
+                    Segment::Log { log, start, end } => &self.logs[log][start..end],
+                });
+            }
             if input.is_empty() {
                 span.input = Some(json!([]));
             } else {
@@ -137,16 +137,58 @@ fn shared_messages(messages: Vec<Value>) -> impl Iterator<Item = Arc<SharedMessa
         .map(|message| Arc::new(SharedMessage::new(message)))
 }
 
-/// An LLM call's input: its system prompt, then `base` when something replaced
-/// the history, then a range of its trajectory's log. `prompt` and `base` index
-/// `lists`.
-#[derive(Clone, Copy)]
+/// An LLM call's input: its system prompt (an index into `lists`), then the
+/// history.
+#[derive(Clone)]
 struct Conversation {
     prompt: Option<usize>,
-    base: Option<usize>,
+    history: History,
+}
+
+/// What an agent has read so far: what its own log goes on from, then a range
+/// of that log.
+#[derive(Clone)]
+struct History {
+    /// The conversation that replaced its start, or the parent's history a
+    /// branch shares. Shared itself, so keeping one per step is cheap.
+    base: Arc<[Segment]>,
     log: usize,
     start: usize,
     end: usize,
+}
+
+#[derive(Clone, Copy)]
+enum Segment {
+    List(usize),
+    Log {
+        log: usize,
+        start: usize,
+        end: usize,
+    },
+}
+
+impl History {
+    fn own_segment(&self) -> Segment {
+        Segment::Log {
+            log: self.log,
+            start: self.start,
+            end: self.end,
+        }
+    }
+
+    /// Restarts from `base`; the log goes on after it.
+    fn replace(&mut self, base: usize) {
+        self.base = Arc::new([Segment::List(base)]);
+        self.start = self.end;
+    }
+}
+
+/// Where a trajectory stood before one of its steps.
+struct Point {
+    step_id: Option<i64>,
+    ns: i64,
+    prompt: Option<usize>,
+    history: History,
 }
 
 struct PendingSpan {
@@ -181,6 +223,8 @@ struct Level<'t> {
     /// Prefix of the ids of this trajectory's spans.
     scope: String,
     depth: usize,
+    /// Index into `logs` and `points`.
+    log: usize,
     placement: Placement,
     /// This document's embedded trajectories by id. A ref can also name one of
     /// a document around it.
@@ -237,6 +281,8 @@ struct Converter<'o> {
     session_id: Option<String>,
     spans: Vec<PendingSpan>,
     logs: Vec<Vec<Arc<SharedMessage>>>,
+    /// Per trajectory, a point per step and one after the last.
+    points: Vec<Vec<Point>>,
     lists: Vec<Vec<Arc<SharedMessage>>>,
     /// Lists already built, by the address of the JSON they come from: many
     /// steps can `$ref` one definition.
@@ -256,6 +302,7 @@ pub fn convert_trajectory(trajectory: &Value, options: &ConvertOptions) -> Conve
         session_id: laminar_session_id(trajectory, ext.as_ref()),
         spans: Vec::new(),
         logs: Vec::new(),
+        points: Vec::new(),
         lists: Vec::new(),
         lists_by_source: HashMap::new(),
         tool_sets: Vec::new(),
@@ -334,11 +381,15 @@ impl<'o> Converter<'o> {
                 attributes,
             },
         );
+        // Its own, since subagents are converted in between its steps.
+        self.logs.push(Vec::new());
+        self.points.push(Vec::new());
         let level = Level {
             trajectory,
             ext,
             scope,
             depth: parent.map_or(0, |parent| parent.depth + 1),
+            log: self.logs.len() - 1,
             placement: placement.child(span.span.span_id, &name),
             subagents,
             parent,
@@ -358,22 +409,35 @@ impl<'o> Converter<'o> {
     fn steps<'t>(&mut self, level: &Level<'t>, start_ns: i64) {
         let steps = reader::list(level.trajectory, "steps");
         let ext = level.ext.as_ref();
-        let leading = reader::leading_system_count(steps);
-        let own_prompt = (leading > 0).then(|| {
-            let prompt = steps[..leading]
-                .iter()
-                .map(|step| system_message(step, ext))
-                .collect();
-            self.lists.push(shared_messages(prompt).collect());
-            self.lists.len() - 1
-        });
+        let log = level.log;
+        let mut history = History {
+            base: Arc::new([]),
+            log,
+            start: 0,
+            end: 0,
+        };
+        let (leading, own_prompt) = match self.fork_point(level.parent, level.trajectory) {
+            Some(point) => {
+                let shared = point.history.base.iter().copied();
+                history.base = shared.chain([point.history.own_segment()]).collect();
+                // It starts mid-conversation: its first step is no prompt.
+                (0, point.prompt)
+            }
+            None => {
+                let leading = reader::leading_system_count(steps);
+                let prompt = (leading > 0).then(|| {
+                    let prompt = steps[..leading]
+                        .iter()
+                        .map(|step| system_message(step, ext))
+                        .collect();
+                    self.lists.push(shared_messages(prompt).collect());
+                    self.lists.len() - 1
+                });
+                (leading, prompt)
+            }
+        };
 
-        // Its own, since subagents are converted in between its steps.
-        let log = self.logs.len();
-        self.logs.push(Vec::new());
         let mut order = SiblingOrder::default();
-        let mut base = None;
-        let mut log_start = 0;
         let mut prev_ns = start_ns;
         for (index, step) in steps.iter().enumerate() {
             let step_ns = timestamp_ns(step.get("timestamp")).unwrap_or(prev_ns);
@@ -382,12 +446,18 @@ impl<'o> Converter<'o> {
             let is_agent = reader::source(step) == "agent";
             let is_copied = step.get("is_copied_context") == Some(&Value::Bool(true));
 
+            self.points[log].push(Point {
+                step_id: step.get("step_id").and_then(Value::as_i64),
+                ns: prev_ns,
+                prompt: own_prompt,
+                history: history.clone(),
+            });
+
             // An override also starts the history of the calls after it (§6.4).
             if is_agent && let Some(messages) = reader::input_messages_override(step, ext) {
-                base = Some(self.list(messages.as_ptr(), || {
+                history.replace(self.list(messages.as_ptr(), || {
                     messages.iter().map(|m| lmnr_message(m, ext)).collect()
                 }));
-                log_start = self.logs[log].len();
             }
 
             let called_model = step.get("llm_call_count").and_then(Value::as_i64) != Some(0);
@@ -401,10 +471,7 @@ impl<'o> Converter<'o> {
                 };
                 let conversation = Conversation {
                     prompt,
-                    base,
-                    log,
-                    start: log_start,
-                    end: self.logs[log].len(),
+                    history: history.clone(),
                 };
                 let bounds = exact_bounds(reader::fields(step, ext)).unwrap_or_else(|| {
                     let start = order.llm_start(prev_ns);
@@ -428,15 +495,23 @@ impl<'o> Converter<'o> {
                     summary.push(system_message(step, ext));
                 }
                 self.lists.push(shared_messages(summary).collect());
-                base = Some(self.lists.len() - 1);
-                log_start = self.logs[log].len();
+                history.replace(self.lists.len() - 1);
             } else {
                 self.logs[log].extend(shared_messages(step_messages(step, ext)));
+                history.end = self.logs[log].len();
             }
             prev_ns = step_ns;
         }
+        self.points[log].push(Point {
+            step_id: None,
+            ns: prev_ns,
+            prompt: own_prompt,
+            history,
+        });
 
-        // Embedded, but no step says what spawned them.
+        // Embedded, but no step says what spawned them. They may have run at
+        // any time, so they don't wait for the last step.
+        let mut order = SiblingOrder::default();
         for (index, sub) in reader::list(level.trajectory, "subagent_trajectories")
             .iter()
             .enumerate()
@@ -444,6 +519,17 @@ impl<'o> Converter<'o> {
             let scope = format!("{}/sub:{index}", level.scope);
             self.subagent(level, sub, &level.placement, scope, prev_ns, &mut order);
         }
+    }
+
+    /// Where a branch that doesn't repeat its parent's steps left it. The parent
+    /// may still be converting, so a later step falls back to its last point.
+    fn fork_point(&self, parent: Option<&Level>, trajectory: &Value) -> Option<&Point> {
+        let before = trajectory.get(INHERITS_BEFORE_STEP)?.as_i64()?;
+        let points = &self.points[parent?.log];
+        points
+            .iter()
+            .find(|point| point.step_id.is_some_and(|step_id| step_id >= before))
+            .or(points.last())
     }
 
     fn list(&mut self, source: *const Value, build: impl FnOnce() -> Vec<Value>) -> usize {
@@ -755,7 +841,13 @@ impl<'o> Converter<'o> {
             return None;
         }
         let ext = Extension::read(trajectory, parent.ext.as_ref());
-        let range = time_range(trajectory, ext.as_ref());
+        let mut range = time_range(trajectory, ext.as_ref());
+        // A discarded branch ran as soon as the run got to where it forked.
+        if let (Some((start, _)), Some(point)) =
+            (&mut range, self.fork_point(Some(parent), trajectory))
+        {
+            *start = point.ns.min(*start);
+        }
         let start = order.after_last_start(range.map_or(floor_ns, |(start, _)| start));
         let end = range.map_or(start, |(_, end)| end.max(start));
         let mut attributes = trajectory_attributes(trajectory, ext.as_ref());
@@ -848,6 +940,7 @@ fn record_error(span: &mut Span, error: RecordedError) {
 /// was none (§5). Plain ATIF's isn't used as one: producers write constants
 /// like `"unknown"`, which would merge unrelated runs.
 fn laminar_session_id(trajectory: &Value, ext: Option<&Extension>) -> Option<String> {
+    let ext = ext.filter(|ext| !ext.is_core_only());
     let session_id = reader::text(trajectory, "session_id")?;
     let is_trace_id = reader::list(ext?.fields(), "trace_ids")
         .iter()
@@ -881,9 +974,11 @@ fn trajectory_attributes(trajectory: &Value, ext: Option<&Extension>) -> HashMap
         .and_then(reader::as_object)
         .cloned()
         .unwrap_or_default();
-    if let Some(ext) = ext {
+    if ext.is_some() {
         // Its `defs` hold whole prompts and conversations.
         extra.remove("lmnr");
+    }
+    if let Some(ext) = ext.filter(|ext| !ext.is_core_only()) {
         for key in ["spec_version", "trace_ids", "exported", "complete"] {
             set(format!("lmnr.trajectory.{key}"), ext.fields().get(key));
         }
