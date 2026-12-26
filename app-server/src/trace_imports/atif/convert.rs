@@ -726,6 +726,21 @@ impl<'o> Converter<'o> {
         let placement = level.placement.child(pending.span.span_id, name);
         self.spans.push(pending);
 
+        let mut children_end = end_ns;
+        let mut children = SiblingOrder::default();
+        for (k, sub) in subagents.into_iter().enumerate() {
+            let scope = format!("{scope}/sub:{k}");
+            let end = self.subagent(level, sub, &placement, scope, start_ns, &mut children);
+            children_end = children_end.max(end.unwrap_or(end_ns));
+        }
+        let end_ns = if exact.is_none() {
+            self.spans[index].span.end_time = DateTime::from_timestamp_nanos(children_end);
+            children_end
+        } else {
+            end_ns
+        };
+        order.record_tool(start_ns, end_ns);
+
         // What it read and answered isn't recorded, only its usage.
         if let Some(step) = call.get(LLM_CALL) {
             let (model, attributes) = llm_attributes(step, None, ext);
@@ -743,20 +758,6 @@ impl<'o> Converter<'o> {
                 },
             );
             self.spans.push(pending);
-        }
-
-        let mut children_end = end_ns;
-        let mut children = SiblingOrder::default();
-        for (k, sub) in subagents.into_iter().enumerate() {
-            let scope = format!("{scope}/sub:{k}");
-            let end = self.subagent(level, sub, &placement, scope, start_ns, &mut children);
-            children_end = children_end.max(end.unwrap_or(end_ns));
-        }
-        if exact.is_none() {
-            self.spans[index].span.end_time = DateTime::from_timestamp_nanos(children_end);
-            order.record_tool(start_ns, children_end);
-        } else {
-            order.record_tool(start_ns, end_ns);
         }
     }
 

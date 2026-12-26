@@ -787,7 +787,7 @@ fn map_compaction(
             result.insert("content".to_string(), json!(summary));
         }
         if content.parts.is_empty() {
-            content.push(text);
+            content.push_summary(text);
         }
     }
     if refs.is_empty() {
@@ -815,7 +815,7 @@ fn separate_compaction(mut compaction: Object, content: &mut Content) -> Option<
         return None;
     }
     if content.parts.is_empty() {
-        content.push(json!({"type": "text", "text": summary}));
+        content.push_summary(json!({"type": "text", "text": summary}));
     }
     compaction.insert("summary".to_string(), json!(summary));
 
@@ -872,6 +872,16 @@ enum Slot {
 impl Content {
     fn push(&mut self, part: Value) {
         self.order.push(Slot::Part(self.parts.len()));
+        self.parts.push(part);
+    }
+
+    /// For a compaction's summary, which the list doesn't have: before the
+    /// calls, where v1 has the message.
+    fn push_summary(&mut self, part: Value) {
+        let is_action = |slot: &Slot| matches!(slot, Slot::Action(..));
+        let position = self.order.iter().position(is_action);
+        let position = position.unwrap_or(self.order.len());
+        self.order.insert(position, Slot::Part(self.parts.len()));
         self.parts.push(part);
     }
 

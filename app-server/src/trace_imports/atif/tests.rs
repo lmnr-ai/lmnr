@@ -624,3 +624,63 @@ fn a_model_call_inside_a_v2_tool_has_its_own_span() {
     assert_eq!(attributes["gen_ai.usage.output_tokens"], json!(50));
     assert_eq!(attributes["gen_ai.usage.cost"], json!(0.001));
 }
+
+#[test]
+fn a_v2_compaction_summary_comes_before_the_calls_of_its_step() {
+    let spans = v2_spans(v2_file(vec![
+        json!({"type": "trajectory", "trajectory_id": "t", "trajectory": {"agent": {"name": "bot"}}}),
+        v2_step(
+            "t",
+            json!({"step_id": 1, "source": "agent",
+            "content": [{"type": "reasoning", "reasoning": {"text": "hmm"}},
+                        {"type": "action", "action_id": "a"}],
+            "compaction": {"boundary": "replace", "summary": "so far"},
+            "actions": [{"action_id": "a", "name": "x"}]}),
+        ),
+    ]));
+    let turn = json!({"role": "assistant", "content": [
+        {"type": "reasoning", "text": "hmm"}, {"type": "text", "text": "so far"},
+        {"type": "tool_call", "id": "a", "name": "x", "arguments": {}}]});
+    assert_eq!(spans[1].output, Some(json!([turn])));
+}
+
+#[test]
+fn a_model_call_inside_an_untimed_v2_tool_ends_with_the_tool() {
+    let child = |id: &str, parent: &str, action: &str| {
+        json!({"type": "trajectory", "trajectory_id": id, "trajectory": {
+            "agent": {"name": id}, "parent_trajectory_id": parent,
+            "parent_reason": "subagent", "parent_action_id": action}})
+    };
+    let spans = v2_spans(v2_file(vec![
+        json!({"type": "trajectory", "trajectory_id": "t", "trajectory": {"agent": {"name": "bot"}}}),
+        v2_step(
+            "t",
+            json!({"step_id": 1, "source": "agent", "content": [],
+            "start_time": "2026-01-01T00:00:01Z",
+            "actions": [{"action_id": "a", "name": "task", "model": {"name": "small"},
+                         "metrics": {"input_tokens": 1}}]}),
+        ),
+        child("sub", "t", "a"),
+        v2_step(
+            "sub",
+            json!({"step_id": 1, "source": "agent", "content": [],
+            "start_time": "2026-01-01T00:00:02Z", "end_time": "2026-01-01T00:00:03Z",
+            "actions": [{"action_id": "b", "name": "inner"}]}),
+        ),
+        // Runs past everything its parent recorded.
+        child("deep", "sub", "b"),
+        v2_step(
+            "deep",
+            json!({"step_id": 1, "source": "agent", "content": text("done"),
+            "start_time": "2026-01-01T00:00:04Z", "end_time": "2026-01-01T00:00:09Z"}),
+        ),
+    ]));
+    let named = |name: &str| spans.iter().find(|span| span.name == name).unwrap();
+    let (tool, call, deep) = (named("task"), named("small"), named("deep"));
+    assert_eq!(call.parent_span_id, Some(tool.span_id));
+    assert_eq!(
+        (call.start_time, call.end_time),
+        (tool.start_time, tool.end_time)
+    );
+    assert_eq!(tool.end_time, deep.end_time);
+}
