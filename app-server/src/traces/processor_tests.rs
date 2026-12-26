@@ -651,11 +651,7 @@ async fn pipeline_end_to_end() {
         if span.span_id == id(S5) {
             messages.push(RabbitMqSpanMessage {
                 span,
-                pre_processed: false,
-                input_dedup: None,
-                output_dedup: None,
-                tool_dedup: None,
-                agent_prompt: None,
+                ..Default::default()
             });
         } else {
             messages.push(h.produce(span).await);

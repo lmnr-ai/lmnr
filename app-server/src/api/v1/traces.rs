@@ -12,7 +12,7 @@ use crate::{
     opentelemetry_proto::opentelemetry::proto::collector::trace::v1::ExportTraceServiceRequest,
     routes::types::ResponseResult,
     traces::{
-        dedup::{messages::MessageDedup, tools::ToolDedup},
+        dedup::{messages::MessageDedup, shared::SharedContent, tools::ToolDedup},
         rate_limit::{IngestionRateLimiter, IngestionTransport},
         {opentelemetry_json::decode_export_trace_service_request, producer::push_spans_to_queue},
     },
@@ -34,8 +34,8 @@ pub struct RabbitMqSpanMessage {
     /// is scoped by the span's group (session, else trace — derived from the
     /// span itself, so nothing extra rides the wire); trace-new tracking is
     /// trace-scoped to preserve the "first occurrence per trace" search
-    /// semantic. The consumer treats this as authoritative — it does not
-    /// re-hash or re-check Redis.
+    /// semantic. The consumer does not re-hash; it only drops what was stored
+    /// since (`dedup::recheck`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_dedup: Option<MessageDedup>,
     /// Pre-computed dedup verdict for an LLM span's output messages. Same
@@ -51,6 +51,10 @@ pub struct RabbitMqSpanMessage {
     /// The span's agent prompt as line hashes, for agent versioning.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_prompt: Option<AgentPrompt>,
+    /// Content the producer reads instead of the span's own, when a converter
+    /// shares it between spans. The verdicts above replace it on the wire.
+    #[serde(skip)]
+    pub shared: SharedContent,
 }
 
 // /v1/traces

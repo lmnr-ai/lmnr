@@ -22,8 +22,9 @@ use super::{
     SPANS_DATA_PLANE_ROUTING_KEY, SPANS_PII_EXCHANGE, SPANS_PII_ROUTING_KEY,
     dedup::{
         SeenLookup, fields_by_content_time,
-        messages::{build_input_dedup, build_output_dedup},
+        messages::{build_input_dedup, build_output_dedup, build_shared_input_dedup},
         session::resolve_session,
+        shared::last_turn,
         tools::build_tool_dedup,
     },
     provider::convert_span_to_provider_format,
@@ -40,7 +41,7 @@ use crate::{
         ExportTracePartialSuccess, ExportTraceServiceRequest, ExportTraceServiceResponse,
     },
     traces::{
-        prompt_hash::{extract_system_message, prompt_hashes},
+        prompt_hash::{find_messages_array, prompt_hashes, system_text},
         span_attributes::{SPAN_AGENT_HASH, SPAN_PROMPT_HASH},
     },
     utils::limits::get_workspace_info_for_project_id,
@@ -70,17 +71,25 @@ struct SpanCapture {
 ///   4. session resolution — publishes or adopts the trace→session hint so
 ///      the span's dedup group is settled before any verdict is built
 async fn preprocess_for_queue(
-    span: &mut Span,
+    message: &mut RabbitMqSpanMessage,
     cache: &Cache,
     agents: &AgentResolver<'_>,
 ) -> SpanCapture {
+    let RabbitMqSpanMessage { span, shared, .. } = message;
     span.parse_and_enrich_attributes();
     convert_span_to_provider_format(span);
 
     let mut system_prompt = None;
     if span.is_llm_span() {
-        if let Some((system_text, _)) = span.input.as_ref().and_then(|v| extract_system_message(v))
-        {
+        let system_text = match &shared.input {
+            Some(input) => system_text(input.iter().map(|message| message.value())),
+            None => span
+                .input
+                .as_ref()
+                .and_then(find_messages_array)
+                .and_then(system_text),
+        };
+        if let Some(system_text) = system_text {
             let hashes = prompt_hashes(&system_text);
             let agent_hash = agents.agent_hash(&system_text, hashes.first_sentence).await;
             span.attributes.raw_attributes.insert(
@@ -104,12 +113,19 @@ async fn preprocess_for_queue(
     // populated (the dedup strip may null it). It keys on the agent,
     // not the skeleton, so permutations of the system prompt's XML
     // scaffolding don't re-trigger regex generation.
-    let user_task = crate::traces::input_extraction::capture_user_task_candidate(
-        span,
-        system_prompt
-            .as_ref()
-            .and_then(|sp| sp.agent_hash.as_deref()),
-    );
+    let shared_turn = shared.input.as_deref().map(last_turn);
+    let user_task = shared_turn
+        .as_ref()
+        .or(span.input.as_ref())
+        .and_then(|input| {
+            crate::traces::input_extraction::capture_user_task_candidate(
+                span,
+                input,
+                system_prompt
+                    .as_ref()
+                    .and_then(|sp| sp.agent_hash.as_deref()),
+            )
+        });
 
     resolve_session(span, cache).await;
 
@@ -127,7 +143,7 @@ async fn preprocess_for_queue(
 /// isn't a non-empty JSON array.
 ///
 /// Every span's session must be resolved first: storage is keyed by its group.
-pub(super) async fn dedup_contents(messages: &mut [RabbitMqSpanMessage], cache: &Cache) {
+pub(crate) async fn dedup_contents(messages: &mut [RabbitMqSpanMessage], cache: &Cache) {
     let mut lookup = SeenLookup::new(cache);
     for field in fields_by_content_time(messages.iter().map(|m| &m.span)) {
         let msg = &mut messages[field.span_idx];
@@ -137,8 +153,12 @@ pub(super) async fn dedup_contents(messages: &mut [RabbitMqSpanMessage], cache: 
         if field.is_output {
             msg.output_dedup = build_output_dedup(&mut msg.span, &mut lookup).await;
         } else {
-            msg.tool_dedup = build_tool_dedup(&mut msg.span, &mut lookup).await;
-            msg.input_dedup = build_input_dedup(&mut msg.span, &mut lookup).await;
+            let shared = std::mem::take(&mut msg.shared);
+            msg.tool_dedup = build_tool_dedup(&mut msg.span, shared.tools, &mut lookup).await;
+            msg.input_dedup = match shared.input {
+                Some(input) => build_shared_input_dedup(&msg.span, &input, &mut lookup).await,
+                None => build_input_dedup(&mut msg.span, &mut lookup).await,
+            };
         }
     }
     // After the loop: whether a span is stored can depend on its input.
@@ -186,7 +206,7 @@ pub async fn publish_span_messages(
         if msg.pre_processed {
             continue;
         }
-        let capture = preprocess_for_queue(&mut msg.span, &cache, &agents).await;
+        let capture = preprocess_for_queue(msg, &cache, &agents).await;
         captures.push((idx, capture));
     }
     dedup_contents(&mut messages, &cache).await;
@@ -366,11 +386,7 @@ pub async fn push_spans_to_queue(
                         if span.should_save() {
                             Some(RabbitMqSpanMessage {
                                 span,
-                                pre_processed: false,
-                                input_dedup: None,
-                                output_dedup: None,
-                                tool_dedup: None,
-                                agent_prompt: None,
+                                ..Default::default()
                             })
                         } else {
                             None
@@ -406,4 +422,107 @@ pub async fn push_spans_to_queue(
     Ok(ExportTraceServiceResponse {
         partial_success: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::Utc;
+    use serde_json::{Value, json};
+    use sqlx::postgres::PgPoolOptions;
+
+    use super::*;
+    use crate::{
+        cache::in_memory::InMemoryCache,
+        trace_imports::atif::convert::{ConvertOptions, convert_trajectory},
+        traces::span_attributes::SPAN_DEBUG_INPUT_HASH,
+    };
+
+    async fn preprocess(messages: &mut [RabbitMqSpanMessage]) -> Vec<Value> {
+        let cache = Cache::InMemory(InMemoryCache::new(Some(100_000)));
+        let db = DB {
+            pool: PgPoolOptions::new()
+                .acquire_timeout(std::time::Duration::from_millis(100))
+                .connect_lazy("postgres://127.0.0.1:1/unused")
+                .unwrap(),
+        };
+        let agents = AgentResolver::new(&db, &cache, Uuid::nil());
+        let mut captures = Vec::new();
+        for message in messages.iter_mut() {
+            let capture = preprocess_for_queue(message, &cache, &agents).await;
+            captures.push(json!({
+                "system": capture.system_prompt.map(|prompt| prompt.text),
+                "task": capture.user_task.map(|task| json!([
+                    task.signposted_text, task.fingerprint, task.has_history, task.content_hash,
+                ])),
+            }));
+        }
+        dedup_contents(messages, &cache).await;
+        captures
+    }
+
+    /// Sharing content between spans is only cheaper: what goes on the wire is
+    /// what each span would have given with its own copy.
+    #[tokio::test]
+    async fn shared_content_gives_the_verdicts_of_the_spans_own() {
+        let tools = json!([{"type": "function", "function": {"name": "search"}}]);
+        let trajectory = json!({
+            "schema_version": "ATIF-v1.8",
+            "agent": {"name": "bot", "version": "1", "tool_definitions": tools},
+            "steps": [
+                {"source": "system", "message": "You are an agent."},
+                {"source": "user", "message": [
+                    {"type": "text", "text": "task"},
+                    {"type": "custom", "text": "x", "cache_control": {"type": "ephemeral"}},
+                ]},
+                {"source": "agent", "message": "one", "tool_calls": [
+                    {"tool_call_id": "a", "function_name": "search", "arguments": {}},
+                ], "observation": {"results": [{"source_call_id": "a", "content": "found"}]}},
+                {"source": "agent", "message": "two"},
+                {"source": "user", "message": "more"},
+                {"source": "user", "message": "more"},
+                {"source": "agent", "message": "three"},
+                {"source": "system", "message": "Compacted",
+                 "observation": {"results": [{"content": "summary"}]},
+                 "extra": {"context_management": {"type": "compaction", "boundary": "replace"}}},
+                {"source": "agent", "message": "four"},
+            ],
+        });
+        let converted = convert_trajectory(
+            &trajectory,
+            &ConvertOptions {
+                project_id: Uuid::nil(),
+                trace_id: Uuid::from_u128(7),
+                received_at: Utc::now(),
+            },
+        );
+        let mut shared: Vec<RabbitMqSpanMessage> = converted.spans().collect();
+        let mut own: Vec<RabbitMqSpanMessage> = converted.spans().collect();
+        let mut inputs = 0;
+        for message in &mut own {
+            let content = std::mem::take(&mut message.shared);
+            if let Some(input) = content.input {
+                inputs += 1;
+                message.span.input = Some(input.iter().map(|m| m.value().clone()).collect());
+            }
+            if content.tools.is_some() {
+                let attributes = &mut message.span.attributes.raw_attributes;
+                attributes.insert("gen_ai.tool.definitions".to_string(), tools.clone());
+            }
+        }
+        assert_eq!(inputs, 4);
+
+        let captures = preprocess(&mut shared).await;
+        assert_eq!(captures, preprocess(&mut own).await);
+        assert_eq!(captures[1]["system"], "You are an agent.");
+        assert!(captures.iter().any(|capture| capture["task"][2] == true));
+        assert!(shared.iter().any(|message| message.tool_dedup.is_some()));
+        for (shared, own) in shared.iter().zip(&own) {
+            let attributes = &shared.span.attributes.raw_attributes;
+            assert!(!attributes.contains_key(SPAN_DEBUG_INPUT_HASH));
+            assert_eq!(
+                serde_json::to_value(shared).unwrap(),
+                serde_json::to_value(own).unwrap()
+            );
+        }
+    }
 }

@@ -26,6 +26,7 @@ mod ai_sdk_turn;
 pub mod messages;
 pub mod recheck;
 pub mod session;
+pub mod shared;
 pub mod tool_normalize;
 pub mod tools;
 
@@ -161,30 +162,112 @@ async fn is_seen(cache: &Cache, key: &str) -> bool {
 /// without the content. Redis is asked about each key once.
 pub struct SeenLookup<'a> {
     cache: &'a Cache,
-    seen_by_key: HashMap<String, bool>,
+    storage: HashMap<StorageScope, HashMap<ContentHash, bool>>,
+    trace_new: HashMap<TraceScope, HashMap<ContentHash, bool>>,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct StorageScope {
+    project_id: Uuid,
+    group_id: String,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct TraceScope {
+    project_id: Uuid,
+    trace_id: Uuid,
+}
+
+/// [`SeenLookup`] for one span's contents.
+struct SpanLookup<'l> {
+    cache: &'l Cache,
+    project_id: Uuid,
+    trace_id: Uuid,
+    group_id: String,
+    /// Whether the consumer stores the span, so later spans may rely on what it
+    /// carries. One it only bills never reaches the content tables.
+    recorded: bool,
+    storage: &'l mut HashMap<ContentHash, bool>,
+    trace_new: &'l mut HashMap<ContentHash, bool>,
+}
+
+struct Seen {
+    in_storage: bool,
+    in_trace: bool,
 }
 
 impl<'a> SeenLookup<'a> {
     pub fn new(cache: &'a Cache) -> Self {
         Self {
             cache,
-            seen_by_key: HashMap::new(),
+            storage: HashMap::new(),
+            trace_new: HashMap::new(),
         }
     }
 
-    async fn is_seen(&self, key: &str) -> bool {
-        match self.seen_by_key.get(key) {
+    fn for_span(&mut self, span: &Span) -> SpanLookup<'_> {
+        let group_id = span_group_id(span);
+        let storage_scope = StorageScope {
+            project_id: span.project_id,
+            group_id: group_id.clone(),
+        };
+        let trace_scope = TraceScope {
+            project_id: span.project_id,
+            trace_id: span.trace_id,
+        };
+        SpanLookup {
+            cache: self.cache,
+            project_id: span.project_id,
+            trace_id: span.trace_id,
+            group_id,
+            recorded: span.should_record_to_clickhouse(),
+            storage: self.storage.entry(storage_scope).or_default(),
+            trace_new: self.trace_new.entry(trace_scope).or_default(),
+        }
+    }
+}
+
+impl SpanLookup<'_> {
+    /// The span carries the content on whichever axis it is unseen.
+    async fn message(&mut self, hash: &ContentHash) -> Seen {
+        let in_storage = async {
+            match self.storage.get(hash) {
+                Some(&seen) => seen,
+                None => {
+                    let key = storage_seen_key(self.project_id, &self.group_id, hash);
+                    is_seen(self.cache, &key).await
+                }
+            }
+        };
+        let in_trace = async {
+            match self.trace_new.get(hash) {
+                Some(&seen) => seen,
+                None => {
+                    let key = trace_new_key(self.project_id, self.trace_id, hash);
+                    is_seen(self.cache, &key).await
+                }
+            }
+        };
+        let (in_storage, in_trace) = tokio::join!(in_storage, in_trace);
+        self.storage.insert(*hash, in_storage || self.recorded);
+        self.trace_new.insert(*hash, in_trace || self.recorded);
+        Seen {
+            in_storage,
+            in_trace,
+        }
+    }
+
+    /// Tool definitions are not searchable, so they have the storage axis only.
+    async fn tools_in_storage(&mut self, hash: &ContentHash) -> bool {
+        let seen = match self.storage.get(hash) {
             Some(&seen) => seen,
-            None => is_seen(self.cache, key).await,
-        }
-    }
-
-    /// Keeps the verdict for the message's later spans. `carried`: this span
-    /// ships the content if it is unseen, and the consumer stores the span. One
-    /// it only bills never reaches the content tables, so nothing may rely on
-    /// what it carries.
-    fn record(&mut self, key: String, seen: bool, carried: bool) {
-        self.seen_by_key.insert(key, seen || carried);
+            None => {
+                let key = storage_seen_key(self.project_id, &self.group_id, hash);
+                is_seen(self.cache, &key).await
+            }
+        };
+        self.storage.insert(*hash, seen || self.recorded);
+        seen
     }
 }
 

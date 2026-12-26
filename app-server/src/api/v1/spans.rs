@@ -105,11 +105,7 @@ pub async fn create_spans(
         });
         messages.push(RabbitMqSpanMessage {
             span,
-            pre_processed: false,
-            input_dedup: None,
-            output_dedup: None,
-            tool_dedup: None,
-            agent_prompt: None,
+            ..Default::default()
         });
     }
 

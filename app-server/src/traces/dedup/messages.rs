@@ -1,13 +1,16 @@
 //! Per-message dedup of an LLM span's `input` / `output` arrays.
 
-use std::collections::{BTreeMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::Arc,
+};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::{
     ContentHash, ContentOrigin, SeenLookup, SeenMarks, SharedContentBatch, ai_sdk_turn,
-    content_hash, debug_input_hash, span_group_id, storage_seen_key, trace_new_key,
+    content_hash, debug_input_hash, shared::SharedMessage, span_group_id,
 };
 use crate::{
     db::spans::Span,
@@ -120,7 +123,7 @@ pub async fn build_output_dedup(
 
 /// What [`normalize_turn`] took off a message that the span still needs.
 #[derive(Default)]
-struct NormalizedTurn {
+pub(super) struct NormalizedTurn {
     /// Non-empty `finish_reason` / `stop_reason` values.
     end_reasons: Vec<Value>,
     /// `content` was a single text block and is now its text.
@@ -143,7 +146,7 @@ struct NormalizedTurn {
 ///
 /// Only message-shaped items (a top-level `role`) are touched; OpenAI choices
 /// and Gemini candidates never equal an input message anyway.
-fn normalize_turn(item: &mut Value) -> NormalizedTurn {
+pub(super) fn normalize_turn(item: &mut Value) -> NormalizedTurn {
     let mut turn = NormalizedTurn::default();
     let Some(message) = item.as_object_mut().filter(|m| m.contains_key("role")) else {
         return turn;
@@ -258,58 +261,91 @@ pub async fn build_message_dedup(
         Value::Array(items) if !items.is_empty() => items,
         _ => return None,
     };
-    let group_id = span_group_id(span);
-    let recorded = span.should_record_to_clickhouse();
-
-    let mut hashes: Vec<ContentHash> = Vec::with_capacity(items.len());
-    let roles: Vec<i8> = items
+    let messages = items
         .iter()
-        .map(|item| prompt_hash::message_role(item, is_output) as i8)
-        .collect();
-    let mut trace_new_indices: Vec<u16> = Vec::new();
-    let mut storage_miss_indices: Vec<u16> = Vec::new();
-    let mut contents: BTreeMap<u16, String> = BTreeMap::new();
+        .map(|item| (item, MessageFacts::of(item, is_output)));
+    Some(dedup_messages(span, messages, lookup).await)
+}
+
+/// [`build_input_dedup`] for an input the converter shares between spans.
+pub async fn build_shared_input_dedup(
+    span: &Span,
+    input: &[Arc<SharedMessage>],
+    lookup: &mut SeenLookup<'_>,
+) -> Option<MessageDedup> {
+    if !span.is_llm_span() {
+        return None;
+    }
+    let messages = input.iter().map(|message| (&message.value, message.facts));
+    Some(dedup_messages(span, messages, lookup).await)
+}
+
+/// What a verdict needs to know of a message besides its text.
+#[derive(Clone, Copy)]
+pub struct MessageFacts {
+    pub(super) hash: ContentHash,
+    role: i8,
+    size_bytes: usize,
+}
+
+impl MessageFacts {
+    pub(super) fn of(message: &Value, is_output: bool) -> Self {
+        Self {
+            hash: content_hash(message),
+            role: prompt_hash::message_role(message, is_output) as i8,
+            size_bytes: estimate_json_size(message),
+        }
+    }
+}
+
+/// A message as it is stored: ingest-order JSON (serde `preserve_order`), so
+/// reads reconstruct byte-identical to the non-dedup path. Only the hash is
+/// canonical.
+pub(super) fn stored_content(message: &Value) -> String {
+    sanitize_string(&message.to_string())
+}
+
+async fn dedup_messages<'a>(
+    span: &Span,
+    messages: impl Iterator<Item = (&'a Value, MessageFacts)>,
+    lookup: &mut SeenLookup<'_>,
+) -> MessageDedup {
+    let mut lookup = lookup.for_span(span);
+    let mut dedup = MessageDedup {
+        hashes: Vec::with_capacity(messages.size_hint().0),
+        roles: Vec::with_capacity(messages.size_hint().0),
+        trace_new_indices: Vec::new(),
+        storage_miss_indices: Vec::new(),
+        contents: BTreeMap::new(),
+        size_bytes: 0,
+    };
     let mut seen_in_span: HashSet<ContentHash> = HashSet::new();
 
-    for (idx, item) in items.iter().enumerate() {
-        let hash = content_hash(item);
-        hashes.push(hash);
+    for (idx, (message, facts)) in messages.enumerate() {
+        dedup.hashes.push(facts.hash);
+        dedup.roles.push(facts.role);
+        dedup.size_bytes += facts.size_bytes;
         let Ok(pos) = u16::try_from(idx) else {
             continue;
         };
-        if !seen_in_span.insert(hash) {
+        if !seen_in_span.insert(facts.hash) {
             continue;
         }
 
         // Both axes for every message: the span's group may differ from the
         // one an earlier span in this trace stored the hash under.
-        let trace_key = trace_new_key(span.project_id, span.trace_id, &hash);
-        let storage_key = storage_seen_key(span.project_id, &group_id, &hash);
-        let (trace_seen, storage_seen) =
-            tokio::join!(lookup.is_seen(&trace_key), lookup.is_seen(&storage_key));
-        lookup.record(trace_key, trace_seen, recorded);
-        lookup.record(storage_key, storage_seen, recorded);
-        if !trace_seen {
-            trace_new_indices.push(pos);
+        let seen = lookup.message(&facts.hash).await;
+        if !seen.in_trace {
+            dedup.trace_new_indices.push(pos);
         }
-        if !storage_seen {
-            storage_miss_indices.push(pos);
+        if !seen.in_storage {
+            dedup.storage_miss_indices.push(pos);
         }
-        if !trace_seen || !storage_seen {
-            // Ingest-order JSON (serde `preserve_order`) so reads reconstruct
-            // byte-identical to the non-dedup path; only the hash is canonical.
-            contents.insert(pos, sanitize_string(&item.to_string()));
+        if !seen.in_trace || !seen.in_storage {
+            dedup.contents.insert(pos, stored_content(message));
         }
     }
-
-    Some(MessageDedup {
-        hashes,
-        roles,
-        trace_new_indices,
-        storage_miss_indices,
-        contents,
-        size_bytes: items.iter().map(estimate_json_size).sum(),
-    })
+    dedup
 }
 
 /// Consumer-side resolution of one field's verdicts across a batch, every
@@ -441,12 +477,13 @@ fn known_role(role: i8) -> i8 {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use serde_json::json;
     use uuid::Uuid;
 
-    use super::*;
+    use super::{
+        super::{storage_seen_key, trace_new_key},
+        *,
+    };
     use crate::{
         cache::{Cache, CacheTrait, in_memory::InMemoryCache},
         db::spans::SpanType,

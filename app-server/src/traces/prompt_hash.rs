@@ -296,7 +296,16 @@ pub fn find_messages_array(input: &Value) -> Option<&Vec<Value>> {
     }
 }
 
-/// Extract the system message from an LLM span's input.
+/// Text of the first `role: "system"` message.
+pub fn system_text<'a>(messages: impl IntoIterator<Item = &'a Value>) -> Option<String> {
+    messages
+        .into_iter()
+        .find(|m| m.get("role").and_then(Value::as_str) == Some("system"))
+        .and_then(extract_system_text)
+}
+
+/// Extract the system message from an LLM span's input. [`system_text`] is
+/// enough, and doesn't copy the rest, when only the text is needed.
 /// Returns `(system_text, remaining_messages)` if a `role: "system"` message is
 /// found. The remaining messages are always a bare array, even when the input
 /// was a wrapper object.

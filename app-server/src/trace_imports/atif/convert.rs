@@ -12,10 +12,14 @@
 //!
 //! An LLM span's input repeats the whole history, so building them all up front
 //! takes O(steps²) memory. Spans hold a [`Conversation`] into shared messages
-//! instead, and [`ConvertedTrajectory::spans`] builds each input as its span
-//! is consumed.
+//! instead, and [`ConvertedTrajectory::spans`] hands each span references to
+//! its messages, so the producer hashes a message once however many calls read
+//! it.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use chrono::{DateTime, NaiveDateTime, Utc};
 use serde_json::{Map, Value, json};
@@ -29,6 +33,7 @@ use super::{
     reader::{self, Extension, RecordedError},
 };
 use crate::{
+    api::v1::traces::RabbitMqSpanMessage,
     db::{
         events::{Event, EventSource},
         spans::{Span, SpanType},
@@ -36,16 +41,19 @@ use crate::{
     trace_imports::attributes::{
         ASSOCIATION_SESSION_ID, GEN_AI_REQUEST_MODEL, GEN_AI_REQUEST_REASONING_LEVEL,
         GEN_AI_RESPONSE_FINISH_REASONS, GEN_AI_RESPONSE_ID, GEN_AI_RESPONSE_MODEL, GEN_AI_SYSTEM,
-        GEN_AI_TOOL_DEFINITIONS, GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS,
-        GEN_AI_USAGE_CACHE_WRITE_INPUT_TOKENS, GEN_AI_USAGE_COST, GEN_AI_USAGE_INPUT_COST,
-        GEN_AI_USAGE_INPUT_TOKENS, GEN_AI_USAGE_OUTPUT_COST, GEN_AI_USAGE_OUTPUT_TOKENS,
-        GEN_AI_USAGE_REASONING_OUTPUT_TOKENS, LLM_USAGE_TOTAL_TOKENS,
+        GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS, GEN_AI_USAGE_CACHE_WRITE_INPUT_TOKENS,
+        GEN_AI_USAGE_COST, GEN_AI_USAGE_INPUT_COST, GEN_AI_USAGE_INPUT_TOKENS,
+        GEN_AI_USAGE_OUTPUT_COST, GEN_AI_USAGE_OUTPUT_TOKENS, GEN_AI_USAGE_REASONING_OUTPUT_TOKENS,
+        LLM_USAGE_TOTAL_TOKENS,
     },
     traces::{
+        dedup::{
+            shared::{SharedContent, SharedMessage},
+            tools::HashedTools,
+        },
         span_attributes::{ASSOCIATION_PROPERTIES_PREFIX, SPAN_IDS_PATH, SPAN_PATH, SPAN_TYPE},
         spans::SpanAttributes,
     },
-    utils::estimate_json_size,
 };
 
 /// The trace view orders siblings by start time in milliseconds.
@@ -68,11 +76,11 @@ pub struct ConvertOptions {
 pub struct ConvertedTrajectory {
     spans: Vec<PendingSpan>,
     /// Each trajectory's steps as messages.
-    logs: Vec<Vec<Value>>,
+    logs: Vec<Vec<Arc<SharedMessage>>>,
     /// Message lists that don't come from the log: system prompts and the
     /// conversations that replaced one.
-    lists: Vec<Vec<Value>>,
-    tool_sets: Vec<Value>,
+    lists: Vec<Vec<Arc<SharedMessage>>>,
+    tool_sets: Vec<Arc<HashedTools>>,
 }
 
 impl ConvertedTrajectory {
@@ -88,50 +96,16 @@ impl ConvertedTrajectory {
             .unwrap_or_default()
     }
 
-    /// Size of every LLM span's input added up, which is what ingesting the
-    /// trajectory costs in CPU.
-    pub fn expanded_bytes(&self) -> u64 {
-        // Per log, the size of its first n messages.
-        let log_bytes: Vec<Vec<u64>> = self
-            .logs
-            .iter()
-            .map(|log| {
-                let mut total = 0;
-                std::iter::once(0)
-                    .chain(log.iter().map(|message| {
-                        total += estimate_json_size(message) as u64;
-                        total
-                    }))
-                    .collect()
-            })
-            .collect();
-        let list_bytes: Vec<u64> = self
-            .lists
-            .iter()
-            .map(|list| list.iter().map(|m| estimate_json_size(m) as u64).sum())
-            .collect();
-        self.spans
-            .iter()
-            .filter_map(|pending| pending.conversation.as_ref())
-            .map(|conversation| {
-                let log = &log_bytes[conversation.log];
-                let own = log[conversation.end] - log[conversation.start];
-                let lists = [conversation.prompt, conversation.base];
-                own + lists
-                    .iter()
-                    .flatten()
-                    .map(|list| list_bytes[*list])
-                    .sum::<u64>()
-            })
-            .fold(0, u64::saturating_add)
-    }
-
-    pub fn spans(&self) -> impl Iterator<Item = Span> {
+    pub fn spans(&self) -> impl Iterator<Item = RabbitMqSpanMessage> {
         self.spans.iter().map(|pending| self.build(pending))
     }
 
-    fn build(&self, pending: &PendingSpan) -> Span {
+    fn build(&self, pending: &PendingSpan) -> RabbitMqSpanMessage {
         let mut span = pending.span.clone();
+        let mut shared = SharedContent {
+            input: None,
+            tools: pending.tools.map(|tools| self.tool_sets[tools].clone()),
+        };
         if let Some(conversation) = pending.conversation {
             let mut input = Vec::new();
             for list in [conversation.prompt, conversation.base]
@@ -143,16 +117,24 @@ impl ConvertedTrajectory {
             input.extend_from_slice(
                 &self.logs[conversation.log][conversation.start..conversation.end],
             );
-            span.input = Some(Value::Array(input));
+            if input.is_empty() {
+                span.input = Some(json!([]));
+            } else {
+                shared.input = Some(input);
+            }
         }
-        if let Some(tools) = pending.tools {
-            span.attributes.raw_attributes.insert(
-                GEN_AI_TOOL_DEFINITIONS.to_string(),
-                self.tool_sets[tools].clone(),
-            );
+        RabbitMqSpanMessage {
+            span,
+            shared,
+            ..Default::default()
         }
-        span
     }
+}
+
+fn shared_messages(messages: Vec<Value>) -> impl Iterator<Item = Arc<SharedMessage>> {
+    messages
+        .into_iter()
+        .map(|message| Arc::new(SharedMessage::new(message)))
 }
 
 /// An LLM call's input: its system prompt, then `base` when something replaced
@@ -254,12 +236,12 @@ struct Converter<'o> {
     /// Set on every span: ingestion groups a trace's content by session.
     session_id: Option<String>,
     spans: Vec<PendingSpan>,
-    logs: Vec<Vec<Value>>,
-    lists: Vec<Vec<Value>>,
+    logs: Vec<Vec<Arc<SharedMessage>>>,
+    lists: Vec<Vec<Arc<SharedMessage>>>,
     /// Lists already built, by the address of the JSON they come from: many
     /// steps can `$ref` one definition.
     lists_by_source: HashMap<*const Value, usize>,
-    tool_sets: Vec<Value>,
+    tool_sets: Vec<Arc<HashedTools>>,
     tool_sets_by_source: HashMap<*const Vec<Value>, usize>,
     /// Embedded trajectories already converted. Each is converted once, so
     /// refs can't form a cycle or multiply the output.
@@ -378,12 +360,11 @@ impl<'o> Converter<'o> {
         let ext = level.ext.as_ref();
         let leading = reader::leading_system_count(steps);
         let own_prompt = (leading > 0).then(|| {
-            self.lists.push(
-                steps[..leading]
-                    .iter()
-                    .map(|step| system_message(step, ext))
-                    .collect(),
-            );
+            let prompt = steps[..leading]
+                .iter()
+                .map(|step| system_message(step, ext))
+                .collect();
+            self.lists.push(shared_messages(prompt).collect());
             self.lists.len() - 1
         });
 
@@ -446,11 +427,11 @@ impl<'o> Converter<'o> {
                 if summary.is_empty() {
                     summary.push(system_message(step, ext));
                 }
-                self.lists.push(summary);
+                self.lists.push(shared_messages(summary).collect());
                 base = Some(self.lists.len() - 1);
                 log_start = self.logs[log].len();
             } else {
-                self.logs[log].extend(step_messages(step, ext));
+                self.logs[log].extend(shared_messages(step_messages(step, ext)));
             }
             prev_ns = step_ns;
         }
@@ -469,7 +450,7 @@ impl<'o> Converter<'o> {
         if let Some(&index) = self.lists_by_source.get(&source) {
             return index;
         }
-        self.lists.push(build());
+        self.lists.push(shared_messages(build()).collect());
         self.lists_by_source.insert(source, self.lists.len() - 1);
         self.lists.len() - 1
     }
@@ -588,13 +569,14 @@ impl<'o> Converter<'o> {
             },
         );
         pending.conversation = Some(conversation);
-        pending.tools = reader::tool_definitions(level.trajectory, step, ext).map(|tools| {
+        let tools = reader::tool_definitions(level.trajectory, step, ext);
+        pending.tools = tools.filter(|tools| !tools.is_empty()).map(|tools| {
             let sets = &mut self.tool_sets;
             *self
                 .tool_sets_by_source
                 .entry(tools as *const Vec<Value>)
                 .or_insert_with(|| {
-                    sets.push(Value::Array(tools.clone()));
+                    sets.push(Arc::new(HashedTools::new(tools.clone())));
                     sets.len() - 1
                 })
         });

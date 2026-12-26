@@ -72,11 +72,7 @@ pub async fn create_span(
 
     let rabbitmq_span_message = RabbitMqSpanMessage {
         span,
-        pre_processed: false,
-        input_dedup: None,
-        output_dedup: None,
-        tool_dedup: None,
-        agent_prompt: None,
+        ..Default::default()
     };
     let mq_message = serde_json::to_vec(&vec![rabbitmq_span_message]).unwrap();
 
