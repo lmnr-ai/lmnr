@@ -479,6 +479,12 @@ mod tests {
         let custom = [("aws", 1.0), ("bedrock", 2.0)];
         // `gen_ai.provider.name` was always mapped, so an `aws` entry never applied to it.
         assert_eq!(price(&[bedrock], &custom[..1], Some(9.0)).await, 9.0);
+        // `az.ai.*` was never mapped there, so prices saved under the full name still apply.
+        for name in ["az.ai.openai", "az.ai.inference"] {
+            let custom = [(name, 1.0), ("azure", 2.0), ("azure_ai", 3.0)];
+            let attrs = [(GEN_AI_PROVIDER_NAME, name)];
+            assert_eq!(price(&attrs, &custom, Some(9.0)).await, 1.0, "{name}");
+        }
         // `gen_ai.system` wins when both are set.
         let both = [(GEN_AI_SYSTEM, "openai"), bedrock];
         assert_eq!(price(&both, &custom, Some(9.0)).await, 9.0);

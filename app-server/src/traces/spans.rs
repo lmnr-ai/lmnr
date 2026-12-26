@@ -479,7 +479,7 @@ impl SpanAttributes {
 
     pub fn provider_name(&self) -> Option<String> {
         let name = if let Some(Value::String(provider)) = self.raw_attributes.get(GEN_AI_SYSTEM) {
-            let mapped = semconv_provider_to_cost_provider(provider);
+            let mapped = semconv_system_to_cost_provider(provider);
             if mapped != provider {
                 Some(mapped.to_string())
             } else {
@@ -500,7 +500,7 @@ impl SpanAttributes {
     /// for `aws.bedrock`. Custom model costs may be saved under it. `None` if it didn't change.
     pub fn legacy_provider_name(&self) -> Option<String> {
         let system = self.raw_attributes.get(GEN_AI_SYSTEM)?.as_str()?;
-        if semconv_provider_to_cost_provider(system) == system {
+        if semconv_system_to_cost_provider(system) == system {
             return None;
         }
         let legacy = system.split('.').next()?.to_lowercase().trim().to_string();
@@ -1375,17 +1375,25 @@ impl Span {
     }
 }
 
-/// Maps the OTel well-known `gen_ai.provider.name` and `gen_ai.system` values that differ from
-/// the provider prefixes in `model_costs` (e.g. `aws.bedrock` -> `bedrock`). Other values pass
-/// through.
+/// Same as `semconv_provider_to_cost_provider`, plus the older `az.ai.*` spellings that only
+/// `gen_ai.system` had.
+fn semconv_system_to_cost_provider(system: &str) -> &str {
+    match system.to_lowercase().trim() {
+        "az.ai.openai" => "azure",
+        "az.ai.inference" => "azure_ai",
+        _ => semconv_provider_to_cost_provider(system),
+    }
+}
+
+/// Maps the OTel well-known `gen_ai.provider.name` values that differ from the provider
+/// prefixes in `model_costs` (e.g. `aws.bedrock` -> `bedrock`). Other values pass through.
 fn semconv_provider_to_cost_provider(provider: &str) -> &str {
     match provider.to_lowercase().trim() {
         "aws.bedrock" => "bedrock",
         "gcp.vertex_ai" => "vertex_ai",
         "gcp.gemini" => "gemini",
-        // `az.ai.*` are the older `gen_ai.system` spellings of `azure.ai.*`.
-        "azure.ai.openai" | "az.ai.openai" => "azure",
-        "azure.ai.inference" | "az.ai.inference" => "azure_ai",
+        "azure.ai.openai" => "azure",
+        "azure.ai.inference" => "azure_ai",
         "mistral_ai" => "mistral",
         "x_ai" => "xai",
         "ibm.watsonx.ai" => "watsonx",
