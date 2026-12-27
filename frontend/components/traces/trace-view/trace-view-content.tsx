@@ -254,10 +254,8 @@ export default function TraceViewContent({
     () => ({
       span_update: (event: MessageEvent) => {
         const payload = JSON.parse(event.data);
-        if (payload.spans && Array.isArray(payload.spans)) {
-          for (const span of payload.spans) {
-            onRealtimeUpdateSpans(setSpans, setTrace, setBrowserSession)(span);
-          }
+        if (Array.isArray(payload.spans)) {
+          onRealtimeUpdateSpans(setSpans, setTrace, setBrowserSession)(payload.spans);
         }
       },
     }),

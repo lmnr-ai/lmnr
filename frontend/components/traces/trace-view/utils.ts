@@ -145,94 +145,90 @@ export const filterColumns: ColumnFilter[] = [
   },
 ];
 
+const realtimeUpdate = (newSpan: RealtimeSpan) => {
+  const inputTokens = get(newSpan.attributes, "gen_ai.usage.input_tokens", 0);
+  const outputTokens = get(newSpan.attributes, "gen_ai.usage.output_tokens", 0);
+  const cacheReadInputTokens = get(newSpan.attributes, "gen_ai.usage.cache_read_input_tokens", 0);
+  const cacheCreationInputTokens = get(newSpan.attributes, "gen_ai.usage.cache_creation_input_tokens", 0);
+  const reasoningTokens = get(newSpan.attributes, "gen_ai.usage.reasoning_tokens", 0);
+  const totalTokens = inputTokens + outputTokens;
+  const inputCost = get(newSpan.attributes, "gen_ai.usage.input_cost", 0);
+  const outputCost = get(newSpan.attributes, "gen_ai.usage.output_cost", 0);
+  const totalCost = get(newSpan.attributes, "gen_ai.usage.cost", inputCost + outputCost);
+  const model = get(newSpan.attributes, "gen_ai.response.model") ?? get(newSpan.attributes, "gen_ai.request.model");
+
+  return {
+    cacheCreationInputTokens,
+    span: {
+      ...newSpan,
+      totalTokens,
+      inputTokens,
+      outputTokens,
+      cacheReadInputTokens,
+      reasoningTokens,
+      inputCost,
+      outputCost,
+      totalCost,
+      model,
+      collapsed: false,
+    },
+  };
+};
+
 export const onRealtimeUpdateSpans =
   (
     setSpans: (spans: TraceViewSpan[] | ((prevSpans: TraceViewSpan[]) => TraceViewSpan[])) => void,
     setTrace: (trace?: TraceViewTrace | ((prevTrace?: TraceViewTrace) => TraceViewTrace | undefined)) => void,
     setShowBrowserSession: (show: boolean) => void
   ) =>
-  (newSpan: RealtimeSpan) => {
-    if (newSpan.attributes["lmnr.internal.has_browser_session"]) {
+  (batch: RealtimeSpan[]) => {
+    if (batch.length === 0) return;
+    if (batch.some((span) => span.attributes["lmnr.internal.has_browser_session"])) {
       setShowBrowserSession(true);
     }
 
-    const inputTokens = get(newSpan.attributes, "gen_ai.usage.input_tokens", 0);
-    const outputTokens = get(newSpan.attributes, "gen_ai.usage.output_tokens", 0);
-    const cacheReadInputTokens = get(newSpan.attributes, "gen_ai.usage.cache_read_input_tokens", 0);
-    const cacheCreationInputTokens = get(newSpan.attributes, "gen_ai.usage.cache_creation_input_tokens", 0);
-    const reasoningTokens = get(newSpan.attributes, "gen_ai.usage.reasoning_tokens", 0);
-    const totalTokens = inputTokens + outputTokens;
-    const inputCost = get(newSpan.attributes, "gen_ai.usage.input_cost", 0);
-    const outputCost = get(newSpan.attributes, "gen_ai.usage.output_cost", 0);
-    const totalCost = get(newSpan.attributes, "gen_ai.usage.cost", inputCost + outputCost);
-    const model = get(newSpan.attributes, "gen_ai.response.model") ?? get(newSpan.attributes, "gen_ai.request.model");
-
-    // Only LLM (and cached-LLM) spans contribute to the trace token/cost total. A non-LLM span
-    // may carry stray `gen_ai.usage.*` attributes; counting them would double the live total
-    // relative to the persisted trace row (LAM-1873).
-    const isLLMSpan = newSpan.spanType === "LLM" || newSpan.spanType === "CACHED";
-
+    const updates = batch.map(realtimeUpdate);
     setTrace((trace) => {
       if (!trace) return trace;
 
-      const newTrace = { ...trace };
+      const next = { ...trace };
+      for (const { span, cacheCreationInputTokens } of updates) {
+        if (Date.parse(span.startTime) <= Date.parse(next.startTime)) next.startTime = span.startTime;
+        if (Date.parse(span.endTime) >= Date.parse(next.endTime)) next.endTime = span.endTime;
 
-      newTrace.startTime =
-        new Date(newTrace.startTime).getTime() < new Date(newSpan.startTime).getTime()
-          ? newTrace.startTime
-          : newSpan.startTime;
-      newTrace.endTime =
-        new Date(newTrace.endTime).getTime() > new Date(newSpan.endTime).getTime() ? newTrace.endTime : newSpan.endTime;
-      if (isLLMSpan) {
-        newTrace.totalTokens += totalTokens;
-        newTrace.inputTokens += inputTokens;
-        newTrace.outputTokens += outputTokens;
-        newTrace.cacheReadInputTokens = (newTrace.cacheReadInputTokens || 0) + cacheReadInputTokens;
-        newTrace.cacheCreationInputTokens = (newTrace.cacheCreationInputTokens || 0) + cacheCreationInputTokens;
-        newTrace.reasoningTokens = (newTrace.reasoningTokens || 0) + reasoningTokens;
-        newTrace.inputCost += inputCost;
-        newTrace.outputCost += outputCost;
-        newTrace.totalCost += totalCost;
+        // Only LLM and cached LLM spans contribute to persisted trace totals (LAM-1873).
+        if (span.spanType !== SpanType.LLM && span.spanType !== SpanType.CACHED) continue;
+        next.totalTokens += span.totalTokens;
+        next.inputTokens += span.inputTokens;
+        next.outputTokens += span.outputTokens;
+        next.cacheReadInputTokens = (next.cacheReadInputTokens || 0) + span.cacheReadInputTokens;
+        next.cacheCreationInputTokens = (next.cacheCreationInputTokens || 0) + cacheCreationInputTokens;
+        next.reasoningTokens = (next.reasoningTokens || 0) + span.reasoningTokens;
+        next.inputCost += span.inputCost;
+        next.outputCost += span.outputCost;
+        next.totalCost += span.totalCost;
       }
-      return newTrace;
+      return next;
     });
 
     setSpans((spans) => {
-      const newSpans = [...spans];
-      const index = newSpans.findIndex((span) => span.spanId === newSpan.spanId);
-      if (index !== -1) {
-        // Always replace existing span, regardless of pending status
-        newSpans[index] = {
-          ...newSpan,
-          totalTokens,
-          inputTokens,
-          outputTokens,
-          cacheReadInputTokens,
-          reasoningTokens,
-          inputCost,
-          outputCost,
-          totalCost,
-          model,
-          collapsed: newSpans[index].collapsed || false,
-        };
-      } else {
-        newSpans.push({
-          ...newSpan,
-          totalTokens,
-          inputTokens,
-          outputTokens,
-          cacheReadInputTokens,
-          reasoningTokens,
-          inputCost,
-          outputCost,
-          totalCost,
-          model,
-          collapsed: false,
-        });
-      }
+      // Keep the last update per ID, including replacements for pending parents.
+      const incoming = new Map(updates.map(({ span }) => [span.spanId, span]));
+      const newSpans = spans.map((span) => {
+        const replacement = incoming.get(span.spanId);
+        if (replacement) {
+          incoming.delete(span.spanId);
+          return { ...replacement, collapsed: span.collapsed };
+        }
+        // A former LLM leaf can gain children. Rebuild from raw spans so a
+        // previous aggregate cannot survive when the new subtree has none.
+        if (!span.aggregatedMetrics) return span;
+        const { aggregatedMetrics: _, ...raw } = span;
+        return raw;
+      });
+      for (const span of incoming.values()) newSpans.push(span);
 
-      newSpans.sort((a, b) => new Date(a.startTime).getTime() - new Date(b.startTime).getTime());
-
+      newSpans.sort((a, b) => Date.parse(a.startTime) - Date.parse(b.startTime));
       return aggregateSpanMetrics(enrichSpansWithPending(newSpans));
     });
   };
