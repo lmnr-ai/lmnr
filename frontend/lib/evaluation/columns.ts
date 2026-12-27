@@ -14,11 +14,7 @@ export const EVAL_COLUMN_SQL = {
   index: { sql: "`index`", dbType: "Int64" },
   data: { sql: "substring(data, 1, 200)" },
   target: { sql: "substring(target, 1, 200)" },
-  metadata: {
-    sql: "metadata",
-    filterSql:
-      "(simpleJSONExtractString(metadata, {KEY:String}) = {VAL:String} OR simpleJSONExtractRaw(metadata, {KEY:String}) = {VAL:String})",
-  },
+  metadata: { sql: "metadata", dbType: "JSON" },
   output: { sql: "substring(executor_output, 1, 200)" },
   duration: { sql: "duration", dbType: "Float64" },
   cost: {

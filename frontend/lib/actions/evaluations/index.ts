@@ -25,6 +25,29 @@ export const DeleteEvaluationsSchema = z.object({
   evaluationIds: z.array(z.guid()),
 });
 
+/** Postgres twin of `chJsonKeyValueCondition`: same operators, same meaning. */
+const metadataFilterSql = (operator: Filter["operator"], raw: Filter["value"]): SQL => {
+  const parsed = parseJsonFilterValue(raw);
+  if (!parsed) return sql`1=1`;
+  const { key, value } = parsed;
+  const item = sql`(${evaluations.metadata} -> ${key}::text)`;
+  // COALESCE: a missing key or NULL metadata makes a match NULL, which must read as false.
+  const equals = sql`COALESCE((${evaluations.metadata} @> ${JSON.stringify({ [key]: tryParseJson(value) })}::jsonb OR ${evaluations.metadata} ->> ${key}::text = ${value}), false)`;
+  const isList = sql`COALESCE(jsonb_typeof(${item}) = 'array', false)`;
+  const listHas = sql`COALESCE((${item} @> ${JSON.stringify([tryParseJson(value)])}::jsonb OR ${item} @> ${JSON.stringify([value])}::jsonb), false)`;
+
+  switch (operator) {
+    case "ne":
+      return sql`(${item} IS NOT NULL AND NOT ${equals})`;
+    case "includes":
+      return sql`(${isList} AND ${listHas})`;
+    case "not_includes":
+      return sql`(${isList} AND NOT ${listHas})`;
+    default:
+      return equals;
+  }
+};
+
 export async function getEvaluations(input: z.infer<typeof GetEvaluationsSchema>) {
   const { projectId, groupId, pageSize, pageNumber, search, filter } = input;
 
@@ -38,17 +61,8 @@ export async function getEvaluations(input: z.infer<typeof GetEvaluationsSchema>
   const searchFilter = search && search.trim() !== "" ? sql`${evaluations.name} ILIKE ${`%${search.trim()}%`}` : null;
 
   const metadataFilters = urlParamFilters
-    .filter((filter) => filter.column === "metadata" && (filter.operator === "eq" || filter.operator === "ne"))
-    .map((filter) => {
-      const parsed = parseJsonFilterValue(filter.value);
-      if (!parsed) return sql`1=1`;
-      const { key, value } = parsed;
-      const typedMatch = sql`${evaluations.metadata} @> ${JSON.stringify({ [key]: tryParseJson(value) })}`;
-      const stringMatch = sql`${evaluations.metadata}->>${key} = ${value}`;
-      // COALESCE: a missing key or NULL metadata makes the match NULL, which `!=` must keep.
-      const match = sql`COALESCE((${typedMatch} OR ${stringMatch}), false)`;
-      return filter.operator === "ne" ? sql`NOT ${match}` : match;
-    });
+    .filter((filter) => filter.column === "metadata")
+    .map((filter) => metadataFilterSql(filter.operator, filter.value));
 
   const otherFilters = urlParamFilters.filter((filter) => filter.column !== "metadata");
 

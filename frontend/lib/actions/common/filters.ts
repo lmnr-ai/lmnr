@@ -25,7 +25,7 @@ const booleanOperators: Record<BooleanFilter["operator"], OperatorHandler<Boolea
   ne: (col, filter) => ne(col, String(filter.value) !== "true"),
 };
 
-const jsonOperators: Record<JsonFilter["operator"], OperatorHandler<JsonFilter>> = {
+const jsonOperators: Partial<Record<JsonFilter["operator"], OperatorHandler<JsonFilter>>> = {
   eq: (col, filter) => eq(col, filter.value),
   ne: (col, filter) => ne(col, filter.value),
 };
@@ -95,8 +95,9 @@ function buildCondition(filter: Filter, config: ColumnConfig): SQL<unknown> | nu
     return booleanOperators[filter.operator as BooleanFilter["operator"]](config.column, filter as BooleanFilter);
   }
 
-  if (config.type === "json" && filter.operator in jsonOperators) {
-    return jsonOperators[filter.operator as JsonFilter["operator"]](config.column, filter as JsonFilter);
+  const jsonHandler = config.type === "json" ? jsonOperators[filter.operator as JsonFilter["operator"]] : undefined;
+  if (jsonHandler) {
+    return jsonHandler(config.column, filter as JsonFilter);
   }
 
   return null;

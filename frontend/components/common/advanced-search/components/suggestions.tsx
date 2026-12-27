@@ -3,13 +3,12 @@
 import { Search } from "lucide-react";
 import React, { memo, useCallback, useEffect, useRef } from "react";
 
-import { OperatorLabelMap } from "@/components/ui/infinite-datatable/ui/datatable-filter/utils";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { cn } from "@/lib/utils";
 
 import { type RecentSearch, useAdvancedSearchContext, useSuggestions } from "../store";
 import { type ColumnFilter, createTagFromFilter } from "../types";
-import { displayFilterValue, type Suggestion } from "../utils";
+import { type Suggestion, tagDisplayParts } from "../utils";
 
 const RecentSearchChip = ({
   recentSearch,
@@ -41,15 +40,14 @@ const RecentSearchChip = ({
     >
       {tags.map((tag) => {
         const colFilter = columnFilters.find((f) => f.key === tag.field);
-        const displayName = colFilter?.name ?? tag.field;
-        const operatorLabel = OperatorLabelMap[tag.operator] ?? tag.operator;
-        const displayValue = displayFilterValue(colFilter, tag.value);
+        const { name, key, operator, value } = tagDisplayParts(colFilter, tag);
 
         return (
           <span key={tag.id} className="inline-flex items-center gap-1 px-1.5 h-4">
-            <span className="text-secondary-foreground font-medium">{displayName}</span>
-            <span className="text-secondary-foreground/80">{operatorLabel}</span>
-            <span className="text-primary-text">{displayValue}</span>
+            <span className="text-secondary-foreground font-medium">{name}</span>
+            {key && <span className="text-primary-text">{key}</span>}
+            <span className="text-secondary-foreground/80">{operator}</span>
+            <span className="text-primary-text">{value}</span>
           </span>
         );
       })}

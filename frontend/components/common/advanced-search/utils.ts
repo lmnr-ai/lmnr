@@ -1,4 +1,6 @@
 import { type ColumnFilter, type TagFocusPosition } from "@/components/common/advanced-search/types.ts";
+import { OperatorLabelMap } from "@/components/ui/infinite-datatable/ui/datatable-filter/utils";
+import { type Operator } from "@/lib/actions/common/operators";
 
 // `key` is the JSON key input, rendered only on JSON tags (`Metadata source = ui`).
 const FIELD_ORDER: TagFocusPosition[] = ["field", "key", "operator", "value", "remove"];
@@ -52,6 +54,20 @@ export interface ValueSuggestion {
   value: string;
   label?: string;
 }
+
+/** A tag as `name [key] operator value`: a JSON tag shows its key before the operator. */
+export const tagDisplayParts = (
+  columnFilter: ColumnFilter | undefined,
+  tag: { field: string; dataType?: string; operator: Operator; value: string | string[] }
+) => {
+  const name = columnFilter?.name ?? tag.field;
+  const operator = OperatorLabelMap[tag.operator] ?? tag.operator;
+  if ((columnFilter?.dataType ?? tag.dataType) === "json") {
+    const [key, value] = splitJsonTagValue(tag.value);
+    return { name, key, operator, value };
+  }
+  return { name, key: "", operator, value: displayFilterValue(columnFilter, tag.value) };
+};
 
 export const displayFilterValue = (columnFilter: ColumnFilter | undefined, value: string | string[]): string => {
   const parts = Array.isArray(value) ? value : [String(value)];

@@ -1,7 +1,7 @@
 import { z } from "zod/v4";
 
 import { OperatorLabelMap } from "@/components/ui/infinite-datatable/ui/datatable-filter/utils";
-import { applyJsonOperator, parseJsonFilterValue } from "@/lib/actions/common/json-filter";
+import { chJsonKeyValueCondition, chJsonKeyValueParams, parseJsonFilterValue } from "@/lib/actions/common/json-filter";
 import { Operator } from "@/lib/actions/common/operators";
 import { backtickEscape, type QueryParams, type QueryResult } from "@/lib/actions/common/query-builder";
 
@@ -11,8 +11,8 @@ export interface EvalQueryColumn {
   id: string; // "index", "duration", "score:accuracy"
   sql: string; // "`index`", "duration", "(toUnixTimestamp64Milli(...))"
   comparable?: boolean;
-  filterSql?: string; // WHERE clause SQL (defaults to sql). Template for JSON filters.
-  dbType?: string; // DB type for casting: "String", "Float64", "Int64", "UUID"
+  filterSql?: string; // WHERE clause SQL (defaults to sql)
+  dbType?: string; // DB type for casting: "String", "Float64", "Int64", "UUID"; "JSON" for key=value filters
 }
 
 export const EvalFilterSchema = z.object({
@@ -69,16 +69,10 @@ function buildFilterConditions(
     const safeColumn = filter.column.replace(/[^a-zA-Z0-9_]/g, "_");
     const paramKey = `${paramPrefix}_${safeColumn}_${index}`;
 
-    // JSON template filter (e.g. metadata)
-    if (filterSql.includes("{KEY:")) {
-      const parsed = parseJsonFilterValue(filter.value);
-      if (parsed) {
-        const condition = filterSql
-          .replace(/\{KEY:String\}/g, `{${paramKey}_key:String}`)
-          .replace(/\{VAL:String\}/g, `{${paramKey}_val:String}`);
-        conditions.push(applyJsonOperator(condition, filter.operator));
-        params[`${paramKey}_key`] = parsed.key;
-        params[`${paramKey}_val`] = parsed.value;
+    if (dbType === "JSON") {
+      if (parseJsonFilterValue(filter.value)) {
+        conditions.push(chJsonKeyValueCondition(filterSql, paramKey, filter.operator));
+        Object.assign(params, chJsonKeyValueParams(filter.value, paramKey));
       }
       return;
     }
