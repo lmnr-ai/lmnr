@@ -143,6 +143,9 @@ pub enum NotificationKind {
         severity: u8,
         extracted_information: Option<serde_json::Value>,
         alert_name: String,
+        /// One sentence per finding in the event; the web panel shows the first as its headline.
+        #[serde(default)]
+        summaries: Vec<String>,
     },
     NewCluster {
         project_id: Uuid,
@@ -640,6 +643,7 @@ mod tests {
             severity: 2,
             extracted_information: None,
             alert_name: "alert".to_string(),
+            summaries: Vec::new(),
         }
     }
 
