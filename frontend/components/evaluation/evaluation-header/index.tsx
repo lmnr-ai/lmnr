@@ -17,11 +17,11 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { SidebarTrigger } from "@/components/ui/sidebar";
-import { type Evaluation as EvaluationType, type LinkedDataset } from "@/lib/evaluation/types";
+import { type EvaluationGroupRun, type LinkedDataset } from "@/lib/evaluation/types";
 import { formatTimestamp } from "@/lib/utils";
 
 interface EvaluationHeader {
-  evaluations: EvaluationType[];
+  evaluations: EvaluationGroupRun[];
   name?: string;
   urlKey: string;
   datasets: LinkedDataset[];

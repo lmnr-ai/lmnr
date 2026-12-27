@@ -43,7 +43,8 @@ import { swrFetcher } from "@/lib/api/fetch-api";
 import { groupTrialsIntoTasks, isTaskGroupRow } from "@/lib/evaluation/task-groups";
 import {
   type EvalRow,
-  type Evaluation as EvaluationType,
+  type ActiveEvaluation,
+  type EvaluationGroupRun,
   type EvaluationResultsInfo,
   type LinkedDataset,
 } from "@/lib/evaluation/types";
@@ -52,9 +53,8 @@ import { useRealtime } from "@/lib/hooks/use-realtime";
 import TraceView from "../traces/trace-view";
 
 interface EvaluationProps {
-  evaluations: EvaluationType[];
-  evaluationId: string;
-  evaluationName: string;
+  evaluations: EvaluationGroupRun[];
+  evaluation: ActiveEvaluation;
   initialScoreNames: string[];
   datasets: LinkedDataset[];
   /** The eval dataset the run used, when it exists in the project. */
@@ -66,13 +66,14 @@ const PAGE_SIZE = 50;
 // config never fights the new defaults.
 const RESOURCE = "evaluation-v1.1";
 
-function EvaluationContent({ evaluations, evaluationId, datasets, evalDataset }: EvaluationProps) {
+function EvaluationContent({ evaluations, evaluation, datasets, evalDataset }: EvaluationProps) {
+  const evaluationId = evaluation.id;
   const pathName = usePathname();
   const searchParams = useSearchParams();
   const params = useParams<{ projectId: string }>();
 
   // Surface the eval name to the agent context breadcrumb (RouteAgentContext registers the id).
-  useReportAgentContextName("evaluation", evaluations.find((e) => e.id === evaluationId)?.name);
+  useReportAgentContextName("evaluation", evaluation.name);
 
   const targetId = searchParams.get("targetId");
 
@@ -272,7 +273,6 @@ function EvaluationContent({ evaluations, evaluationId, datasets, evalDataset }:
 
   // A trial can show its files (task, agent, Harbor output) instead of its trace: remote runs always,
   // local runs once its task version is found in the dataset.
-  const evaluation = evaluations.find((e) => e.id === evaluationId);
   const [panel, setPanel] = useQueryState("panel", parseAsStringLiteral(PANELS).withDefault("trace"));
   const trialFiles = useTrialFiles({
     projectId: params.projectId,
@@ -442,7 +442,7 @@ export default function Evaluation(props: EvaluationProps) {
   );
 
   return (
-    <EvalStoreProvider key={props.evaluationId} initialScoreNames={props.initialScoreNames}>
+    <EvalStoreProvider key={props.evaluation.id} initialScoreNames={props.initialScoreNames}>
       <InfiniteDataTableProvider
         key={RESOURCE}
         views={{ projectId, resource: RESOURCE }}

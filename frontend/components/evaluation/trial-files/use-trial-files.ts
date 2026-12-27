@@ -2,13 +2,13 @@ import useSWR from "swr";
 
 import { swrFetcher } from "@/lib/api/fetch-api";
 import { type TrialFiles } from "@/lib/evaluation/trial-files";
-import { type EvalRow, type Evaluation } from "@/lib/evaluation/types";
+import { type ActiveEvaluation, type EvalRow } from "@/lib/evaluation/types";
 
 import { filesAvailability, mayHaveTaskVersion, showFilesToggle } from "./utils";
 
 interface UseTrialFilesArgs {
   projectId: string;
-  evaluation: Evaluation | undefined;
+  evaluation: ActiveEvaluation;
   row: EvalRow | undefined;
   isShared: boolean;
   /** Files is the open panel. Remote runs always offer it, so they only fetch the listing then. */
@@ -22,10 +22,10 @@ interface UseTrialFilesArgs {
  */
 export const useTrialFiles = ({ projectId, evaluation, row, isShared, isOpen }: UseTrialFilesArgs) => {
   const trialId = row?.["id"] as string | undefined;
-  const isHosted = !!evaluation?.hostedMetadata;
-  const canLookUp = isHosted || mayHaveTaskVersion(row, evaluation?.datasetV2Id);
+  const { isHosted } = evaluation;
+  const canLookUp = isHosted || mayHaveTaskVersion(row, evaluation.datasetV2Id);
   const url =
-    !isShared && evaluation && trialId && canLookUp && (isOpen || !isHosted)
+    !isShared && trialId && canLookUp && (isOpen || !isHosted)
       ? `/api/projects/${projectId}/evaluations/${evaluation.id}/trials/${trialId}/files`
       : null;
 
