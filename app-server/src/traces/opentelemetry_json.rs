@@ -239,10 +239,10 @@ impl TryFrom<SpanJson> for trace::Span {
 
     fn try_from(v: SpanJson) -> Result<Self, Self::Error> {
         Ok(Self {
-            trace_id: decode_id_field("trace_id", &v.trace_id, 16, false)?,
-            span_id: decode_id_field("span_id", &v.span_id, 8, false)?,
+            trace_id: decode_id_field("trace_id", &v.trace_id, false)?,
+            span_id: decode_id_field("span_id", &v.span_id, false)?,
             trace_state: v.trace_state,
-            parent_span_id: decode_id_field("parent_span_id", &v.parent_span_id, 8, true)?,
+            parent_span_id: decode_id_field("parent_span_id", &v.parent_span_id, true)?,
             flags: v.flags,
             name: v.name,
             kind: v.kind,
@@ -279,8 +279,8 @@ impl TryFrom<LinkJson> for trace::span::Link {
 
     fn try_from(v: LinkJson) -> Result<Self, Self::Error> {
         Ok(Self {
-            trace_id: decode_id_field("link.trace_id", &v.trace_id, 16, false)?,
-            span_id: decode_id_field("link.span_id", &v.span_id, 8, false)?,
+            trace_id: decode_id_field("link.trace_id", &v.trace_id, false)?,
+            span_id: decode_id_field("link.span_id", &v.span_id, false)?,
             trace_state: v.trace_state,
             attributes: v.attributes.into_iter().map(Into::into).collect(),
             dropped_attributes_count: v.dropped_attributes_count,
@@ -359,16 +359,13 @@ fn decode_bytes_value_lenient(s: &str) -> Vec<u8> {
 /// base64 encoding length that requires `=` padding under STANDARD; some senders
 /// strip it, so fall back to STANDARD_NO_PAD before giving up.
 ///
-/// `expected_len` (16 for trace_id, 8 for span/parent/link span_id) is enforced
-/// strictly — downstream `Uuid::from_slice` / `span_id_to_uuid` in
-/// `traces/spans.rs` panic on a wrong-length slice, so reject here and surface a
-/// clean 400. `allow_empty` is true only for `parent_span_id`, which is the sole
-/// legitimately-absent id (root spans); the consumer guards that one with an
-/// `is_empty()` check before converting to a `Uuid`.
+/// Any id may be 8 or 16 bytes (`otel_id_to_uuid` takes both). Other lengths are a 400,
+/// unlike in protobuf, because here they mostly mean the string was decoded with the
+/// wrong encoding. `allow_empty` is true only for `parent_span_id`, which is the sole
+/// legitimately-absent id (root spans).
 fn decode_id_field(
     field: &'static str,
     s: &str,
-    expected_len: usize,
     allow_empty: bool,
 ) -> Result<Vec<u8>, JsonDecodeError> {
     if s.is_empty() {
@@ -377,7 +374,7 @@ fn decode_id_field(
         }
         return Err(JsonDecodeError::Field {
             field,
-            message: format!("required {expected_len}-byte id is missing or empty"),
+            message: "required id is missing or empty".to_string(),
         });
     }
     let bytes = if let Ok(b) = hex::decode(s) {
@@ -392,10 +389,10 @@ fn decode_id_field(
                 message: format!("not hex or base64: {e}"),
             })?
     };
-    if bytes.len() != expected_len {
+    if !matches!(bytes.len(), 8 | 16) {
         return Err(JsonDecodeError::Field {
             field,
-            message: format!("expected {expected_len} bytes, got {}", bytes.len()),
+            message: format!("expected 8 or 16 bytes, got {}", bytes.len()),
         });
     }
     Ok(bytes)
@@ -647,9 +644,31 @@ mod tests {
     }
 
     #[test]
+    fn accepts_8_and_16_byte_ids_in_any_field() {
+        let payload = r#"{
+          "resourceSpans": [{
+            "scopeSpans": [{
+              "spans": [{
+                "traceId": "0102030405060708",
+                "spanId": "0102030405060708090a0b0c0d0e0f10",
+                "parentSpanId": "1112030405060708090a0b0c0d0e0f10",
+                "name": "x",
+                "startTimeUnixNano": "1",
+                "endTimeUnixNano": "2"
+              }]
+            }]
+          }]
+        }"#;
+        let req = decode_export_trace_service_request(payload.as_bytes()).unwrap();
+        let span = &req.resource_spans[0].scope_spans[0].spans[0];
+        assert_eq!(span.trace_id.len(), 8);
+        assert_eq!(span.span_id.len(), 16);
+        assert_eq!(span.parent_span_id.len(), 16);
+    }
+
+    #[test]
     fn rejects_wrong_length_ids() {
-        // 14-char hex = 7 bytes for trace_id (spec requires 16). Downstream
-        // `Uuid::from_slice` would panic; we reject here so the caller sees a 400.
+        // 28-char hex = 14 bytes.
         let payload = r#"{
           "resourceSpans": [{
             "scopeSpans": [{
@@ -666,9 +685,9 @@ mod tests {
         let err = decode_export_trace_service_request(payload.as_bytes()).unwrap_err();
         let msg = format!("{err}");
         assert!(msg.contains("trace_id"), "got: {msg}");
-        assert!(msg.contains("expected 16 bytes"), "got: {msg}");
+        assert!(msg.contains("expected 8 or 16 bytes"), "got: {msg}");
 
-        // 6-byte span_id (spec requires 8).
+        // 6-byte span_id.
         let payload = r#"{
           "resourceSpans": [{
             "scopeSpans": [{
@@ -685,16 +704,12 @@ mod tests {
         let err = decode_export_trace_service_request(payload.as_bytes()).unwrap_err();
         let msg = format!("{err}");
         assert!(msg.contains("span_id"), "got: {msg}");
-        assert!(msg.contains("expected 8 bytes"), "got: {msg}");
+        assert!(msg.contains("expected 8 or 16 bytes"), "got: {msg}");
     }
 
     #[test]
     fn rejects_empty_trace_and_span_ids() {
-        // Empty `traceId` / `spanId` previously slipped through (the empty-string
-        // bypass skipped the length check), then panicked downstream in
-        // `Span::from_otel_span` via `Uuid::from_slice` / `span_id_to_uuid`.
-        // Now they must surface as a clean 400. Empty `parentSpanId` stays legal —
-        // that's root spans and the consumer guards it with an `is_empty()` check.
+        // Empty `parentSpanId` stays legal: that's a root span.
         let payload = r#"{
           "resourceSpans": [{
             "scopeSpans": [{

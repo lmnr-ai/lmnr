@@ -53,9 +53,17 @@ docker compose up -d
 This will spin up a lightweight but full-featured version of the stack. This is good for a quickstart 
 or for lightweight usage. You can access the UI at http://localhost:5667 in your browser.
 
-You will also need to properly configure the SDK, with `baseUrl` and correct ports. See [guide on self-hosting](https://laminar.sh/docs/hosting-options#self-hosted-docker-compose).
+You will also need to properly configure the SDK, with `baseUrl` and correct ports. See [guide on self-hosting](https://laminar.sh/docs/self-hosting/docker-compose).
 
 For production environment, we recommend using our [managed platform](https://laminar.sh) or `docker compose -f docker-compose-full.yml up -d`.
+
+#### Images and licensing
+
+Docker Compose runs the open-source images (`frontend` and `app-server` on `ghcr.io/lmnr-ai`), which are licensed under Apache 2.0 and don't include the enterprise features. The Helm chart deploys the Enterprise Edition images (`frontend-ee`, `app-server-ee`, `frontend-ee-basepath`, and `pii-redactor-ee` on `ghcr.io/lmnr-ai`) by default. They are licensed under the [Laminar Enterprise License (Elastic License 2.0)](https://laminar.sh/policies/ee-license).
+
+The enterprise features are Signals, signal event clusters, alerts, the Slack integration, and the Laminar Agent (chat with trace, the agent on the CLI, and the `ask_agent` and `get_trace_context` MCP tools). On the Enterprise Edition images, they run for a 30-day trial. The trial starts the first time you install, or upgrade to, a release that includes licensing. After the trial, they need a license key. The Slack integration needs a license key from the start. Tracing, search, dashboards, evaluations, and the other open-source features keep working without a key, and no data is deleted.
+
+To get a license key or a longer trial, contact **founders@lmnr.ai**. See [Licensing and images](https://laminar.sh/docs/self-hosting/overview#licensing-and-images) and the [Helm chart](https://github.com/lmnr-ai/lmnr-helm).
 
 #### Upgrading existing self-hosted installations
 
@@ -211,9 +219,11 @@ through the system that owns the login. Unset credentials still drop `pg`.
 
 ## Usage telemetry
 
-Self-hosted deployments send Laminar a usage report every 6 hours: the Laminar version and environment, row counts per table, which features are enabled, the enterprise license status and trial dates, and the email domains of the instance's users (for example `acme.com`, never full addresses). It never includes traces, prompts or other content, and the source IP is not stored. To opt out, set `LAMINAR_TELEMETRY_DISABLED=true` in your `.env`.
+Self-hosted Laminar sends a usage heartbeat to Laminar every 6 hours. It contains row counts, which features are on, the license status, and up to 20 email domains of the instance's users (for example `example.com`, not full addresses). It contains no trace content, and no IP address is stored. To turn it off, set `LAMINAR_TELEMETRY_DISABLED=true` on the frontend.
 
 For shipped Docker Compose stacks, set the variable in the repository-root `.env` and recreate the frontend container. For a manually run frontend or Helm deployment, set it in the frontend process or pod environment.
+
+For every connection a self-hosted deployment makes outside your infrastructure, what it is for, and how to turn it off, see [Outbound connections](https://laminar.sh/docs/self-hosting/outbound-connections).
 
 ## Contributing
 

@@ -69,6 +69,10 @@ const ENUMS: &[(&str, &[&str])] = &[
         &["PENDING", "PROCESSING", "COMPLETED", "FAILED", "UNKNOWN"],
     ),
     ("signal_run_mode", &["BATCH", "REALTIME", "UNKNOWN"]),
+    (
+        "signal_run_source",
+        &["REALTIME", "BACKFILL", "API", "SQL_ANALYSIS", "LEGACY_GATEWAY"],
+    ),
 ];
 
 /// Every column holding a big stringified payload ends its description with the same sentence:
@@ -284,6 +288,78 @@ const TABLES: &[Table] = &[
                 "agent_output",
                 "Array(String)",
                 "Output messages of the trace's final LLM call, one stringified JSON message per element",
+            ),
+        ],
+    },
+    Table {
+        name: "trajectories",
+        description: "The LLM conversation of each trace, for export: every message the trace's \
+               LLM calls sent or produced, once each, in the order the model first saw them, \
+               including history the calls replayed. Messages are stored as the \
+               instrumentation sent them (provider format). Always filter by trace_id \
+               (`=` or `IN (SELECT id FROM traces WHERE ...)`): a start_time range alone reads \
+               every LLM span of the project. Do not join it to traces for listing.",
+        columns: &[
+            col("trace_id", "UUID", "Id of the trace"),
+            col(
+                "start_time",
+                "DateTime64(9,'UTC')",
+                "Start time of the trace's first LLM call",
+            ),
+            col(
+                "trajectory",
+                "String",
+                "JSON array of the trace's messages, each {span_id, is_output, position, role, message}: \
+                 span_id is the LLM span the message first appeared in, is_output whether it was that \
+                 span's output, position its index in the span's input or output, role one of system, \
+                 user, assistant, tool, tool_definitions, other, and message the message as sent. \
+                 Assistant turns resent as history are left out",
+            ),
+        ],
+    },
+    Table {
+        name: "trajectory_messages",
+        description: "The same messages as trajectories, one row per message, for reading part of a \
+               conversation. Order a trace's messages by message_index. Filtering on role \
+               (`role = ...` or `role IN (...)`) also skips reading the other messages' content, \
+               so use it to leave out large tool results. Always filter by trace_id \
+               (`=` or `IN (SELECT id FROM traces WHERE ...)`).",
+        columns: &[
+            col("trace_id", "UUID", "Id of the trace"),
+            col(
+                "start_time",
+                "DateTime64(9,'UTC')",
+                "Start time of the trace's first LLM call",
+            ),
+            col(
+                "message_index",
+                "UInt32",
+                "Order of the message in the trace's conversation (gaps where resent assistant turns were left out)",
+            ),
+            col(
+                "span_id",
+                "UUID",
+                "The LLM span the message first appeared in",
+            ),
+            col(
+                "is_output",
+                "Bool",
+                "Whether the message was that span's output",
+            ),
+            col(
+                "position",
+                "UInt32",
+                "Index of the message in the span's input or output",
+            ),
+            col(
+                "role",
+                "String",
+                "One of system, user, assistant, tool, tool_definitions, other",
+            ),
+            col(
+                "message",
+                "String",
+                "The message as the instrumentation sent it (JSON)",
             ),
         ],
     },
@@ -519,7 +595,12 @@ const TABLES: &[Table] = &[
             col(
                 "mode",
                 "String (enum signal_run_mode)",
-                "'BATCH' (historical backfill) or 'REALTIME'",
+                "Legacy: 'REALTIME' on every new run, 'BATCH' only on older rows. Use source to tell runs apart",
+            ),
+            col(
+                "source",
+                "String (enum signal_run_source)",
+                "Where the run comes from: 'REALTIME' (a trigger fired on a trace), 'BACKFILL' (a backfill job), 'API' (the Signals API; nil trace_id, and nil signal_id for inline signals), 'SQL_ANALYSIS' (a signal() question in a SQL query; nil signal_id), 'LEGACY_GATEWAY' (a self-hosted instance's call through the signals gateway)",
             ),
             col("event_id", "UUID", "Id of the produced event"),
             col("error_message", "String", "Error message if the run failed"),
@@ -627,15 +708,15 @@ const TABLES: &[Table] = &[
     },
     Table {
         name: "signals",
-        description: "Signal definitions stored in Postgres: prompt, output schema, model, and current version. Join to signal_events / signal_runs / traces.signal_events on signals.id = signal_id; for just the name, use signal_events.signal_name.",
+        description: "Signal definitions stored in Postgres: prompt, output fields, model, and current version. Join to signal_events / signal_runs / traces.signal_events on signals.id = signal_id; for just the name, use signal_events.signal_name.",
         columns: &[
             col("id", "UUID", "Unique id of the signal"),
             col("name", "String", "Signal name, unique per project"),
             col("prompt", "String", "Signal definition prompt"),
             col(
-                "structured_output_schema",
+                "fields",
                 "String",
-                "JSON schema the signal's output conforms to",
+                "The signal's output fields, as a JSON list of {name, type, description?, options?}; each event's payload has one key per field",
             ),
             col("metadata", "String", "Signal metadata, as a JSON object"),
             col(

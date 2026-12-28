@@ -1,5 +1,5 @@
-import { Head, Html, Img, Preview, Section, Text } from "@react-email/components";
 import type { CSSProperties, ReactNode } from "react";
+import { Head, Html, Img, Preview, Section, Text } from "react-email";
 
 import { defaultEmailTheme, type EmailTheme } from "../theme";
 import { EmailTailwind } from "./email-tailwind";

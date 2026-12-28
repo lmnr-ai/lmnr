@@ -170,6 +170,8 @@ const MCP_SQL_EXTRAS: &str = r#"<joins>
 - spans.trace_id = traces.id
 - signal_events.trace_id = traces.id
 - trace_outputs.trace_id = traces.id
+- trajectories.trace_id = traces.id (filter trajectories with trace_id IN (SELECT id FROM traces WHERE ...) rather than a JOIN)
+- trajectory_messages.trace_id = traces.id (same: filter with trace_id IN (SELECT id FROM traces WHERE ...))
 - has(signal_events.clusters, clusters.id) to match events to the specific clusters they belong to
   (clusters.signal_id = signal_events.signal_id only scopes by signal — it is a many-to-many cross
   product, NOT an event-to-cluster match).
@@ -220,6 +222,8 @@ pub struct LaminarMcpServer {
     clickhouse: clickhouse::Client,
     clickhouse_ro: Option<Arc<ClickhouseReadonlyClient>>,
     query_engine: Arc<QueryEngine>,
+    /// Only the enterprise agent tool calls out (to the frontend).
+    #[cfg_attr(not(feature = "signals"), allow(dead_code))]
     http_client: Arc<reqwest::Client>,
     db: Arc<DB>,
     cache: Arc<Cache>,
@@ -304,7 +308,6 @@ impl LaminarMcpServer {
                     self.policy(&scope).await,
                     ro_client,
                     self.query_engine.clone(),
-                    self.http_client.clone(),
                     self.db.clone(),
                     self.cache.clone(),
                 )
@@ -995,19 +998,21 @@ mod tests {
         }
         let create_signal = tool("create_signal");
         let properties = create_signal.input_schema.get("properties").unwrap();
-        for field in [
-            "name",
-            "prompt",
-            "structuredOutput",
-            "trigger",
-            "filters",
-            "mode",
-        ] {
+        for field in ["name", "prompt", "fields", "trigger", "filters"] {
             assert!(
                 properties.get(field).is_some(),
                 "create_signal lacks {field}"
             );
         }
+        assert!(
+            properties.get("structuredOutput").is_none(),
+            "create_signal must advertise only `fields`"
+        );
+        assert!(
+            properties["fields"].get("additionalProperties").is_some(),
+            "create_signal takes fields keyed by name: {}",
+            properties["fields"]
+        );
     }
 
     /// Clients on protocols before 2026-07-28 require an object `outputSchema` root.

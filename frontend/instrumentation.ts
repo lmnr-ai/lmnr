@@ -132,9 +132,20 @@ export async function register() {
         source: { table: string } | { query: string };
         layout: "cache" | "direct";
       }[] = [
-        // Content dedup, current: group-scoped (session, else trace) so one
-        // trace's lookups land in adjacent granules. `content_masks` /
-        // `pii_checked` feed the masked branch of `spans_v1` (migration 66).
+        // Content readers go trajectory_content -> unique_content ->
+        // deduped_content (migration 92), each only when the one before has
+        // no row. Same key as `unique_content_dict`: `session_id` is the
+        // dedup group (session, else trace).
+        {
+          name: "trajectory_content_dict",
+          keyColumns: ["project_id UUID", "session_id String", "content_hash String"],
+          attrColumns: ["content String", "content_masks Array(Tuple(UInt32, UInt32, String))", "pii_checked Bool"],
+          source: { table: "trajectory_content" },
+          layout: "cache",
+        },
+        // Content dedup, group-scoped (session, else trace) so one trace's
+        // lookups land in adjacent granules. `content_masks` / `pii_checked`
+        // feed the masked branch of `spans_v1` (migration 66).
         {
           name: "unique_content_dict",
           keyColumns: ["project_id UUID", "group_id String", "content_hash String"],
@@ -173,6 +184,19 @@ export async function register() {
           source: {
             query:
               "SELECT project_id, trace_id, ifNull(user_id, '''') AS user_id, ifNull(metadata, '''') AS metadata FROM traces_static FINAL",
+          },
+          layout: "direct",
+        },
+        // Saved answers to `signal(question, type)` (migration 100). The query
+        // engine rewrites each `signal()` call into a lookup here, so queries
+        // without one never touch it. DIRECT so an answer reads as soon as a
+        // worker writes it.
+        {
+          name: "trace_answers_dict",
+          keyColumns: ["answer_key String", "trace_id UUID"],
+          attrColumns: ["value Nullable(String)"],
+          source: {
+            query: "SELECT answer_key, trace_id, value FROM trace_answers FINAL",
           },
           layout: "direct",
         },
@@ -409,6 +433,9 @@ export async function register() {
       // The signal_events copy (migration 83) gates the clusters backfill, which
       // INNER JOINs signal_events and would drop memberships of uncopied events.
       //
+      // The summaries' event timestamps (migration 96) are read from signal_events,
+      // so they wait for its copy, and after the clusters backfill writes summaries.
+      //
       // The clusters rebuild (migration 69 table swap) goes last: the backfill
       // above reads signal_event_clusters, and the swap must not race it.
       void (async () => {
@@ -416,9 +443,12 @@ export async function register() {
         const { startSignalEventsCopy } = await import("@/lib/clickhouse/scripts/copy-signal-events.ts");
         const { startSignalClustersBackfill } = await import("@/lib/clickhouse/scripts/backfill-signal-clusters.ts");
         const { startSignalClustersRebuild } = await import("@/lib/clickhouse/scripts/rebuild-signal-clusters.ts");
+        const { startSummaryEventTimestampsBackfill } =
+          await import("@/lib/clickhouse/scripts/backfill-summary-event-timestamps.ts");
         const tracesAggComplete = await startTracesAggBackfill();
         const signalEventsCopied = await startSignalEventsCopy();
         if (signalEventsCopied) await startSignalClustersBackfill(tracesAggComplete);
+        if (signalEventsCopied) await startSummaryEventTimestampsBackfill();
         await startSignalClustersRebuild();
       })().catch((error) => console.error("Failed to run ClickHouse backfills:", error));
 
@@ -453,7 +483,7 @@ export async function register() {
                   projectId: project.id,
                   name: DEFAULT_SIGNAL.name,
                   prompt: DEFAULT_SIGNAL.prompt,
-                  structuredOutput: DEFAULT_SIGNAL.structuredOutputSchema,
+                  fields: DEFAULT_SIGNAL.fields,
                 },
                 { requireLlmProfile: false }
               );

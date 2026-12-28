@@ -3,6 +3,7 @@ import { prettifyError, ZodError } from "zod/v4";
 
 import { getEventClusters, GetEventClustersSchema } from "@/lib/actions/clusters";
 import { parseUrlParams } from "@/lib/actions/common/utils";
+import { clientErrorMessage } from "@/lib/api/client-error";
 
 export async function GET(
   req: NextRequest,
@@ -33,7 +34,7 @@ export async function GET(
     }
 
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : "Failed to get clusters. Please try again." },
+      { error: clientErrorMessage(error, "Failed to get clusters. Please try again.") },
       { status: 500 }
     );
   }

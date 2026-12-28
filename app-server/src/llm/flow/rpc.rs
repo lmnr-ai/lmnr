@@ -6,10 +6,7 @@ use std::time::Duration;
 use serde_json::json;
 use tokio::time::Instant;
 
-use super::{
-    FlowSource,
-    queue::{FLOW_REQUESTS_QUEUE, FlowRequest, FlowResponse, now_ms},
-};
+use super::queue::{FLOW_REQUESTS_QUEUE, FlowEndpoint, FlowRequest, FlowResponse, now_ms};
 use crate::{
     env,
     llm::{ProviderError, ProviderResult, openai::client::RawResponse},
@@ -22,7 +19,8 @@ use crate::{
 pub(super) async fn call(
     queue: &MessageQueue,
     body: serde_json::Value,
-    source: FlowSource,
+    endpoint: FlowEndpoint,
+    priority: u8,
 ) -> ProviderResult<RawResponse> {
     let MessageQueue::Rabbit(rabbit) = queue else {
         return Err(ProviderError::ConfigError(
@@ -35,21 +33,17 @@ pub(super) async fn call(
     let payload = serde_json::to_vec(&FlowRequest {
         body,
         deadline_ms: now_ms() + deadline.as_millis() as i64,
+        endpoint,
     })
     .map_err(|e| ProviderError::RequestError(format!("flow call did not encode: {e}")))?;
 
     let reply = tokio::time::timeout_at(
         deadline_at,
-        rabbit.request(
-            FLOW_REQUESTS_QUEUE,
-            &payload,
-            source.priority(),
-            deadline_at,
-        ),
+        rabbit.request(FLOW_REQUESTS_QUEUE, &payload, priority, deadline_at),
     )
     .await;
     match reply {
-        Err(_) => Ok(deadline_exceeded(source, deadline)),
+        Err(_) => Ok(deadline_exceeded(priority, deadline)),
         Ok(Err(e)) => Err(ProviderError::RequestError(format!(
             "flow call failed: {e:#}"
         ))),
@@ -65,11 +59,11 @@ pub(super) async fn call(
 }
 
 /// A deadline is answered like an upstream gateway timeout: a retryable 504.
-fn deadline_exceeded(source: FlowSource, deadline: Duration) -> RawResponse {
+fn deadline_exceeded(priority: u8, deadline: Duration) -> RawResponse {
     let body = json!({
         "error": {
             "message": format!(
-                "No reply from the flow queue within the {}s {source:?} deadline",
+                "No reply from the flow queue within the {}s deadline (priority {priority})",
                 deadline.as_secs()
             ),
             "type": "timeout",

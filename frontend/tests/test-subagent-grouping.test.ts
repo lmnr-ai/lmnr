@@ -32,8 +32,6 @@ const buildSpans = (inputs: SpanInput[]): TraceViewSpan[] =>
     endTime: toTime(i + 1),
     attributes: {},
     spanType: input.type as TraceViewSpan["spanType"],
-    path: input.name ?? input.id,
-    events: [],
     collapsed: false,
     inputTokens: 0,
     outputTokens: 0,

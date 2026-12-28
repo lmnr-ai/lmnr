@@ -11,7 +11,8 @@ import { type ResolveOptions, resolvePreviews, type SpanPreviewResult } from "./
 export const GetSpanPreviewsSchema = TimeRangeSchema.omit({ pastHours: true }).extend({
   projectId: z.guid(),
   traceId: z.guid(),
-  spanIds: z.array(z.string()).min(1),
+  /** May be empty, to only name agents. */
+  spanIds: z.array(z.string()),
   spanTypes: z.record(z.string(), z.string()),
   inputSpanIds: z.array(z.string()).optional(),
   promptHashes: z.record(z.string(), z.string()).optional(),

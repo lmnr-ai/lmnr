@@ -2,6 +2,7 @@ import { z } from "zod/v4";
 
 import { OperatorLabelMap } from "@/components/ui/infinite-datatable/ui/datatable-filter/utils.ts";
 import { type Filter } from "@/lib/actions/common/filters";
+import { chJsonKeyValueCondition, chJsonKeyValueParams, parseJsonFilterValue } from "@/lib/actions/common/json-filter";
 import {
   backtickEscape,
   buildSelectQuery,
@@ -48,26 +49,11 @@ const DATAPOINTS_TABLE = "dataset_datapoints";
  */
 const jsonKeyValueFilter = (column: string): ColumnFilterProcessor =>
   createCustomFilter(
-    (filter, paramKey) => {
-      const [key, val] = String(filter.value).split("=", 2);
-      if (key && val) {
-        return (
-          `(simpleJSONExtractString(${DATAPOINTS_TABLE}.${column}, {${paramKey}_key:String}) = {${paramKey}_val:String}` +
-          ` OR simpleJSONExtractRaw(${DATAPOINTS_TABLE}.${column}, {${paramKey}_key:String}) = {${paramKey}_val:String})`
-        );
-      }
-      return "";
-    },
-    (filter, paramKey) => {
-      const [key, val] = String(filter.value).split("=", 2);
-      if (key && val) {
-        return {
-          [`${paramKey}_key`]: key,
-          [`${paramKey}_val`]: `${val}`,
-        };
-      }
-      return {};
-    }
+    (filter, paramKey) =>
+      parseJsonFilterValue(filter.value)
+        ? chJsonKeyValueCondition(`${DATAPOINTS_TABLE}.${column}`, paramKey, filter.operator)
+        : "",
+    (filter, paramKey) => chJsonKeyValueParams(filter.value, paramKey)
   );
 
 // `id` is a UUID column, so compare via toString to avoid "illegal types UUID and String".

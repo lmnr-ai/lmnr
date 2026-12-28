@@ -4,8 +4,8 @@
 //!
 //! - Callers: a feature routed to a `flow` profile gets a [`FlowClient`],
 //!   called like any other provider's client. It publishes each call with its
-//!   source's priority and deadline, and waits for the reply on RabbitMQ's
-//!   direct reply-to (`rpc`, `RabbitMQ::request`).
+//!   priority and deadline, and waits for the reply on RabbitMQ's direct
+//!   reply-to (`rpc`, `RabbitMQ::request`).
 //! - Workers: `NUM_FLOW_WORKERS` per pod (prefetch 1, so one call in flight
 //!   each). A worker's call is the `flow` feature: it resolves that route
 //!   (global rows only) to a Chat Completions profile, sends the body with the
@@ -24,8 +24,6 @@ mod worker;
 
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
-
 use super::{
     LanguageModelClient, ProviderError, ProviderResult,
     models::{ProviderRequest, ProviderResponse},
@@ -40,41 +38,12 @@ use crate::mq::MessageQueue;
 /// Signals' internal tracing records the key as `trace_hash`.
 #[cfg_attr(not(feature = "signals"), allow(unused_imports))]
 pub use affinity::{trace_hash, trace_hash_of_request};
-pub use queue::{FLOW_REQUESTS_QUEUE, start_workers};
+pub use queue::{FLOW_REQUESTS_QUEUE, FlowEndpoint, start_workers};
 
-/// Where a call comes from, which sets its priority.
-/// Only realtime calls are made outside `signals`-feature builds.
-#[cfg_attr(not(feature = "signals"), allow(dead_code))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FlowSource {
-    Gateway,
-    Realtime,
-    Backfill,
-}
-
-impl FlowSource {
-    /// AMQP priority on the flow queue (quorum queues serve it strictly).
-    /// Gateway and realtime calls share one band, in arrival order.
-    pub fn priority(self) -> u8 {
-        match self {
-            FlowSource::Gateway | FlowSource::Realtime => 4,
-            FlowSource::Backfill => 1,
-        }
-    }
-}
-
-tokio::task_local! {
-    /// Set around a call by callers that know its source.
-    pub static FLOW_SOURCE: FlowSource;
-}
-
-/// The source set by [`FLOW_SOURCE`]; realtime when unset.
-fn current_source() -> FlowSource {
-    FLOW_SOURCE
-        .try_with(|source| *source)
-        .unwrap_or(FlowSource::Realtime)
-}
+/// The priority of a chat call that names none: the level a quorum queue gives a
+/// message without one. Callers rank themselves against it on
+/// `ProviderRequest::flow_priority`; `call_raw` and `decide` take theirs directly.
+pub const DEFAULT_PRIORITY: u8 = 4;
 
 /// A `flow` profile's client: its calls go through the flow queue.
 #[derive(Clone)]
@@ -93,9 +62,19 @@ impl FlowClient {
     pub async fn call_raw(
         &self,
         body: serde_json::Value,
-        source: FlowSource,
+        priority: u8,
     ) -> ProviderResult<RawResponse> {
-        rpc::call(&self.queue, body, source).await
+        rpc::call(&self.queue, body, FlowEndpoint::ChatCompletions, priority).await
+    }
+
+    /// Sends a `/v1/decide` body and returns the upstream status and body unparsed.
+    #[cfg_attr(not(feature = "signals"), allow(dead_code))]
+    pub async fn decide(
+        &self,
+        body: serde_json::Value,
+        priority: u8,
+    ) -> ProviderResult<RawResponse> {
+        rpc::call(&self.queue, body, FlowEndpoint::Decide, priority).await
     }
 }
 
@@ -106,7 +85,13 @@ impl LanguageModelClient for FlowClient {
         request: &ProviderRequest,
     ) -> ProviderResult<ProviderResponse> {
         let body = provider_request_to_openai_body(model, request);
-        let reply = rpc::call(&self.queue, body, current_source()).await?;
+        let reply = rpc::call(
+            &self.queue,
+            body,
+            FlowEndpoint::ChatCompletions,
+            request.flow_priority.unwrap_or(DEFAULT_PRIORITY),
+        )
+        .await?;
         parse_reply(reply)
     }
 }
@@ -178,23 +163,5 @@ mod tests {
                 .unwrap_err()
                 .is_retryable()
         );
-    }
-
-    #[tokio::test]
-    async fn the_source_defaults_to_realtime() {
-        assert_eq!(current_source(), FlowSource::Realtime);
-        let scoped = FLOW_SOURCE
-            .scope(FlowSource::Backfill, async { current_source() })
-            .await;
-        assert_eq!(scoped, FlowSource::Backfill);
-    }
-
-    #[test]
-    fn gateway_and_realtime_outrank_backfill() {
-        assert_eq!(
-            FlowSource::Gateway.priority(),
-            FlowSource::Realtime.priority()
-        );
-        assert!(FlowSource::Realtime.priority() > FlowSource::Backfill.priority());
     }
 }

@@ -16,9 +16,17 @@
 //! The producer only reads these; the consumer stamps them ([`SeenMarks`]) once
 //! the `unique_content` and `spans` inserts are both durable. The one
 //! producer-side write is the trace→session hint in [`session`].
+//!
+//! A key is stamped some time after the producer looked for it, so two more
+//! steps cover the gap: within one queue message only the first span carries a
+//! given content ([`SeenLookup`]), and the consumer looks again right before
+//! its flush ([`recheck`]).
 
+mod ai_sdk_turn;
 pub mod messages;
+pub mod recheck;
 pub mod session;
+pub mod shared;
 pub mod tool_normalize;
 pub mod tools;
 
@@ -148,6 +156,160 @@ async fn is_seen(cache: &Cache, key: &str) -> bool {
     cache.exists(key).await.unwrap_or(false)
 }
 
+/// The producer's seen-lookups for one queue message. A content some span of the
+/// message already carries counts as seen for the spans after it: the consumer
+/// flushes or retries a queue message as a whole, so the reference can't land
+/// without the content. Redis is asked about each key once.
+pub struct SeenLookup<'a> {
+    cache: &'a Cache,
+    storage: HashMap<StorageScope, HashMap<ContentHash, bool>>,
+    trace_new: HashMap<TraceScope, HashMap<ContentHash, bool>>,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct StorageScope {
+    project_id: Uuid,
+    group_id: String,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct TraceScope {
+    project_id: Uuid,
+    trace_id: Uuid,
+}
+
+/// [`SeenLookup`] for one span's contents.
+struct SpanLookup<'l> {
+    cache: &'l Cache,
+    project_id: Uuid,
+    trace_id: Uuid,
+    group_id: String,
+    /// Whether the consumer stores the span, so later spans may rely on what it
+    /// carries. One it only bills never reaches the content tables.
+    recorded: bool,
+    storage: &'l mut HashMap<ContentHash, bool>,
+    trace_new: &'l mut HashMap<ContentHash, bool>,
+}
+
+struct Seen {
+    in_storage: bool,
+    in_trace: bool,
+}
+
+impl<'a> SeenLookup<'a> {
+    pub fn new(cache: &'a Cache) -> Self {
+        Self {
+            cache,
+            storage: HashMap::new(),
+            trace_new: HashMap::new(),
+        }
+    }
+
+    fn for_span(&mut self, span: &Span) -> SpanLookup<'_> {
+        let group_id = span_group_id(span);
+        let storage_scope = StorageScope {
+            project_id: span.project_id,
+            group_id: group_id.clone(),
+        };
+        let trace_scope = TraceScope {
+            project_id: span.project_id,
+            trace_id: span.trace_id,
+        };
+        SpanLookup {
+            cache: self.cache,
+            project_id: span.project_id,
+            trace_id: span.trace_id,
+            group_id,
+            recorded: span.should_record_to_clickhouse(),
+            storage: self.storage.entry(storage_scope).or_default(),
+            trace_new: self.trace_new.entry(trace_scope).or_default(),
+        }
+    }
+}
+
+impl SpanLookup<'_> {
+    /// The span carries the content on whichever axis it is unseen.
+    async fn message(&mut self, hash: &ContentHash) -> Seen {
+        let in_storage = async {
+            match self.storage.get(hash) {
+                Some(&seen) => seen,
+                None => {
+                    let key = storage_seen_key(self.project_id, &self.group_id, hash);
+                    is_seen(self.cache, &key).await
+                }
+            }
+        };
+        let in_trace = async {
+            match self.trace_new.get(hash) {
+                Some(&seen) => seen,
+                None => {
+                    let key = trace_new_key(self.project_id, self.trace_id, hash);
+                    is_seen(self.cache, &key).await
+                }
+            }
+        };
+        let (in_storage, in_trace) = tokio::join!(in_storage, in_trace);
+        self.storage.insert(*hash, in_storage || self.recorded);
+        self.trace_new.insert(*hash, in_trace || self.recorded);
+        Seen {
+            in_storage,
+            in_trace,
+        }
+    }
+
+    /// Tool definitions are not searchable, so they have the storage axis only.
+    async fn tools_in_storage(&mut self, hash: &ContentHash) -> bool {
+        let seen = match self.storage.get(hash) {
+            Some(&seen) => seen,
+            None => {
+                let key = storage_seen_key(self.project_id, &self.group_id, hash);
+                is_seen(self.cache, &key).await
+            }
+        };
+        self.storage.insert(*hash, seen || self.recorded);
+        seen
+    }
+}
+
+/// One side of a span's content; tool definitions go with the input.
+pub struct ContentField {
+    pub span_idx: usize,
+    pub is_output: bool,
+}
+
+/// Every span's input and output in the order their content came to exist, so
+/// that of several copies the earliest is the one kept, whatever order the
+/// spans arrive in (an import may list the newest first).
+pub fn fields_by_content_time<'a>(spans: impl Iterator<Item = &'a Span>) -> Vec<ContentField> {
+    let mut timed: Vec<(DateTime<Utc>, ContentField)> = spans
+        .enumerate()
+        .flat_map(|(span_idx, span)| {
+            [false, true].map(|is_output| {
+                let field = ContentField {
+                    span_idx,
+                    is_output,
+                };
+                (content_time(span, is_output), field)
+            })
+        })
+        .collect();
+    // Stable: a tie keeps arrival order.
+    timed.sort_by_key(|(time, _)| *time);
+    timed.into_iter().map(|(_, field)| field).collect()
+}
+
+/// When a span's content came to exist: its start for the input, its end for
+/// the output, so a long agent-loop span's outputs sort after the spans nested
+/// inside it. The end is clamped to the start: an unset OTLP end (epoch) or a
+/// skewed one would otherwise win earliest-wins for good.
+fn content_time(span: &Span, is_output: bool) -> DateTime<Utc> {
+    if is_output {
+        span.end_time.max(span.start_time)
+    } else {
+        span.start_time
+    }
+}
+
 /// Redis stamps for one consumer flush. Stamped only after both backing tables
 /// are durable: `s2:` keys are backed by `unique_content`, `tn:` keys by
 /// `spans.*_new_message_indices`, and a key without its row would make later
@@ -192,11 +354,7 @@ async fn stamp_keys(cache: &Cache, keys: &[String], ttl_seconds: u64) {
 }
 
 /// Where a shared row's content appeared: the `trajectory_content` columns
-/// `unique_content` does not have. `start_time` is when the content came to
-/// exist: the span's start for its input, its end for its output, so a long
-/// agent-loop span's outputs sort after the spans nested inside it. The end is
-/// clamped to the start: an unset OTLP end (epoch) or a skewed one would
-/// otherwise win earliest-wins for good.
+/// `unique_content` does not have. `start_time` is the [`content_time`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ContentOrigin {
     pub start_time: DateTime<Utc>,
@@ -211,11 +369,7 @@ pub struct ContentOrigin {
 impl ContentOrigin {
     pub fn new(span: &Span, position: u32, is_output: bool, role: i8) -> Self {
         Self {
-            start_time: if is_output {
-                span.end_time.max(span.start_time)
-            } else {
-                span.start_time
-            },
+            start_time: content_time(span, is_output),
             trace_id: span.trace_id,
             span_id: span.span_id,
             position,
@@ -265,14 +419,6 @@ impl SharedContentBatch {
         content.len()
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.rows.is_empty()
-    }
-
-    pub fn len(&self) -> usize {
-        self.rows.len()
-    }
-
     pub fn rows(&self) -> &[CHUniqueContent] {
         &self.rows
     }
@@ -292,17 +438,15 @@ impl SharedContentBatch {
         }
     }
 
-    /// The `trajectory_content` mirror of [`Self::rows`], built after PII
-    /// redaction. `skip(row_index)` leaves a row out: the earliest occurrence
-    /// wins in that table, so content whose redaction failed must not land
-    /// first. It stays unstamped and is written by its next occurrence.
-    pub fn trajectory_rows(&self, skip: impl Fn(usize) -> bool) -> Vec<CHTrajectoryContent> {
+    /// The `trajectory_content` rows for [`Self::rows`], built after PII
+    /// redaction. A row whose redaction failed is written unchecked
+    /// (`pii_checked = false`) and, since the earliest occurrence wins in that
+    /// table, stays that way: an accepted risk.
+    pub fn trajectory_rows(&self) -> Vec<CHTrajectoryContent> {
         self.rows
             .iter()
             .zip(&self.origins)
-            .enumerate()
-            .filter(|(i, _)| !skip(*i))
-            .map(|(_, (row, origin))| CHTrajectoryContent {
+            .map(|(row, origin)| CHTrajectoryContent {
                 project_id: row.project_id,
                 session_id: row.group_id.clone(),
                 content_hash: row.content_hash,
@@ -391,7 +535,7 @@ mod tests {
         assert_eq!(batch.insert(project_id, "g", hash, "abc", origin(now)), 0);
         // Same hash under another group is a different row.
         assert_eq!(batch.insert(project_id, "h", hash, "abc", origin(now)), 3);
-        assert_eq!(batch.len(), 2);
+        assert_eq!(batch.rows().len(), 2);
 
         let mut marks = SeenMarks::default();
         batch.storage_marks(&mut marks, |_| false);
@@ -439,7 +583,7 @@ mod tests {
         batch.rows_mut()[0].content_masks = vec![(0, 10, "NAME".to_string())];
         batch.rows_mut()[0].pii_checked = true;
 
-        let rows = batch.trajectory_rows(|_| false);
+        let rows = batch.trajectory_rows();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].session_id, "g");
         assert_eq!(rows[0].span_id, earlier.span_id);
@@ -451,10 +595,5 @@ mod tests {
         assert_eq!(rows[0].content_masks.len(), 1);
         assert!(rows[0].pii_checked);
         assert_eq!(rows[1].span_id, later.span_id);
-
-        // A row whose redaction failed waits for its next occurrence.
-        let rows = batch.trajectory_rows(|i| i == 0);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].session_id, "h");
     }
 }

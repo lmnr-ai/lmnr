@@ -1,3 +1,4 @@
+import { assertDatasetInProject } from "@/lib/actions/dataset/assert-in-project";
 import { clickhouseClient } from "@/lib/clickhouse/client";
 
 export interface DatapointResult {
@@ -27,6 +28,7 @@ export const createDatapoints = async (
   if (datapoints.length === 0) {
     return;
   }
+  await assertDatasetInProject(projectId, datasetId);
 
   // Prepare the data for batch insert
   const rows = datapoints.map((dp) => ({

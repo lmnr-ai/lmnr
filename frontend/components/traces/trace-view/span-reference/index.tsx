@@ -5,11 +5,12 @@ import React, { useEffect, useState } from "react";
 
 import { createSpanTypeIcon } from "@/components/traces/span-type-icon";
 import { parseSpanLinks } from "@/lib/traces/span-link-parsing";
+import { trajectoryRefLabel } from "@/lib/traces/trajectory-ref";
 import { SpanType } from "@/lib/traces/types";
 import { SPAN_TYPE_TO_COLOR } from "@/lib/traces/utils";
 import { cn } from "@/lib/utils";
 
-import { useReactiveSpanType } from "./use-reactive-span-type";
+import { useReactiveSpanName, useReactiveSpanType } from "./use-reactive-span-type";
 
 const SPAN_REF_REGEX = /<span\s+id='([0-9a-f]{6})'\s+name='([^']+)'(?:\s+reference_text='(.*?)')?\s*\/>/gi;
 
@@ -160,9 +161,10 @@ export function MarkdownSpanBadge({
 }) {
   const storeSpanType = useReactiveSpanType(spanUuid);
   const spanType = storeSpanType ?? (spanUuid ? callbacks.getSpanType(spanUuid) : undefined);
+  const spanName = useReactiveSpanName(spanUuid);
   return (
     <LinkChip
-      name={label}
+      name={trajectoryRefLabel(label, spanName) ?? label}
       // A trace link has no span type to show.
       icon={spanUuid ? <SpanTypeIcon spanType={spanType} /> : undefined}
       onClick={() => callbacks.onSelectSpan({ traceId, spanId: spanUuid })}

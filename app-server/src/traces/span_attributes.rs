@@ -38,6 +38,14 @@ pub const SPAN_PROMPT_HASH: &str = "lmnr.span.prompt_hash";
 /// key for static-prompt version tracking (blind to structural scaffolding,
 /// unlike the skeleton hash above).
 pub const SPAN_AGENT_HASH: &str = "lmnr.span.agent_hash";
+/// Debugger replay key (`dedup::debug_input_hash`) of an LLM span's input as
+/// sent, stamped by the producer only when turn normalisation changed the
+/// stored input, which then no longer hashes to it.
+pub const SPAN_DEBUG_INPUT_HASH: &str = "lmnr.span.debug_input_hash";
+/// Positions of an LLM span's output messages whose single text block the
+/// producer stored as a plain string. Debugger replay turns them back into
+/// blocks, the shape the SDK recorded.
+pub const SPAN_DEBUG_OUTPUT_TEXT_BLOCKS: &str = "lmnr.span.debug_output_text_blocks";
 /// Release of the code that emitted the span (usually the git SHA), stamped
 /// by the SDK. Normalized by `SpanAttributes::release`.
 pub const SPAN_RELEASE: &str = "lmnr.span.release";

@@ -3,6 +3,7 @@ import { prettifyError, ZodError } from "zod/v4";
 
 import { getAuditEvents } from "@/lib/actions/audit-log";
 import { auditLogAccessError, auditQueryFromSearchParams, getAuditLogAccess } from "@/lib/actions/audit-log/access";
+import { clientErrorMessage } from "@/lib/api/client-error";
 import { handlerWithAudit } from "@/lib/audit";
 import { getServerSession } from "@/lib/auth-session";
 import { cache } from "@/lib/cache";
@@ -53,10 +54,7 @@ export const GET = handlerWithAudit(
       if (error instanceof SyntaxError) {
         return Response.json({ error: "Invalid filter" }, { status: 400 });
       }
-      return Response.json(
-        { error: error instanceof Error ? error.message : "Failed to load the audit log" },
-        { status: 500 }
-      );
+      return Response.json({ error: clientErrorMessage(error, "Failed to load the audit log") }, { status: 500 });
     }
   }
 );

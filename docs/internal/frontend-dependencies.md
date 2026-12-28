@@ -18,3 +18,10 @@ What the current entries' scripts do, and why `false` is safe (verified in LAM-2
 | `core-js` | Prints a funding banner | Nothing |
 | `protobufjs` | Warns about `versionScheme` mismatches in the parent `package.json` | Nothing |
 | `@google/genai` | `preinstall` is `echo 'preinstall: no-op'` | Nothing |
+
+## Email stack (`react-email`, `@react-email/render`, `resend`)
+
+- Import email components, `Tailwind`, and `pixelBasedPreset` from `react-email`. `@react-email/components`, `@react-email/tailwind`, and the other per-component packages are deprecated on npm.
+- Keep `@react-email/render` as a direct dependency even though nothing in the repo imports it. The `resend` SDK loads it with a dynamic `import()` to render the `react` option and declares it only as an optional peer, so type-check does not catch its absence and `emails.send` throws at runtime.
+- `react-email` also contains the preview CLI, so it pulls `esbuild`, `socket.io`, and similar into `node_modules`.
+- Template tests use `renderToStaticMarkup`, which skips the Resend render path. After a bump, call `RESEND.emails.send` with a stubbed `fetch` and diff the HTML it posts.

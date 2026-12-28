@@ -1,9 +1,28 @@
 import { type NextRequest, NextResponse } from "next/server";
+import { z } from "zod/v4";
 
 import { isTracePublic } from "@/lib/actions/trace";
 import { auth } from "@/lib/auth";
-import { isUserMemberOfProject, isUserMemberOfWorkspace } from "@/lib/authorization";
+import { isUserMemberOfProject, isUserMemberOfWorkspace, trialEndedPath } from "@/lib/authorization";
 import { withBasePath } from "@/lib/utils";
+
+// Blocks a project page before any of it renders. Pages check access too (`requireProjectAccess`).
+const denyProjectPage = async (req: NextRequest, userId: string): Promise<NextResponse | null> => {
+  const projectId = req.nextUrl.pathname.match(/^\/project\/([^/]+)/)?.[1];
+  if (!projectId) return null;
+
+  const isId = z.guid().safeParse(projectId).success;
+  if (isId && (await isUserMemberOfProject(projectId, userId))) return null;
+
+  const trialEnded = isId ? await trialEndedPath(userId, { projectId }) : null;
+  if (trialEnded) return NextResponse.redirect(new URL(withBasePath(trialEnded), req.url));
+
+  // No route matches, so Next answers with the app's 404 page.
+  const notFoundUrl = req.nextUrl.clone();
+  notFoundUrl.pathname = "/404";
+  notFoundUrl.search = "";
+  return NextResponse.rewrite(notFoundUrl);
+};
 
 export default async function middleware(req: NextRequest) {
   if (req.nextUrl.pathname.startsWith("/uploads/")) {
@@ -77,6 +96,11 @@ export default async function middleware(req: NextRequest) {
     const signInUrl = new URL(withBasePath("/sign-in"), req.url);
     signInUrl.searchParams.set("callbackUrl", req.nextUrl.pathname + req.nextUrl.search);
     return NextResponse.redirect(signInUrl);
+  }
+
+  if (userId) {
+    const denied = await denyProjectPage(req, userId);
+    if (denied) return denied;
   }
 
   return NextResponse.next();

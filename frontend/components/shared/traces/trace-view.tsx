@@ -27,11 +27,12 @@ interface TraceViewProps {
 export const PureTraceView = ({ trace, spans, onClose }: TraceViewProps) => {
   const searchParams = useSearchParams();
 
-  const { selectedSpan, setSelectedSpan, spanPanelOpen } = useTraceViewStore(
+  const { selectedSpan, setSelectedSpan, spanPanelOpen, messageLinkNonce } = useTraceViewStore(
     (state) => ({
       selectedSpan: state.selectedSpan,
       setSelectedSpan: state.setSelectedSpan,
       spanPanelOpen: state.spanPanelOpen,
+      messageLinkNonce: state.messageLinkNonce,
     }),
     shallow
   );
@@ -68,7 +69,7 @@ export const PureTraceView = ({ trace, spans, onClose }: TraceViewProps) => {
     tracePanel: <TracePanel trace={trace} spans={spans} onClose={onClose} onSpanSelect={handleSpanSelect} />,
     spanPanel: selectedSpan ? (
       <SpanView
-        key={selectedSpan.spanId}
+        key={`${selectedSpan.spanId}:${messageLinkNonce}`}
         spanId={selectedSpan.spanId}
         traceId={trace.id}
         onClose={handleSpanPanelClose}

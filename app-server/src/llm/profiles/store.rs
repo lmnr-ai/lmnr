@@ -90,6 +90,11 @@ impl ScopeRoutes {
     fn into_target(self) -> Option<FeatureRouteTarget> {
         self.own.into_target().or(self.default.into_target())
     }
+
+    /// The feature's own row only.
+    fn own_target(self) -> Option<FeatureRouteTarget> {
+        self.own.into_target()
+    }
 }
 
 fn entry_for(rows: &[FeatureRouteRow], feature: LlmFeature) -> FeatureRouteEntry {
@@ -191,10 +196,43 @@ impl LlmProfileStore {
             Some(project_id) => Some(self.project_workspace_id(project_id).await?),
             None => None,
         };
-        let Some(target) = self.lookup_route(workspace_id, feature).await? else {
+        let Some(target) = self
+            .lookup_route(workspace_id, feature, ScopeRoutes::into_target)
+            .await?
+        else {
             return Ok(None);
         };
+        self.resolve_target(feature, target).await.map(Some)
+    }
 
+    /// Like [`Self::resolve_feature`], but only `feature`'s own rows count: the
+    /// workspace's, then the global one, never a `default` row. For a feature whose
+    /// server speaks its own protocol (`signals_decisions`), where another feature's model
+    /// cannot stand in. `Ok(None)` when neither scope has a row.
+    pub async fn resolve_own_route(
+        &self,
+        feature: LlmFeature,
+        project_id: Option<Uuid>,
+    ) -> ProviderResult<Option<ResolvedFeature>> {
+        let workspace_id = match project_id {
+            Some(project_id) => Some(self.project_workspace_id(project_id).await?),
+            None => None,
+        };
+        let Some(target) = self
+            .lookup_route(workspace_id, feature, ScopeRoutes::own_target)
+            .await?
+        else {
+            return Ok(None);
+        };
+        self.resolve_target(feature, target).await.map(Some)
+    }
+
+    /// The route's profile, checked to list the route's model, and a client for it.
+    async fn resolve_target(
+        &self,
+        feature: LlmFeature,
+        target: FeatureRouteTarget,
+    ) -> ProviderResult<ResolvedFeature> {
         let profile = self
             .get_profile_cached(target.profile_workspace_id, target.profile_id)
             .await
@@ -218,45 +256,47 @@ impl LlmProfileStore {
         }
 
         let client = self.client_for(&profile)?;
-        Ok(Some(ResolvedFeature {
+        Ok(ResolvedFeature {
             client,
             reported_provider: profile.provider.reported_name(),
             model: target.model,
-        }))
+        })
     }
 
     /// The workspace's answer wins over the global one. Two scopes at most, so
-    /// the precedence is written out rather than looped over.
+    /// the precedence is written out rather than looped over. `pick` chooses the
+    /// row within a scope: the feature's own, or also its `default`.
     async fn lookup_route(
         &self,
         workspace_id: Option<Uuid>,
         feature: LlmFeature,
+        pick: fn(ScopeRoutes) -> Option<FeatureRouteTarget>,
     ) -> ProviderResult<Option<FeatureRouteTarget>> {
         if let Some(workspace_id) = workspace_id
-            && let Some(target) = self
-                .scope_route(RouteScope::Workspace(workspace_id), feature)
-                .await?
+            && let Some(target) = pick(
+                self.scope_routes(RouteScope::Workspace(workspace_id), feature)
+                    .await?,
+            )
         {
             return Ok(Some(target));
         }
-        self.scope_route(RouteScope::Global, feature).await
+        Ok(pick(self.scope_routes(RouteScope::Global, feature).await?))
     }
 
-    /// The scope's row for `feature`, else its `default` row. Both entries are
-    /// read from the cache; if either is missing, one query loads and caches
-    /// both, so a scope costs at most one round trip per TTL.
-    async fn scope_route(
+    /// The scope's rows for `feature` and `default`. Both entries are read from
+    /// the cache; if either is missing, one query loads and caches both, so a
+    /// scope costs at most one round trip per TTL.
+    async fn scope_routes(
         &self,
         scope: RouteScope,
         feature: LlmFeature,
-    ) -> ProviderResult<Option<FeatureRouteTarget>> {
+    ) -> ProviderResult<ScopeRoutes> {
         let own = self.cached_route(scope, feature).await;
         let default = self.cached_route(scope, LlmFeature::Default).await;
-        let routes = match (own, default) {
-            (Some(own), Some(default)) => ScopeRoutes { own, default },
-            _ => self.load_scope_routes(scope, feature).await?,
-        };
-        Ok(routes.into_target())
+        match (own, default) {
+            (Some(own), Some(default)) => Ok(ScopeRoutes { own, default }),
+            _ => self.load_scope_routes(scope, feature).await,
+        }
     }
 
     /// `None` when the key is not cached (or the cache is unreachable).
@@ -408,6 +448,20 @@ mod tests {
         llm::profiles::{EncryptedSecrets, ProfileConfig},
         mq::tokio_mpsc::TokioMpscQueue,
     };
+
+    #[test]
+    fn an_own_route_lookup_ignores_the_default_row() {
+        let only_default = || ScopeRoutes {
+            own: FeatureRouteEntry::Absent,
+            default: FeatureRouteEntry::Route(FeatureRouteTarget {
+                profile_id: Uuid::nil(),
+                profile_workspace_id: Uuid::nil(),
+                model: "chat-model".to_string(),
+            }),
+        };
+        assert!(only_default().into_target().is_some());
+        assert!(only_default().own_target().is_none());
+    }
 
     fn flow_profile(workspace_id: Uuid) -> LlmProfile {
         LlmProfile {

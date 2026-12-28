@@ -1,4 +1,5 @@
 import { OperatorLabelMap } from "@/components/ui/infinite-datatable/ui/datatable-filter/utils";
+import { outsideShownClustersCondition } from "@/lib/actions/clusters/visibility";
 import { type Filter } from "@/lib/actions/common/filters";
 import { Operator } from "@/lib/actions/common/operators";
 import {
@@ -169,7 +170,8 @@ function buildClusterConditions(
   if (!clusterFilter) return [];
 
   if (clusterFilter === "unclustered") {
-    return [{ condition: "empty(clusters)", params: {} }];
+    // Same "unclustered" as the cluster list: in no shown L1, hidden clusters included.
+    return [{ condition: outsideShownClustersCondition("signal_id = {signalId:UUID}"), params: {} }];
   }
 
   return [

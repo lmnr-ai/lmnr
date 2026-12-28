@@ -6,10 +6,12 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { type LlmModelUsage } from "@/lib/actions/llm-profiles/schema";
 
 import { AddModelInput } from "./add-model-input";
 import { ModelRow } from "./model-row";
 import { type ModelTestStatus } from "./types";
+import { describeModelUsage } from "./usage";
 
 const IDLE: ModelTestStatus = { state: "idle" };
 
@@ -17,6 +19,7 @@ export function ModelsList({
   models,
   onChange,
   statuses = {},
+  usage = {},
   hint,
   error,
 }: {
@@ -24,6 +27,8 @@ export function ModelsList({
   onChange: (models: string[]) => void;
   /** Per-model connection test results; missing entries render as untested. */
   statuses?: Record<string, ModelTestStatus>;
+  /** Signals and feature routes pinning each saved model; those models cannot be removed. */
+  usage?: Record<string, LlmModelUsage>;
   hint?: string;
   error?: string;
 }) {
@@ -50,6 +55,7 @@ export function ModelsList({
                 key={model}
                 model={model}
                 status={statuses[model] ?? IDLE}
+                usage={describeModelUsage(usage[model])}
                 onRemove={() => onChange(models.filter((m) => m !== model))}
               />
             ))}

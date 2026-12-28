@@ -55,7 +55,7 @@ export type RunQuery = (query: string, parameters: Record<string, string>) => Pr
 export const queryRunner =
   (projectId: string, actor: SqlActor): RunQuery =>
   (query, parameters) =>
-    executeQuery<Row>({ projectId, query, parameters }, { actor });
+    executeQuery<Row>({ projectId, query, parameters }, { actor, userSql: true });
 
 /** Checks every entry (test-running queries in parallel); any failure rejects the batch. */
 export const checkCharts = async (

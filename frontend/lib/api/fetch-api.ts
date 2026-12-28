@@ -91,3 +91,13 @@ export const swrFetcher = async <T = unknown>(url: string): Promise<T> => {
   }
   return data;
 };
+
+/**
+ * For reads that cost ClickHouse a lot and change slowly: no refetch on every window focus, and one retry instead of
+ * SWR's unbounded backoff, which against an overloaded ClickHouse only adds load.
+ */
+export const HEAVY_READ_SWR_OPTIONS = {
+  revalidateOnFocus: false,
+  revalidateOnReconnect: false,
+  errorRetryCount: 1,
+} as const;

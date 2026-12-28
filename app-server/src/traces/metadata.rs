@@ -74,11 +74,7 @@ fn publish_metadata_only_span(
 
         let messages = vec![RabbitMqSpanMessage {
             span,
-            pre_processed: false,
-            input_dedup: None,
-            output_dedup: None,
-            tool_dedup: None,
-            agent_prompt: None,
+            ..Default::default()
         }];
 
         publish_span_messages(

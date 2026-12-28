@@ -12,14 +12,6 @@ pub enum ModelSize {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ProviderRequestItem {
-    pub request: ProviderRequest,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub metadata: Option<serde_json::Value>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ProviderRequest {
     pub contents: Vec<ProviderContent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -28,11 +20,6 @@ pub struct ProviderRequest {
     pub tools: Option<Vec<ProviderTool>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generation_config: Option<ProviderGenerationConfig>,
-    /// Inference service tier (e.g. `"flex"`). Only honored by the Gemini
-    /// provider (https://ai.google.dev/gemini-api/docs/flex-inference);
-    /// other providers ignore it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub service_tier: Option<String>,
     /// Requests sharing this key should be served by the same backend replica.
     /// Sent by the OpenAI-compatible providers in the `LLM_AFFINITY_HEADER`
     /// header when that is set; other providers ignore it. Never serialized.
@@ -42,6 +29,11 @@ pub struct ProviderRequest {
     /// `default` feature with no workspace scope.
     #[serde(default)]
     pub route: super::features::LlmRoute,
+    /// The call's priority on the flow queue when the route is a `flow` profile;
+    /// other providers ignore it. Signals sets it on every call; `None` is
+    /// `flow::DEFAULT_PRIORITY`. Never serialized.
+    #[serde(skip)]
+    pub flow_priority: Option<u8>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -57,6 +49,18 @@ pub struct ProviderGenerationConfig {
     pub max_output_tokens: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_config: Option<ProviderThinkingConfig>,
+    /// Structured output: the answer is one JSON object following this JSON
+    /// Schema, written as the reply's text. Forwarded by the OpenAI (Chat
+    /// Completions and Responses, strict) and Gemini providers; the Anthropic
+    /// ones (Bedrock, Azure Anthropic) ignore it, so callers still parse the
+    /// text defensively. For OpenAI's strict mode every object in the schema
+    /// must list all its properties as required and set
+    /// `additionalProperties: false`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_json_schema: Option<serde_json::Value>,
+    /// Gemini's companion to `response_json_schema`: `application/json`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_mime_type: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -135,13 +139,6 @@ pub struct ProviderFunctionDeclaration {
     pub name: String,
     pub description: String,
     pub parameters: serde_json::Value,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
-pub struct ProviderBatchOutput {
-    pub responses: Vec<ProviderInlineResponse>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -228,31 +225,4 @@ pub struct ProviderUsageMetadata {
     /// Already counted within `candidates_token_count`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_token_count: Option<i32>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(dead_code)]
-pub enum ProviderBatchState {
-    Pending,
-    Running,
-    Succeeded,
-    Failed,
-    Cancelled,
-    Expired,
-    Unspecified,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
-pub struct ProviderBatchOperation {
-    pub name: String,
-    #[serde(default)]
-    pub done: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub response: Option<ProviderBatchOutput>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<ProviderErrorInfo>,
-    #[serde(skip)]
-    pub state: Option<ProviderBatchState>,
 }

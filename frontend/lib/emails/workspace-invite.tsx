@@ -1,5 +1,5 @@
-import { Head, Html, Img, Link, Preview, Section, Text } from "@react-email/components";
 import type { CSSProperties } from "react";
+import { Head, Html, Img, Link, Preview, Section, Text } from "react-email";
 
 import { LAMINAR_LOGO_CID } from "./report-email-layout";
 

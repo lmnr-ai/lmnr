@@ -1,10 +1,13 @@
-//! AMQP message properties: persistence, TTL, priority, and the retry-attempt
-//! header that carries a delayed retry's budget across the park round trip.
+//! AMQP message properties: persistence, TTL, priority, the retry-attempt
+//! header that carries a delayed retry's budget across the park round trip, and
+//! the address a request wants its reply on.
 
 use lapin::{
     BasicProperties,
     types::{AMQPValue, FieldTable, ShortString},
 };
+
+use crate::mq::ReplyTo;
 
 /// Carries the delayed-retry count across a retry-queue round trip. RabbitMQ
 /// preserves headers through dead-lettering, so the value survives the hop back
@@ -46,6 +49,21 @@ pub(super) fn retry_attempt_of(properties: &BasicProperties) -> u32 {
             _ => None,
         })
         .unwrap_or(0)
+}
+
+/// `None` unless both are set: a reply without its correlation id can't be matched
+/// to the request.
+pub fn reply_to_of(properties: &BasicProperties) -> Option<ReplyTo> {
+    Some(ReplyTo {
+        to: properties.reply_to().as_ref()?.to_string(),
+        correlation_id: properties.correlation_id().as_ref()?.to_string(),
+    })
+}
+
+/// Not persistent: a reply is worth nothing once the process waiting for it is gone.
+pub(super) fn reply_properties(reply_to: &ReplyTo) -> BasicProperties {
+    BasicProperties::default()
+        .with_correlation_id(ShortString::from(reply_to.correlation_id.clone()))
 }
 
 #[cfg(test)]
@@ -114,5 +132,24 @@ mod tests {
             retry_attempt_of(&BasicProperties::default().with_headers(wrong_type)),
             0
         );
+    }
+
+    #[test]
+    fn only_a_request_that_can_be_answered_has_a_reply_address() {
+        let to = ShortString::from("amq.rabbitmq.reply-to.abc");
+        let request = BasicProperties::default()
+            .with_reply_to(to.clone())
+            .with_correlation_id("7".into());
+        let reply_to = reply_to_of(&request).unwrap();
+        assert_eq!(reply_to.to, "amq.rabbitmq.reply-to.abc");
+        assert_eq!(reply_to.correlation_id, "7");
+        assert_eq!(
+            reply_properties(&reply_to).correlation_id().as_ref(),
+            Some(&"7".into())
+        );
+
+        let unmatched = BasicProperties::default().with_reply_to(to);
+        assert_eq!(reply_to_of(&unmatched), None);
+        assert_eq!(reply_to_of(&retry_properties(30_000, 1, None)), None);
     }
 }

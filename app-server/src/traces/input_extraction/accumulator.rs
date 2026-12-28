@@ -81,7 +81,7 @@ fn is_ready(accumulator: &SampleAccumulator, target: usize, now: i64) -> bool {
     if accumulator.samples.len() < target {
         return false;
     }
-    let interval = crate::env::static_sp::INPUT_REGEX_RETRY_INTERVAL_SECONDS.get();
+    let interval = crate::env::user_template::INPUT_REGEX_RETRY_INTERVAL_SECONDS.get();
     accumulator
         .last_attempt_at
         .is_none_or(|last| now - last >= interval)
@@ -115,7 +115,7 @@ pub async fn record_sample(cache: &Cache, key: &str, text: &str, target: usize) 
         accumulator.last_attempt_at = Some(now);
     }
 
-    let ttl = crate::env::static_sp::INPUT_ACCUMULATOR_TTL_SECONDS.get();
+    let ttl = crate::env::user_template::INPUT_ACCUMULATOR_TTL_SECONDS.get();
     if let Err(e) = cache.insert_with_ttl(key, &accumulator, ttl).await {
         log::warn!("user-task: sample accumulator write failed for {key}: {e:?}");
         // The readiness verdict rode on a write that didn't land, so the attempt
@@ -191,7 +191,7 @@ mod tests {
 
         // Backdate the attempt past the interval: retry is allowed again.
         let mut accumulator: SampleAccumulator = cache.get(&key).await.unwrap().unwrap();
-        let interval = crate::env::static_sp::INPUT_REGEX_RETRY_INTERVAL_SECONDS.get();
+        let interval = crate::env::user_template::INPUT_REGEX_RETRY_INTERVAL_SECONDS.get();
         accumulator.last_attempt_at = Some(chrono::Utc::now().timestamp() - interval - 1);
         cache.insert(&key, &accumulator).await.unwrap();
         assert!(record_sample(&cache, &key, "d", 2).await);

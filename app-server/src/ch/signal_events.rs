@@ -56,6 +56,9 @@ pub struct CHSignalEventSummary {
     /// Trace start time in nanoseconds — required for traces_agg partials
     /// written from this row (start_time is min and the partition key).
     pub trace_start_time: i64,
+    /// The event's own `timestamp` in nanoseconds (migration 96), so a
+    /// cluster's events can be read by time from this table alone.
+    pub event_timestamp: i64,
 }
 
 /// ClickHouse row for signal event counts

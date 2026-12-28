@@ -6,7 +6,6 @@ pub mod rollouts;
 pub mod signal_events;
 pub mod spans;
 pub mod sql;
-pub mod static_sp;
 pub mod types;
 use serde::Serialize;
 use types::*;

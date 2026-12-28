@@ -8,11 +8,6 @@ pub use client::GeminiClient;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-/// Gemini's cheaper, sheddable inference tier
-/// (https://ai.google.dev/gemini-api/docs/flex-inference). Set as
-/// `GenerateContentRequest::service_tier` to opt a request into it.
-pub const FLEX_SERVICE_TIER: &str = "flex";
-
 /// https://ai.google.dev/gemini-api/docs/troubleshooting#error-codes
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,8 +109,6 @@ impl GeminiError {
         }
     }
 }
-
-//https://ai.google.dev/api/batch-api
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -284,13 +277,19 @@ pub struct GenerationConfig {
     pub stop_sequences: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_config: Option<ThinkingConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_json_schema: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_mime_type: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThinkingConfig {
-    pub include_thoughts: bool,
-    pub thinking_level: ThinkingLevel,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_thoughts: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_level: Option<ThinkingLevel>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -301,10 +300,6 @@ pub enum ThinkingLevel {
     Minimal,
     Low,
     Medium,
-    // Gemini has no tier above HIGH. The provider→Gemini conversion is a serde
-    // round-trip, so accept the provider enum's `XHigh` ("X_HIGH") here
-    // and collapse it to HIGH (re-serialized as "HIGH" on the wire to Google).
-    #[serde(alias = "X_HIGH")]
     High,
 }
 
@@ -332,151 +327,6 @@ pub struct GenerateContentRequest {
     pub system_instruction: Option<Content>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tools: Option<Vec<Tool>>,
-    /// https://ai.google.dev/gemini-api/docs/flex-inference
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub service_tier: Option<String>,
-}
-
-// Batch-endpoint wire types — currently unused (the batch API has no callers)
-// but kept alongside `create_batch`/`get_batch` for future batch workloads.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
-pub struct InlineRequests {
-    pub requests: Vec<InlineRequestItem>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
-pub struct InlineRequestItem {
-    pub request: GenerateContentRequest,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub metadata: Option<serde_json::Value>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
-pub struct InputConfig {
-    pub requests: Option<InlineRequests>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub file_name: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
-pub struct Batch {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub display_name: Option<String>,
-    pub input_config: InputConfig,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[allow(dead_code)]
-pub struct BatchCreateRequest {
-    pub batch: Batch,
-}
-
-impl BatchCreateRequest {
-    #[allow(dead_code)]
-    pub fn inline(requests: Vec<InlineRequestItem>, display_name: Option<String>) -> Self {
-        Self {
-            batch: Batch {
-                display_name,
-                input_config: InputConfig {
-                    requests: Some(InlineRequests { requests }),
-                    file_name: None,
-                },
-            },
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[allow(non_camel_case_types, dead_code)]
-pub enum JobState {
-    BATCH_STATE_UNSPECIFIED,
-    BATCH_STATE_PENDING,
-    BATCH_STATE_RUNNING,
-    BATCH_STATE_SUCCEEDED,
-    BATCH_STATE_FAILED,
-    BATCH_STATE_CANCELLED,
-    BATCH_STATE_EXPIRED,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
-pub struct BatchStats {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub request_count: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pending_request_count: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub successful_request_count: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub failed_request_count: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
-pub struct InlinedResponsesWrapper {
-    pub inlined_responses: Vec<InlineResponse>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
-pub struct GenerateContentBatchOutput {
-    pub inlined_responses: InlinedResponsesWrapper,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ErrorInfo {
-    pub code: i32,
-    pub message: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub details: Option<Vec<serde_json::Value>>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
-pub struct BatchJobMetadata {
-    #[serde(rename = "@type")]
-    pub type_url: String,
-    pub model: String,
-    pub display_name: String,
-    pub name: String,
-    pub state: JobState,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub create_time: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub update_time: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub end_time: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub batch_stats: Option<BatchStats>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub output: Option<GenerateContentBatchOutput>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[allow(dead_code)]
-pub struct Operation {
-    pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub metadata: Option<BatchJobMetadata>,
-    #[serde(default)]
-    pub done: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<ErrorInfo>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub response: Option<GenerateContentBatchOutput>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -607,16 +457,4 @@ impl From<GeminiError> for super::ProviderError {
             },
         }
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
-pub struct InlineResponse {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub response: Option<GenerateContentResponse>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<ErrorInfo>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub metadata: Option<serde_json::Value>,
 }

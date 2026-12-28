@@ -21,7 +21,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     affinity,
-    queue::{FLOW_REQUESTS_QUEUE, FlowRequest, FlowResponse, now_ms},
+    queue::{FLOW_REQUESTS_QUEUE, FlowEndpoint, FlowRequest, FlowResponse, now_ms},
 };
 use crate::{
     cache::{Cache, CacheTrait, keys::FLOW_AFFINITY_MOVES_CACHE_KEY},
@@ -228,7 +228,9 @@ async fn serve(
             return Some((reply_to, error_reply(&e)));
         }
     };
-    request.body["model"] = serde_json::Value::String(labels.model);
+    if request.endpoint == FlowEndpoint::ChatCompletions {
+        request.body["model"] = serde_json::Value::String(labels.model);
+    }
     let mut route = match env::llm::FLOW_AFFINITY_ENABLED
         .get()
         .then(|| affinity::trace_hash(&request.body))
@@ -240,7 +242,14 @@ async fn serve(
         }),
         None => None,
     };
-    let response = call_upstream(upstream, &request.body, route.as_mut(), deadline).await;
+    let response = call_upstream(
+        upstream,
+        request.endpoint.path(),
+        &request.body,
+        route.as_mut(),
+        deadline,
+    )
+    .await;
     // Kept even when the call failed, so the next step tries the new key too.
     if let Some(route) = route
         && route.moves > 0
@@ -312,6 +321,7 @@ async fn store_moves(cache: Arc<Cache>, route: TraceRoute) {
 /// to report: a 429 is never passed on, since the caller can't act on it.
 async fn call_upstream(
     upstream: &OpenAIClient,
+    path: &str,
     body: &serde_json::Value,
     mut route: Option<&mut TraceRoute>,
     deadline: Instant,
@@ -322,7 +332,8 @@ async fn call_upstream(
     loop {
         let key = route.as_deref().filter(|_| keyed).map(TraceRoute::key);
         let attempt =
-            tokio::time::timeout_at(deadline, upstream.post_raw(body, key.as_deref())).await;
+            tokio::time::timeout_at(deadline, upstream.post_raw_to(path, body, key.as_deref()))
+                .await;
         match attempt {
             Err(_) => return last,
             Ok(Ok(response)) if response.status == 429 => {
@@ -447,7 +458,14 @@ mod tests {
         let (server, client) = server(&["h", "h-1"], false).await;
         let mut route = route(0);
         let body = json!({"messages": []});
-        let response = call_upstream(&client, &body, Some(&mut route), soon()).await;
+        let response = call_upstream(
+            &client,
+            "/chat/completions",
+            &body,
+            Some(&mut route),
+            soon(),
+        )
+        .await;
         assert_eq!(response.unwrap().status, 200);
         assert_eq!(route.moves, 2);
         let sent = keys_sent(&server).await;
@@ -462,7 +480,14 @@ mod tests {
         let (server, client) = server(&["h"], false).await;
         let mut route = route(2);
         let body = json!({"messages": []});
-        call_upstream(&client, &body, Some(&mut route), soon()).await;
+        call_upstream(
+            &client,
+            "/chat/completions",
+            &body,
+            Some(&mut route),
+            soon(),
+        )
+        .await;
         assert_eq!(route.moves, 2);
         assert_eq!(keys_sent(&server).await, [Some("h-2".to_string())]);
     }
@@ -472,7 +497,14 @@ mod tests {
         let (server, client) = server(&["h", "h-1", "h-2", "h-3"], false).await;
         let mut route = route(0);
         let body = json!({"messages": []});
-        let response = call_upstream(&client, &body, Some(&mut route), soon()).await;
+        let response = call_upstream(
+            &client,
+            "/chat/completions",
+            &body,
+            Some(&mut route),
+            soon(),
+        )
+        .await;
         assert_eq!(response.unwrap().status, 200);
         assert_eq!(route.moves, MAX_MOVES_PER_CALL);
         let sent = keys_sent(&server).await;
@@ -487,12 +519,18 @@ mod tests {
         let body = json!({"messages": []});
         let deadline = Instant::now() + Duration::from_millis(2500);
         assert!(
-            call_upstream(&client, &body, Some(&mut route), deadline)
-                .await
-                .is_none()
+            call_upstream(
+                &client,
+                "/chat/completions",
+                &body,
+                Some(&mut route),
+                deadline
+            )
+            .await
+            .is_none()
         );
         assert!(
-            call_upstream(&client, &body, None, deadline)
+            call_upstream(&client, "/chat/completions", &body, None, deadline)
                 .await
                 .is_none()
         );

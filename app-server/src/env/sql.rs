@@ -3,6 +3,10 @@
 
 use super::{BoolEnv, NumEnv, StringEnv};
 
+/// `signal()` in SQL (`Feature::SqlSignal`). Laminar Cloud only: it also needs
+/// `LAMINAR_CLOUD`, so self-hosted deployments never offer it.
+pub const SIGNAL_ENABLED: BoolEnv = BoolEnv::new("SQL_SIGNAL_ENABLED", false);
+
 /// `max_execution_time` for ad-hoc SQL queries, in seconds.
 pub const MAX_EXECUTION_TIME: StringEnv = StringEnv::new("SQL_QUERY_MAX_EXECUTION_TIME", "120");
 /// `max_result_bytes` for ad-hoc SQL queries. Default 512 MB.

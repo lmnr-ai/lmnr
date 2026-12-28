@@ -59,14 +59,18 @@ export default async function ProjectSettingsPage(props: { params: Promise<{ pro
     return null;
   });
 
-  const invitations = await db.query.workspaceInvitations
-    .findMany({
-      where: eq(workspaceInvitations.workspaceId, workspaceId),
-    })
-    .catch((e) => {
-      console.error("Error fetching invitations:", e);
-      return [];
-    });
+  // Invitations carry invitee emails, so only roles that can manage them receive them.
+  const canManageInvitations = currentUserRole === "owner" || currentUserRole === "admin";
+  const invitations = canManageInvitations
+    ? await db.query.workspaceInvitations
+        .findMany({
+          where: eq(workspaceInvitations.workspaceId, workspaceId),
+        })
+        .catch((e) => {
+          console.error("Error fetching invitations:", e);
+          return [];
+        })
+    : [];
 
   const canManageBilling = isFeatureEnabled(Feature.SUBSCRIPTION) && ["owner", "admin"].includes(currentUserRole);
 

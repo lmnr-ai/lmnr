@@ -3,10 +3,12 @@ import _sodium from "libsodium-wrappers";
 import { z } from "zod/v4";
 
 import { checkUserWorkspaceRole } from "@/lib/actions/workspace/utils.ts";
+import { ApiError } from "@/lib/api/errors";
 import { cache, WORKSPACE_DEPLOYMENTS_BY_WORKSPACE_CACHE_KEY, WORKSPACE_DEPLOYMENTS_CACHE_KEY } from "@/lib/cache.ts";
 import { decryptValue, encryptValue, generateKeyPair } from "@/lib/crypto.ts";
 import { db } from "@/lib/db/drizzle.ts";
 import { projects, workspaceDeployments } from "@/lib/db/migrations/schema.ts";
+import { assertPublicHttpsUrl, postJsonToPublicHttps } from "@/lib/net/public-https";
 import { DeploymentType } from "@/lib/workspaces/types.ts";
 
 const GenerateDeploymentKeysSchema = z.object({
@@ -108,6 +110,7 @@ export const updateDeployment = async (input: z.infer<typeof UpdateDeploymentSch
   } = { mode };
 
   if (dataPlaneUrl) {
+    await assertPublicHttpsUrl(dataPlaneUrl);
     const { value: encryptedDataPlaneUrl, nonce: dataPlaneUrlNonce } = await encryptValue(workspaceId, dataPlaneUrl);
     updateData.dataPlaneUrl = encryptedDataPlaneUrl;
     updateData.dataPlaneUrlNonce = dataPlaneUrlNonce;
@@ -182,32 +185,24 @@ export const verifyDeployment = async (input: z.infer<typeof VerifyDeploymentSch
   const signatureBase64 = Buffer.from(signature).toString("base64url");
   const token = `${payloadBase64}.${signatureBase64}`;
 
-  // Make HTTP POST request to data plane
+  // The data plane's answer is never relayed: the URL is user-supplied, so only the status is.
+  let status: number;
   try {
-    const response = await fetch(`${dataPlaneUrl}/v1/query`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        query: "SELECT COUNT(1) FROM spans LIMIT 10",
-        parameters: {},
-      }),
-    });
-
-    if (response.ok) {
-      return true;
-    }
-
-    const errorText = await response.text();
-    throw new Error(`Failed to verify data plane (${response.status}): ${errorText}`);
+    status = await postJsonToPublicHttps(
+      `${dataPlaneUrl}/v1/query`,
+      { Authorization: `Bearer ${token}` },
+      { query: "SELECT COUNT(1) FROM spans LIMIT 10", parameters: {} }
+    );
   } catch (error) {
-    if (error instanceof Error) {
+    if (error instanceof ApiError) {
       throw error;
     }
-    throw new Error("Failed to verify data plane: Unknown error", {
-      cause: error,
-    });
+    console.error("Failed to reach data plane", error);
+    throw new ApiError("Failed to verify data plane: could not connect.", 400);
   }
+
+  if (status >= 200 && status < 300) {
+    return true;
+  }
+  throw new ApiError(`Failed to verify data plane: it responded with status ${status}.`, 400);
 };

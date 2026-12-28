@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useEffect, useMemo } from "react";
 import useSWR from "swr";
 
+import LockedSettingsSection from "@/components/settings/role-lock/locked-section";
 import { SettingsSection, SettingsSectionHeader } from "@/components/settings/settings-section";
 import { useFeatureFlags } from "@/contexts/feature-flags-context";
 import { type ActiveTrialInfo } from "@/lib/actions/checkout/types";
@@ -15,7 +16,7 @@ import { Feature } from "@/lib/features/features";
 import { track } from "@/lib/posthog";
 import { type Workspace, WorkspaceTier } from "@/lib/workspaces/types";
 
-import LimitsSettings from "./limits";
+import LimitsSettings, { LIMITS_DESCRIPTION } from "./limits";
 import UsageMeterCard from "./meter";
 import PlanOverview from "./plan-overview";
 import TrialUsageNotice from "./trial-usage-notice";
@@ -31,7 +32,7 @@ import {
   GB_IN_BYTES,
   SIGNALS_COLOR,
 } from "./utils";
-import WarningsSettings from "./warnings";
+import WarningsSettings, { WARNINGS_DESCRIPTION } from "./warnings";
 
 const NO_DAYS: UsageBreakdown["days"] = [];
 
@@ -140,15 +141,24 @@ export default function WorkspaceUsage({ workspaceStats, workspace, isOwner, tri
         </SettingsSection>
       )}
 
-      {isOwner && workspace.tierName !== WorkspaceTier.FREE && <WarningsSettings workspaceId={workspace.id} />}
+      {workspace.tierName !== WorkspaceTier.FREE &&
+        (isOwner ? (
+          <WarningsSettings workspaceId={workspace.id} />
+        ) : (
+          <LockedSettingsSection title="Email warnings" description={WARNINGS_DESCRIPTION} lock="owner" />
+        ))}
 
-      {isOwner && workspace.tierName !== WorkspaceTier.FREE && tier && (
-        <LimitsSettings
-          workspaceId={workspace.id}
-          tierIncludedDataGB={model.data.included ?? TIERS[tier].includedBytesGB}
-          tierIncludedSignalCostMicroUsd={(model.signals.included ?? 0) * 1_000_000}
-        />
-      )}
+      {workspace.tierName !== WorkspaceTier.FREE &&
+        tier &&
+        (isOwner ? (
+          <LimitsSettings
+            workspaceId={workspace.id}
+            tierIncludedDataGB={model.data.included ?? TIERS[tier].includedBytesGB}
+            tierIncludedSignalCostMicroUsd={(model.signals.included ?? 0) * 1_000_000}
+          />
+        ) : (
+          <LockedSettingsSection title="Hard limits" description={LIMITS_DESCRIPTION} lock="owner" />
+        ))}
     </>
   );
 }

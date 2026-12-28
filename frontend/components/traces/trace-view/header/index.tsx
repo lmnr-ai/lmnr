@@ -196,7 +196,7 @@ const Header = ({ handleClose, spans, onSearch, traceId }: HeaderProps) => {
           />
         )}
       </AnimatePresence>
-      {/* Search targets the tree/transcript span list — hide it in custom render view. */}
+      {/* Search targets the trajectory/tree spans — hide it in custom render view. */}
       <AnimatePresence initial={false}>
         {tab !== "custom" && (
           <motion.div

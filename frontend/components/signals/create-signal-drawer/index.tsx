@@ -5,8 +5,6 @@ import { type PropsWithChildren, useCallback, useEffect } from "react";
 import { FormProvider, useForm } from "react-hook-form";
 
 import { Sheet, SheetContent, SheetTrigger } from "@/components/ui/sheet";
-import { useFeatureFlags } from "@/contexts/feature-flags-context";
-import { Feature } from "@/lib/features/features";
 
 import ManageSignalContent from "./manage-signal-content";
 import { getDefaultValues, type ManageSignalForm } from "./types";
@@ -27,15 +25,13 @@ export default function CreateSignalDrawer({
   onSuccess?: (signal: ManageSignalForm) => Promise<void>;
 }>) {
   const { projectId } = useParams();
-  const featureFlags = useFeatureFlags();
-  const defaultMode = featureFlags[Feature.BATCH_SIGNALS] ? 0 : 1;
 
   const convertToFormValues = useCallback(
     (values: ManageSignalForm | undefined): ManageSignalForm => {
-      if (!values) return getDefaultValues(String(projectId), defaultMode);
+      if (!values) return getDefaultValues(String(projectId));
       return values;
     },
-    [projectId, defaultMode]
+    [projectId]
   );
 
   const form = useForm<ManageSignalForm>({
@@ -53,10 +49,10 @@ export default function CreateSignalDrawer({
     (nextOpen: boolean) => {
       setOpen(nextOpen);
       if (!nextOpen) {
-        form.reset(getDefaultValues(String(projectId), defaultMode));
+        form.reset(getDefaultValues(String(projectId)));
       }
     },
-    [form, projectId, defaultMode, setOpen]
+    [form, projectId, setOpen]
   );
 
   const onClose = useCallback(() => onOpenChange(false), [onOpenChange]);
@@ -64,9 +60,9 @@ export default function CreateSignalDrawer({
   const onSubmitComplete = useCallback(
     (_data: ManageSignalForm) => {
       setOpen(false);
-      form.reset(getDefaultValues(String(projectId), defaultMode));
+      form.reset(getDefaultValues(String(projectId)));
     },
-    [form, projectId, defaultMode, setOpen]
+    [form, projectId, setOpen]
   );
 
   return (

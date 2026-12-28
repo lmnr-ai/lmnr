@@ -1,22 +1,12 @@
 #![cfg_attr(not(feature = "signals"), allow(dead_code))]
 
-use super::{
-    BatchCreateRequest, FLEX_SERVICE_TIER, GeminiError, GenerateContentRequest,
-    GenerateContentResponse, InlineRequestItem, Operation,
-};
+use super::{GeminiError, GenerateContentRequest, GenerateContentResponse};
 use crate::env;
 use crate::llm::{
     LanguageModelClient, ProviderResult, default_headers_from_env,
-    models::{ProviderBatchOperation, ProviderRequest, ProviderRequestItem, ProviderResponse},
+    models::{ProviderRequest, ProviderResponse},
 };
-use std::sync::LazyLock;
 use std::time::Duration;
-
-/// Per-request HTTP timeout applied only to flex-tier requests (the shared client
-/// timeout is `LLM_HTTP_TIMEOUT_SECS`, default 600s). Flex responses can take
-/// minutes. Reads `SIGNALS_FLEX_LLM_TIMEOUT_SECS` (default 900).
-static FLEX_REQUEST_TIMEOUT: LazyLock<Duration> =
-    LazyLock::new(|| Duration::from_secs(env::llm::FLEX_LLM_TIMEOUT_SECS.get()));
 
 #[derive(Clone)]
 pub struct GeminiClient {
@@ -81,20 +71,14 @@ impl GeminiClient {
     ) -> GeminiResult<GenerateContentResponse> {
         let url = format!("{}/models/{}:generateContent", self.api_base_url, model);
 
-        let mut req_builder = self
+        let response = self
             .client
             .post(&url)
             .header("x-goog-api-key", &self.api_key)
             .header("Content-Type", "application/json")
-            .json(request);
-
-        // Flex requests can run for minutes; override the 120s client default per-request.
-        let is_flex = request.service_tier.as_deref() == Some(FLEX_SERVICE_TIER);
-        if is_flex {
-            req_builder = req_builder.timeout(*FLEX_REQUEST_TIMEOUT);
-        }
-
-        let response = req_builder.send().await?;
+            .json(request)
+            .send()
+            .await?;
 
         let status = response.status();
 
@@ -109,68 +93,6 @@ impl GeminiClient {
 
         Ok(generate_response)
     }
-
-    #[allow(dead_code)]
-    pub async fn create_batch(
-        &self,
-        model: &str,
-        requests: Vec<InlineRequestItem>,
-        display_name: Option<String>,
-    ) -> GeminiResult<Operation> {
-        let url = format!(
-            "{}/models/{}:batchGenerateContent",
-            self.api_base_url, model
-        );
-
-        let batch_request = BatchCreateRequest::inline(requests, display_name);
-
-        let response = self
-            .client
-            .post(&url)
-            .header("x-goog-api-key", &self.api_key)
-            .header("Content-Type", "application/json")
-            .json(&batch_request)
-            .send()
-            .await?;
-
-        let status = response.status();
-
-        if !status.is_success() {
-            let error_text = response.text().await.unwrap_or_default();
-            return Err(GeminiError::from_response(status.as_u16(), error_text));
-        }
-
-        let response_text = response.text().await?;
-
-        let operation: Operation = serde_json::from_str(&response_text)?;
-
-        Ok(operation)
-    }
-
-    #[allow(dead_code)]
-    pub async fn get_batch(&self, batch_name: &str) -> GeminiResult<Operation> {
-        let url = format!("{}/batches/{}", self.api_base_url, batch_name);
-
-        let response = self
-            .client
-            .get(&url)
-            .header("x-goog-api-key", &self.api_key)
-            .send()
-            .await?;
-
-        let status = response.status();
-
-        if !status.is_success() {
-            let error_text = response.text().await.unwrap_or_default();
-            return Err(GeminiError::from_response(status.as_u16(), error_text));
-        }
-
-        let response_text = response.text().await?;
-
-        let operation: Operation = serde_json::from_str(&response_text)?;
-
-        Ok(operation)
-    }
 }
 
 impl LanguageModelClient for GeminiClient {
@@ -179,54 +101,7 @@ impl LanguageModelClient for GeminiClient {
         model: &str,
         request: &ProviderRequest,
     ) -> ProviderResult<ProviderResponse> {
-        // Provider types share the same JSON schema as Gemini types (camelCase),
-        // so serde round-trip conversion is safe here.
-        let gemini_req: GenerateContentRequest =
-            serde_json::from_value(serde_json::to_value(request).map_err(|e| {
-                super::super::ProviderError::RequestError(format!(
-                    "Failed to serialize request: {}",
-                    e
-                ))
-            })?)
-            .map_err(|e| {
-                super::super::ProviderError::RequestError(format!(
-                    "Failed to convert request to Gemini format: {}",
-                    e
-                ))
-            })?;
-        let res = self.generate_content(model, &gemini_req).await?;
-        Ok(res.into())
-    }
-
-    async fn create_batch(
-        &self,
-        model: &str,
-        requests: Vec<ProviderRequestItem>,
-        display_name: Option<String>,
-    ) -> ProviderResult<ProviderBatchOperation> {
-        let gemini_reqs: Vec<InlineRequestItem> = requests
-            .into_iter()
-            .map(|r| {
-                let val = serde_json::to_value(r).map_err(|e| {
-                    super::super::ProviderError::RequestError(format!(
-                        "Failed to serialize batch request: {}",
-                        e
-                    ))
-                })?;
-                serde_json::from_value(val).map_err(|e| {
-                    super::super::ProviderError::RequestError(format!(
-                        "Failed to convert batch request to Gemini format: {}",
-                        e
-                    ))
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let res = GeminiClient::create_batch(self, model, gemini_reqs, display_name).await?;
-        Ok(res.into())
-    }
-
-    async fn get_batch(&self, batch_name: &str) -> ProviderResult<ProviderBatchOperation> {
-        let res = GeminiClient::get_batch(self, batch_name).await?;
+        let res = self.generate_content(model, &request.into()).await?;
         Ok(res.into())
     }
 }

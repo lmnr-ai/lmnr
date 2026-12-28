@@ -5,7 +5,7 @@ import useSWR, { useSWRConfig } from "swr";
 
 import { useUserContext } from "@/contexts/user-context.tsx";
 import { type SignalCluster, type SignalClustersResponse } from "@/lib/actions/signal-clusters/types";
-import { fetchApi, swrFetcher } from "@/lib/api/fetch-api";
+import { fetchApi, HEAVY_READ_SWR_OPTIONS, swrFetcher } from "@/lib/api/fetch-api";
 import { useToast } from "@/lib/hooks/use-toast";
 
 export const unreadClusterCountsKey = (projectId: string) => `/api/projects/${projectId}/signals/clusters-unread`;
@@ -13,7 +13,7 @@ export const unreadClusterCountsKey = (projectId: string) => `/api/projects/${pr
 /** A signal's clusters plus the per-user actions on them; actions refresh the sidebar counts too. */
 export function useSignalClusters(projectId: string, signalId: string) {
   const key = `/api/projects/${projectId}/signals/${signalId}/clusters`;
-  const { data, isLoading, mutate } = useSWR<SignalClustersResponse>(key, swrFetcher);
+  const { data, isLoading, mutate } = useSWR<SignalClustersResponse>(key, swrFetcher, HEAVY_READ_SWR_OPTIONS);
   const { mutate: mutateGlobal } = useSWRConfig();
   const { toast } = useToast();
   // The optimistic activity entries name the current user, as the server will.

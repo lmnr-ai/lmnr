@@ -39,15 +39,6 @@ pub enum Feature {
     /// LLM backend: without one, ingest would wait for definitions nothing can
     /// write and label no span.
     AgentVersioning,
-    /// System-prompt versioning: per-agent prompt windows + line-level version
-    /// detection. Gated behind `SP_VERSIONING_ENABLED`, default on.
-    SystemPromptVersioning,
-    /// Signals resolve static prompts through the version registry rather
-    /// than the per-naive-signature regex cache. Separate from
-    /// `SystemPromptVersioning` so versioning can run (and be inspected) for a
-    /// while before summarization consumes it; needs BOTH switches on.
-    #[cfg_attr(not(feature = "signals"), allow(dead_code))]
-    SignalsVersionedPrompts,
     RateLimiter,
     /// Per-project data-ingestion rate limit (gRPC + HTTP OTLP traces).
     IngestionRateLimiter,
@@ -66,6 +57,9 @@ pub enum Feature {
     /// API, CLI and MCP usage events to PostHog (`src/posthog/`). Gated on
     /// `POSTHOG_TELEMETRY` (default false; Laminar Cloud only).
     PostHog,
+    /// `signal()` in SQL and the analyses that answer it. Laminar Cloud only,
+    /// behind `SQL_SIGNAL_ENABLED` (default false), in builds with Signals.
+    SqlSignal,
 }
 
 pub fn is_feature_enabled(feature: Feature) -> bool {
@@ -106,11 +100,6 @@ pub fn is_feature_enabled(feature: Feature) -> bool {
                 && std::env::var(env::secrets::RESEND_API_KEY).is_ok_and(|s| !s.is_empty())
         }
         Feature::AgentVersioning => env::agent_versioning::ENABLED.get() && has_llm_backend(),
-        Feature::SystemPromptVersioning => env::static_sp::V2_ENABLED.get(),
-        Feature::SignalsVersionedPrompts => {
-            is_feature_enabled(Feature::SystemPromptVersioning)
-                && env::static_sp::SIGNALS_ENABLED.get()
-        }
         Feature::RateLimiter => {
             std::env::var(env::connections::REDIS_URL).is_ok_and(|s| !s.is_empty())
                 && std::env::var(env::rate_limit::HTTP_LIMIT).is_ok()
@@ -130,6 +119,11 @@ pub fn is_feature_enabled(feature: Feature) -> bool {
             std::env::var(env::hosted_evals::DAYTONA_API_KEY).is_ok_and(|s| !s.is_empty())
         }
         Feature::PostHog => env::posthog::ENABLED.get(),
+        Feature::SqlSignal => {
+            cfg!(feature = "signals")
+                && env::connections::LAMINAR_CLOUD.get()
+                && env::sql::SIGNAL_ENABLED.get()
+        }
     }
 }
 

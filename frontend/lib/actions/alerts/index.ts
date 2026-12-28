@@ -1,12 +1,18 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, ne, or } from "drizzle-orm";
 import { z } from "zod/v4";
 
-import { ApiError } from "@/lib/api/errors";
+import { ApiError, NotFoundError } from "@/lib/api/errors";
 import { ALERT_FILTERS_CACHE_KEY, cache } from "@/lib/cache.ts";
 import { db } from "@/lib/db/drizzle";
 import { alerts, alertTargets, projects, signals } from "@/lib/db/migrations/schema";
 
-import { type AlertMetadata, type AlertTarget, type AlertType, type AlertWithDetails } from "./types";
+import {
+  ALERT_TARGET_TYPE,
+  type AlertMetadata,
+  type AlertTarget,
+  type AlertType,
+  type AlertWithDetails,
+} from "./types";
 
 const TargetSchema = z.object({
   type: z.string(),
@@ -65,6 +71,16 @@ const SetAlertDisabledSchema = z.object({
   disabled: z.boolean(),
 });
 
+// sourceId is caller input, so it must name a signal of the alert's own project.
+async function assertSignalInProject(projectId: string, signalId: string) {
+  const [signal] = await db
+    .select({ id: signals.id })
+    .from(signals)
+    .where(and(eq(signals.id, signalId), eq(signals.projectId, projectId)))
+    .limit(1);
+  if (!signal) throw new NotFoundError("Signal not found.");
+}
+
 export async function getAlerts(projectId: string, userEmail?: string): Promise<AlertWithDetails[]> {
   const [project] = await db
     .select({ id: projects.id, name: projects.name })
@@ -86,7 +102,7 @@ export async function getAlerts(projectId: string, userEmail?: string): Promise<
       metadata: alerts.metadata,
     })
     .from(alerts)
-    .leftJoin(signals, eq(alerts.sourceId, signals.id))
+    .leftJoin(signals, and(eq(alerts.sourceId, signals.id), eq(signals.projectId, alerts.projectId)))
     .where(eq(alerts.projectId, projectId))
     .orderBy(alerts.createdAt);
 
@@ -137,6 +153,7 @@ export async function getAlerts(projectId: string, userEmail?: string): Promise<
 export async function createAlert(input: z.infer<typeof CreateAlertSchema>) {
   const { projectId, name, type, sourceId, targets, metadata } = CreateAlertSchema.parse(input);
   const validatedMetadata = buildMetadataValidator(type, metadata);
+  await assertSignalInProject(projectId, sourceId);
 
   return await db.transaction(async (tx) => {
     const [alert] = await tx
@@ -165,58 +182,42 @@ export async function createAlert(input: z.infer<typeof CreateAlertSchema>) {
 async function updateAlert(input: z.infer<typeof UpdateAlertSchema>) {
   const { alertId, projectId, name, type, sourceId, targets, userEmail, metadata } = UpdateAlertSchema.parse(input);
   const validatedMetadata = buildMetadataValidator(type, metadata);
+  await assertSignalInProject(projectId, sourceId);
 
   const result = await db.transaction(async (tx) => {
-    await tx
+    const updated = await tx
       .update(alerts)
       .set({ name, type, sourceId, metadata: validatedMetadata })
-      .where(and(eq(alerts.id, alertId), eq(alerts.projectId, projectId)));
+      .where(and(eq(alerts.id, alertId), eq(alerts.projectId, projectId)))
+      .returning({ id: alerts.id });
+    if (updated.length === 0) throw new NotFoundError("Alert not found.");
 
-    // Fetch existing email targets belonging to OTHER users so we can preserve them.
-    // The frontend only manages the current user's own email target + Slack targets.
-    const existingTargets = await tx
-      .select({
-        id: alertTargets.id,
-        type: alertTargets.type,
-        integrationId: alertTargets.integrationId,
-        channelId: alertTargets.channelId,
-        channelName: alertTargets.channelName,
-        email: alertTargets.email,
-      })
-      .from(alertTargets)
-      .where(and(eq(alertTargets.alertId, alertId), eq(alertTargets.projectId, projectId)));
+    // The caller only manages Slack targets and their own email target. Leave other users' rows in place
+    // instead of rewriting them, so a target deleted by a concurrent transaction is never re-inserted.
+    // When userEmail is unknown, keep ALL email targets as a safeguard.
+    const isNotEmail = ne(alertTargets.type, ALERT_TARGET_TYPE.EMAIL);
+    await tx
+      .delete(alertTargets)
+      .where(
+        and(
+          eq(alertTargets.alertId, alertId),
+          eq(alertTargets.projectId, projectId),
+          userEmail ? or(isNotEmail, eq(alertTargets.email, userEmail)) : isNotEmail
+        )
+      );
 
-    // When userEmail is known, preserve other users' email targets.
-    // When userEmail is unknown, preserve ALL email targets as a safeguard.
-    const preservedEmailTargets = existingTargets.filter(
-      (t) => t.type === "EMAIL" && (!userEmail || t.email !== userEmail)
-    );
-
-    await tx.delete(alertTargets).where(and(eq(alertTargets.alertId, alertId), eq(alertTargets.projectId, projectId)));
-
-    const allTargets = [
-      ...targets.map((t) => ({
-        alertId,
-        projectId,
-        type: t.type,
-        integrationId: t.integrationId ?? null,
-        channelId: t.channelId ?? null,
-        channelName: t.channelName ?? null,
-        email: t.email ?? null,
-      })),
-      ...preservedEmailTargets.map((t) => ({
-        alertId,
-        projectId,
-        type: t.type,
-        integrationId: t.integrationId ?? null,
-        channelId: t.channelId ?? null,
-        channelName: t.channelName ?? null,
-        email: t.email,
-      })),
-    ];
-
-    if (allTargets.length > 0) {
-      await tx.insert(alertTargets).values(allTargets);
+    if (targets.length > 0) {
+      await tx.insert(alertTargets).values(
+        targets.map((t) => ({
+          alertId,
+          projectId,
+          type: t.type,
+          integrationId: t.integrationId ?? null,
+          channelId: t.channelId ?? null,
+          channelName: t.channelName ?? null,
+          email: t.email ?? null,
+        }))
+      );
     }
 
     return { id: alertId };

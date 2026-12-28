@@ -5,7 +5,7 @@ import { createStore } from "zustand";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 
 import { type ManageSignalForm } from "@/components/signals/create-signal-drawer/types";
-import { jsonSchemaToSchemaFields } from "@/components/signals/utils";
+import { signalFieldsToSchemaFields } from "@/components/signals/utils";
 import { type EventCluster, UNCLUSTERED_ID } from "@/lib/actions/clusters/types";
 import { type Trigger } from "@/lib/actions/signal-triggers";
 import { type Signal } from "@/lib/actions/signals";
@@ -118,12 +118,11 @@ const createSignalStore = (initProps: EventsProps) =>
     signal: {
       ...initProps.signal,
       prompt: initProps.signal.prompt,
-      schemaFields: jsonSchemaToSchemaFields(initProps.signal.structuredOutput as Record<string, unknown>),
+      schemaFields: signalFieldsToSchemaFields(initProps.signal.fields),
       triggers: (initProps.signal.triggers ?? []).map((t) => ({
         id: t.id,
         conditions: t.conditions ?? [],
         filters: t.filters ?? [],
-        mode: t.mode ?? 0,
       })),
     },
     setSignal: (signal) => set({ signal }),

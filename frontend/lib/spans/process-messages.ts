@@ -72,6 +72,14 @@ function hasAnthropicSignals(messages: unknown): boolean {
   });
 }
 
+// LangChain calls are flat, `{name, arguments}`; OpenAI's are nested in `function`.
+function hasLangChainCalls(messages: unknown): boolean {
+  if (!Array.isArray(messages)) return false;
+  return messages.some(
+    (m: any) => Array.isArray(m?.tool_calls) && m.tool_calls.some((c: any) => typeof c?.name === "string")
+  );
+}
+
 export type ProcessedMessages =
   | { type: "langchain"; messages: z.infer<typeof LangChainMessagesSchema> }
   | { type: "openai"; messages: z.infer<typeof OpenAIMessagesSchema> }
@@ -136,6 +144,12 @@ export function processMessages(rawData: unknown): ProcessedMessages {
   const aiSdkMessages = parseAiSdkMessages(data);
   if (aiSdkMessages) {
     return { messages: aiSdkMessages, type: "generic" };
+  }
+
+  // Before the Responses parser, which takes any `{role, content}` for an item and drops the calls.
+  if (hasLangChainCalls(data)) {
+    const withCalls = LangChainMessagesSchema.safeParse(data);
+    if (withCalls.success) return { messages: withCalls.data, type: "langchain" };
   }
 
   const openAIOutput = parseOpenAIOutput(data);

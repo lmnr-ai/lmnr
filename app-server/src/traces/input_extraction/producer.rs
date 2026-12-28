@@ -16,6 +16,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use serde_json::Value;
 use uuid::Uuid;
 
 use super::input::prepare_user_task_input;
@@ -92,12 +93,13 @@ fn rollout_session_id_from_attributes(attributes: &SpanAttributes) -> Option<Str
 
 pub fn capture_user_task_candidate(
     span: &Span,
+    input: &Value,
     agent_hash: Option<&str>,
 ) -> Option<UserTaskCandidate> {
     if !span.is_llm_span() {
         return None;
     }
-    let prepared = prepare_user_task_input(span.input.as_ref()?)?;
+    let prepared = prepare_user_task_input(input)?;
     Some(UserTaskCandidate {
         signposted_text: prepared.signposted_text,
         fingerprint: prepared.fingerprint,

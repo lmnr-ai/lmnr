@@ -5,7 +5,7 @@ import Image from "next/image";
 import { useMemo } from "react";
 import { useFormContext } from "react-hook-form";
 
-import slackLogo from "@/assets/logo/slack.png";
+import slackLogo from "@/assets/logo/slack.svg";
 import { useOnboardingContext } from "@/components/onboarding/context";
 import StepShell from "@/components/onboarding/step-shell";
 import { type OnboardingFormValues } from "@/components/onboarding/types";
@@ -69,7 +69,9 @@ export default function SlackStep({ stepIndex, totalSteps, onAdvance, onBack }: 
     >
       <div className="flex items-start gap-3 rounded-lg border border-border bg-surface-400 px-4 py-3">
         <div className="my-auto">
-          <Image src={slackLogo} alt="Slack" className="mt-0.5 shrink-0 h-7.5 w-7.5 2xl:h-8 2xl:w-8" />
+          <div className="mt-0.5 flex size-7.5 shrink-0 items-center justify-center rounded-md bg-white 2xl:size-8">
+            <Image src={slackLogo} alt="Slack" className="size-4" />
+          </div>
         </div>
         <div className="flex flex-col gap-0 flex-1 min-w-0">
           <span className="text-base font-medium text-secondary-foreground">Slack</span>

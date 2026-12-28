@@ -59,6 +59,7 @@ function getColumnSize(type: SchemaFieldType): number {
     case "boolean":
       return 80;
     case "number":
+    case "score":
       return 120;
     case "enum":
       return 160;
@@ -146,7 +147,7 @@ function createPayloadColumnDef(field: SchemaField): ColumnDef<EventRow> {
     header: () => <PayloadFieldHeader name={field.name} description={field.description} />,
     size: getColumnSize(field.type),
     // String payloads are free-text and sorted lexically server-side would be
-    // surprising; only typed fields (number/boolean/enum) are sortable.
+    // surprising; only typed fields (number/score/boolean/enum) are sortable.
     enableSorting: field.type !== "string" && SORTABLE_FIELD_NAME_RE.test(field.name),
     cell: ({ row, getValue }) => {
       const snippet = row.original.fieldSnippets?.[field.name];
@@ -166,6 +167,8 @@ function createPayloadColumnDef(field: SchemaField): ColumnDef<EventRow> {
           return <EnumCell value={String(value)} />;
         case "number":
           return <span className="tabular-nums">{String(value)}</span>;
+        case "score":
+          return <ScoreCell value={value} field={field} />;
         case "string":
           return (
             <span className="line-clamp-3 whitespace-normal break-words text-secondary-foreground">
@@ -177,9 +180,21 @@ function createPayloadColumnDef(field: SchemaField): ColumnDef<EventRow> {
   };
 }
 
+/** A score with its option's meaning, e.g. `1 · good`. */
+function ScoreCell({ value, field }: { value: unknown; field: SchemaField }) {
+  const meaning = field.options?.[Number(value)]?.description;
+  return (
+    <span className="truncate" title={meaning}>
+      <span className="tabular-nums">{String(value)}</span>
+      {meaning && <span className="text-muted-foreground"> · {meaning}</span>}
+    </span>
+  );
+}
+
 function createPayloadFilter(field: SchemaField): ColumnFilter {
   switch (field.type) {
     case "number":
+    case "score":
       return {
         name: field.name,
         key: `payload.${field.name}`,
@@ -196,7 +211,7 @@ function createPayloadFilter(field: SchemaField): ColumnFilter {
         name: field.name,
         key: `payload.${field.name}`,
         dataType: "enum",
-        options: (field.enumValues ?? []).map((v) => ({ label: v, value: v })),
+        options: (field.options ?? []).map((o) => ({ label: o.value, value: o.value })),
       };
     default:
       return {

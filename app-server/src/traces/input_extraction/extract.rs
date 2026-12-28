@@ -178,12 +178,12 @@ fn build_request(signposted_text: &str, project_id: Uuid) -> ProviderRequest {
             max_output_tokens: Some(MAX_OUTPUT_TOKENS),
             ..Default::default()
         }),
-        service_tier: None,
         affinity_key: None,
         // Its own feature so it can be routed to a cheap model: this fires per
         // trace until a cohort's regex lands, so it is the recurring cost of
         // the pipeline.
         route: LlmRoute::feature(LlmFeature::InputExtractionDirect, Some(project_id)),
+        flow_priority: None,
     }
 }
 

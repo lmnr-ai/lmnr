@@ -4,13 +4,11 @@ import { useParams } from "next/navigation";
 import { useMemo } from "react";
 import { shallow } from "zustand/shallow";
 
-import { jsonSchemaToSchemaFields } from "@/components/signals/utils";
 import { useSpanRefCallbacks } from "@/components/traces/trace-view/span-reference/use-span-ref-callbacks";
 import { useTraceViewStore } from "@/components/traces/trace-view/store";
 import { type TraceSignal } from "@/components/traces/trace-view/store/base";
 
 import SignalEvent from "./signal-event";
-import { schemaFieldsToStructuredOutput } from "./utils";
 
 interface Props {
   traceId: string;
@@ -32,11 +30,7 @@ export default function SignalDetails({ traceId, signal, readOnly }: Props) {
 
   const events = signal.events ?? [];
 
-  const schemaFields = useMemo(
-    () => jsonSchemaToSchemaFields(schemaFieldsToStructuredOutput(signal.schemaFields)),
-    [signal.schemaFields]
-  );
-  const validFields = useMemo(() => schemaFields.filter((f) => f.name.trim()), [schemaFields]);
+  const validFields = useMemo(() => signal.schemaFields.filter((f) => f.name.trim()), [signal.schemaFields]);
 
   const spanRefCallbacks = useSpanRefCallbacks({
     spans,

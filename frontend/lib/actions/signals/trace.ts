@@ -6,6 +6,7 @@ import { z } from "zod/v4";
 import { executeQuery } from "@/lib/actions/sql";
 import { db } from "@/lib/db/drizzle";
 import { signals } from "@/lib/db/migrations/schema";
+import { type SignalField } from "@/lib/signals/fields";
 
 export const GetTraceSignalsSchema = z.object({
   projectId: z.guid(),
@@ -33,7 +34,7 @@ export type TraceSignal = {
   signalId: string;
   signalName: string;
   prompt: string;
-  structuredOutput: Record<string, unknown>;
+  fields: SignalField[];
   events: TraceSignalEvent[];
 };
 
@@ -126,7 +127,7 @@ export async function getTraceSignals(input: z.infer<typeof GetTraceSignalsSchem
         id: signals.id,
         name: signals.name,
         prompt: signals.prompt,
-        structuredOutputSchema: signals.structuredOutputSchema,
+        fields: signals.fields,
       })
       .from(signals)
       .where(and(eq(signals.projectId, projectId), inArray(signals.id, signalIds))),
@@ -137,7 +138,7 @@ export async function getTraceSignals(input: z.infer<typeof GetTraceSignalsSchem
     signalId: signal.id,
     signalName: signal.name,
     prompt: signal.prompt,
-    structuredOutput: signal.structuredOutputSchema as Record<string, unknown>,
+    fields: signal.fields as SignalField[],
     events: (eventsBySignal[signal.id] ?? []).map((e) => ({
       id: e.id,
       signalId: e.signalId,

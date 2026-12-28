@@ -182,7 +182,6 @@ pub async fn get_datapoints(
     clickhouse_ro: web::Data<Option<Arc<ClickhouseReadonlyClient>>>,
     query_engine: web::Data<Arc<QueryEngine>>,
     project_api_key: ProjectApiKey,
-    http_client: web::Data<reqwest::Client>,
     cache: web::Data<Cache>,
 ) -> ResponseResult {
     let project_id = project_api_key.project_id;
@@ -208,7 +207,6 @@ pub async fn get_datapoints(
         query.offset,
         clickhouse_ro,
         query_engine.into_inner().as_ref().clone(),
-        http_client.into_inner(),
         db.into_inner(),
         cache.into_inner(),
     )

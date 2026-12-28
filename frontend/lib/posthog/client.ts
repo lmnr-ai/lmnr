@@ -30,6 +30,7 @@ export type Feature =
   | "workspace"
   | "deployment"
   | "blog"
+  | "bill_calculator"
   | "shared"
   | "invitations"
   | "notifications"

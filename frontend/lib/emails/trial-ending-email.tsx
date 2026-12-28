@@ -1,5 +1,5 @@
-import { Link, Text } from "@react-email/components";
 import type { CSSProperties } from "react";
+import { Link, Text } from "react-email";
 
 import { TIERS } from "@/lib/billing/tiers";
 

@@ -72,6 +72,25 @@ describe("parseGenAIMessages", () => {
     assert.strictEqual(content[0].output.value, JSON.stringify({ temp_f: 65 }));
   });
 
+  it("reads the spec's `response` field of tool_call_response parts", () => {
+    // openinference's GenAI semconv option and the spec send `response`; pydantic_ai sends `result`.
+    const input = [
+      {
+        role: "tool",
+        parts: [
+          { type: "tool_call_response", id: "call_1", response: "65F and sunny" },
+          { type: "tool_call_response", id: "call_2", response: { temp_f: 65 } },
+        ],
+      },
+    ];
+
+    const result = parseGenAIMessages(input);
+    assert.ok(result);
+    const content = result[0].content as any[];
+    assert.deepStrictEqual(content[0].output, { type: "text", value: "65F and sunny" });
+    assert.deepStrictEqual(content[1].output, { type: "json", value: JSON.stringify({ temp_f: 65 }) });
+  });
+
   it("treats bare-string parts as implicit text when mixed with typed parts", () => {
     // Detection requires at least one object part with a known GenAI `type`
     // (otherwise `{role, parts: ["..."]}` emitters from other instrumentations

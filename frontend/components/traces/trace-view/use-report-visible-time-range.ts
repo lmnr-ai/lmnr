@@ -29,7 +29,7 @@ export const filterToViewport = <T extends { start: number; size: number }>(
 /**
  * Writes the given time range to the store, throttled to one update per animation
  * frame and skipped when the range is unchanged since the last commit. Clears the
- * range when the caller unmounts so a switch between transcript and tree hands
+ * range when the caller unmounts so a switch between trajectory and tree hands
  * ownership cleanly from one producer to the other.
  */
 export const useReportVisibleTimeRange = ({
