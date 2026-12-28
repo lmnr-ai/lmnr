@@ -9,7 +9,7 @@ signals = ["dep:half", "dep:ndarray", "dep:ort", "dep:tokenizers"]
 
 [dependencies]
 actix-limitation = {version = "0.6.0", default-features = false, features = ["redis-rustls"]}
-actix-web = "4.14.1"
+actix-web = "4.24.2"
 actix-web-httpauth = "0.8.3"
 anyhow = "1.0"
 arc-swap = "1.9"
@@ -38,6 +38,7 @@ fancy-regex = "0.19"
 futures-util = "0.3"
 half = {version = "2.7.1", features = ["serde"], optional = true}
 hex = "0.4"
+hmac = "0.13"
 indexmap = {version = "2.13.0", features = ["serde"]}
 itertools = "0.14.0"
 jsonwebtoken = {version = "11", default-features = false, features = ["use_pem", "aws_lc_rs"]}
@@ -91,7 +92,7 @@ sentry = {version = "0.49.1", default-features = false, features = [
 ]}
 schemars = {version = "1", features = ["uuid1"]}
 serde = "1.0"
-serde_json = {version = "1.0.149", features = ["preserve_order"]}
+serde_json = {version = "1.0.157", features = ["preserve_order"]}
 sha2 = "0.11.1"
 sha3 = "0.10.8"
 similar = "3.1.1"
@@ -119,7 +120,7 @@ tracing-subscriber = {version = "0.3", features = ["env-filter", "fmt"]}
 unicode-normalization = "0.1"
 url = "2.5"
 uuid = {version = "1.19.0", features = ["v4", "v5", "fast-rng", "macro-diagnostics", "serde", "v7", "std"]}
-# Stream record body compression (mq/stream/encoding.rs).
+# RabbitMQ message body compression (mq/encoding.rs).
 zstd = "0.13"
 grep-regex = "0.1.14"
 grep-matcher = "0.1.9"

@@ -16,7 +16,6 @@ import {
 } from "@/components/ui/dialog.tsx";
 import { Input } from "@/components/ui/input.tsx";
 import { Label } from "@/components/ui/label.tsx";
-import { useUserContext } from "@/contexts/user-context.tsx";
 import { useToast } from "@/lib/hooks/use-toast.ts";
 import { cn } from "@/lib/utils.ts";
 import { type Workspace, type WorkspaceUser } from "@/lib/workspaces/types.ts";
@@ -28,18 +27,13 @@ interface TransferOwnershipDialogProps {
   workspaceUsers: WorkspaceUser[];
 }
 
-const transferOwnership = async (
-  url: string,
-  {
-    arg: { workspaceId, currentOwnerId, newOwnerId },
-  }: { arg: { workspaceId: string; currentOwnerId: string; newOwnerId: string } }
-) => {
+const transferOwnership = async (url: string, { arg: { newOwnerId } }: { arg: { newOwnerId: string } }) => {
   const res = await fetch(url, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({ workspaceId, currentOwnerId, newOwnerId }),
+    body: JSON.stringify({ newOwnerId }),
   });
   if (!res.ok) {
     const error = await res.json();
@@ -49,7 +43,6 @@ const transferOwnership = async (
 };
 
 const TransferOwnershipDialog = ({ open, onOpenChange, workspace, workspaceUsers }: TransferOwnershipDialogProps) => {
-  const user = useUserContext();
   const [newOwner, setNewOwner] = useState<string | null>(null);
   const [workspaceNameInput, setWorkspaceNameInput] = useState<string>("");
   const { toast } = useToast();
@@ -144,11 +137,7 @@ const TransferOwnershipDialog = ({ open, onOpenChange, workspace, workspaceUsers
             disabled={!isTransferEnabled}
             onClick={() => {
               if (newOwner && isWorkspaceNameValid) {
-                trigger({
-                  workspaceId: workspace.id,
-                  currentOwnerId: user.id,
-                  newOwnerId: workspaceUsers.find((u) => u.email === newOwner)!.id,
-                });
+                trigger({ newOwnerId: workspaceUsers.find((u) => u.email === newOwner)!.id });
               }
             }}
             variant="warning"

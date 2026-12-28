@@ -12,7 +12,7 @@ import {
   buildTraceViewAttributesExpression,
   createParentRewiring,
   spanTokenDetailColumns,
-  transformSpanWithEvents,
+  transformSpan,
 } from "@/lib/actions/spans/utils";
 import { executeQuery } from "@/lib/actions/sql";
 import { clickhouseClient } from "@/lib/clickhouse/client";
@@ -203,14 +203,12 @@ const fetchTraceSpans = async ({
       "span_type as spanType",
       "formatDateTime(start_time, '%Y-%m-%dT%H:%i:%S.%fZ') as startTime",
       "formatDateTime(end_time, '%Y-%m-%dT%H:%i:%S.%fZ') as endTime",
-      // Only extract the attribute keys actually used by the transcript/tree,
+      // Only extract the attribute keys actually used by the trajectory/tree,
       // not the full `attributes` JSON blob. The per-span view fetches the
       // complete attributes via the `getSpan` endpoint.
       buildTraceViewAttributesExpression(),
       "model",
       "status",
-      "path",
-      "events",
     ],
     projectId,
     spanIds: spanIds.length > 0 ? spanIds : undefined,
@@ -221,12 +219,7 @@ const fetchTraceSpans = async ({
     orderBy,
   });
 
-  return executeQuery<
-    Omit<TraceViewSpan, "attributes" | "events"> & {
-      attributes: string;
-      events: { timestamp: number; name: string; attributes: string }[];
-    }
-  >({
+  return executeQuery<Omit<TraceViewSpan, "attributes"> & { attributes: string }>({
     query,
     parameters,
     projectId,
@@ -282,7 +275,7 @@ export async function getTraceSpans(input: z.infer<typeof GetTraceSpansSchema>):
         )
       : new Map<string, string | undefined>();
 
-  const transformedSpans = spans.map((span) => transformSpanWithEvents(span as any, parentRewiring));
+  const transformedSpans = spans.map((span) => transformSpan(span, parentRewiring));
 
   const result = aggregateSpanMetrics(transformedSpans);
 

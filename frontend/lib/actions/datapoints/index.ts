@@ -83,11 +83,10 @@ export async function countDatapoints(input: z.infer<typeof CountDatapointsSchem
     customColumns,
   });
 
-  const countResult = await executeQuery<{ count: number }>({
-    query: countQuery,
-    parameters: countParams,
-    projectId,
-  });
+  const countResult = await executeQuery<{ count: number }>(
+    { query: countQuery, parameters: countParams, projectId },
+    { userSql: !!customColumns?.length }
+  );
 
   const totalCount = countResult[0]?.count || 0;
 
@@ -121,11 +120,10 @@ export async function getDatapoints(input: z.infer<typeof ListDatapointsSchema>)
     customColumns,
   });
 
-  const datapointsData = (await executeQuery<Record<string, unknown>>({
-    query: datapointsQuery,
-    parameters: datapointsParams,
-    projectId,
-  })) as unknown as DatapointResult[];
+  const datapointsData = (await executeQuery<Record<string, unknown>>(
+    { query: datapointsQuery, parameters: datapointsParams, projectId },
+    { userSql: !!customColumns?.length }
+  )) as unknown as DatapointResult[];
 
   return {
     items: datapointsData,

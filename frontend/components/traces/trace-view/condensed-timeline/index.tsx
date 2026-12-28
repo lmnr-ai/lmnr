@@ -41,7 +41,7 @@ function CondensedTimeline() {
     browserSession,
     scrollStartTime,
     scrollEndTime,
-    transcriptExpandedGroups,
+    expandedGroups,
     requestScrollToGroup,
     isCostHeatmapVisible,
     setIsCostHeatmapVisible,
@@ -63,7 +63,7 @@ function CondensedTimeline() {
     browserSession: state.browserSession,
     scrollStartTime: state.scrollStartTime,
     scrollEndTime: state.scrollEndTime,
-    transcriptExpandedGroups: state.transcriptExpandedGroups,
+    expandedGroups: state.expandedGroups,
     requestScrollToGroup: state.requestScrollToGroup,
     isCostHeatmapVisible: state.isCostHeatmapVisible,
     setIsCostHeatmapVisible: state.setIsCostHeatmapVisible,
@@ -80,8 +80,8 @@ function CondensedTimeline() {
 
   const maxSpanCost = useMemo(() => selectMaxSpanCost(), [selectMaxSpanCost, storeSpans]);
 
-  // Subagent groups — reuses the transcript's grouping logic and collapsed state
-  // so toggling a group header in the transcript flips its wrapper in the
+  // Subagent groups — reuses the trajectory's grouping logic and collapsed state
+  // so toggling a group header in the trajectory flips its wrapper in the
   // timeline too. Bounding boxes come from the already-computed condensed
   // layout (no separate position math).
   const subagentGroups = useMemo(() => getCondensedSubagentGroups(), [getCondensedSubagentGroups, storeSpans]);
@@ -117,11 +117,11 @@ function CondensedTimeline() {
         width: maxRight - minLeft,
         topRow: minRow,
         rowSpan: maxRow - minRow + 1,
-        collapsed: tab === "tree" ? false : !transcriptExpandedGroups.has(group.groupId),
+        collapsed: tab === "tree" ? false : !expandedGroups.has(group.groupId),
       });
     }
     return boxes;
-  }, [subagentGroups, condensedSpans, transcriptExpandedGroups, tab]);
+  }, [subagentGroups, condensedSpans, expandedGroups, tab]);
 
   // Compute dynamic time markers based on container width and zoom
   const { markers: timeMarkers, setContainerRef } = useDynamicTimeIntervals({
@@ -235,7 +235,7 @@ function CondensedTimeline() {
           ))}
 
           {/* Scroll indicator — highlights the time range covered by rows currently
-              visible in the transcript/tree virtualizer */}
+              visible in the trajectory/tree virtualizer */}
           {scrollIndicator && (
             <div
               className="absolute bottom-[-60px] top-0 bg-emphasis-1 pointer-events-none"
@@ -284,7 +284,7 @@ function CondensedTimeline() {
             })}
 
             {/* Subagent group wrappers — collapsed = solid fill, click scrolls
-                the transcript to the group header. Expanded = outline only,
+                the trajectory to the group header. Expanded = outline only,
                 pointer-events-none so spans underneath stay interactive. */}
             {groupBoxes.map((box) => (
               <SubagentGroupElement

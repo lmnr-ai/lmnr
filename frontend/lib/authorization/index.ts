@@ -16,8 +16,11 @@ import { notTrialLocked, trialLocked } from "./trial-lock";
 
 export { invalidateMemberAccessCache, invalidateWorkspaceMemberAccessCache } from "./member-cache";
 
-// A member blocked only by the trial lock is sent to /trial-ended instead of a 404.
-const redirectIfTrialLocked = async (userId: string, target: { workspaceId: string } | { projectId: string }) => {
+/** Where a member blocked only by the trial lock is sent instead of a 404; null for anyone else. */
+export const trialEndedPath = async (
+  userId: string,
+  target: { workspaceId: string } | { projectId: string }
+): Promise<string | null> => {
   const rows =
     "workspaceId" in target
       ? await db
@@ -37,9 +40,12 @@ const redirectIfTrialLocked = async (userId: string, target: { workspaceId: stri
           .innerJoin(projects, eq(membersOfWorkspaces.workspaceId, projects.workspaceId))
           .where(and(eq(projects.id, target.projectId), eq(membersOfWorkspaces.userId, userId), trialLocked))
           .limit(1);
-  if (rows.length > 0) {
-    redirect(`/trial-ended?workspaceId=${rows[0].workspaceId}`);
-  }
+  return rows.length > 0 ? `/trial-ended?workspaceId=${rows[0].workspaceId}` : null;
+};
+
+const redirectIfTrialLocked = async (userId: string, target: { workspaceId: string } | { projectId: string }) => {
+  const path = await trialEndedPath(userId, target);
+  if (path) redirect(path);
 };
 
 export async function requireWorkspaceAccess(workspaceId: string) {
@@ -92,6 +98,10 @@ export async function requireWorkspaceAccess(workspaceId: string) {
   return session;
 }
 
+/**
+ * Gate for a page or layout under `/project/[projectId]`. Each one that reads data calls it, since Next renders layouts
+ * and pages separately.
+ */
 export async function requireProjectAccess(projectId: string) {
   const session = await getServerSession();
   if (!session) {

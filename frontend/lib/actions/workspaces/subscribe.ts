@@ -1,8 +1,17 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, ne, notInArray, sql } from "drizzle-orm";
 
+import { ALERT_TARGET_TYPE } from "@/lib/actions/alerts/types";
 import { REPORT_TARGET_TYPE } from "@/lib/actions/reports/types";
 import { db } from "@/lib/db/drizzle";
-import { alerts, alertTargets, projects, reports, reportTargets } from "@/lib/db/migrations/schema";
+import {
+  alerts,
+  alertTargets,
+  membersOfWorkspaces,
+  projects,
+  reports,
+  reportTargets,
+  users,
+} from "@/lib/db/migrations/schema";
 
 // Subscribes a user's email to every report in the workspace and every alert
 // across all of the workspace's projects. Mirrors the auto-subscription a user
@@ -85,4 +94,52 @@ export const subscribeMemberToWorkspaceNotifications = async (workspaceId: strin
       await tx.insert(alertTargets).values(alertTargetsToInsert);
     }
   });
+};
+
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+// Deletes the user's EMAIL targets on every report and alert in the workspace. Targets store a plain
+// email with no foreign key to the member, so nothing cascades: call this in the same transaction that
+// deletes the membership row. Slack targets belong to the workspace, not to a member, and stay.
+export const unsubscribeMemberFromWorkspaceNotifications = async (
+  tx: Transaction,
+  workspaceId: string,
+  userId: string
+): Promise<void> => {
+  const [user] = await tx.select({ email: users.email }).from(users).where(eq(users.id, userId));
+  if (!user?.email) return;
+
+  // Targets keep the email's casing from when they were created, while sign-in lowercases users.email.
+  const email = user.email.toLowerCase();
+  // users.email is unique only case-sensitively, so leave a target that is exactly another member's email.
+  const otherMemberEmails = tx
+    .select({ email: users.email })
+    .from(users)
+    .innerJoin(membersOfWorkspaces, eq(membersOfWorkspaces.userId, users.id))
+    .where(and(eq(membersOfWorkspaces.workspaceId, workspaceId), ne(users.id, userId)));
+
+  await tx
+    .delete(reportTargets)
+    .where(
+      and(
+        eq(reportTargets.workspaceId, workspaceId),
+        eq(reportTargets.type, REPORT_TARGET_TYPE.EMAIL),
+        eq(sql`lower(${reportTargets.email})`, email),
+        notInArray(reportTargets.email, otherMemberEmails)
+      )
+    );
+
+  await tx
+    .delete(alertTargets)
+    .where(
+      and(
+        inArray(
+          alertTargets.projectId,
+          tx.select({ id: projects.id }).from(projects).where(eq(projects.workspaceId, workspaceId))
+        ),
+        eq(alertTargets.type, ALERT_TARGET_TYPE.EMAIL),
+        eq(sql`lower(${alertTargets.email})`, email),
+        notInArray(alertTargets.email, otherMemberEmails)
+      )
+    );
 };

@@ -4,6 +4,7 @@ import { ArrowUpRight, Lock } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 
+import RoleLocked from "@/components/settings/role-lock";
 import { SettingsSection, SettingsSectionHeader } from "@/components/settings/settings-section";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -94,7 +95,9 @@ export default function PrivacyMode({ workspace, isOwner }: PrivacyModeProps) {
     <SettingsSection>
       <SettingsSectionHeader size="sm" title="Privacy Mode" description={description} />
       <div className="flex items-center gap-3">
-        <Switch checked={enabled} onCheckedChange={onToggle} disabled={!isOwner || isLoading || locked} />
+        <RoleLocked lock={!isOwner && !locked ? "owner" : null}>
+          <Switch checked={enabled} onCheckedChange={onToggle} disabled={!isOwner || isLoading || locked} />
+        </RoleLocked>
         <span className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
           {locked && <Lock className="size-3.5" />}
           {enabled ? "Enabled" : "Disabled"}

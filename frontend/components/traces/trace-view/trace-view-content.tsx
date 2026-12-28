@@ -49,6 +49,7 @@ export default function TraceViewContent({
 
   // Panel visibility states
   const spanPanelOpen = useTraceViewStore((state) => state.spanPanelOpen);
+  const messageLinkNonce = useTraceViewStore((state) => state.messageLinkNonce);
 
   // Data states
   const {
@@ -327,7 +328,7 @@ export default function TraceViewContent({
         />
       ) : (
         <SpanView
-          key={selectedSpan.spanId}
+          key={`${selectedSpan.spanId}:${messageLinkNonce}`}
           spanId={selectedSpan.spanId}
           traceId={traceId}
           initialSearchTerm={traceSearchTerm}

@@ -123,7 +123,6 @@ impl std::fmt::Display for AlertType {
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 pub struct ClusterExampleEvent {
     pub name: String,
-    #[serde(default)]
     pub summary: Option<String>,
     pub severity: u8,
     pub trace_id: Uuid,
@@ -136,22 +135,17 @@ pub struct ClusterExampleEvent {
 pub enum NotificationKind {
     EventIdentification {
         project_id: Uuid,
-        #[serde(default)]
         project_name: String,
-        #[serde(default)]
         signal_id: Uuid,
         trace_id: Uuid,
-        #[serde(default)]
         event_id: Option<Uuid>,
         event_name: String,
         severity: u8,
         extracted_information: Option<serde_json::Value>,
-        #[serde(default)]
         alert_name: String,
     },
     NewCluster {
         project_id: Uuid,
-        #[serde(default)]
         project_name: String,
         signal_id: Uuid,
         signal_name: String,
@@ -160,26 +154,18 @@ pub enum NotificationKind {
         num_signal_events: u32,
         alert_name: String,
         /// Pre-formatted first/last event timestamps; `None` when the cluster
-        /// has no linked events. `#[serde(default)]` keeps already-queued
-        /// legacy messages deserializable.
-        #[serde(default)]
+        /// has no linked events.
         first_seen: Option<String>,
-        #[serde(default)]
         last_seen: Option<String>,
         /// Event counts by severity: [info, warning, critical].
-        #[serde(default)]
         severity_counts: [u64; 3],
         /// Event counts in equal-width buckets from first_seen through last_seen.
-        #[serde(default)]
         activity_buckets: Vec<u64>,
-        #[serde(default)]
         example_events: Vec<ClusterExampleEvent>,
         /// New events reopened this resolved cluster; it isn't new.
-        #[serde(default)]
         reopened: bool,
         /// The Laminar Agent's Markdown report on the cluster. When set, the
         /// email shows it in place of the stats summary; Slack ignores it.
-        #[serde(default)]
         report: Option<String>,
     },
     SignalsReport {

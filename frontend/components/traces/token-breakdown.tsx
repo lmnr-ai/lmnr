@@ -42,7 +42,7 @@ export interface TokenBreakdownData {
 }
 
 const BUCKET_META: Record<BucketKey, { label: string; role: string }> = {
-  // Reuse the span-view role palette so segments match the transcript colors.
+  // Reuse the span-view role palette so segments match its message colors.
   system: { label: "System prompt", role: "system" },
   tools: { label: "Tool definitions", role: "tool" },
   user: { label: "User messages", role: "user" },

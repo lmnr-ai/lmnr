@@ -6,6 +6,7 @@ import { getPlaygroundConfig } from "@/components/playground/utils";
 import { listProjectLlmProfileOptions } from "@/lib/actions/llm-profiles";
 import { createPlayground, getPlayground } from "@/lib/actions/playgrounds";
 import { getSpan } from "@/lib/actions/span";
+import { requireProjectAccess } from "@/lib/authorization";
 import { type Playground as PlaygroundType } from "@/lib/playground/types";
 import { convertSpanToPlayground } from "@/lib/spans/utils";
 import { type Span } from "@/lib/traces/types";
@@ -22,6 +23,7 @@ export default async function PlaygroundPage(props: {
   params: Promise<{ projectId: string; playgroundId: string }>;
 }) {
   const params = await props.params;
+  await requireProjectAccess(params.projectId);
 
   if (params.playgroundId === "create") {
     const searchParams = await props.searchParams;

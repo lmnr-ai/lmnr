@@ -28,7 +28,6 @@ struct DataPlaneReadRequest {
 /// plane's ClickHouse must carry migration 66 for those views to resolve.
 pub async fn query(
     cache: Arc<Cache>,
-    http_client: Arc<reqwest::Client>,
     deployment_config: WorkspaceDeployment,
     project_id: Uuid,
     query: String,
@@ -46,7 +45,7 @@ pub async fn query(
         parameters,
     };
 
-    let client = DataPlaneClient::new(cache, (*http_client).clone(), deployment_config);
+    let client = DataPlaneClient::new(cache, deployment_config);
 
     let response = client.post("v1/query", &request).await.map_err(|e| {
         span.record_error(&*e);
@@ -54,16 +53,21 @@ pub async fn query(
         SqlQueryError::InternalError(format!("Failed to send request to data plane: {}", e))
     })?;
 
-    if !response.status().is_success() {
+    let status = response.status();
+    if !status.is_success() {
         let error_body = response
             .text()
             .await
             .unwrap_or_else(|_| "Failed to read error response body".to_string());
 
+        // Only a well-formed `SqlQueryError` reaches the caller; any other body stays in logs.
         let error: SqlQueryError = serde_json::from_str(&error_body).unwrap_or_else(|e| {
+            log::warn!(
+                "Unparseable data plane error response (project {project_id}, status {status}): {e}. Body: {}",
+                error_body.chars().take(1000).collect::<String>()
+            );
             SqlQueryError::InternalError(format!(
-                "Failed to parse error response: {}. Body: {}",
-                e, error_body
+                "Data plane returned an unexpected error response (status {status})"
             ))
         });
         span.record_error(&std::io::Error::new(

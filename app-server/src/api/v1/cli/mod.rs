@@ -16,6 +16,7 @@ pub mod signals;
 pub mod sql;
 pub mod table_views;
 pub mod tag;
+pub mod trajectories;
 
 use actix_web::{HttpResponse, get, post, web};
 use serde_json::json;

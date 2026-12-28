@@ -1,6 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import { z } from "zod/v4";
 
+import { assertDatasetInProject } from "@/lib/actions/dataset/assert-in-project";
 import { ApiError, NotFoundError } from "@/lib/api/errors";
 import { createDatapoints } from "@/lib/clickhouse/datapoints";
 import { db } from "@/lib/db/drizzle";
@@ -203,6 +204,7 @@ export async function removeQueueItem(input: z.infer<typeof RemoveQueueItemSchem
 
 export async function pushItemsToDataset(input: z.infer<typeof PushItemsToDatasetSchema>) {
   const { projectId, queueId, datasetId, itemIds, includeUnlabelled } = PushItemsToDatasetSchema.parse(input);
+  await assertDatasetInProject(projectId, datasetId);
 
   const pushed = await copyQueueItemsToDataset(projectId, queueId, datasetId, {
     ids: itemIds && itemIds.length > 0 ? itemIds : undefined,

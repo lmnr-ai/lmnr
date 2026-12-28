@@ -2,6 +2,7 @@ import { type NextRequest, NextResponse } from "next/server";
 
 import { clearOnboardingState, getOnboardingState, setOnboardingState } from "@/lib/actions/onboarding";
 import { OnboardingProgressSchema } from "@/lib/actions/onboarding/types";
+import { clientErrorMessage } from "@/lib/api/client-error";
 import { handlerNoAudit } from "@/lib/audit";
 import { getServerSession } from "@/lib/auth-session";
 import { sendWelcomeEmail } from "@/lib/emails/utils";
@@ -31,7 +32,7 @@ export const POST = handlerNoAudit(
       return NextResponse.json({ success: true });
     } catch (error) {
       return NextResponse.json(
-        { error: error instanceof Error ? error.message : "Failed to save onboarding state" },
+        { error: clientErrorMessage(error, "Failed to save onboarding state") },
         { status: 400 }
       );
     }

@@ -1,5 +1,4 @@
 import type { SnippetInfo } from "@/lib/actions/traces/search";
-import type { SpanEvent } from "@/lib/events/types";
 import type { SpanType } from "@/lib/traces/types";
 
 export type TraceViewSpan = {
@@ -11,8 +10,6 @@ export type TraceViewSpan = {
   endTime: string;
   attributes: Record<string, any>;
   spanType: SpanType;
-  path: string;
-  events: SpanEvent[];
   status?: string;
   model?: string;
   pending?: boolean;
@@ -44,7 +41,6 @@ export type TraceViewListSpan = {
   spanType: SpanType;
   name: string;
   model?: string;
-  path: string;
   startTime: string;
   endTime: string;
   inputTokens: number;
@@ -62,7 +58,6 @@ export type TranscriptListGroup = {
   type: "group";
   groupId: string;
   name: string;
-  path: string;
   firstSpan: TraceViewListSpan;
   firstLlmSpanId: string | null;
   lastLlmSpanId: string | null;

@@ -20,6 +20,7 @@ use uuid::Uuid;
 use crate::{
     access_policy::AccessPolicy,
     cache::Cache,
+    ch::utils::tenant_query_id,
     data_plane::get_workspace_deployment,
     db::{DB, workspaces::DeploymentMode},
     env,
@@ -55,6 +56,9 @@ pub enum SqlQueryError {
     /// The deployment cannot serve this query (e.g. Postgres-backed tables not
     /// configured). Our own message, shown verbatim.
     Unavailable(String),
+    /// ClickHouse is out of capacity right now (server-wide memory, too many
+    /// queries), not the query's fault: a 503 the caller may retry later.
+    Overloaded(String),
 }
 
 const VERSION_REGEX_RAW: &str = r"\s*\(version\s+\d+(?:\.\d+){0,3}(?:\s+\([^)]*\))?\)$";
@@ -74,7 +78,7 @@ impl SqlQueryError {
         match self {
             Self::ValidationError(e) | Self::Unavailable(e) => e.to_string(),
             Self::InternalError(e) => remove_query_from_error_message(e),
-            Self::BadResponseError(e) => remove_query_from_error_message(e),
+            Self::BadResponseError(e) | Self::Overloaded(e) => remove_query_from_error_message(e),
         }
     }
 }
@@ -84,7 +88,9 @@ impl std::fmt::Display for SqlQueryError {
         let prefix = match self {
             Self::ValidationError(_) => "Query validation failed",
             Self::InternalError(_) => "Error executing query",
-            Self::BadResponseError(_) | Self::Unavailable(_) => "Error executing query",
+            Self::BadResponseError(_) | Self::Unavailable(_) | Self::Overloaded(_) => {
+                "Error executing query"
+            }
         };
         let error_message = format!("{prefix}: {}", self.sanitize_error());
         write!(f, "{}", json!({"error": error_message}))
@@ -119,17 +125,26 @@ impl ClickhouseReadonlyClient {
     /// takes values only via server-side `{name:Type}` parameters. The query id
     /// carries the tenant for the row policies boot puts on the read-only user
     /// (`frontend/lib/clickhouse/tenant-policies.ts`): unlike a setting, no SQL can change it.
+    /// `readonly = 2` allows reads only; `1` would reject our per-query settings.
     pub fn query(&self, project_id: Uuid, sql: &str) -> clickhouse::query::Query {
         self.0
             .query(&escape_bind_markers(sql))
             .with_setting("query_id", tenant_query_id(project_id))
+            .with_setting("readonly", "2")
     }
-}
 
-/// The row policies read the tenant back as the first 36 characters of
-/// `initialQueryID()`, which parallel replicas inherit from this query.
-fn tenant_query_id(project_id: Uuid) -> String {
-    format!("{project_id}-{}", Uuid::new_v4())
+    /// This client, but ClickHouse cancels a query once its future is dropped, for a caller
+    /// that drops queries it no longer needs (the SQL-analysis stream). ClickHouse does that
+    /// only with `readonly` above 0 as well, which `query` sends. Not the default: the check probes the client
+    /// socket on every progress callback, and actix-web never drops a plain request's handler.
+    #[cfg_attr(not(feature = "signals"), allow(dead_code))]
+    pub fn cancelled_on_drop(&self) -> Self {
+        Self(
+            self.0
+                .clone()
+                .with_setting("cancel_http_readonly_queries_on_client_close", "1"),
+        )
+    }
 }
 
 /// The `clickhouse` crate reads every bare `?`, even inside a string literal,
@@ -148,7 +163,6 @@ pub async fn execute_sql_query(
     policy: AccessPolicy,
     clickhouse_ro: Arc<ClickhouseReadonlyClient>,
     query_engine: Arc<QueryEngine>,
-    http_client: Arc<reqwest::Client>,
     db: Arc<DB>,
     cache: Arc<Cache>,
 ) -> Result<Vec<Value>, SqlQueryError> {
@@ -160,7 +174,6 @@ pub async fn execute_sql_query(
         policy,
         clickhouse_ro,
         query_engine,
-        http_client,
         db,
         cache,
     )
@@ -177,7 +190,6 @@ pub async fn run_sql_query(
     policy: AccessPolicy,
     clickhouse_ro: Arc<ClickhouseReadonlyClient>,
     query_engine: Arc<QueryEngine>,
-    http_client: Arc<reqwest::Client>,
     db: Arc<DB>,
     cache: Arc<Cache>,
 ) -> Result<SqlQueryOutput, SqlQueryError> {
@@ -190,7 +202,6 @@ pub async fn run_sql_query(
         &db.pool,
         cache,
         clickhouse_ro,
-        http_client,
         project_id,
         validated_query,
         parameters,
@@ -328,7 +339,6 @@ pub async fn route_and_run_query(
     pool: &PgPool,
     cache: Arc<Cache>,
     clickhouse_ro: Arc<ClickhouseReadonlyClient>,
-    http_client: Arc<reqwest::Client>,
     project_id: Uuid,
     query: String,
     parameters: HashMap<String, Value>,
@@ -345,15 +355,7 @@ pub async fn route_and_run_query(
             ch::query(clickhouse_ro, project_id, query, parameters, source).await
         }
         DeploymentMode::HYBRID => {
-            data_plane::query(
-                cache,
-                http_client,
-                deployment_config,
-                project_id,
-                query,
-                parameters,
-            )
-            .await
+            data_plane::query(cache, deployment_config, project_id, query, parameters).await
         }
     }
 }

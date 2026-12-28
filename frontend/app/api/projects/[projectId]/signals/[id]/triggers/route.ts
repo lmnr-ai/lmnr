@@ -40,7 +40,6 @@ export const POST = handlerWithAudit<{ projectId: string; id: string }>(
       signalId,
       conditions: body.conditions,
       filters: body.filters ?? [],
-      mode: body.mode ?? 0,
     });
 
     if (!result) {
@@ -64,7 +63,6 @@ export const PUT = handlerWithAudit<{ projectId: string; id: string }>(
       triggerId: body.triggerId,
       conditions: body.conditions,
       filters: body.filters ?? [],
-      mode: body.mode,
     });
 
     if (!result) {

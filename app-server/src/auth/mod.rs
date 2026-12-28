@@ -3,7 +3,6 @@
 //! credentials a surface accepts and how a failure is answered. Handlers get the caller from
 //! [`Auth`] / [`CallerAuth`].
 
-use anyhow::Result;
 use sqlx::PgPool;
 use std::sync::Arc;
 
@@ -13,7 +12,6 @@ use actix_web::web;
 use actix_web::{HttpMessage, HttpRequest};
 use actix_web_httpauth::extractors::AuthenticationError;
 use actix_web_httpauth::extractors::bearer::{BearerAuth, Config};
-use tonic::Status;
 use uuid::Uuid;
 
 use crate::api::utils::get_api_key_from_raw_value;
@@ -23,6 +21,7 @@ use crate::db::DB;
 pub mod cli_user;
 pub mod context;
 mod extract;
+pub mod grpc;
 pub mod mcp_oauth;
 
 pub use context::{AuthContext, AuthorizedProject, Credential, CredentialKind};
@@ -179,37 +178,4 @@ pub async fn project_ingestion_validator(
     credentials: BearerAuth,
 ) -> Result<ServiceRequest, (Error, ServiceRequest)> {
     validate_project_api_key(req, credentials, Surface::Ingest).await
-}
-
-/// Authenticates gRPC trace and log ingestion, which accepts ingest-only keys.
-pub async fn authenticate_request(
-    metadata: &tonic::metadata::MetadataMap,
-    pool: &PgPool,
-    cache: Arc<Cache>,
-) -> anyhow::Result<AuthContext> {
-    let token = extract_bearer_token(metadata)?;
-    let verifiers = Verifiers {
-        pool,
-        cache,
-        jwks: None,
-        mcp_oauth: None,
-    };
-    Ok(authenticate(&token, Surface::Ingest, &verifiers).await?)
-}
-
-fn extract_bearer_token(metadata: &tonic::metadata::MetadataMap) -> anyhow::Result<String> {
-    // Default OpenTelemetry gRPC exporter uses `"authorization"` with lowercase `a`,
-    // but users may use `"Authorization"` with uppercase `A` in custom exporters.
-    let header = metadata
-        .get("authorization")
-        .or(metadata.get("Authorization"));
-    if let Some(auth_header) = header {
-        let auth_str = auth_header
-            .to_str()
-            .map_err(|_| Status::unauthenticated("Invalid token"))?;
-        if auth_str.starts_with("Bearer ") {
-            return Ok(auth_str.trim_start_matches("Bearer ").to_string());
-        }
-    }
-    Err(anyhow::anyhow!("No bearer token found"))
 }

@@ -18,12 +18,12 @@ pub mod service;
 pub mod signal_events;
 pub mod spans;
 pub mod spans_large_io;
-pub mod system_prompt_versions;
 pub mod trace_tags;
 pub mod traces;
 pub mod traces_agg;
 pub mod traces_static;
 pub mod trajectory_content;
+pub mod user_template_versions;
 pub mod utils;
 
 pub use data_plane::DataPlaneBatch;

@@ -2,6 +2,7 @@ import { type Metadata } from "next";
 import { redirect } from "next/navigation";
 
 import { resolveClusterForEvent } from "@/lib/actions/clusters/resolve-for-event";
+import { requireProjectAccess } from "@/lib/authorization";
 
 export const metadata: Metadata = {
   title: "Events",
@@ -12,6 +13,7 @@ export default async function SignalPage(props: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const [{ projectId, signalId }, searchParams] = await Promise.all([props.params, props.searchParams]);
+  await requireProjectAccess(projectId);
 
   const first = (key: string) => {
     const value = searchParams[key];

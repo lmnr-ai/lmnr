@@ -10,6 +10,7 @@ import { useFilterUrlValue } from "@/components/ui/infinite-datatable/ui/datatab
 
 import { defaultColumnOrder } from "./columns";
 import { DEFAULT_PAST_HOURS, FETCH_SIZE } from "./constants";
+import AuditLogRestrictedTable from "./restricted-table";
 import { AuditLogTableContents } from "./table-contents";
 import { AuditLogTableControls } from "./table-controls";
 
@@ -57,13 +58,17 @@ function AuditLogContent({ workspaceId }: { workspaceId: string }) {
 interface AuditLogProps {
   workspaceId: string;
   available: boolean;
+  // Role gate; `available` is the plan gate.
+  canView: boolean;
 }
 
-export default function AuditLog({ workspaceId, available }: AuditLogProps) {
+export default function AuditLog({ workspaceId, available, canView }: AuditLogProps) {
   return (
     <>
       <SettingsSectionHeader title="Audit log" description={DESCRIPTION} />
-      {available ? (
+      {!canView ? (
+        <AuditLogRestrictedTable />
+      ) : available ? (
         <InfiniteDataTableProvider
           defaults={{ columnOrder: defaultColumnOrder }}
           uniqueKey="eventId"

@@ -14,9 +14,7 @@ import { TraceViewSidePanel } from "@/components/traces/trace-view";
 import { navigateTracePanel } from "@/components/traces/trace-view/trace-panel-url";
 import { columns, defaultTracesColumnOrder } from "@/components/traces/traces-table/columns";
 import { InfiniteDataTableProvider } from "@/components/ui/infinite-datatable/model/table-store";
-import { useFeatureFlags } from "@/contexts/feature-flags-context";
 import { type Filter } from "@/lib/actions/common/filters";
-import { Feature } from "@/lib/features/features";
 import { useToast } from "@/lib/hooks/use-toast";
 
 const CreateSignalJobContent = () => {
@@ -25,12 +23,10 @@ const CreateSignalJobContent = () => {
   const { toast } = useToast();
 
   const signal = useSignalStoreContext((state) => state.signal);
-  const featureFlags = useFeatureFlags();
 
   const [isCreating, setIsCreating] = useState(false);
   const [confirmDialogOpen, setConfirmDialogOpen] = useState(false);
   const [pendingJob, setPendingJob] = useState<PendingJobState | null>(null);
-  const [jobMode, setJobMode] = useState(featureFlags[Feature.BATCH_SIGNALS] ? 0 : 1);
   const [searchValue, setSearchValue] = useState<{ filters: Filter[]; search: string }>({
     filters: [],
     search: "",
@@ -80,7 +76,6 @@ const CreateSignalJobContent = () => {
           endDate: dateRange.endDate,
           traceIds,
           tracesCount: count,
-          mode: jobMode,
         }),
       });
 
@@ -104,7 +99,7 @@ const CreateSignalJobContent = () => {
     } finally {
       setIsCreating(false);
     }
-  }, [pendingJob, projectId, signal.id, signal.name, searchValue, dateRange, jobMode, router, toast]);
+  }, [pendingJob, projectId, signal.id, signal.name, searchValue, dateRange, router, toast]);
 
   return (
     <>
@@ -116,8 +111,6 @@ const CreateSignalJobContent = () => {
         traceCount={
           pendingJob ? (pendingJob.selectionMode === "all" ? pendingJob.traceCount : pendingJob.selectedCount) : 0
         }
-        mode={jobMode}
-        onModeChange={setJobMode}
       />
       <div className="flex gap-2 px-4 pt-2 pb-4">
         <p className="text-sm text-muted-foreground">

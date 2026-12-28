@@ -72,11 +72,7 @@ pub async fn create_span(
 
     let rabbitmq_span_message = RabbitMqSpanMessage {
         span,
-        pre_processed: false,
-        input_dedup: None,
-        output_dedup: None,
-        tool_dedup: None,
-        agent_prompt: None,
+        ..Default::default()
     };
     let mq_message = serde_json::to_vec(&vec![rabbitmq_span_message]).unwrap();
 
@@ -112,7 +108,7 @@ pub async fn create_span(
 #[serde(rename_all = "camelCase")]
 pub struct SearchSpansRequest {
     #[serde(default)]
-    pub trace_ids: Option<Vec<String>>,
+    pub trace_ids: Option<Vec<Uuid>>,
     pub search_query: String,
     pub start_time: Option<DateTime<Utc>>,
     pub end_time: Option<DateTime<Utc>>,

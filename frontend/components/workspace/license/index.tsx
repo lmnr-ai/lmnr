@@ -8,7 +8,7 @@ import { type LicenseStatus } from "@/lib/license/types";
 interface WorkspaceLicenseProps {
   license: LicenseStatus;
   workspaceId: string;
-  isOwner: boolean;
+  canManage: boolean;
 }
 
 const invalidKeyNote = (license: LicenseStatus): string | null => {
@@ -21,19 +21,19 @@ const invalidKeyNote = (license: LicenseStatus): string | null => {
   return null;
 };
 
-const keyFormBlocker = (license: LicenseStatus, isOwner: boolean): string | null => {
+const keyFormBlocker = (license: LicenseStatus, canManage: boolean): string | null => {
   if (license.licenseSource === "env") {
     return "This license is set by the LMNR_LICENSE_KEY environment variable. Update the variable to change it.";
   }
-  if (!isOwner) {
-    return "Only workspace owners can add or replace the license key.";
+  if (!canManage) {
+    return "Only workspace owners and admins can add or replace the license key.";
   }
   return null;
 };
 
-export default function WorkspaceLicense({ license, workspaceId, isOwner }: WorkspaceLicenseProps) {
+export default function WorkspaceLicense({ license, workspaceId, canManage }: WorkspaceLicenseProps) {
   const note = invalidKeyNote(license);
-  const blocker = keyFormBlocker(license, isOwner);
+  const blocker = keyFormBlocker(license, canManage);
 
   return (
     <>

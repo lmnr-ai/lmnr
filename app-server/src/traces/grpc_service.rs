@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::{
-    auth::authenticate_request,
+    auth::grpc::project_api_key,
     cache::Cache,
     db::DB,
     features::{Feature, is_feature_enabled},
@@ -53,12 +53,7 @@ impl TraceService for ProcessTracesService {
         &self,
         request: Request<ExportTraceServiceRequest>,
     ) -> Result<Response<ExportTraceServiceResponse>, Status> {
-        let project_id =
-            authenticate_request(request.metadata(), &self.db.pool, self.cache.clone())
-                .await
-                .ok()
-                .and_then(|caller| caller.key_project())
-                .ok_or_else(|| Status::unauthenticated("Failed to authenticate request"))?;
+        let project_id = project_api_key(request.extensions())?.project_id;
         let request = request.into_inner();
 
         // Per-project ingestion rate limit, shared with the HTTP /v1/traces

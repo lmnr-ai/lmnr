@@ -2,28 +2,22 @@ import { ArrowRight } from "lucide-react";
 import { memo } from "react";
 
 import { CollapsedTextWithMore } from "@/components/traces/trace-view/transcript/collapsed-text-with-more";
-import { cn, formatTimestampWithSeconds } from "@/lib/utils.ts";
+import { cn } from "@/lib/utils.ts";
 
 interface InputItemProps {
   text: string | null;
   isLoading: boolean;
-  inGroup?: boolean;
   className?: string;
-  startTime?: string;
 }
 
-function InputItemInner({ text, inGroup, className, startTime }: InputItemProps) {
+function InputItemInner({ text, className }: InputItemProps) {
   if (!text) return null;
 
   return (
     <div className="flex">
       <div
         className={cn(
-          "flex flex-col flex-1 min-w-0 py-2 pr-2 border-l-4 border-l-transparent gap-1 bg-blue-400/5",
-          {
-            "bg-transparent": inGroup,
-          },
-          "pl-1",
+          "flex flex-col flex-1 min-w-0 py-2 pl-1 pr-2 border-l-4 border-l-transparent gap-1 bg-blue-400/5",
           className
         )}
       >
@@ -32,11 +26,6 @@ function InputItemInner({ text, inGroup, className, startTime }: InputItemProps)
             <ArrowRight size={14} className="text-white" />
           </div>
           <span className="font-medium text-sm whitespace-nowrap shrink-0">Input</span>
-          {startTime && (
-            <time dateTime={startTime} className="ml-auto shrink-0 text-xs text-muted-foreground">
-              {formatTimestampWithSeconds(startTime)}
-            </time>
-          )}
         </div>
         <div className="pl-7">
           <CollapsedTextWithMore text={text} lineHeight={17} />

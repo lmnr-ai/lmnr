@@ -10,6 +10,9 @@ import { swrFetcher } from "@/lib/api/fetch-api";
 
 import LimitRow from "./limit-row";
 
+export const LIMITS_DESCRIPTION =
+  "When a limit is reached, new data ingestion or signal usage will be rejected until the next billing cycle.";
+
 interface LimitsSettingsProps {
   workspaceId: string;
   tierIncludedDataGB: number;
@@ -39,11 +42,7 @@ export default function LimitsSettings({
 
   return (
     <SettingsSection>
-      <SettingsSectionHeader
-        size="sm"
-        title="Hard limits"
-        description="When a limit is reached, new data ingestion or signal usage will be rejected until the next billing cycle."
-      />
+      <SettingsSectionHeader size="sm" title="Hard limits" description={LIMITS_DESCRIPTION} />
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <LimitRow
           workspaceId={workspaceId}

@@ -63,7 +63,6 @@ export const enrichSpansWithPending = (existingSpans: TraceViewSpan[]): TraceVie
           startTime: new Date(span.startTime).toISOString(),
           endTime: new Date(span.endTime).toISOString(),
           attributes: {},
-          events: [],
           inputCost: 0,
           outputCost: 0,
           totalCost: 0,
@@ -74,7 +73,6 @@ export const enrichSpansWithPending = (existingSpans: TraceViewSpan[]): TraceVie
           reasoningTokens: 0,
           traceId: span.traceId,
           spanType: SpanType.DEFAULT,
-          path: "",
           pending: true,
           status: span.status,
           collapsed: false,
@@ -216,8 +214,6 @@ export const onRealtimeUpdateSpans =
           totalCost,
           model,
           collapsed: newSpans[index].collapsed || false,
-          events: [],
-          path: "",
         };
       } else {
         newSpans.push({
@@ -232,8 +228,6 @@ export const onRealtimeUpdateSpans =
           totalCost,
           model,
           collapsed: false,
-          events: [],
-          path: "",
         });
       }
 

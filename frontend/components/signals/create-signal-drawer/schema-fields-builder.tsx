@@ -1,12 +1,15 @@
 "use client";
 
-import { Info } from "lucide-react";
+import { ChevronDown, Info } from "lucide-react";
+import { Fragment } from "react";
 import { useFieldArray, useFormContext } from "react-hook-form";
 
+import { newSchemaField } from "@/components/signals/utils";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 
+import FieldTypeMenu from "./field-type-menu";
 import SchemaFieldRow from "./schema-field-row";
 import { type ManageSignalForm } from "./types";
 
@@ -18,9 +21,9 @@ export default function SchemaFieldsBuilder() {
   });
 
   return (
-    <div className="grid gap-2">
-      <div className="flex items-center justify-between">
-        <TooltipProvider delayDuration={200}>
+    <TooltipProvider delayDuration={200}>
+      <div className="grid gap-2">
+        <div className="flex items-center justify-between">
           <div className="flex items-center gap-1.5">
             <Label className="text-sm font-medium">Output Schema</Label>
             <Tooltip>
@@ -32,32 +35,31 @@ export default function SchemaFieldsBuilder() {
               </TooltipContent>
             </Tooltip>
           </div>
-        </TooltipProvider>
-        <Button
-          type="button"
-          icon="plus"
-          variant="outline"
-          onClick={() => append({ name: "", description: "", type: "string" })}
-        >
-          Add Field
-        </Button>
-      </div>
-      <div className="space-y-2 ring-1 ring-border rounded-md p-3 bg-muted/30">
-        <div className="flex gap-2 text-xs text-muted-foreground font-medium mb-1">
-          <span className="w-32">Name</span>
-          <span className="w-34">Type</span>
-          <span className="flex-1">Description</span>
-          <span className="w-9" />
+          <FieldTypeMenu
+            align="end"
+            onSelect={(type) => append(newSchemaField(type))}
+            trigger={
+              <Button type="button" variant="outline" className="gap-1">
+                Add Field
+                <ChevronDown className="size-4 opacity-60" />
+              </Button>
+            }
+          />
         </div>
-        {fields.length === 0 && (
-          <div className="text-sm text-muted-foreground text-center py-4 border border-dashed rounded-md">
-            No fields defined. Click &quot;Add Field&quot; to add one.
-          </div>
-        )}
-        {fields.map((field, index) => (
-          <SchemaFieldRow key={field.id} index={index} onRemove={() => remove(index)} canRemove={fields.length > 1} />
-        ))}
+        <div className="flex flex-col gap-2 rounded-md p-3 ring-1 ring-border bg-muted/30">
+          {fields.length === 0 && (
+            <div className="text-sm text-muted-foreground text-center py-4 border border-dashed rounded-md">
+              No fields defined. Click &quot;Add Field&quot; to add one.
+            </div>
+          )}
+          {fields.map((field, index) => (
+            <Fragment key={field.id}>
+              {index > 0 && <div role="separator" className="my-2 border-t" />}
+              <SchemaFieldRow index={index} onRemove={() => remove(index)} canRemove={fields.length > 1} />
+            </Fragment>
+          ))}
+        </div>
       </div>
-    </div>
+    </TooltipProvider>
   );
 }

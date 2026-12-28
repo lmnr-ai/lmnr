@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import { dismissAnnouncement, isUnknownAnnouncement } from "@/lib/announcements/server";
 import { OPEN_SOURCE_SLIDE_ID } from "@/lib/announcements/types";
+import { clientErrorMessage } from "@/lib/api/client-error";
 import { handlerNoAudit } from "@/lib/audit";
 import { getServerSession } from "@/lib/auth-session";
 import { Feature, isFeatureEnabled } from "@/lib/features/features";
@@ -39,10 +40,7 @@ export const PUT = handlerNoAudit(
       if (error instanceof z.ZodError) {
         return Response.json({ error: z.prettifyError(error) }, { status: 400 });
       }
-      return Response.json(
-        { error: error instanceof Error ? error.message : "Internal server error" },
-        { status: 500 }
-      );
+      return Response.json({ error: clientErrorMessage(error) }, { status: 500 });
     }
   }
 );

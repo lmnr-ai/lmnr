@@ -163,7 +163,7 @@ export default function PlaygroundPanel({
   return (
     <>
       <div className="flex items-center gap-2 p-4">
-        <LlmSelect className="w-fit" value={{ llmProfileId, llmModel }} onChange={handleModelChange} />
+        <LlmSelect className="w-fit min-w-0" value={{ llmProfileId, llmModel }} onChange={handleModelChange} />
         <ParamsPopover />
         <ToolsSheet />
         <StructuredOutputSheet />

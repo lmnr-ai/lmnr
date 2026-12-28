@@ -13,3 +13,6 @@ allowBuilds:
   "@google/genai": false
   # Only warns about protobufjs version-scheme mismatches.
   protobufjs: false
+
+ignoredOptionalDependencies:
+  - sharp

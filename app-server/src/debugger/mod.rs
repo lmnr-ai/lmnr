@@ -26,7 +26,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::{
@@ -159,7 +159,8 @@ fn resolve_response(row: &DebugCacheSpanRow) -> Option<DebugCacheResponse> {
     };
 
     if let Some(output_val) = output {
-        if let Ok(messages) = serde_json::from_str::<Value>(output_val) {
+        if let Ok(mut messages) = serde_json::from_str::<Value>(output_val) {
+            restore_text_blocks(&mut messages, &row.debug_output_text_blocks);
             return Some(DebugCacheResponse::GenAi {
                 messages,
                 finish_reasons,
@@ -169,6 +170,27 @@ fn resolve_response(row: &DebugCacheSpanRow) -> Option<DebugCacheResponse> {
     }
 
     None
+}
+
+/// Undo the producer's text-block unwrapping (`dedup::messages`) at the stamped
+/// positions. SDKs rebuild a response from the shape they recorded: the
+/// Anthropic one needs a block list, and lmnr-ts JSON-decodes a string, which
+/// breaks on structured output. A stamped message with no `content` had an empty
+/// block next to `tool_calls`, which the producer drops.
+fn restore_text_blocks(messages: &mut Value, positions: &[u32]) {
+    for &pos in positions {
+        let Some(message) = messages
+            .get_mut(pos as usize)
+            .and_then(Value::as_object_mut)
+        else {
+            continue;
+        };
+        let content = message.entry("content").or_insert_with(|| json!(""));
+        if content.is_string() {
+            let text = content.take();
+            *content = json!([{"type": "text", "text": text}]);
+        }
+    }
 }
 
 /// Resolve finish reasons from `gen_ai.response.finish_reasons` (array, preferred)
@@ -249,10 +271,9 @@ fn select_entries(
     let mut total_bytes = 0usize;
 
     for row in rows {
-        if let Ok(input) = serde_json::from_str::<Value>(&row.input)
+        if let Some(hash) = row_input_hash(row)
             && let Some(response) = resolve_response(row)
         {
-            let hash = debug_input_hash(&input);
             if !seen.contains(&hash) {
                 let bytes = serde_json::to_string(&response).map_or(0, |s| s.len());
                 // Span ceiling is a hard stop.
@@ -290,6 +311,18 @@ fn select_entries(
     }
 
     (entries, SelectionOutcome::Exhausted)
+}
+
+/// The replay key of a span's input as the SDK sent it: the producer's stamp
+/// when turn normalisation changed the stored input, else the hash of the
+/// stored input, which is then the input as sent up to key order.
+fn row_input_hash(row: &DebugCacheSpanRow) -> Option<String> {
+    if !row.debug_input_hash.is_empty() {
+        return Some(row.debug_input_hash.clone());
+    }
+    serde_json::from_str::<Value>(&row.input)
+        .ok()
+        .map(|input| debug_input_hash(&input))
 }
 
 /// Page a trace's LLM/CACHED spans in `start_time` ASC order, re-running the pure

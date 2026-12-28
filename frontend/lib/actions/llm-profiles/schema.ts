@@ -167,6 +167,12 @@ export type LlmProfile = LlmProfileConfig & {
   updatedAt: string;
 };
 
+/** What pins one model; either kind blocks removing it from the profile (RESTRICT FKs). */
+export type LlmModelUsage = { signals: number; featureRoutes: number };
+
+/** A settings-list row: the profile plus usage for each model that something pins. */
+export type ListedLlmProfile = LlmProfile & { modelUsage: Record<string, LlmModelUsage> };
+
 /** Human-facing labels for saved profiles; the form collapses each family into one entry with an API-shape select. */
 export const PROVIDER_LABELS: Record<LlmProfileProvider, string> = {
   openai_completions: "OpenAI (Chat Completions)",

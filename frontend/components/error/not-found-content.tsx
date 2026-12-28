@@ -5,7 +5,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 
-import icon from "@/assets/logo/icon.png";
+import icon from "@/assets/logo/icon.svg";
 import { Button } from "@/components/ui/button.tsx";
 
 export default function NotFoundContent() {
@@ -14,7 +14,9 @@ export default function NotFoundContent() {
     <div className="flex flex-col items-center justify-center min-h-screen">
       <div className="flex flex-col max-w-lg items-center justify-center gap-4 text-secondary-foreground">
         <Link href={"/projects"} className="flex h-10 mb-8 items-center justify-center">
-          <Image alt="Laminar icon" className="rounded-lg" src={icon} width={80} />
+          <div className="flex size-20 items-center justify-center rounded-lg bg-[#131316]">
+            <Image alt="Laminar icon" src={icon} width={43} />
+          </div>
         </Link>
         <div className="space-y-2">
           <h1 className="text-6xl font-bold text-center text-foreground">404</h1>

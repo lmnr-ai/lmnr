@@ -11,11 +11,7 @@ export const POST = handlerWithAudit<{ workspaceId: string }>(
       await audit.target(body.newOwnerId, { name: await getUserEmail(body.newOwnerId) });
     }
 
-    await transferOwnership({
-      workspaceId,
-      currentOwnerId: body.currentOwnerId,
-      newOwnerId: body.newOwnerId,
-    });
+    await transferOwnership({ workspaceId, newOwnerId: body.newOwnerId });
 
     return Response.json({ success: true });
   }

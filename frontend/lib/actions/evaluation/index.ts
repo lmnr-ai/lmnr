@@ -23,6 +23,9 @@ import {
 
 import { DEFAULT_SEARCH_MAX_HITS } from "../traces/utils";
 
+/** Ids the evaluation table gives the columns whose SQL the user wrote. */
+const hasCustomColumn = (columns: EvalQueryColumn[]) => columns.some((column) => column.id?.startsWith("custom:"));
+
 const EvalFiltersSchema = z.object({
   filter: z
     .array(z.string())
@@ -190,18 +193,21 @@ export const getEvaluationTrials = async (
   }
 
   // Step 2: Page by Task, then fetch those Tasks' Trials (and the compared run's)
-  const results = await fetchEvalTaskPage((q) => executeQuery({ ...q, projectId }), {
-    evaluationId,
-    columns,
-    traceIds: searchTraceIds,
-    filters: allFilters,
-    limit,
-    offset,
-    sortBy,
-    sortSql,
-    sortDirection,
-    targetId: targetId ?? undefined,
-  });
+  const results = await fetchEvalTaskPage(
+    (q) => executeQuery({ ...q, projectId }, { userSql: hasCustomColumn(columns) }),
+    {
+      evaluationId,
+      columns,
+      traceIds: searchTraceIds,
+      filters: allFilters,
+      limit,
+      offset,
+      sortBy,
+      sortSql,
+      sortDirection,
+      targetId: targetId ?? undefined,
+    }
+  );
 
   return {
     evaluation: evaluation as Evaluation,
@@ -265,7 +271,8 @@ export const getEvaluationStatistics = async (
       query: statsQuery,
       parameters: statsParams,
       projectId,
-    }
+    },
+    { userSql: hasCustomColumn(columns) }
   );
 
   // Mean of Task means: a Task with many Trials counts once.

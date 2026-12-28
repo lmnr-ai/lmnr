@@ -180,8 +180,10 @@ pub async fn update_evaluation_trial(
     trace_id: Option<Uuid>,
 ) -> Result<UpdatedTrialStrings> {
     // Verify the Trial exists and get its trace_id for shared evaluation handling.
-    // We use prewhere id here, so that we hit the bloom_filter skip index on the
-    // project_id, evaluation_id, id BEFORE we execute FINAL
+    // `id` is a sort-key column, so PREWHERE on it is safe under FINAL and
+    // filters rows before the merge. The primary key does the pruning: this
+    // client doesn't send `use_skip_indexes_if_final`, so the bloom filter on
+    // (project_id, evaluation_id, id) is unused here on Cloud.
     let existing_row = clickhouse
         .query(
             "SELECT trace_id FROM evaluation_datapoints FINAL PREWHERE id = ?

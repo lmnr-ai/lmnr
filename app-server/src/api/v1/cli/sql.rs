@@ -41,7 +41,6 @@ pub async fn execute_sql_query(
     db: web::Data<DB>,
     clickhouse_ro: web::Data<Option<Arc<ClickhouseReadonlyClient>>>,
     query_engine: web::Data<Arc<QueryEngine>>,
-    http_client: web::Data<reqwest::Client>,
     cache: web::Data<Cache>,
 ) -> ResponseResult {
     handle_sql_query(
@@ -53,7 +52,6 @@ pub async fn execute_sql_query(
         db,
         clickhouse_ro,
         query_engine,
-        http_client,
         cache,
     )
     .await

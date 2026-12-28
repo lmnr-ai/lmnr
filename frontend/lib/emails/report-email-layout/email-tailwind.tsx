@@ -1,5 +1,5 @@
-import { pixelBasedPreset, Tailwind } from "@react-email/tailwind";
 import type { ReactNode } from "react";
+import { pixelBasedPreset, Tailwind } from "react-email";
 
 // Email HTML cannot depend on app CSS variables, so resolve brand tokens here.
 // Keep these values aligned with the primary ramp in app/globals.css.

@@ -21,8 +21,6 @@ export type Trigger = {
   /** Whether a fired trigger actually runs. Needs the trace's cumulative state. */
   filters: Filter[];
   createdAt?: string;
-  /** 0 = batch, 1 = realtime */
-  mode: number;
 };
 
 export const GetSignalTriggersSchema = z.object({
@@ -45,7 +43,6 @@ export const CreateSignalTriggerSchema = z.object({
   signalId: z.guid(),
   conditions: TriggerConditionsSchema,
   filters: z.array(FilterSchema).default([]),
-  mode: z.number().int().min(0).max(1).default(0),
 });
 
 export const UpdateSignalTriggerSchema = z.object({
@@ -54,7 +51,6 @@ export const UpdateSignalTriggerSchema = z.object({
   triggerId: z.guid(),
   conditions: TriggerConditionsSchema,
   filters: z.array(FilterSchema).default([]),
-  mode: z.number().int().min(0).max(1).optional(),
 });
 
 export const DeleteSignalTriggersSchema = z.object({
@@ -86,7 +82,6 @@ export async function getSignalTriggers(input: z.infer<typeof GetSignalTriggersS
       value: signalTriggers.value,
       filters: signalTriggers.filters,
       createdAt: signalTriggers.createdAt,
-      mode: signalTriggers.mode,
     })
     .from(signalTriggers)
     .where(and(...whereConditions))
@@ -95,7 +90,6 @@ export async function getSignalTriggers(input: z.infer<typeof GetSignalTriggersS
     value: Filter[];
     filters: Filter[];
     createdAt: string;
-    mode: number;
   }[];
 
   return {
@@ -104,13 +98,12 @@ export async function getSignalTriggers(input: z.infer<typeof GetSignalTriggersS
       conditions: row.value,
       filters: row.filters ?? [],
       createdAt: row.createdAt,
-      mode: row.mode,
     })),
   };
 }
 
 export async function createSignalTrigger(input: z.infer<typeof CreateSignalTriggerSchema>) {
-  const { projectId, signalId, conditions, filters, mode } = CreateSignalTriggerSchema.parse(input);
+  const { projectId, signalId, conditions, filters } = CreateSignalTriggerSchema.parse(input);
   await assertProjectHasSignals(projectId);
 
   const result = await db.transaction(async (tx) => {
@@ -129,7 +122,6 @@ export async function createSignalTrigger(input: z.infer<typeof CreateSignalTrig
         signalId,
         value: conditions,
         filters,
-        mode,
       })
       .returning();
 
@@ -147,17 +139,11 @@ export async function createSignalTrigger(input: z.infer<typeof CreateSignalTrig
     conditions: result.value as Filter[],
     filters: (result.filters ?? []) as Filter[],
     createdAt: result.createdAt,
-    mode: result.mode,
   };
 }
 
 export async function updateSignalTrigger(input: z.infer<typeof UpdateSignalTriggerSchema>) {
-  const { projectId, signalId, triggerId, conditions, filters, mode } = UpdateSignalTriggerSchema.parse(input);
-
-  const setValues: Record<string, unknown> = { value: conditions, filters };
-  if (mode !== undefined) {
-    setValues.mode = mode;
-  }
+  const { projectId, signalId, triggerId, conditions, filters } = UpdateSignalTriggerSchema.parse(input);
 
   const result = await db.transaction(async (tx) => {
     const [locked] = await tx
@@ -170,7 +156,7 @@ export async function updateSignalTrigger(input: z.infer<typeof UpdateSignalTrig
 
     const [updated] = await tx
       .update(signalTriggers)
-      .set(setValues)
+      .set({ value: conditions, filters })
       .where(
         and(
           eq(signalTriggers.projectId, projectId),
@@ -196,7 +182,6 @@ export async function updateSignalTrigger(input: z.infer<typeof UpdateSignalTrig
     conditions: result.value as Filter[],
     filters: (result.filters ?? []) as Filter[],
     createdAt: result.createdAt,
-    mode: result.mode,
   };
 }
 

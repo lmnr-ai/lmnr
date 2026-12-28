@@ -1,18 +1,8 @@
-import {
-  Check,
-  ChevronDown,
-  Eye,
-  EyeOff,
-  LayoutTemplate,
-  List,
-  ListTree,
-  type LucideIcon,
-  PencilIcon,
-  Plus,
-} from "lucide-react";
+import { Check, ChevronDown, Eye, EyeOff, LayoutTemplate, PencilIcon, Plus } from "lucide-react";
 import { type MouseEvent, useCallback, useState } from "react";
 
-import { type ViewTab } from "@/components/traces/trace-view/view-toggle";
+import { type TraceViewTab } from "@/components/traces/trace-view/use-trace-view-tab";
+import { viewOptions } from "@/components/traces/trace-view/view-toggle";
 import { Button } from "@/components/ui/button.tsx";
 import { Command, CommandGroup, CommandItem, CommandList, CommandSeparator } from "@/components/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -20,23 +10,18 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { useTemplatePicker } from "@/components/ui/template-renderer/template-picker";
 import { cn } from "@/lib/utils";
 
-const viewOptions: Partial<Record<ViewTab, { icon: LucideIcon; label: string }>> = {
-  tree: { icon: ListTree, label: "Tree" },
-  transcript: { icon: List, label: "Transcript" },
-};
-
 // Shared CommandGroup heading styles use `**:` (grandchild) selectors, but cmdk
 // renders the heading as a direct child — so defaults don't apply. Override here.
 const GROUP_CLASS =
   "[&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1 [&_[cmdk-group-heading]]:text-[0.65rem] [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:uppercase [&_[cmdk-group-heading]]:tracking-wider [&_[cmdk-group-heading]]:text-muted-foreground";
 
 interface TemplateViewToggleProps {
-  tab: ViewTab;
-  onTabChange: (tab: ViewTab) => void;
+  tab: TraceViewTab;
+  onTabChange: (tab: TraceViewTab) => void;
   showContent: boolean;
   onToggleContent: () => void;
-  /** Built-in view tabs listed in the "Default" group (tree/transcript). */
-  viewTabs: ViewTab[];
+  /** Built-in view tabs listed in the "Default" group. */
+  viewTabs: TraceViewTab[];
 }
 
 /** Trace-view variant of `ViewToggle` that folds custom render templates into
@@ -54,13 +39,11 @@ export default function TemplateViewToggle({
 
   const isCustom = tab === "custom";
   const isTreeView = tab === "tree";
-  const current = isCustom
-    ? { icon: LayoutTemplate, label: selectedTemplate?.name ?? "Custom" }
-    : (viewOptions[tab] ?? { icon: List, label: tab });
+  const current = isCustom ? { icon: LayoutTemplate, label: selectedTemplate?.name ?? "Custom" } : viewOptions[tab];
   const CurrentIcon = current.icon;
 
   const handlePickView = useCallback(
-    (next: ViewTab) => {
+    (next: TraceViewTab) => {
       onTabChange(next);
       setOpen(false);
     },

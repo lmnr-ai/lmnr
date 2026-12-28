@@ -1,6 +1,7 @@
 import { z } from "zod/v4";
 
 import { OperatorLabelMap } from "@/components/ui/infinite-datatable/ui/datatable-filter/utils";
+import { applyJsonOperator, parseJsonFilterValue } from "@/lib/actions/common/json-filter";
 import { Operator } from "@/lib/actions/common/operators";
 import { backtickEscape, type QueryParams, type QueryResult } from "@/lib/actions/common/query-builder";
 
@@ -70,14 +71,14 @@ function buildFilterConditions(
 
     // JSON template filter (e.g. metadata)
     if (filterSql.includes("{KEY:")) {
-      const [key, val] = String(filter.value).split("=", 2);
-      if (key && val) {
+      const parsed = parseJsonFilterValue(filter.value);
+      if (parsed) {
         const condition = filterSql
           .replace(/\{KEY:String\}/g, `{${paramKey}_key:String}`)
           .replace(/\{VAL:String\}/g, `{${paramKey}_val:String}`);
-        conditions.push(condition);
-        params[`${paramKey}_key`] = key;
-        params[`${paramKey}_val`] = val;
+        conditions.push(applyJsonOperator(condition, filter.operator));
+        params[`${paramKey}_key`] = parsed.key;
+        params[`${paramKey}_val`] = parsed.value;
       }
       return;
     }

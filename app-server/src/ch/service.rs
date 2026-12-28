@@ -24,15 +24,10 @@ pub struct ClickhouseService {
 }
 
 impl ClickhouseService {
-    pub fn new(
-        clickhouse: clickhouse::Client,
-        pool: PgPool,
-        cache: Arc<Cache>,
-        http_client: reqwest::Client,
-    ) -> Self {
+    pub fn new(clickhouse: clickhouse::Client, pool: PgPool, cache: Arc<Cache>) -> Self {
         Self {
             cloud: CloudClickhouse::new(clickhouse),
-            data_plane: DataPlaneClickhouse::new(http_client, cache.clone()),
+            data_plane: DataPlaneClickhouse::new(cache.clone()),
             pool,
             cache,
         }

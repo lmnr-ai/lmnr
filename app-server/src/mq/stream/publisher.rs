@@ -29,9 +29,9 @@ use rabbitmq_stream_client::{
 };
 use tokio::sync::{Mutex, oneshot};
 
-use super::encoding;
 use super::topology::StreamEnvironment;
 use crate::env;
+use crate::mq::encoding;
 
 /// Application property carrying the partition key. The routing extractor is a
 /// `&'static` fn in the client API, so the key has to travel on the message
@@ -129,7 +129,7 @@ impl StreamPublisher {
     /// `body` is the serialized JSON payload — callers already hold these bytes
     /// for the quorum-queue fallback, so taking them (instead of `&T: Serialize`)
     /// keeps serialization to one pass per payload. The body is zstd-compressed
-    /// here and the record stamped `lmnr.encoding = zstd`; see `encoding.rs`.
+    /// here and the record stamped `lmnr.encoding = zstd`; see `mq/encoding.rs`.
     ///
     /// Returning `Ok` on enqueue alone would be silent data loss: every caller
     /// treats `Ok` as durable and skips the quorum-queue fallback, so a nack or a

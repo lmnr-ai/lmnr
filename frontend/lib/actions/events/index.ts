@@ -24,7 +24,7 @@ export const GetEventsPaginatedSchema = PaginationFiltersSchema.extend({
   search: z.string().optional(),
   // Schema field names rendered as table columns — passed through to the
   // search endpoint to scope the per-field snippet extracts. The client owns
-  // this list (it's derived from `signal.structuredOutput`); piping it via URL
+  // this list (it's derived from `signal.fields`); piping it via URL
   // params avoids an extra Postgres signal lookup on every paged events fetch.
   payloadField: z.array(z.string()).optional(),
 });

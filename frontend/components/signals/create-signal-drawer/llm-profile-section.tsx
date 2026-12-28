@@ -160,10 +160,11 @@ function LlmProfileFields() {
                   <SelectTrigger className="h-8 text-sm">
                     <SelectValue placeholder="Model" />
                   </SelectTrigger>
-                  <SelectContent>
+                  <SelectContent className="max-w-md">
                     {models.map((m) => (
-                      <SelectItem key={m} value={m}>
-                        {m}
+                      // min-w-0 lets the item text shrink, so a long model id truncates instead of clipping.
+                      <SelectItem key={m} value={m} title={m} className="[&>span]:min-w-0">
+                        <span className="block truncate">{m}</span>
                       </SelectItem>
                     ))}
                   </SelectContent>

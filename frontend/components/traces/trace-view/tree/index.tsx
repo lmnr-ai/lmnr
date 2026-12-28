@@ -11,8 +11,8 @@ import {
 } from "@/components/traces/trace-view/use-report-visible-time-range";
 import { Skeleton } from "@/components/ui/skeleton";
 
-import { useBatchedSpanPreviews } from "../transcript/use-batched-span-previews";
 import { SpanCard } from "./span-card";
+import { useSpanPreviews } from "./use-span-previews";
 
 interface TreeProps {
   onSpanSelect: (span?: TraceViewSpan) => void;
@@ -79,7 +79,7 @@ const Tree = ({ onSpanSelect, isShared = false }: TreeProps) => {
 
   // Scroll the matching boundary span into view in response to a click on a
   // subagent block in the condensed timeline. The condensed timeline shares
-  // group ids with the transcript (`group-<boundarySpanId>`), so we strip the
+  // group ids with the trajectory (`group-<boundarySpanId>`), so we strip the
   // prefix to find the boundary span row in the tree.
   useEffect(() => {
     if (!scrollToGroupId || isSpansLoading) return;
@@ -131,17 +131,7 @@ const Tree = ({ onSpanSelect, isShared = false }: TreeProps) => {
     return types;
   }, [treeSpans]);
 
-  const { previews } = useBatchedSpanPreviews(
-    projectId,
-    visibleSpanIds,
-    {
-      id: trace?.id,
-      startTime: trace?.startTime,
-      endTime: trace?.endTime,
-    },
-    { isShared },
-    spanTypes
-  );
+  const previews = useSpanPreviews({ projectId, trace, spanIds: visibleSpanIds, spanTypes, isShared });
 
   if (isSpansLoading) {
     return (

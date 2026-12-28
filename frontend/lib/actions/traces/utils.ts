@@ -3,6 +3,7 @@ import { z } from "zod/v4";
 
 import { OperatorLabelMap } from "@/components/ui/infinite-datatable/ui/datatable-filter/utils.ts";
 import { type Filter } from "@/lib/actions/common/filters";
+import { chJsonKeyValueCondition, chJsonKeyValueParams, parseJsonFilterValue } from "@/lib/actions/common/json-filter";
 import {
   backtickEscape,
   buildColumnFilters,
@@ -74,26 +75,9 @@ const tracesColumnFilterConfig: ColumnFilterConfig = {
     [
       "metadata",
       createCustomFilter(
-        (filter, paramKey) => {
-          const [key, val] = String(filter.value).split("=", 2);
-          if (key && val) {
-            return (
-              `(simpleJSONExtractString(metadata, {${paramKey}_key:String}) = {${paramKey}_val:String}` +
-              ` OR simpleJSONExtractRaw(metadata, {${paramKey}_key:String}) = {${paramKey}_val:String})`
-            );
-          }
-          return "";
-        },
-        (filter, paramKey) => {
-          const [key, val] = String(filter.value).split("=", 2);
-          if (key && val) {
-            return {
-              [`${paramKey}_key`]: key,
-              [`${paramKey}_val`]: `${val}`,
-            };
-          }
-          return {};
-        }
+        (filter, paramKey) =>
+          parseJsonFilterValue(filter.value) ? chJsonKeyValueCondition("metadata", paramKey, filter.operator) : "",
+        (filter, paramKey) => chJsonKeyValueParams(filter.value, paramKey)
       ),
     ],
     ["top_span_type", createStringFilter],

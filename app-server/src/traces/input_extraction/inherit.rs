@@ -113,7 +113,6 @@ mod tests {
             &kind.partition(AGENT, false),
             version,
             &similarity::line_hashes(static_text),
-            None,
         )
         .await
         .unwrap();

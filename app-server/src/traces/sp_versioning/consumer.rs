@@ -12,7 +12,7 @@
 //!
 //! A message that can't resolve yet (cold-start window, mint in progress,
 //! transient error) parks on the delay queue and re-checks on redelivery, up
-//! to `SP_EXTRACTION_MAX_RETRIES` times; on the final delivery a cold-start
+//! to `SP_VERSIONING_MAX_RETRIES` times; on the final delivery a cold-start
 //! message mints best-effort from whatever the window holds instead of
 //! dropping.
 
@@ -28,7 +28,7 @@ use super::{
 };
 use crate::{
     cache::{Cache, CacheTrait},
-    ch::system_prompt_versions::{
+    ch::user_template_versions::{
         SpanVersion, VersionDef, insert_version_def, insert_version_rows,
     },
     env,
@@ -41,12 +41,12 @@ use super::window::SpanRef;
 /// Fallback trigger: total occurrences after which an unlabeled prompt is resolved even though the window never
 /// diversified (a byte-identical prompt never grows the window).
 static OCCURRENCE_THRESHOLD: LazyLock<u64> =
-    LazyLock::new(|| env::static_sp::OCCURRENCE_THRESHOLD.get());
+    LazyLock::new(|| env::user_template::OCCURRENCE_THRESHOLD.get());
 
 static WINDOW_TTL_SECONDS: LazyLock<u64> =
-    LazyLock::new(|| env::static_sp::WINDOW_TTL_SECONDS.get());
-static RETRY_DELAY_MS: LazyLock<u64> = LazyLock::new(|| env::static_sp::RETRY_DELAY_MS.get());
-static MAX_RETRIES: LazyLock<u32> = LazyLock::new(|| env::static_sp::MAX_RETRIES.get());
+    LazyLock::new(|| env::user_template::WINDOW_TTL_SECONDS.get());
+static RETRY_DELAY_MS: LazyLock<u64> = LazyLock::new(|| env::user_template::RETRY_DELAY_MS.get());
+static MAX_RETRIES: LazyLock<u32> = LazyLock::new(|| env::user_template::MAX_RETRIES.get());
 
 /// Cluster size for a window of `available` usable entries.
 ///
@@ -96,16 +96,15 @@ impl MintGate {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SpVersioningMessage {
     pub project_id: Uuid,
-    /// The versioned text: a system prompt or a user template, per the queue's
-    /// [`VersionKind`]. Named for wire compatibility. Empty on slim messages
-    /// (version already known and no mint possible). Only the full algorithm
-    /// needs it — for the window it is `line_hashes` that matters.
+    /// The versioned text, per the queue's [`VersionKind`]. Named for wire
+    /// compatibility. Empty on slim messages (version already known and no
+    /// mint possible). Only the full algorithm needs it — for the window it is
+    /// `line_hashes` that matters.
     pub system_prompt: String,
-    /// First-sentence hash of the system prompt — the agent identity.
+    /// The agent identity (`lmnr.span.agent_hash`).
     pub agent_hash: String,
-    /// Whether the text follows assistant history. Only user templates are
-    /// partitioned by it (see [`VersionKind::partition`]); always false for
-    /// system prompts.
+    /// Whether the text follows assistant history; part of the partition (see
+    /// [`VersionKind::partition`]).
     #[serde(default)]
     pub has_history: bool,
     /// Content hash of the text: the memo key and window entry id.
@@ -138,7 +137,7 @@ pub struct SpVersioningMessage {
     #[serde(default)]
     pub run_full: bool,
     /// Times this message was parked on the delay queue. Bounded by
-    /// `SP_EXTRACTION_MAX_RETRIES`; parked redeliveries don't bump the
+    /// `SP_VERSIONING_MAX_RETRIES`; parked redeliveries don't bump the
     /// window's `seen_count`.
     #[serde(default)]
     pub retry_count: u32,
@@ -206,9 +205,9 @@ impl MessageHandler for SpVersioningHandler {
         }
 
         // Best-effort: a failed insert leaves the spans unlabeled, so once
-        // their memo entry expires the summarizer can't resolve their version
-        // and renders the raw prompt. Requeueing would double-write rows for
-        // the messages that already succeeded.
+        // their memo entry expires readers can't resolve their version.
+        // Requeueing would double-write rows for the messages that already
+        // succeeded.
         if !rows.is_empty()
             && let Err(e) = insert_version_rows(&self.clickhouse, self.kind, &rows).await
         {
@@ -249,11 +248,10 @@ impl SpVersioningHandler {
     }
 
     /// Park the message on the delay queue; the broker dead-letters it back
-    /// into the main exchange after `SP_EXTRACTION_RETRY_DELAY_MS` for a
+    /// into the main exchange after `SP_VERSIONING_RETRY_DELAY_MS` for a
     /// re-check. Past the retry cap — or when the publish fails (e.g. the
     /// in-memory queue has no TTL/dead-lettering) — the message drops and its
-    /// spans stay unlabeled, so the summarizer renders their raw prompt once
-    /// the memo entry expires.
+    /// spans stay unlabeled.
     async fn park(&self, message: &SpVersioningMessage, reason: &str) {
         if message.retry_count >= *MAX_RETRIES {
             log::warn!(
@@ -693,14 +691,6 @@ impl SpVersioningHandler {
             return Ok(());
         }
 
-        // Removal regexes whose verdict is already known, written atomically
-        // with the registration: a single distinct sample (occurrence-threshold
-        // fallback or an exhausted retry budget) has nothing to diff, and the
-        // empty version has no static part to keep — either way nothing is
-        // stripped. Other versions register with NO regex key: generation is
-        // demand-driven (see `static_sp_extraction::worker`).
-        let known_verdict = selected.len() == 1 || intersection.is_empty();
-        let regexes = (self.kind.has_removal_regexes() && known_verdict).then_some(&[][..]);
         versions::register_version(
             &self.cache,
             self.kind,
@@ -708,7 +698,6 @@ impl SpVersioningHandler {
             &partition,
             version_hash,
             intersection,
-            regexes,
         )
         .await?;
 
@@ -804,7 +793,11 @@ mod tests {
     use crate::traces::sp_versioning::kind::Tunables;
 
     const AGENT: &str = "agent001";
-    const KIND: VersionKind = VersionKind::SystemPrompt;
+    const KIND: VersionKind = VersionKind::UserTemplate;
+
+    fn partition() -> String {
+        KIND.partition(AGENT, false)
+    }
 
     fn tunables() -> &'static Tunables {
         KIND.tunables()
@@ -887,7 +880,7 @@ mod tests {
             let message = make_message(project_id, &versioned_prompt(i));
             handler.process_message(&message, &mut rows).await.unwrap();
         }
-        let registry = versions::load_registry(&handler.cache, KIND, project_id, AGENT)
+        let registry = versions::load_registry(&handler.cache, KIND, project_id, &partition())
             .await
             .unwrap();
         assert_eq!(registry.len(), 1, "exactly one version minted");
@@ -928,13 +921,13 @@ mod tests {
         }
 
         assert!(rows.is_empty(), "no version rows before a mint");
-        let registry = versions::load_registry(&handler.cache, KIND, project_id, AGENT)
+        let registry = versions::load_registry(&handler.cache, KIND, project_id, &partition())
             .await
             .unwrap();
         assert!(registry.is_empty(), "no version minted below MIN_WINDOW");
         let win = window::load_window(
             &handler.cache,
-            &window::window_cache_key(KIND, project_id, AGENT),
+            &window::window_cache_key(KIND, project_id, &partition()),
         )
         .await
         .unwrap();
@@ -966,7 +959,8 @@ mod tests {
         assert_eq!(rows[0].version_hash, version_hash);
 
         // The static intersection excludes the dynamic user line.
-        let lines_key = versions::version_lines_cache_key(KIND, project_id, AGENT, &version_hash);
+        let lines_key =
+            versions::version_lines_cache_key(KIND, project_id, &partition(), &version_hash);
         let static_lines = handler
             .cache
             .get::<Vec<u64>>(&lines_key)
@@ -976,15 +970,6 @@ mod tests {
         assert_eq!(
             static_lines,
             similarity::line_hashes("You are a test agent.\nbody line\ntail line")
-        );
-
-        // Regexes stay ABSENT after a multi-sample mint: generation is
-        // demand-driven — the first consumer that needs them publishes an
-        // extraction request.
-        assert!(
-            versions::get_version_regexes(&handler.cache, project_id, AGENT, &version_hash)
-                .await
-                .is_none()
         );
 
         // Redeliver the parked cold-start messages: each now cheap-matches
@@ -1006,7 +991,7 @@ mod tests {
         );
         // Nothing re-parked, no second mint.
         assert!(drain_parked(&mut receiver).await.is_empty());
-        let registry = versions::load_registry(&handler.cache, KIND, project_id, AGENT)
+        let registry = versions::load_registry(&handler.cache, KIND, project_id, &partition())
             .await
             .unwrap();
         assert_eq!(registry.len(), 1);
@@ -1026,7 +1011,7 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].version_hash, version_hash);
         assert_eq!(rows[0].span_id, message.span_refs[0].span_id);
-        let registry = versions::load_registry(&handler.cache, KIND, project_id, AGENT)
+        let registry = versions::load_registry(&handler.cache, KIND, project_id, &partition())
             .await
             .unwrap();
         assert_eq!(registry.len(), 1, "no second mint");
@@ -1036,7 +1021,7 @@ mod tests {
             &handler.cache,
             KIND,
             project_id,
-            AGENT,
+            &partition(),
             &message.full_prompt_hash,
         )
         .await;
@@ -1052,9 +1037,9 @@ mod tests {
         let mut message = make_message(project_id, &versioned_prompt(999));
         versions::memo_set(
             &handler.cache,
-            VersionKind::SystemPrompt,
+            KIND,
             project_id,
-            AGENT,
+            &partition(),
             &message.full_prompt_hash,
             "newer",
         )
@@ -1099,7 +1084,7 @@ mod tests {
                 &handler.cache,
                 KIND,
                 project_id,
-                AGENT,
+                &partition(),
                 &hash,
                 &similarity::line_hashes(&sibling),
                 3600,
@@ -1113,7 +1098,7 @@ mod tests {
             &handler.cache,
             KIND,
             project_id,
-            AGENT,
+            &partition(),
             &probe.full_prompt_hash,
             &probe.line_hashes,
             3600,
@@ -1134,7 +1119,7 @@ mod tests {
             )
             .await
             .unwrap();
-        versions::load_registry(&handler.cache, KIND, project_id, AGENT)
+        versions::load_registry(&handler.cache, KIND, project_id, &partition())
             .await
             .unwrap()
             .len()
@@ -1171,7 +1156,7 @@ mod tests {
             let mut rows = Vec::new();
             handler.process_message(&message, &mut rows).await.unwrap();
         }
-        let registry = versions::load_registry(&handler.cache, KIND, project_id, AGENT)
+        let registry = versions::load_registry(&handler.cache, KIND, project_id, &partition())
             .await
             .unwrap();
         assert_eq!(registry.len(), 1, "cheap-match hits alone never mint");
@@ -1182,7 +1167,7 @@ mod tests {
         let mut rows = Vec::new();
         handler.process_message(&message, &mut rows).await.unwrap();
 
-        let registry = versions::load_registry(&handler.cache, KIND, project_id, AGENT)
+        let registry = versions::load_registry(&handler.cache, KIND, project_id, &partition())
             .await
             .unwrap();
         assert_eq!(registry.len(), 2, "the addition minted a new version");
@@ -1196,15 +1181,20 @@ mod tests {
             &handler.cache,
             KIND,
             project_id,
-            AGENT,
+            &partition(),
             &minted.version_hash,
         )
         .await
         .unwrap();
-        let old_lines =
-            versions::load_version_lines(&handler.cache, KIND, project_id, AGENT, &version_hash)
-                .await
-                .unwrap();
+        let old_lines = versions::load_version_lines(
+            &handler.cache,
+            KIND,
+            project_id,
+            &partition(),
+            &version_hash,
+        )
+        .await
+        .unwrap();
         assert!(similarity::is_strict_superset(&grown_lines, &old_lines));
     }
 
@@ -1223,7 +1213,7 @@ mod tests {
         // No window touched.
         let win = window::load_window(
             &handler.cache,
-            &window::window_cache_key(KIND, project_id, AGENT),
+            &window::window_cache_key(KIND, project_id, &partition()),
         )
         .await
         .unwrap();
@@ -1239,7 +1229,7 @@ mod tests {
             &handler.cache,
             KIND,
             project_id,
-            AGENT,
+            &partition(),
             &message.full_prompt_hash,
             "racedversion",
         )
@@ -1268,7 +1258,7 @@ mod tests {
             last_rows = rows;
         }
 
-        let registry = versions::load_registry(&handler.cache, KIND, project_id, AGENT)
+        let registry = versions::load_registry(&handler.cache, KIND, project_id, &partition())
             .await
             .unwrap();
         // The mixed old+new intersection mints once the cluster stabilizes;
@@ -1296,18 +1286,11 @@ mod tests {
             all_rows.extend(rows);
         }
 
-        let registry = versions::load_registry(&handler.cache, KIND, project_id, AGENT)
+        let registry = versions::load_registry(&handler.cache, KIND, project_id, &partition())
             .await
             .unwrap();
         assert_eq!(registry.len(), 1, "fully-static version minted");
         let version_hash = &registry[0].version_hash;
-        // Empty regex list written at registration (nothing to strip) — the
-        // verdict is final, no demand-driven generation will ever fire.
-        let regexes =
-            versions::get_version_regexes(&handler.cache, project_id, AGENT, version_hash)
-                .await
-                .unwrap();
-        assert!(regexes.is_empty());
         // The triggering message got its row; earlier occurrences parked
         // (dropped here — no delay receiver) and would resolve via the memo.
         assert_eq!(all_rows.len(), 1);
@@ -1316,7 +1299,7 @@ mod tests {
             &handler.cache,
             KIND,
             project_id,
-            AGENT,
+            &partition(),
             &similarity::full_prompt_hash(prompt),
         )
         .await;
@@ -1340,12 +1323,12 @@ mod tests {
                 .await
                 .unwrap();
         }
-        let registry = versions::load_registry(&handler.cache, KIND, project_id, AGENT)
+        let registry = versions::load_registry(&handler.cache, KIND, project_id, &partition())
             .await
             .unwrap();
         assert_eq!(registry.len(), 1);
         let version_hash = registry[0].version_hash.clone();
-        let window_key = window::window_cache_key(KIND, project_id, AGENT);
+        let window_key = window::window_cache_key(KIND, project_id, &partition());
         let win = window::load_window(&handler.cache, &window_key)
             .await
             .unwrap();
@@ -1355,10 +1338,9 @@ mod tests {
         // the window (24h sliding) intact.
         let full_hash = similarity::full_prompt_hash(prompt);
         for key in [
-            versions::versions_cache_key(KIND, project_id, AGENT),
-            versions::version_lines_cache_key(KIND, project_id, AGENT, &version_hash),
-            versions::version_regex_cache_key(project_id, AGENT, &version_hash),
-            versions::memo_cache_key(KIND, project_id, AGENT, &full_hash),
+            versions::versions_cache_key(KIND, project_id, &partition()),
+            versions::version_lines_cache_key(KIND, project_id, &partition(), &version_hash),
+            versions::memo_cache_key(KIND, project_id, &partition(), &full_hash),
         ] {
             handler.cache.remove(&key).await.unwrap();
         }
@@ -1371,19 +1353,25 @@ mod tests {
 
         assert_eq!(rows.len(), 1, "the first post-expiry message gets its row");
         assert_eq!(rows[0].version_hash, version_hash);
-        let registry = versions::load_registry(&handler.cache, KIND, project_id, AGENT)
+        let registry = versions::load_registry(&handler.cache, KIND, project_id, &partition())
             .await
             .unwrap();
         assert_eq!(registry.len(), 1, "same version re-registered");
         assert_eq!(registry[0].version_hash, version_hash);
         assert!(
-            versions::load_version_lines(&handler.cache, KIND, project_id, AGENT, &version_hash)
-                .await
-                .is_some(),
+            versions::load_version_lines(
+                &handler.cache,
+                KIND,
+                project_id,
+                &partition(),
+                &version_hash
+            )
+            .await
+            .is_some(),
             "line set restored so the cheap match resolves inline again"
         );
         assert_eq!(
-            versions::memo_get(&handler.cache, KIND, project_id, AGENT, &full_hash)
+            versions::memo_get(&handler.cache, KIND, project_id, &partition(), &full_hash)
                 .await
                 .as_deref(),
             Some(version_hash.as_str())
@@ -1399,7 +1387,8 @@ mod tests {
         let project_id = Uuid::new_v4();
         let (_, version_hash) = mint_first_version(&handler, project_id).await;
 
-        let lines_key = versions::version_lines_cache_key(KIND, project_id, AGENT, &version_hash);
+        let lines_key =
+            versions::version_lines_cache_key(KIND, project_id, &partition(), &version_hash);
         handler.cache.remove(&lines_key).await.unwrap();
 
         let mut rows = Vec::new();
@@ -1408,14 +1397,20 @@ mod tests {
 
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].version_hash, version_hash);
-        let registry = versions::load_registry(&handler.cache, KIND, project_id, AGENT)
+        let registry = versions::load_registry(&handler.cache, KIND, project_id, &partition())
             .await
             .unwrap();
         assert_eq!(registry.len(), 1, "no duplicate mint");
         assert!(
-            versions::load_version_lines(&handler.cache, KIND, project_id, AGENT, &version_hash)
-                .await
-                .is_some()
+            versions::load_version_lines(
+                &handler.cache,
+                KIND,
+                project_id,
+                &partition(),
+                &version_hash
+            )
+            .await
+            .is_some()
         );
 
         // And the next prompt of the same shape cheap-matches again.
@@ -1425,7 +1420,7 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].version_hash, version_hash);
         assert_eq!(
-            versions::load_registry(&handler.cache, KIND, project_id, AGENT)
+            versions::load_registry(&handler.cache, KIND, project_id, &partition())
                 .await
                 .unwrap()
                 .len(),
@@ -1454,7 +1449,7 @@ mod tests {
         capped.retry_count = *MAX_RETRIES;
         handler.process_message(&capped, &mut rows).await.unwrap();
 
-        let registry = versions::load_registry(&handler.cache, KIND, project_id, AGENT)
+        let registry = versions::load_registry(&handler.cache, KIND, project_id, &partition())
             .await
             .unwrap();
         assert_eq!(registry.len(), 1, "partial-window mint happened");
@@ -1462,8 +1457,12 @@ mod tests {
         assert_eq!(rows[0].version_hash, registry[0].version_hash);
         // The intersection over the partial cluster still strips the dynamic
         // user line.
-        let lines_key =
-            versions::version_lines_cache_key(KIND, project_id, AGENT, &registry[0].version_hash);
+        let lines_key = versions::version_lines_cache_key(
+            KIND,
+            project_id,
+            &partition(),
+            &registry[0].version_hash,
+        );
         let static_lines = handler
             .cache
             .get::<Vec<u64>>(&lines_key)
@@ -1473,17 +1472,6 @@ mod tests {
         assert_eq!(
             static_lines,
             similarity::line_hashes("You are a test agent.\nbody line\ntail line")
-        );
-        // Multi-sample mint: regexes stay absent until demanded.
-        assert!(
-            versions::get_version_regexes(
-                &handler.cache,
-                project_id,
-                AGENT,
-                &registry[0].version_hash
-            )
-            .await
-            .is_none()
         );
         assert!(
             drain_parked(&mut receiver).await.is_empty(),
@@ -1497,23 +1485,18 @@ mod tests {
         let mut receiver = delay_receiver(&handler).await;
         let project_id = Uuid::new_v4();
 
-        // First-ever prompt of an agent, already past its budget: register
-        // with an empty regex list (nothing to diff against).
+        // First-ever prompt of an agent, already past its budget: the whole
+        // prompt is the static part (nothing to diff against).
         let mut message = make_message(project_id, &versioned_prompt(0));
         message.retry_count = *MAX_RETRIES;
         let mut rows = Vec::new();
         handler.process_message(&message, &mut rows).await.unwrap();
 
-        let registry = versions::load_registry(&handler.cache, KIND, project_id, AGENT)
+        let registry = versions::load_registry(&handler.cache, KIND, project_id, &partition())
             .await
             .unwrap();
         assert_eq!(registry.len(), 1);
         let version_hash = &registry[0].version_hash;
-        let regexes =
-            versions::get_version_regexes(&handler.cache, project_id, AGENT, version_hash)
-                .await
-                .unwrap();
-        assert!(regexes.is_empty(), "single sample mints with no regexes");
         assert_eq!(rows.len(), 1);
         assert_eq!(&rows[0].version_hash, version_hash);
         assert!(drain_parked(&mut receiver).await.is_empty());
@@ -1526,7 +1509,7 @@ mod tests {
         let project_id = Uuid::new_v4();
 
         // Another worker is mid-mint for this agent.
-        let lock_key = versions::mint_lock_cache_key(KIND, project_id, AGENT);
+        let lock_key = versions::mint_lock_cache_key(KIND, project_id, &partition());
         assert!(
             handler
                 .cache
@@ -1541,7 +1524,7 @@ mod tests {
         handler.process_message(&message, &mut rows).await.unwrap();
 
         assert!(rows.is_empty());
-        let registry = versions::load_registry(&handler.cache, KIND, project_id, AGENT)
+        let registry = versions::load_registry(&handler.cache, KIND, project_id, &partition())
             .await
             .unwrap();
         assert!(registry.is_empty(), "no mint under the busy lock");
@@ -1566,7 +1549,7 @@ mod tests {
 
         let win = window::load_window(
             &handler.cache,
-            &window::window_cache_key(KIND, project_id, AGENT),
+            &window::window_cache_key(KIND, project_id, &partition()),
         )
         .await
         .unwrap();
@@ -1600,7 +1583,7 @@ mod tests {
                 "cheap match keeps resolving to the old version"
             );
         }
-        let registry = versions::load_registry(&handler.cache, KIND, project_id, AGENT)
+        let registry = versions::load_registry(&handler.cache, KIND, project_id, &partition())
             .await
             .unwrap();
         assert_eq!(registry.len(), 1, "no mint without the probe");
@@ -1612,7 +1595,7 @@ mod tests {
         let mut rows = Vec::new();
         handler.process_message(&message, &mut rows).await.unwrap();
 
-        let registry = versions::load_registry(&handler.cache, KIND, project_id, AGENT)
+        let registry = versions::load_registry(&handler.cache, KIND, project_id, &partition())
             .await
             .unwrap();
         assert_eq!(registry.len(), 2, "addition minted a second version");
@@ -1635,7 +1618,7 @@ mod tests {
         let handler = make_handler();
         let project_id = Uuid::new_v4();
         let (_, version_hash) = mint_first_version(&handler, project_id).await;
-        let window_key = window::window_cache_key(KIND, project_id, AGENT);
+        let window_key = window::window_cache_key(KIND, project_id, &partition());
         let before = window::load_window(&handler.cache, &window_key)
             .await
             .unwrap()
@@ -1659,7 +1642,7 @@ mod tests {
         let lines_key = window::window_lines_cache_key(
             KIND,
             project_id,
-            AGENT,
+            &partition(),
             &win.last().unwrap().full_prompt_hash,
         );
         assert_eq!(
@@ -1678,7 +1661,7 @@ mod tests {
                 &handler.cache,
                 KIND,
                 project_id,
-                AGENT,
+                &partition(),
                 &message.full_prompt_hash
             )
             .await
@@ -1701,7 +1684,7 @@ mod tests {
             handler.process_message(&message, &mut rows).await.unwrap();
         }
 
-        let registry = versions::load_registry(&handler.cache, KIND, project_id, AGENT)
+        let registry = versions::load_registry(&handler.cache, KIND, project_id, &partition())
             .await
             .unwrap();
         assert_eq!(registry.len(), 1);
@@ -1724,27 +1707,21 @@ mod tests {
         assert_eq!(rows[0].version_hash, similarity::empty_version_hash());
     }
 
-    /// A window of texts sharing no line mints the empty version for either
-    /// kind. Only system prompts get the removal-regex verdict alongside it.
-    async fn mint_fully_dynamic(kind: VersionKind) -> (SpVersioningHandler, Uuid, String) {
-        let handler = handler_for(kind);
+    /// A window of texts sharing no line mints the empty version.
+    async fn mint_fully_dynamic() -> (SpVersioningHandler, Uuid, String) {
+        let handler = make_handler();
         let project_id = Uuid::new_v4();
         let mut rows = Vec::new();
-        for i in 0..kind.tunables().min_window {
+        for i in 0..tunables().min_window {
             let text = format!("task number {i}\nwith detail {i}");
             handler
                 .process_message(&make_message(project_id, &text), &mut rows)
                 .await
                 .unwrap();
         }
-        let registry = versions::load_registry(
-            &handler.cache,
-            kind,
-            project_id,
-            &kind.partition(AGENT, false),
-        )
-        .await
-        .unwrap();
+        let registry = versions::load_registry(&handler.cache, KIND, project_id, &partition())
+            .await
+            .unwrap();
         assert_eq!(registry.len(), 1);
         let version_hash = registry[0].version_hash.clone();
         assert_eq!(version_hash, similarity::empty_version_hash());
@@ -1784,33 +1761,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn empty_intersection_mints_the_empty_system_prompt_version() {
-        let (handler, project_id, version_hash) =
-            mint_fully_dynamic(VersionKind::SystemPrompt).await;
-        let regexes =
-            versions::get_version_regexes(&handler.cache, project_id, AGENT, &version_hash)
-                .await
-                .expect("verdict written at mint, so no extraction run is ever demanded");
-        assert!(regexes.is_empty());
-    }
-
-    #[tokio::test]
-    async fn empty_intersection_mints_the_empty_user_template_version() {
-        let (handler, project_id, version_hash) =
-            mint_fully_dynamic(VersionKind::UserTemplate).await;
-        assert!(
-            versions::get_version_regexes(&handler.cache, project_id, AGENT, &version_hash)
-                .await
-                .is_none(),
-            "user templates carry no removal regexes"
-        );
-        assert!(
-            versions::load_registry(&handler.cache, KIND, project_id, AGENT)
-                .await
-                .unwrap()
-                .is_empty(),
-            "the system-prompt registry is untouched"
-        );
+    async fn empty_intersection_mints_the_empty_version() {
+        mint_fully_dynamic().await;
     }
 
     /// First turns and follow-ups of one agent never share a window.
@@ -1841,7 +1793,7 @@ mod tests {
     /// the window its own version mints.
     #[tokio::test]
     async fn a_new_template_is_not_absorbed_by_the_empty_version() {
-        let (handler, project_id, empty) = mint_fully_dynamic(VersionKind::UserTemplate).await;
+        let (handler, project_id, empty) = mint_fully_dynamic().await;
         let kind = VersionKind::UserTemplate;
 
         let scaffolded = |i: usize| format!("<task>\nuser task {i}\n</task>");

@@ -9,6 +9,9 @@
 /// `signals` feature gates.
 pub mod service;
 
+/// A signal's typed output fields, stored and taken by the Signals API. Ungated like `service`.
+pub mod fields;
+
 #[cfg(feature = "signals")]
 pub mod private;
 

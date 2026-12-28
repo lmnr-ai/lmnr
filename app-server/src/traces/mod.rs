@@ -22,7 +22,6 @@ pub mod sampling;
 pub mod sp_versioning;
 pub mod span_attributes;
 pub mod spans;
-pub mod static_sp_extraction;
 pub mod stream_consumer;
 pub mod utils;
 

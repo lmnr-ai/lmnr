@@ -17,7 +17,11 @@ import { acquireBackfillLock } from "@/lib/clickhouse/scripts/backfill-lock";
 //   1. Scale the clustering consumers to 0.
 //   2. Run copy + delta by hand (bodies below; one INSERT per large project if
 //      the session times out).
-//   3. EXCHANGE TABLES signal_event_clusters AND signal_event_clusters_v2;
+//   3. Add every ADDED_COLUMNS entry the live table already has to
+//      signal_event_clusters_v2 (ALTER TABLE ... ADD COLUMN IF NOT EXISTS, same
+//      type), then EXCHANGE TABLES signal_event_clusters AND
+//      signal_event_clusters_v2; the script's own swap does this in
+//      carryAddedColumns.
 //   4. Deploy the new app-server, then scale the consumers back up. The next
 //      frontend boot runs delta2 (nothing to copy on a quiet table) and renames
 //      the old table to old_unpartitioned_signal_event_clusters.
@@ -97,12 +101,33 @@ const tableExists = async (table: string): Promise<boolean> => {
   return Number(value ?? 0) > 0;
 };
 
-const hasIsDeleted = async (table: string): Promise<boolean> => {
+const hasColumn = async (table: string, column: string): Promise<boolean> => {
   const value = await scalar(
     `SELECT count() AS c FROM system.columns
-     WHERE database = currentDatabase() AND table = '${table}' AND name = 'is_deleted'`
+     WHERE database = currentDatabase() AND table = '${table}' AND name = '${column}'`
   );
   return Number(value ?? 0) > 0;
+};
+
+const hasIsDeleted = (table: string): Promise<boolean> => hasColumn(table, "is_deleted");
+
+// Columns later migrations add to the live table only. Boot applies every
+// migration before this rebuild, so on an install that has not swapped yet they
+// land on the table being replaced; NEXT gets them before the swap. Appended
+// last, the order they take on a table that swapped first (rows map by position).
+// Not copied: the app-server writes them only after the swap.
+const ADDED_COLUMNS: { name: string; type: string }[] = [
+  // Migration 93.
+  { name: "definition", type: "String DEFAULT ''" },
+];
+
+const carryAddedColumns = async (): Promise<void> => {
+  for (const { name, type } of ADDED_COLUMNS) {
+    if ((await hasColumn(LIVE, name)) && !(await hasColumn(NEXT, name))) {
+      await ch().command({ query: `ALTER TABLE ${NEXT} ADD COLUMN IF NOT EXISTS ${name} ${type}` });
+      console.log(`${LOG} added ${name} to ${NEXT}`);
+    }
+  }
 };
 
 // DateTime64(9) as ClickHouse prints it, e.g. `2026-10-02 12:00:00.123456789`.
@@ -321,6 +346,7 @@ const runRebuild = async (status: RebuildStatus | null, lostLease: () => boolean
   if (lateTombstoned === null) return { state: "surrendered" };
   if (lateTombstoned > 0) console.log(`${LOG} tombstoned ${lateTombstoned} clusters deleted since the delta`);
   if (lostLease()) return { state: "surrendered" };
+  await carryAddedColumns();
   await ch().command({ query: `EXCHANGE TABLES ${LIVE} AND ${NEXT}` });
   console.log(`${LOG} swapped; restart the app-server to start clustering on the new table`);
   const swapStop = await persist("swap");

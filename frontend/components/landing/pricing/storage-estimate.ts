@@ -21,14 +21,30 @@ const STORAGE_ESTIMATES: readonly StorageEstimate[] = [
   { agentTokens: 1_000_000, storedBytes: 447_826 },
 ];
 
+const LAST_ESTIMATE = STORAGE_ESTIMATES[STORAGE_ESTIMATES.length - 1];
+
+// Linear between samples, clamped at the top. Below the first sample, bytes
+// scale with tokens: short runs have nothing to deduplicate. The pricing page
+// slider only lands on sampled token counts; the article bill calculator derives
+// counts that fall between or below them.
 export function estimatedStoredBytesPerRun(tokensPerRun: number): number {
-  let storedBytes = STORAGE_ESTIMATES[0].storedBytes;
-  for (const estimate of STORAGE_ESTIMATES) {
-    if (tokensPerRun < estimate.agentTokens) break;
-    storedBytes = estimate.storedBytes;
+  const first = STORAGE_ESTIMATES[0];
+  if (tokensPerRun <= first.agentTokens) return (Math.max(0, tokensPerRun) * first.storedBytes) / first.agentTokens;
+  for (let i = 1; i < STORAGE_ESTIMATES.length; i++) {
+    const lo = STORAGE_ESTIMATES[i - 1];
+    const hi = STORAGE_ESTIMATES[i];
+    if (tokensPerRun <= hi.agentTokens) {
+      const t = (tokensPerRun - lo.agentTokens) / (hi.agentTokens - lo.agentTokens);
+      return lo.storedBytes + t * (hi.storedBytes - lo.storedBytes);
+    }
   }
-  return storedBytes;
+  return LAST_ESTIMATE.storedBytes;
 }
+
+/** Token count past which the estimate stops growing (the clamp above), so
+ *  longer runs are underestimated. */
+export const STORAGE_ESTIMATE_FLAT_FROM_TOKENS =
+  STORAGE_ESTIMATES.find((e) => e.storedBytes === LAST_ESTIMATE.storedBytes)?.agentTokens ?? LAST_ESTIMATE.agentTokens;
 
 export function estimateDataGB(runs: number, tokensPerRun: number): number {
   return (runs * estimatedStoredBytesPerRun(tokensPerRun)) / 1_000_000_000;

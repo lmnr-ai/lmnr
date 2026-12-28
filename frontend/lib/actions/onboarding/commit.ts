@@ -16,6 +16,7 @@ import { isFreeTierWorkspace } from "@/lib/actions/usage/utils";
 import { inviteUserToWorkspace } from "@/lib/actions/workspace/invite";
 import { createWorkspace } from "@/lib/actions/workspaces";
 import { getServerSession } from "@/lib/auth-session";
+import { isProjectInWorkspace } from "@/lib/authorization";
 import { db } from "@/lib/db/drizzle";
 import { membersOfWorkspaces } from "@/lib/db/migrations/schema";
 
@@ -30,13 +31,17 @@ export const CommitOnboardingSchema = OnboardingPendingSchema.extend({
   plan: z.enum(["trial", "free"]),
 });
 
+const OnboardingIdsSchema = z.object({ workspaceId: z.guid(), projectId: z.guid() });
+
+// The ids count only once checked: the user is a member of the workspace, and the project is in it.
 const isOwnOnboarding = async (state: OnboardingState | null, userId: string): Promise<boolean> => {
   if (state?.userId !== userId) return false;
+  if (!OnboardingIdsSchema.safeParse(state).success) return false;
   const membership = await db.query.membersOfWorkspaces.findFirst({
     where: and(eq(membersOfWorkspaces.workspaceId, state.workspaceId), eq(membersOfWorkspaces.userId, userId)),
     columns: { id: true },
   });
-  return !!membership;
+  return !!membership && (await isProjectInWorkspace(state.projectId, state.workspaceId));
 };
 
 // Creates the workspace and project after the first step. A repeat submit (double click, a second
@@ -141,7 +146,7 @@ export const commitOnboarding = async (
 export const completeOnboardingCheckout = async (sessionId: string): Promise<void> => {
   const session = await getServerSession();
   const state = await getOnboardingState();
-  if (!session?.user || state?.userId !== session.user.id) return;
+  if (!session?.user || !state || !(await isOwnOnboarding(state, session.user.id))) return;
 
   const paid = await confirmCheckoutSession({ sessionId, workspaceId: state.workspaceId });
   if (!paid) return;

@@ -3,7 +3,7 @@ import { useSWRConfig } from "swr";
 
 import { signalVersionsKey } from "@/components/signal/hooks/use-signal-version-markers";
 import { stripBlankSpanNames } from "@/components/signals/trigger-filter-field";
-import { schemaFieldsToJsonSchema } from "@/components/signals/utils";
+import { schemaFieldsToSignalFields } from "@/components/signals/utils";
 import { type useToast } from "@/lib/hooks/use-toast";
 import { track } from "@/lib/posthog";
 import { readSignalSettings } from "@/lib/signals/settings";
@@ -48,7 +48,6 @@ export default function useSubmitHandler({
           return;
         }
 
-        const structuredOutput = schemaFieldsToJsonSchema(data.schemaFields);
         const isUpdate = !!data.id;
         // Both route fields travel together; an unset pair means "env LLM" for
         // legacy signals (create requires it server-side on self-hosted).
@@ -56,7 +55,7 @@ export default function useSubmitHandler({
         const payload = {
           name: data.name,
           prompt: data.prompt,
-          structuredOutput,
+          fields: schemaFieldsToSignalFields(data.schemaFields),
           sampleRate: data.sampleRate ?? null,
           disabled: data.disabled ?? false,
           ...readSignalSettings(data),
@@ -65,7 +64,6 @@ export default function useSubmitHandler({
             id: trigger.id,
             conditions: stripBlankSpanNames(trigger.conditions),
             filters: trigger.filters,
-            mode: trigger.mode ?? 0,
           })),
         };
 

@@ -35,6 +35,8 @@ export const enumValues = {
   status: ["success", "error"],
   signal_run_status: ["PENDING", "PROCESSING", "COMPLETED", "FAILED", "UNKNOWN"],
   signal_run_mode: ["BATCH", "REALTIME", "UNKNOWN"],
+  signal_run_source: ["REALTIME", "BACKFILL", "API", "SQL_ANALYSIS", "LEGACY_GATEWAY"],
+  trajectory_role: ["system", "user", "assistant", "tool", "tool_definitions", "other"],
 } as const satisfies Record<string, readonly string[]>;
 
 type EnumType = keyof typeof enumValues;
@@ -253,6 +255,47 @@ const tableSchemas: Record<string, TableSchema> = {
       },
     ],
   },
+  trajectories: {
+    description:
+      "The LLM conversation of each trace: every message its LLM calls sent or produced, once each, in the order the model first saw them. Filter by trace_id (= or IN a traces subquery); a start_time range alone reads every LLM span of the project",
+    columns: [
+      { name: "trace_id", type: "UUID", description: "ID of the trace" },
+      {
+        name: "start_time",
+        type: "DateTime64(9, 'UTC')",
+        description: "Start time of the trace's first LLM call",
+      },
+      {
+        name: "trajectory",
+        type: "String",
+        description:
+          "JSON array of messages, each {span_id, is_output, position, role, message}; message is stored as the instrumentation sent it. Assistant turns resent as history are left out",
+      },
+    ],
+  },
+  trajectory_messages: {
+    description:
+      "The same messages as trajectories, one row per message; order a trace's messages by message_index. Filtering on role (= or IN) also skips reading the other messages' content, e.g. large tool results. Filter by trace_id (= or IN a traces subquery)",
+    columns: [
+      { name: "trace_id", type: "UUID", description: "ID of the trace" },
+      {
+        name: "start_time",
+        type: "DateTime64(9, 'UTC')",
+        description: "Start time of the trace's first LLM call",
+      },
+      {
+        name: "message_index",
+        type: "UInt32",
+        description:
+          "Order of the message in the trace's conversation (gaps where resent assistant turns were left out)",
+      },
+      { name: "span_id", type: "UUID", description: "The LLM span the message first appeared in" },
+      { name: "is_output", type: "Bool", description: "Whether the message was that span's output" },
+      { name: "position", type: "UInt32", description: "Index of the message in the span's input or output" },
+      { name: "role", type: "String", description: "Role of the message", enumType: "trajectory_role" },
+      { name: "message", type: "String", description: "The message as the instrumentation sent it (JSON)" },
+    ],
+  },
   dataset_datapoints: {
     description: "Data points in datasets with input data, targets, and metadata",
     columns: [
@@ -384,7 +427,14 @@ const tableSchemas: Record<string, TableSchema> = {
         name: "mode",
         type: "String",
         enumType: "signal_run_mode",
-        description: "Mode of the signal run. 'BATCH' for historical backfill, 'REALTIME' for live triggers",
+        description: "Legacy: 'REALTIME' on every new run, 'BATCH' only on older rows. Use source to tell runs apart",
+      },
+      {
+        name: "source",
+        type: "String",
+        enumType: "signal_run_source",
+        description:
+          "Where the run comes from: 'REALTIME' (a trigger fired on a trace), 'BACKFILL' (a backfill job), 'API' (the Signals API; nil trace_id, and nil signal_id for inline signals), 'SQL_ANALYSIS' (a signal() question in a SQL query; nil signal_id), 'LEGACY_GATEWAY' (a self-hosted instance's call through the signals gateway)",
       },
       { name: "event_id", type: "UUID", description: "Unique identifier for the event" },
       { name: "error_message", type: "String", description: "Error message if the run failed" },
@@ -438,15 +488,16 @@ const tableSchemas: Record<string, TableSchema> = {
   },
   signals: {
     description:
-      "Signal definitions stored in Postgres: prompt, output schema, model, and current version. Join to signal_events, signal_runs, or traces.signal_events on signals.id = signal_id",
+      "Signal definitions stored in Postgres: prompt, output fields, model, and current version. Join to signal_events, signal_runs, or traces.signal_events on signals.id = signal_id",
     columns: [
       { name: "id", type: "UUID", description: "Unique identifier for the signal" },
       { name: "name", type: "String", description: "Signal name, unique per project" },
       { name: "prompt", type: "String", description: "Signal definition prompt" },
       {
-        name: "structured_output_schema",
+        name: "fields",
         type: "String",
-        description: "JSON schema the signal's output conforms to",
+        description:
+          "The signal's output fields, as a JSON list of {name, type, description?, options?}; each event's payload has one key per field",
       },
       { name: "metadata", type: "String", description: "Signal metadata, as a JSON object" },
       {

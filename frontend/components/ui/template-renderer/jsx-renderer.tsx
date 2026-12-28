@@ -57,9 +57,9 @@ const createIframeContent = (templateCode: string, theme: AppTheme, parentOrigin
       "preact": "https://esm.sh/preact@10.19.6",
       "preact/hooks": "https://esm.sh/preact@10.19.6/hooks",
       "@babel/standalone": "https://esm.sh/@babel/standalone@7.23.6",
-      "@twind/core": "https://esm.sh/@twind/core",
-      "@twind/preset-tailwind": "https://esm.sh/@twind/preset-tailwind",
-      "@twind/preset-autoprefix": "https://esm.sh/@twind/preset-autoprefix"
+      "@twind/core": "https://esm.sh/@twind/core@1.1.3",
+      "@twind/preset-tailwind": "https://esm.sh/@twind/preset-tailwind@1.1.4",
+      "@twind/preset-autoprefix": "https://esm.sh/@twind/preset-autoprefix@1.0.7"
     }
   }
   </script>

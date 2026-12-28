@@ -1,4 +1,5 @@
 import { deleteProject, updateProject, UpdateProjectSchema } from "@/lib/actions/project";
+import { clientErrorMessage } from "@/lib/api/client-error";
 import { handlerWithAudit } from "@/lib/audit";
 import { getProjectScope } from "@/lib/audit/labels";
 
@@ -24,7 +25,7 @@ export const POST = handlerWithAudit(
         status: 200,
       });
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : "Internal server error";
+      const errorMessage = clientErrorMessage(error);
       return new Response(
         JSON.stringify({
           error: errorMessage,
@@ -47,25 +48,8 @@ export const DELETE = handlerWithAudit(
     audit.set({ ...scope });
     await audit.target(projectId, { name: scope?.projectName });
 
-    try {
-      await deleteProject({ projectId });
+    await deleteProject({ projectId });
 
-      return new Response(JSON.stringify({ success: true }), {
-        status: 200,
-      });
-    } catch (error) {
-      console.error("Error deleting project", error);
-      const errorMessage = error instanceof Error ? error.message : "Internal server error";
-
-      return new Response(
-        JSON.stringify({
-          error: errorMessage,
-          message: "Failed to delete the project",
-        }),
-        {
-          status: 500,
-        }
-      );
-    }
+    return Response.json({ success: true });
   }
 );

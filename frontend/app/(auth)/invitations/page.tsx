@@ -31,11 +31,10 @@ const verifyToken = (token: string): JwtPayload => {
   }
 };
 
-const handleInvitation = async (action: "accept" | "decline", id: string, workspaceId: string) => {
-  "use server";
-
+// Not a server action itself: the page's two actions call it with the id from the verified token.
+const handleInvitation = async (action: "accept" | "decline", id: string) => {
   if (id) {
-    // Re-derive the actor from the live session here — this server action is the
+    // Re-derive the actor from the live session here — this is the
     // authorization boundary, so don't trust an id bound at render time.
     const session = await getServerSession();
     if (!session?.user) {
@@ -50,6 +49,7 @@ const handleInvitation = async (action: "accept" | "decline", id: string, worksp
     if (!invitation) {
       throw new Error("No invitation found.");
     }
+    const { workspaceId } = invitation;
 
     // The invite link is shareable, so possessing it is NOT consent: only the invited
     // email may act on it. Legacy rows with no stored email can't be enforced.
@@ -157,12 +157,12 @@ export default async function InvitationsPage(props: {
 
   async function acceptInvitation() {
     "use server";
-    return handleInvitation("accept", decoded.id, decoded.workspaceId);
+    return handleInvitation("accept", decoded.id);
   }
 
   async function declineInvitation() {
     "use server";
-    return handleInvitation("decline", decoded.id, decoded.workspaceId);
+    return handleInvitation("decline", decoded.id);
   }
 
   return (

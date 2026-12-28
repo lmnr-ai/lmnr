@@ -33,6 +33,14 @@ No CSS rule matches `[data-icon]` and `buttonVariants` has no `gap`, so an icon+
 
 An `<h1>` styled `text-2xl font-semibold` also gets `tracking-tight`; at that size the default letter spacing reads loose. Settings-style pages should reuse `SettingsSectionHeader` (`components/settings/settings-section.tsx`), which already applies it (Signal settings tabs in `lmnr-private` render through it too).
 
+### `truncate` needs a width that cannot grow to fit the text
+
+A `truncate` child only cuts off when every ancestor up to a fixed width can shrink. Three places silently grow instead, so a long unbroken string (fine-tuned / gateway model ids) widens the whole panel:
+
+- **Radix `ScrollArea`** wraps children in `display: table; min-width: 100%`. Pass `viewportClassName="[&>div]:block!"` (see `manage-profile-sheet.tsx`, `groups-list/index.tsx`).
+- **Auto-layout `<table>` cells** size to content. Put `w-full max-w-0` on the `<td>` that should take the leftover width (LLM profiles table).
+- **Flex items** keep `min-width: auto`. Add `min-w-0` (and `max-w-full` inside `flex-wrap`) on the item, keep icons `shrink-0`, and put the text in a `truncate` span with a `title`. Radix `SelectItem` wraps text in `ItemText`, so give the item `[&>span]:min-w-0` and the text `block truncate`. Cap `SelectContent` / `DropdownMenuSubContent` with `max-w-md`.
+
 ### One component per file
 
 Related components should be in a folder named by the parent component (`my-list/`) and the parent component should follow the index.tsx pattern (`my-list/index.tsx`) and all related components should be in the folder (`my-list/my-list-item.tsx`).
@@ -48,7 +56,7 @@ New tables built on `InfiniteDataTable` MUST follow the split established for tr
 - **`table-contents.tsx`** — `export const XTableContents = memo(function …)`. Owns data fetching (`useInfiniteScroll`, `useRealtime`) and renders `<InfiniteDataTable>`, forwarding `{children}` through to it. This is the component whose re-renders are expensive, so every prop it takes must be memoized upstream and it is wrapped in `memo`.
 - **`table-controls.tsx`** — the toolbar/filter/search/chart JSX (`DataTableFilter`, `AdvancedSearch`, `ViewsToolbar`, `DateRangeFilter`, `RefreshButton`, columns menu, charts). It re-renders freely on filter/search changes; because it's rendered as `children` inside a separate `<div>` in `InfiniteDataTable`, its churn doesn't touch the virtualized rows.
 
-Row/cell memoization lives inside `InfiniteDataTable` (row + cell are `memo`'d with custom comparators) — you get it for free. Your job is only to (a) keep the props you pass into `*TableContents` referentially stable, and (b) keep cell components cheap (see the tooltip rule below). For a heavy custom virtualized list outside the datatable (e.g. the trace-view transcript), apply the same idea: a `memo`'d row component with a hand-written comparator that checks only the fields that row actually reads.
+Row/cell memoization lives inside `InfiniteDataTable` (row + cell are `memo`'d with custom comparators) — you get it for free. Your job is only to (a) keep the props you pass into `*TableContents` referentially stable, and (b) keep cell components cheap (see the tooltip rule below). For a heavy custom virtualized list outside the datatable (e.g. the trajectory view), apply the same idea: a `memo`'d row component with a hand-written comparator that checks only the fields that row actually reads.
 
 ### Tooltips in table cells / hot render paths
 
@@ -149,6 +157,8 @@ try {
 - `ApiError` (`@/lib/api/errors`) → its `status`, not reported to Sentry. Expected failures are thrown from the action as an `ApiError` subclass (`NotFoundError` 404, `AuthorizationError` 401/403, `DashboardError`, `AlertApiError`, …), never matched by message in the route.
 - `ZodError` → 400 with `prettifyError`, not reported (it's the caller's mistake).
 - anything else → 500, captured to Sentry.
+
+**Ids in the body that reference another row** (an alert's `sourceId`, …) are caller input; the route only authorized the path's `projectId`. The action must check that the referenced row belongs to that project before writing it (`NotFoundError` otherwise), and joins that resolve such ids for display must match on `project_id` too, since older rows may predate the check.
 
 ```typescript
 import { apiHandler } from "@/lib/api/api-handler";

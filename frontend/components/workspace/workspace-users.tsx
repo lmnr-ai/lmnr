@@ -1,11 +1,13 @@
 "use client";
 
 import { isEmpty } from "lodash";
+import { ArrowLeftRight } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import useSWR from "swr";
 
+import RoleLocked from "@/components/settings/role-lock";
 import { SettingsSection, SettingsSectionHeader } from "@/components/settings/settings-section";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton.tsx";
@@ -176,6 +178,19 @@ export default function WorkspaceUsers({ invitations, workspace, isOwner, curren
         );
       }
 
+      // Nobody can remove the owner; an admin can't remove another admin.
+      if (user.role !== "owner") {
+        return (
+          <TableCell>
+            <RoleLocked lock={user.role === "admin" ? "owner" : "admin"}>
+              <Button variant="outline" disabled>
+                Remove
+              </Button>
+            </RoleLocked>
+          </TableCell>
+        );
+      }
+
       return <TableCell />;
     },
     [currentUserRole, isCurrentUser, isOwner, openDialog, ssoManaged]
@@ -211,47 +226,52 @@ export default function WorkspaceUsers({ invitations, workspace, isOwner, curren
             title="Workspace members"
             description={`${users.length} member${users.length > 1 ? "s" : ""} in this workspace`}
           />
-          {canManageUsers &&
-            (ssoManaged ? (
-              <TooltipProvider delayDuration={0}>
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <span tabIndex={0}>
-                      <Button icon="plus" variant="outline" disabled>
-                        Invite member
-                      </Button>
-                    </span>
-                  </TooltipTrigger>
-                  <TooltipContent side="bottom" className="p-2">
-                    <p className="text-xs">{SSO_MANAGED_MEMBERSHIP_MESSAGE}</p>
-                  </TooltipContent>
-                </Tooltip>
-              </TooltipProvider>
-            ) : featureFlags[Feature.SUBSCRIPTION] && isFreeTier ? (
-              <TooltipProvider delayDuration={0}>
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <span tabIndex={0}>
-                      <Button icon="plus" variant="outline" disabled>
-                        Invite member
-                      </Button>
-                    </span>
-                  </TooltipTrigger>
-                  <TooltipContent side="bottom" className="flex flex-col gap-1 p-2">
-                    <p className="text-xs">Inviting members is not available on the Free plan.</p>
-                    <Link href={settingsHref("billing")} className="text-xs text-primary-text hover:underline">
-                      Upgrade to invite team members
-                    </Link>
-                  </TooltipContent>
-                </Tooltip>
-              </TooltipProvider>
-            ) : (
-              <AddUserDialog
-                open={dialogState.type === "addUser"}
-                onOpenChange={(open) => (open ? openDialog("addUser") : closeDialog())}
-                workspace={workspace}
-              />
-            ))}
+          {!canManageUsers ? (
+            <RoleLocked lock="admin">
+              <Button icon="plus" variant="outline" disabled>
+                Invite member
+              </Button>
+            </RoleLocked>
+          ) : ssoManaged ? (
+            <TooltipProvider delayDuration={0}>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span tabIndex={0}>
+                    <Button icon="plus" variant="outline" disabled>
+                      Invite member
+                    </Button>
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent side="bottom" className="p-2">
+                  <p className="text-xs">{SSO_MANAGED_MEMBERSHIP_MESSAGE}</p>
+                </TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
+          ) : featureFlags[Feature.SUBSCRIPTION] && isFreeTier ? (
+            <TooltipProvider delayDuration={0}>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span tabIndex={0}>
+                    <Button icon="plus" variant="outline" disabled>
+                      Invite member
+                    </Button>
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent side="bottom" className="flex flex-col gap-1 p-2">
+                  <p className="text-xs">Inviting members is not available on the Free plan.</p>
+                  <Link href={settingsHref("billing")} className="text-xs text-primary-text hover:underline">
+                    Upgrade to invite team members
+                  </Link>
+                </TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
+          ) : (
+            <AddUserDialog
+              open={dialogState.type === "addUser"}
+              onOpenChange={(open) => (open ? openDialog("addUser") : closeDialog())}
+              workspace={workspace}
+            />
+          )}
           {!isOwner && (
             <LeaveWorkspaceDialog
               user={users?.find(isCurrentUser)}
@@ -285,15 +305,26 @@ export default function WorkspaceUsers({ invitations, workspace, isOwner, curren
           </Table>
         </div>
       </SettingsSection>
-      {isOwner && !ssoManaged && (
+      {!ssoManaged && (
         <SettingsSection>
           <div className={"flex items-center justify-end"}>
-            <TransferOwnershipDialog
-              open={dialogState.type === "transferOwnership"}
-              onOpenChange={(open) => (open ? openDialog("transferOwnership", dialogState.targetUser) : closeDialog())}
-              workspace={workspace}
-              workspaceUsers={users.filter((u) => u.role !== "owner" && u.role === "admin")}
-            />
+            {isOwner ? (
+              <TransferOwnershipDialog
+                open={dialogState.type === "transferOwnership"}
+                onOpenChange={(open) =>
+                  open ? openDialog("transferOwnership", dialogState.targetUser) : closeDialog()
+                }
+                workspace={workspace}
+                workspaceUsers={users.filter((u) => u.role !== "owner" && u.role === "admin")}
+              />
+            ) : (
+              <RoleLocked lock="owner" side="top">
+                <Button variant="warningOutline" disabled>
+                  <ArrowLeftRight className="w-4 h-4 mr-2" />
+                  Transfer ownership
+                </Button>
+              </RoleLocked>
+            )}
           </div>
         </SettingsSection>
       )}

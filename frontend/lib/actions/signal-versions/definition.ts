@@ -1,14 +1,14 @@
-export type SignalMode = "batch" | "realtime";
+import { type SignalField } from "@/lib/signals/fields";
 
 /** Live-trace snapshot. Key names must match the Rust `SignalDefinition`. */
 export type SignalDefinition = {
   name: string;
   prompt: string;
-  structuredOutputSchema: Record<string, unknown>;
+  /** Migrations 0143/0144 gave every snapshot `fields`; older ones also hold a `structuredOutputSchema` nothing reads. */
+  fields: SignalField[];
   /** Stored `signal_triggers.value` (Filter[]), not the CLI tagged enum. */
   trigger: unknown[];
   filters: unknown[];
-  mode: SignalMode;
   sampleRate: number | null;
   disabled: boolean;
   /** Both `null` = env-var routing. Cloud signals stay `null`. */
@@ -25,15 +25,12 @@ export type SignalVersion = {
 /** Matches 0109 / CLI create when a signal has no trigger row. */
 const DEFAULT_VERSION_TRIGGER: unknown[] = [{ column: "root_span_finished", operator: "eq", value: "true" }];
 
-const modeFromI16 = (mode: number): SignalMode => (mode === 0 ? "batch" : "realtime");
-
 export const buildSignalDefinition = ({
   name,
   prompt,
-  structuredOutputSchema,
+  fields,
   trigger,
   filters,
-  mode,
   sampleRate,
   disabled,
   llmProfileId,
@@ -41,10 +38,9 @@ export const buildSignalDefinition = ({
 }: {
   name: string;
   prompt: string;
-  structuredOutputSchema: Record<string, unknown>;
+  fields: SignalField[];
   trigger?: unknown;
   filters?: unknown;
-  mode?: number | SignalMode;
   sampleRate?: number | null;
   disabled?: boolean;
   llmProfileId?: string | null;
@@ -52,10 +48,9 @@ export const buildSignalDefinition = ({
 }): SignalDefinition => ({
   name,
   prompt,
-  structuredOutputSchema,
+  fields,
   trigger: Array.isArray(trigger) ? trigger : DEFAULT_VERSION_TRIGGER,
   filters: Array.isArray(filters) ? filters : [],
-  mode: typeof mode === "number" ? modeFromI16(mode) : (mode ?? "realtime"),
   sampleRate: sampleRate ?? null,
   disabled: disabled ?? false,
   llmProfileId: llmProfileId ?? null,
@@ -98,25 +93,17 @@ const sortFilterList = (list: unknown[]): unknown[] => {
   return [...normalized].sort(byCanonicalJson);
 };
 
-// `required` is a set the drawer rebuilds from `properties` — which jsonb
-// stores key-sorted — so its order flips without the schema changing. Missing
-// ops fields compare as their stored-row defaults.
-export const comparable = (definition: SignalDefinition) => {
-  const structuredOutputSchema = { ...definition.structuredOutputSchema };
-  const { required } = structuredOutputSchema;
-  if (Array.isArray(required)) {
-    structuredOutputSchema.required = [...required].sort();
-  }
-  return {
-    name: definition.name ?? "",
-    prompt: definition.prompt,
-    structuredOutputSchema,
-    trigger: sortFilterList(Array.isArray(definition.trigger) ? definition.trigger : []),
-    filters: sortFilterList(Array.isArray(definition.filters) ? definition.filters : []),
-    mode: definition.mode === "batch" ? "batch" : "realtime",
-    sampleRate: definition.sampleRate ?? null,
-    disabled: definition.disabled ?? false,
-    llmProfileId: definition.llmProfileId ?? null,
-    llmModel: definition.llmModel ?? null,
-  };
-};
+// Fields are compared in order: it is the payload's order. Older snapshots also carry the schema
+// compiled from their fields and a `mode` key; both are left out so they compare equal to newer
+// ones. Missing ops fields compare as their stored-row defaults.
+export const comparable = (definition: SignalDefinition) => ({
+  name: definition.name ?? "",
+  prompt: definition.prompt,
+  fields: Array.isArray(definition.fields) ? definition.fields : [],
+  trigger: sortFilterList(Array.isArray(definition.trigger) ? definition.trigger : []),
+  filters: sortFilterList(Array.isArray(definition.filters) ? definition.filters : []),
+  sampleRate: definition.sampleRate ?? null,
+  disabled: definition.disabled ?? false,
+  llmProfileId: definition.llmProfileId ?? null,
+  llmModel: definition.llmModel ?? null,
+});

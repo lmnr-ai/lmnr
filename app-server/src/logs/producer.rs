@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use super::{LOGS_EXCHANGE, LOGS_ROUTING_KEY};
 use crate::{
-    db::utils::span_id_to_uuid,
+    db::utils::otel_id_to_uuid,
     mq::{MessageQueue, MessageQueueTrait, utils::mq_max_payload},
     opentelemetry_proto::opentelemetry::proto::collector::logs::v1::{
         ExportLogsPartialSuccess, ExportLogsServiceRequest, ExportLogsServiceResponse, LogRecord,
@@ -42,21 +42,11 @@ impl Log {
         let observed_time =
             DateTime::from_timestamp_nanos(log_record.observed_time_unix_nano as i64);
 
-        // Convert trace_id (16 bytes) to UUID
-        let trace_id =
-            if log_record.trace_id.is_empty() || log_record.trace_id.iter().all(|&b| b == 0) {
-                None
-            } else {
-                Uuid::from_slice(&log_record.trace_id).ok()
-            };
-
-        // Convert span_id (8 bytes) to UUID (padded)
-        let span_id = if log_record.span_id.len() != 8 || log_record.span_id.iter().all(|&b| b == 0)
-        {
-            None
-        } else {
-            Some(span_id_to_uuid(&log_record.span_id))
-        };
+        // Empty or all zeros: the log was written outside a span. The conversion is the one
+        // spans get, so a log always matches its span.
+        let id = |id: &[u8]| id.iter().any(|&b| b != 0).then(|| otel_id_to_uuid(id));
+        let trace_id = id(&log_record.trace_id);
+        let span_id = id(&log_record.span_id);
 
         // Convert body to JSON using shared converter
         let body = convert_any_value_to_json_value(log_record.body);

@@ -4,6 +4,7 @@ import { Calendar, ExternalLink, Info, Loader2 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
+import RoleLocked from "@/components/settings/role-lock";
 import { SettingsSection, SettingsSectionHeader } from "@/components/settings/settings-section";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -215,9 +216,11 @@ export default function WorkspaceBilling({
 
     if (!canManageBilling || subscription?.cancelAtPeriodEnd) {
       return (
-        <Button variant="secondary" className="w-full h-8 text-xs" disabled>
-          {label}
-        </Button>
+        <RoleLocked lock={canManageBilling ? null : "admin"} className="flex w-full">
+          <Button variant="secondary" className="w-full h-8 text-xs" disabled>
+            {label}
+          </Button>
+        </RoleLocked>
       );
     }
 
@@ -326,7 +329,7 @@ export default function WorkspaceBilling({
                   onError={setError}
                 />
               )}
-              {!subscription.cancelAtPeriodEnd && !subscription.trialEnd && isOwner && (
+              {!subscription.cancelAtPeriodEnd && !subscription.trialEnd && (
                 <div className="pt-2 flex gap-2">
                   <Button
                     className="bg-secondary"
@@ -338,19 +341,27 @@ export default function WorkspaceBilling({
                     Billing portal
                     <ExternalLink className="h-3 w-3 ml-1.5" />
                   </Button>
-                  <CancelSubscriptionDialog
-                    workspaceId={workspace.id}
-                    tierName={currentTierInfo?.name ?? workspace.tierName}
-                    periodEnd={formatDate(subscription.currentPeriodEnd)}
-                    onError={setError}
-                  >
-                    <Button
-                      variant="outline"
-                      className="text-destructive-text border-destructive-border hover:bg-destructive/10"
+                  {isOwner ? (
+                    <CancelSubscriptionDialog
+                      workspaceId={workspace.id}
+                      tierName={currentTierInfo?.name ?? workspace.tierName}
+                      periodEnd={formatDate(subscription.currentPeriodEnd)}
+                      onError={setError}
                     >
-                      Cancel plan
-                    </Button>
-                  </CancelSubscriptionDialog>
+                      <Button
+                        variant="outline"
+                        className="text-destructive-text border-destructive-border hover:bg-destructive/10"
+                      >
+                        Cancel plan
+                      </Button>
+                    </CancelSubscriptionDialog>
+                  ) : (
+                    <RoleLocked lock="owner">
+                      <Button variant="outline" className="text-destructive-text border-destructive-border" disabled>
+                        Cancel plan
+                      </Button>
+                    </RoleLocked>
+                  )}
                 </div>
               )}
             </CardContent>

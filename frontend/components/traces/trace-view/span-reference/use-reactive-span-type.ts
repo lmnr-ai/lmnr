@@ -15,3 +15,11 @@ export function useReactiveSpanType(spanUuid?: string): SpanType | undefined {
     spanUuid ? state.spans.find((s) => s.spanId === spanUuid)?.spanType : undefined
   );
 }
+
+/** The span's name, when it is loaded in the surrounding trace view. */
+export function useReactiveSpanName(spanUuid?: string): string | undefined {
+  const store = useContext(TraceViewContext) ?? fallbackStore;
+  return useStoreWithEqualityFn(store, (state) =>
+    spanUuid ? state.spans.find((s) => s.spanId === spanUuid)?.name : undefined
+  );
+}

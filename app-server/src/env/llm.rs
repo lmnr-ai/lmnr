@@ -46,20 +46,19 @@ pub const MODEL_SMALL: &str = "LLM_MODEL_SMALL";
 pub const MODEL_MEDIUM: &str = "LLM_MODEL_MEDIUM";
 pub const MODEL_LARGE: &str = "LLM_MODEL_LARGE";
 
-/// Per-request HTTP timeout (seconds) applied only to flex-tier Gemini requests.
-/// Flex responses can take minutes, so this is far higher than the shared client
-/// timeout. Lives here (not under signals) because the gemini client applies it
-/// whenever a request carries the flex service tier, regardless of feature flags.
-pub const FLEX_LLM_TIMEOUT_SECS: NumEnv<u64> = NumEnv::new("SIGNALS_FLEX_LLM_TIMEOUT_SECS", 900);
-
 /// Shared per-request HTTP timeout (seconds) for all LLM providers — the reqwest
 /// clients (openai/gemini) apply it as the request timeout, and the bedrock AWS
 /// SDK client as its per-attempt operation timeout. Large-input agent calls (e.g.
 /// system-extraction over 100k+ token example families) can run past the old 120s
-/// default, so it's raised and made configurable. Gemini flex-tier requests
-/// override this per-request with `FLEX_LLM_TIMEOUT_SECS`. Also a flow call's
-/// deadline (queue wait plus the call).
+/// default, so it's raised and made configurable. Also a flow call's deadline
+/// (queue wait plus the call).
 pub const HTTP_TIMEOUT_SECS: NumEnv<u64> = NumEnv::new("LLM_HTTP_TIMEOUT_SECS", 600);
+
+/// AMQP priority of signals-gateway calls on the flow queue, clamped to the
+/// quorum range 0-31. By default just below every signal run's call, whose lowest is 4
+/// (`signals/private/schedule/`).
+#[cfg_attr(not(feature = "signals"), allow(dead_code))]
+pub const FLOW_GATEWAY_PRIORITY: NumEnv<u8> = NumEnv::new("FLOW_GATEWAY_PRIORITY", 3);
 
 pub const OPENAI_ALLOW_REASONING_WITH_TOOLS: BoolEnv =
     BoolEnv::new("OPENAI_ALLOW_REASONING_WITH_TOOLS", false);

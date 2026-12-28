@@ -10,19 +10,9 @@ import { db, getDatabaseConfig, getPostgresSchema } from "@/lib/db/drizzle";
  * whole frontend. See `docs/internal/sql-query-engine.md`.
  */
 
-/** Must match the `signals_v0` / `evaluations_v0` / `datasets_v0` views (CH migration 73), `dashboards_v0` / `dashboard_charts_v0` (78), `alerts_v0` / `alert_targets_v0` / `alert_filters_v0` (81), `table_views_v0` (86), `agents_v0` / `agent_versions_v0` (89), and the dict sources below. `project_id` is granted to filter and key on, never exposed. */
+/** Must match the `signals_v0` (CH migration 98) / `evaluations_v0` / `datasets_v0` views (CH migration 73), `dashboards_v0` / `dashboard_charts_v0` (78), `alerts_v0` / `alert_targets_v0` / `alert_filters_v0` (81), `table_views_v0` (86), `agents_v0` / `agent_versions_v0` (89), and the dict sources below. `project_id` is granted to filter and key on, never exposed. */
 const PG_ENTITY_COLUMNS: Record<string, string[]> = {
-  signals: [
-    "id",
-    "project_id",
-    "name",
-    "prompt",
-    "structured_output_schema",
-    "metadata",
-    "llm_model",
-    "created_at",
-    "version",
-  ],
+  signals: ["id", "project_id", "name", "prompt", "fields", "metadata", "llm_model", "created_at", "version"],
   evaluations: ["id", "project_id", "name", "group_id", "metadata", "created_at"],
   datasets: ["id", "project_id", "name", "indexed_on", "created_at"],
   dashboards: ["id", "project_id", "name", "created_at"],

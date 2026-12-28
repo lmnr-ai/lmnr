@@ -4,6 +4,7 @@ import { prettifyError, ZodError } from "zod/v4";
 import { handleSlackInteraction } from "@/lib/actions/slack/handle-interaction";
 import { SlackBlockActionsSchema, SlackWebhookRequestSchema } from "@/lib/actions/slack/types";
 import { processSlackEvent, verifySlackRequest } from "@/lib/actions/slack/webhook";
+import { clientErrorMessage } from "@/lib/api/client-error";
 import { handlerNoAudit } from "@/lib/audit";
 
 /**
@@ -64,7 +65,7 @@ export const POST = handlerNoAudit("inbound Slack webhook", async (req: NextRequ
     }
     return NextResponse.json(
       {
-        error: error instanceof Error ? error.message : "Unknown error",
+        error: clientErrorMessage(error, "Unknown error"),
       },
       { status: 500 }
     );

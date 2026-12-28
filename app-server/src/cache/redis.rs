@@ -3,7 +3,7 @@ use std::sync::Arc;
 use redis::{AsyncCommands, RedisResult};
 use serde::{Deserialize, Serialize};
 
-use super::{CacheError, CacheTrait, LockClaim, connection::ResilientRedisConnection};
+use super::{CacheError, CacheTrait, connection::ResilientRedisConnection};
 
 /// TTL of the per-key lock behind `increment_if_exists`. Held for a few round
 /// trips only; short so a holder that dies mid-call doesn't keep writers off the key.
@@ -305,47 +305,6 @@ impl CacheTrait for RedisCache {
         }
     }
 
-    async fn try_acquire_lock_with_owner(
-        &self,
-        key: &str,
-        owner: &str,
-        ttl_seconds: u64,
-    ) -> Result<LockClaim, CacheError> {
-        // JSON-encoded so `get::<String>` round-trips the owner, matching how
-        // `insert` writes every other value in this keyspace.
-        let value = serde_json::to_vec(owner).map_err(CacheError::SerDeError)?;
-
-        // GET makes SET return the PREVIOUS value, so one command answers both
-        // "did I claim it" and "who holds it" — a separate `get` afterwards could
-        // catch the holder mid-release and report nobody for a lock that is free.
-        //
-        // Needs Redis >= 7.0 (NX and GET were only allowed together there; 6.2
-        // answers `ERR syntax error`). Our chart ships Valkey, which is 7.2.4 on
-        // the compat version. A self-hoster pointing REDIS_URL at an older server
-        // would degrade via the caller's fail-open path, not break.
-        let result: RedisResult<Option<Vec<u8>>> = redis::cmd("SET")
-            .arg(key)
-            .arg(&value)
-            .arg("NX")
-            .arg("GET")
-            .arg("EX")
-            .arg(ttl_seconds)
-            .query_async(&mut self.connection.current_clone())
-            .await;
-
-        match result {
-            // No previous value: the key was absent, so the SET happened.
-            Ok(None) => Ok(LockClaim::Acquired),
-            // A previous value means NX rejected us — and a rejected SET applies
-            // no EX, so a retrying contender can't extend the holder's deadline.
-            Ok(Some(held)) => Ok(LockClaim::Held(serde_json::from_slice(&held).ok())),
-            Err(e) => {
-                self.on_error("try_acquire_lock_with_owner", &e);
-                Err(CacheError::InternalError(anyhow::Error::from(e)))
-            }
-        }
-    }
-
     async fn renew_lock(&self, key: &str, ttl_seconds: u64) -> Result<bool, CacheError> {
         // EXPIRE returns 1 when the timeout was set, 0 when the key no longer
         // exists (i.e. the lock already expired and we no longer own it).
@@ -418,6 +377,24 @@ impl CacheTrait for RedisCache {
         })
     }
 
+    async fn batch_exists(&self, keys: &[&str]) -> Result<Vec<bool>, CacheError> {
+        if keys.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut pipe = redis::pipe();
+        for key in keys {
+            pipe.exists(*key);
+        }
+
+        pipe.query_async(&mut self.connection.current_clone())
+            .await
+            .map_err(|e| {
+                self.on_error("batch_exists", &e);
+                CacheError::InternalError(anyhow::Error::from(e))
+            })
+    }
+
     fn is_healthy(&self) -> bool {
         self.connection.is_connected()
     }
@@ -441,6 +418,18 @@ mod live_tests {
 
     fn test_key(name: &str) -> String {
         format!("increment_if_exists_test:{name}:{}", uuid::Uuid::new_v4())
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn batch_exists_is_aligned_with_the_keys() {
+        let cache = cache().await;
+        let (present, absent) = (test_key("present"), test_key("absent"));
+        cache.insert_with_ttl(&present, "1", 60).await.unwrap();
+
+        let found = cache.batch_exists(&[&absent, &present, &absent]).await;
+        assert_eq!(found.unwrap(), vec![false, true, false]);
+        assert!(cache.batch_exists(&[]).await.unwrap().is_empty());
     }
 
     #[tokio::test]
