@@ -78,7 +78,7 @@ const EVALUATION_SPAN_ATTR: &str = "lmnr.association.properties.metadata.evaluat
 
 /// Send realtime span update events to SSE connections for specific traces, and
 /// to the owning debug session channel when the span carries the session id.
-pub async fn send_span_updates(spans: &[Span], pubsub: &PubSub) {
+pub async fn send_span_updates(spans: &[&Span], pubsub: &PubSub) {
     // Group spans by (project_id, trace_id)
     let mut spans_by_trace: HashMap<(Uuid, Uuid), Vec<RealtimeSpan>> = HashMap::new();
 
@@ -86,11 +86,6 @@ pub async fn send_span_updates(spans: &[Span], pubsub: &PubSub) {
 
     for span in spans {
         let span_data = RealtimeSpan::from_span(span);
-
-        spans_by_trace
-            .entry((span.project_id, span.trace_id))
-            .or_default()
-            .push(span_data.clone());
 
         // Eval spans carry the session id too, but stay off the debugger channel.
         let is_evaluation_span = span
@@ -109,8 +104,13 @@ pub async fn send_span_updates(spans: &[Span], pubsub: &PubSub) {
             spans_by_rollout_session
                 .entry((span.project_id, rollout_session_id.to_string()))
                 .or_default()
-                .push(span_data);
+                .push(span_data.clone());
         }
+
+        spans_by_trace
+            .entry((span.project_id, span.trace_id))
+            .or_default()
+            .push(span_data);
     }
 
     // Send batched span updates for each trace
