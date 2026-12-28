@@ -152,8 +152,7 @@ pub(crate) fn has_bedrock_credentials() -> bool {
     let is_set = |name| std::env::var(name).is_ok_and(|v| !v.is_empty());
     let has_keys =
         is_set(env::secrets::AWS_ACCESS_KEY_ID) && is_set(env::secrets::AWS_SECRET_ACCESS_KEY);
-    is_set(env::secrets::AWS_REGION)
-        && (has_keys || is_set(env::secrets::AWS_BEARER_TOKEN_BEDROCK))
+    is_set(env::secrets::AWS_REGION) && (has_keys || is_set(env::secrets::AWS_BEARER_TOKEN_BEDROCK))
 }
 
 /// Builds the client `LLM_PROVIDER` names from env credentials. `Ok(None)` when
