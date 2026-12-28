@@ -2,13 +2,9 @@ import { type Readable } from "node:stream";
 
 import { GetObjectCommand, HeadObjectCommand, S3Client } from "@aws-sdk/client-s3";
 
-const client = new S3Client({
-  region: "us-east-1",
-  credentials: {
-    accessKeyId: process.env.AWS_ACCESS_KEY_ID ?? "",
-    secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY ?? "",
-  },
-});
+// No explicit credentials: the SDK's default chain reads the AWS_* keys when set, else the
+// role attached to the workload. `||` because compose files pass an unset AWS_REGION as "".
+const client = new S3Client({ region: process.env.AWS_REGION || "us-east-1" });
 
 /** Eval dataset task versions, as the app-server's `S3_DATASETS_BUCKET`; null when unset (no default: bucket names are global). */
 export const datasetsBucket = (): string | null => process.env.S3_DATASETS_BUCKET?.trim() || null;
