@@ -7,6 +7,7 @@ import {
   checkCharts,
   checkMappings,
   checkParameters,
+  MAX_CHARTS_PER_CALL,
   type RawChartConfig,
   type RunQuery,
   testParameters,
@@ -106,6 +107,53 @@ describe("checkCharts", () => {
     assert.equal(upserts[0].query, TIME_SERIES);
     assert.deepEqual(upserts[1], { id, name: "Renamed" });
     assert.deepEqual(warnings, []);
+  });
+
+  it("bounds concurrent test runs and keeps chart and warning order", async () => {
+    const charts = Array.from({ length: MAX_CHARTS_PER_CALL }, (_, index) => ({
+      name: `Chart ${index}`,
+      query: `${TIME_SERIES} /* ${index} */`,
+      config: config("line", "time", "n"),
+    }));
+    let active = 0;
+    let peak = 0;
+    const { upserts, warnings } = await checkCharts(charts, async (query) => {
+      active++;
+      peak = Math.max(peak, active);
+      // Hold the first response for a turn so that some later checks finish first.
+      if (query === charts[0].query) await new Promise<void>((resolve) => setImmediate(resolve));
+      await Promise.resolve();
+      active--;
+      return [];
+    });
+    assert.equal(peak, 8);
+    assert.deepEqual(
+      upserts.map(({ name }) => name),
+      charts.map(({ name }) => name)
+    );
+    assert.deepEqual(
+      warnings.map((warning) => warning.split(":")[0]),
+      charts.map((_, index) => `charts[${index}]`)
+    );
+  });
+
+  it("stops starting test runs after a check fails", async () => {
+    let calls = 0;
+    const result = checkCharts(
+      Array.from({ length: MAX_CHARTS_PER_CALL }, (_, index) => ({
+        query: `${TIME_SERIES} /* ${index} */`,
+        config: config("line", "time", "n"),
+      })),
+      async (query) => {
+        calls++;
+        if (query.endsWith("/* 0 */")) throw new Error("fixture failure");
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        return [];
+      }
+    );
+    await assert.rejects(result, /^DashboardError: charts\[0\]: .*fixture failure/);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(calls, 8);
   });
 
   it("warns when there are no rows to check against", async () => {
