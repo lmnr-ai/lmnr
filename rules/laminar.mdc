@@ -28,7 +28,9 @@ npm add @lmnr-ai/lmnr
 
 ### Python
 ```bash
-pip install 'lmnr[all]'
+uv add lmnr
+# or, without uv
+pip install lmnr
 ```
 
 ## Environment Variables
@@ -412,7 +414,7 @@ npm install langfuse
 **Laminar:**
 ```bash
 # Python
-pip install 'lmnr[all]'
+uv add lmnr  # or: pip install lmnr
 
 # JavaScript/TypeScript
 npm add @lmnr-ai/lmnr
