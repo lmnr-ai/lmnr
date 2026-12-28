@@ -1,5 +1,5 @@
-//! S3 storage configuration. AWS credentials live in [`super::secrets`]; their
-//! presence enables the Storage feature.
+//! S3 storage configuration. Setting any of these buckets, or the AWS keys in
+//! [`super::secrets`], enables the Storage feature.
 
 /// S3 bucket for legacy dataset parquet exports. Unset: those exports are off.
 pub const S3_EXPORTS_BUCKET: &str = "S3_EXPORTS_BUCKET";

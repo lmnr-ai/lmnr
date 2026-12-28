@@ -8,7 +8,8 @@ const CONSUMER: &str = "consumer";
 #[derive(Clone, Copy)]
 pub enum Feature {
     UsageLimit,
-    /// Remote storage, such as S3
+    /// Remote storage, such as S3. On with the AWS key variables, or with any S3
+    /// bucket configured (credentials then come from the SDK's default chain).
     Storage,
     /// Build all containers. If false, only lite part is used: app-server, postgres, frontend
     FullBuild,
@@ -67,10 +68,7 @@ pub fn is_feature_enabled(feature: Feature) -> bool {
         Feature::UsageLimit => {
             std::env::var(env::connections::ENVIRONMENT) == Ok("PRODUCTION".to_string())
         }
-        Feature::Storage => {
-            std::env::var(env::secrets::AWS_ACCESS_KEY_ID).is_ok()
-                && std::env::var(env::secrets::AWS_SECRET_ACCESS_KEY).is_ok()
-        }
+        Feature::Storage => has_storage(|name| std::env::var(name).ok()),
         Feature::FullBuild => ["FULL", "PRODUCTION"].contains(
             &std::env::var(env::connections::ENVIRONMENT)
                 .expect("ENVIRONMENT must be set")
@@ -127,6 +125,18 @@ pub fn is_feature_enabled(feature: Feature) -> bool {
     }
 }
 
+/// The key variables count even when blank: Helm and compose pass unset ones as
+/// "", and such a deployment may already reach S3 through an attached role.
+fn has_storage(var: impl Fn(&str) -> Option<String>) -> bool {
+    let has_bucket = |name| var(name).is_some_and(|v| !v.trim().is_empty());
+    let has_keys = var(env::secrets::AWS_ACCESS_KEY_ID).is_some()
+        && var(env::secrets::AWS_SECRET_ACCESS_KEY).is_some();
+    has_keys
+        || has_bucket(env::storage::S3_EXPORTS_BUCKET)
+        || has_bucket(env::storage::DATASETS_BUCKET)
+        || has_bucket(env::storage::HOSTED_EVALS_BUCKET)
+}
+
 /// An LLM-backed feature can run when calls have somewhere to go: the
 /// `LLM_PROVIDER` env client, or global `llm_feature_routes` rows backed by the
 /// system workspace's profiles (`LLM_SYSTEM_WORKSPACE_ID`).
@@ -147,15 +157,12 @@ fn has_llm_provider() -> bool {
         .map(|s| s.trim().to_lowercase())
         .unwrap_or_default();
     let has_llm_api_key = std::env::var(env::llm::API_KEY).is_ok_and(|s| !s.is_empty());
-    let has_aws = std::env::var(env::secrets::AWS_ACCESS_KEY_ID).is_ok_and(|s| !s.is_empty())
-        && std::env::var(env::secrets::AWS_SECRET_ACCESS_KEY).is_ok_and(|s| !s.is_empty())
-        && std::env::var(env::secrets::AWS_REGION).is_ok_and(|s| !s.is_empty());
     match provider.as_str() {
         "gemini" | "openai" | "openai_responses" => has_llm_api_key,
         "azure_chat_completions" | "azure_responses" | "azure_anthropic" => {
             has_llm_api_key && llm::azure::has_endpoint()
         }
-        "bedrock" => has_aws,
+        "bedrock" => llm::has_bedrock_credentials(),
         "mock" => true,
         _ => false,
     }
@@ -172,5 +179,72 @@ pub fn enable_producer() -> bool {
     match std::env::var(env::connections::OPERATION_MODE) {
         Ok(v) => v.trim().to_lowercase() == PRODUCER,
         Err(_) => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn storage_with(vars: &[(&str, &str)]) -> bool {
+        has_storage(|name| {
+            vars.iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, v)| v.to_string())
+        })
+    }
+
+    #[test]
+    fn storage_stays_on_with_key_variables_alone() {
+        for value in ["key", ""] {
+            assert!(storage_with(&[
+                (env::secrets::AWS_ACCESS_KEY_ID, value),
+                (env::secrets::AWS_SECRET_ACCESS_KEY, value),
+            ]));
+        }
+    }
+
+    #[test]
+    fn storage_is_on_with_any_bucket_and_no_keys() {
+        for bucket in [
+            env::storage::S3_EXPORTS_BUCKET,
+            env::storage::DATASETS_BUCKET,
+            env::storage::HOSTED_EVALS_BUCKET,
+        ] {
+            assert!(storage_with(&[(bucket, "bucket")]));
+            assert!(!storage_with(&[(bucket, " ")]));
+        }
+    }
+
+    #[test]
+    fn storage_is_off_without_keys_or_bucket() {
+        assert!(!storage_with(&[]));
+        assert!(!storage_with(&[(env::secrets::AWS_ACCESS_KEY_ID, "key")]));
+        assert!(!storage_with(&[(env::secrets::AWS_REGION, "us-east-1")]));
+    }
+
+    #[test]
+    fn bedrock_provider_accepts_keys_or_api_key() {
+        for (key, secret, token, region, expected) in [
+            ("key", "secret", "", "us-east-1", true),
+            ("", "", "token", "us-east-1", true),
+            ("key", "secret", "token", "us-east-1", true),
+            ("key", "secret", "token", "", false),
+            ("key", "", "", "us-east-1", false),
+            ("", "", "", "us-east-1", false),
+        ] {
+            let vars = [
+                (env::llm::PROVIDER, "bedrock"),
+                (env::secrets::AWS_ACCESS_KEY_ID, key),
+                (env::secrets::AWS_SECRET_ACCESS_KEY, secret),
+                (env::secrets::AWS_BEARER_TOKEN_BEDROCK, token),
+                (env::secrets::AWS_REGION, region),
+            ];
+            assert_eq!(
+                llm::with_env_vars(&vars, has_llm_provider),
+                expected,
+                "{vars:?}"
+            );
+        }
     }
 }
