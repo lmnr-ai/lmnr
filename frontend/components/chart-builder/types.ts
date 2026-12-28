@@ -1,3 +1,5 @@
+import { type ColumnFormats } from "@/lib/charts/value-format";
+
 export enum ChartType {
   LineChart = "line",
   BarChart = "bar",
@@ -15,6 +17,8 @@ interface BaseChartConfig {
   /** @deprecated Use displayMode instead. Kept for backward compatibility. */
   total?: boolean;
   displayMode?: DisplayMode;
+  /** Value formats by result column; a column without one keeps the default formatting. */
+  columnFormats?: ColumnFormats | null;
 }
 
 interface AxisChartConfig extends BaseChartConfig {

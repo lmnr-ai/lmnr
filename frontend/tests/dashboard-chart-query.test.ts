@@ -7,6 +7,7 @@ import {
   checkCharts,
   checkMappings,
   checkParameters,
+  ChartInputSchema,
   type RawChartConfig,
   type RunQuery,
   testParameters,
@@ -66,6 +67,14 @@ it("checkMappings names the result columns", () => {
   assert.equal(checkMappings(config("line", "time", "n"), columns), undefined);
   assert.match(checkMappings(config("line", "time", "count"), columns) ?? "", /returns only: n, time/);
   assert.equal(checkMappings(config("table"), columns), undefined);
+});
+
+it("columnFormats survive a CLI parse and must name result columns", () => {
+  const withFormats = (columnFormats: unknown) => ({ config: { ...config("line", "time", "n"), columnFormats } });
+  const parsed = ChartInputSchema.parse(withFormats({ p90: { type: "duration" } })).config!;
+  assert.deepEqual(parsed.columnFormats, { p90: { type: "duration" } });
+  assert.equal(ChartInputSchema.safeParse(withFormats({ n: { type: "seconds" } })).success, false);
+  assert.match(checkMappings(parsed, new Set(["time", "n"])) ?? "", /columnFormats` names `p90`/);
 });
 
 it("checkAxes requires x and y except for tables", () => {

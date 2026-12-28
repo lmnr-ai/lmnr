@@ -10,10 +10,11 @@ const MAX_ROWS_WITH_ZEROS = 6;
 interface TooltipBodyProps {
   points: readonly ChartPoint<SeriesRow, string, number>[];
   formatX: (value: string) => string;
+  formatValue?: (value: number) => string;
 }
 
 /** The dashboard tooltip: the focused x, then one row per series. */
-const TooltipBody = ({ points, formatX }: TooltipBodyProps) => {
+const TooltipBody = ({ points, formatX, formatValue = (value) => value.toLocaleString() }: TooltipBodyProps) => {
   const rows = points.length > MAX_ROWS_WITH_ZEROS ? points.filter((p) => p.datum.value !== 0) : points;
   if (!points.length) return null;
 
@@ -30,7 +31,7 @@ const TooltipBody = ({ points, formatX }: TooltipBodyProps) => {
             <div className="flex flex-1 items-center justify-between gap-2 leading-none">
               <span className="text-muted-foreground">{point.datum.series}</span>
               <span className="shrink-0 font-mono font-medium tabular-nums text-foreground">
-                {point.datum.value.toLocaleString()}
+                {formatValue(point.datum.value)}
               </span>
             </div>
           </div>

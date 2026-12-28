@@ -50,6 +50,7 @@ export default function FreeformForm() {
       sidebar={
         <EditorSidebar
           saveDisabled={!chart.settings.config.type}
+          previewConfig={chart.settings.config}
           display={chart.settings.config.type !== ChartType.Table && <FreeformAxes />}
         >
           <FreeformSqlField onRun={runQuery} canRun={canRun} issue={issue} />

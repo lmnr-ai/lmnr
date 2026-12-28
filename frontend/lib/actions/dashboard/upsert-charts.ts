@@ -1,4 +1,5 @@
 import { and, eq, sql } from "drizzle-orm";
+import { pick } from "lodash";
 import { z } from "zod/v4";
 
 import { type DashboardChart } from "@/components/dashboards/types";
@@ -155,12 +156,18 @@ export const resolveLayouts = (charts: ChartUpsert[], existing: StoredChart[]) =
   return { entries, moved };
 };
 
+// Config keys set in the editor that a CLI or agent write usually leaves out; omitting one keeps it.
+const KEPT_CONFIG_KEYS = ["columnFormats", "tableColumnConfig"];
+
+const StoredSettingsSchema = z
+  .looseObject({ config: z.record(z.string(), z.unknown()).nullish().catch(null) })
+  .catch({ config: null });
+
 /** Patches the stored settings so fields the upsert leaves out survive. */
 export const mergeSettings = (current: unknown, upsert: ChartUpsert, layout: Layout) => {
-  const settings: Record<string, unknown> =
-    current && typeof current === "object" && !Array.isArray(current) ? { ...current } : {};
-  settings.layout = layout;
-  if (upsert.config != null) settings.config = upsert.config;
+  const stored = StoredSettingsSchema.parse(current);
+  const settings: Record<string, unknown> = { ...stored, layout };
+  if (upsert.config != null) settings.config = { ...pick(stored.config, KEPT_CONFIG_KEYS), ...upsert.config };
   if (upsert.query != null) settings.queryStructure = upsert.queryStructure ?? null;
   return settings;
 };

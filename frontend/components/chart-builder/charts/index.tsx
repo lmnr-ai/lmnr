@@ -92,6 +92,7 @@ export const ChartRendererCore = ({
         hiddenColumns={hiddenColumns}
         onRowClick={onBarClick}
         tableColumnConfig={tableColumnConfig}
+        columnFormats={config.columnFormats ?? undefined}
         onColumnConfigChange={onColumnConfigChange}
         hasMore={hasMore}
         isFetching={isFetching}
@@ -101,7 +102,15 @@ export const ChartRendererCore = ({
   }
 
   if (config.type === ChartType.Value) {
-    return <ValueChart data={data} columns={columns} column={config.y} hiddenColumns={hiddenColumns} />;
+    return (
+      <ValueChart
+        data={data}
+        columns={columns}
+        column={config.y}
+        hiddenColumns={hiddenColumns}
+        columnFormats={config.columnFormats ?? undefined}
+      />
+    );
   }
 
   if (!config.type || !config.x || !config.y) {
@@ -124,6 +133,7 @@ export const ChartRendererCore = ({
   const displayMode = resolveDisplayMode(config);
 
   const metricColumn = config.type === ChartType.HorizontalBarChart ? config.x : config.y;
+  const format = config.columnFormats?.[metricColumn] ?? undefined;
 
   // With a breakdown, only zero-valued WITH FILL rows produce no series (empty values chart as "(none)").
   if (keys.size === 0) {
@@ -144,10 +154,11 @@ export const ChartRendererCore = ({
         x={config.x}
         keys={seriesKeys}
         chartConfig={uiChartConfig || generateChartConfig(seriesKeys)}
+        format={format}
         selectionChartId={selectionChartId}
       />
     ) : config.type === ChartType.HorizontalBarChart ? (
-      <HorizontalBarChart data={chartData} x={config.x} y={config.y} onBarClick={onBarClick} />
+      <HorizontalBarChart data={chartData} x={config.x} y={config.y} format={format} onBarClick={onBarClick} />
     ) : (
       <div className="flex items-center justify-center h-full w-full text-muted-foreground">
         <p className="text-sm">Unsupported chart type: {config.type}</p>
@@ -161,6 +172,7 @@ export const ChartRendererCore = ({
         <ChartTotal
           value={calculateDisplayValue(chartData, totalKeys, displayMode).displayValue ?? 0}
           metricColumn={metricColumn}
+          format={format}
         />
       )}
       {chart}
