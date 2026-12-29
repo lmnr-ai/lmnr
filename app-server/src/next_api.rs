@@ -75,15 +75,16 @@ pub async fn call<T: DeserializeOwned>(
 }
 
 /// [`call`] on behalf of `user_id`, whom the caller has already checked is a project member.
+/// `None` is a project API key, which acts as no user.
 pub async fn call_as<T: DeserializeOwned>(
     http_client: &reqwest::Client,
     method: Method,
     project_id: Uuid,
-    user_id: Uuid,
+    user_id: Option<Uuid>,
     path: &str,
     body: Option<Value>,
 ) -> Result<T, NextApiError> {
-    send(http_client, method, project_id, Some(user_id), path, body).await
+    send(http_client, method, project_id, user_id, path, body).await
 }
 
 /// The frontend's response to `{next}/api/internal/projects/{project_id}/{path}`, unread and with no

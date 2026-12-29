@@ -1,5 +1,5 @@
-//! Alert writes, forwarded through `crate::alerts` as the authorized user. Reads go through
-//! SQL (`alerts`, `alert_targets`, `alert_filters`).
+//! Alert writes, forwarded through `crate::alerts` as the authorized user, or as no user for a key.
+//! Reads go through SQL (`alerts`, `alert_targets`, `alert_filters`).
 
 use actix_web::{HttpRequest, HttpResponse, delete, patch, post, web};
 use serde_json::{Value, json};
@@ -32,7 +32,7 @@ pub async fn create_alert(
     let alert = alerts::create_alert(
         &http_client,
         auth.project_id,
-        auth.user_id()?,
+        auth.caller.user_id(),
         body.into_inner(),
     )
     .await?;
@@ -51,7 +51,7 @@ pub async fn update_alert(
     let alert = alerts::update_alert(
         &http_client,
         auth.project_id,
-        auth.user_id()?,
+        auth.caller.user_id(),
         path.into_inner(),
         body.into_inner(),
     )
@@ -69,6 +69,12 @@ pub async fn delete_alert(
 ) -> AlertResult {
     let alert_id = path.into_inner();
     audit::target(&req, [alert_id]).await;
-    alerts::delete_alert(&http_client, auth.project_id, auth.user_id()?, alert_id).await?;
+    alerts::delete_alert(
+        &http_client,
+        auth.project_id,
+        auth.caller.user_id(),
+        alert_id,
+    )
+    .await?;
     Ok(HttpResponse::Ok().json(json!({ "id": alert_id, "deleted": true })))
 }

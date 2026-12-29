@@ -1,6 +1,6 @@
 //! Signal tools: the MCP twins of `lmnr-cli signal`. Same `signals::service` calls as the
 //! `/v1/signals` handlers. Project API keys get every tool, like `/v1/signals`;
-//! a key has no user, so a signal it creates gets an alert with no subscriber.
+//! a key has no user, so the alert of a signal it creates notifies only the recipients it names.
 
 use rmcp::{
     ErrorData as McpError, RoleServer,
@@ -18,7 +18,6 @@ use super::{
 };
 use crate::{
     audit::{AuditAction, AuditResource},
-    db,
     features::{Feature, is_feature_enabled},
     signals::service::{
         self, CrudError, SignalInput, SignalResponse, SignalVersionResponse, UpdateSignalInput,
@@ -221,8 +220,9 @@ impl LaminarMcpServer {
     /// payload with one key per entry of `fields`. Two things decide when it runs: `trigger`
     /// (when it is evaluated: `rootSpanFinished`, or `spanName` with `spanNames` for distributed
     /// traces) and `filters` (whether it runs on a trace that fired).
-    /// Like the UI, this also creates a critical-severity alert, subscribed to your email when
-    /// signed in with OAuth. The signal starts running on new traces right away, and each run is
+    /// Like the UI, this also creates a critical-severity alert. It notifies the workspace members
+    /// in `emails` and the Slack channels in `slackChannels`; without `emails`, it notifies you when
+    /// signed in with OAuth, and nobody by email with an API key. The signal starts running on new traces right away, and each run is
     /// an LLM call billed as Signals usage (not available on the Free plan); use `sampleRate` or
     /// `disabled` to limit that. Returns the created signal.
     #[tool(
@@ -248,15 +248,12 @@ impl LaminarMcpServer {
             params.project.project_id,
             Some(Audit::new(AuditResource::Signal, AuditAction::Create)),
             |scope: ProjectScope| async move {
-                let email = match scope.caller.user_id() {
-                    Some(user_id) => db::users::get_user_email(&self.db.pool, user_id).await?,
-                    None => None,
-                };
                 let signal = service::create_signal(
                     self.db.clone(),
                     self.cache.clone(),
                     scope.project_id,
-                    email.as_deref(),
+                    scope.caller.user_id(),
+                    &self.http_client,
                     params.signal,
                     is_feature_enabled(Feature::Clustering),
                 )

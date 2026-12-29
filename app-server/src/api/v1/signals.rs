@@ -8,7 +8,7 @@ use crate::api::v1::routes::is_cli_alias;
 use crate::audit;
 use crate::auth::Auth;
 use crate::cache::Cache;
-use crate::db::{self, DB};
+use crate::db::DB;
 use crate::features::{Feature, is_feature_enabled};
 use crate::signals::service::{self, SignalInput, UpdateSignalInput};
 
@@ -19,21 +19,14 @@ pub async fn create_signal(
     body: web::Json<SignalInput>,
     db: web::Data<DB>,
     cache: web::Data<Cache>,
+    http_client: web::Data<reqwest::Client>,
 ) -> actix_web::Result<HttpResponse> {
-    // A user is subscribed to the signal's alert, like in the UI. A key has no user, so its
-    // signal's alert starts with no subscriber.
-    let email = match auth.caller.user_id() {
-        Some(user_id) => db::users::get_user_email(&db.pool, user_id)
-            .await
-            .map_err(actix_web::error::ErrorInternalServerError)?,
-        None => None,
-    };
-
     let result = service::create_signal(
         db.into_inner(),
         cache.into_inner(),
         auth.project_id,
-        email.as_deref(),
+        auth.caller.user_id(),
+        &http_client,
         body.into_inner(),
         is_feature_enabled(Feature::Clustering),
     )

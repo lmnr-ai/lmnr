@@ -2,27 +2,27 @@ import { and, asc, eq, inArray } from "drizzle-orm";
 import { z } from "zod/v4";
 
 import { type Filter, FilterSchema } from "@/lib/actions/common/filter-schemas";
-import { getSlackChannels, getSlackIntegration, type SlackChannel } from "@/lib/actions/slack";
-import { ApiError } from "@/lib/api/errors";
 import { type InternalClaims } from "@/lib/api/internal";
 import { ALERT_FILTERS_CACHE_KEY, cache } from "@/lib/cache.ts";
 import { db } from "@/lib/db/drizzle";
-import { alertFilters, alerts, alertTargets, projects, signals, users } from "@/lib/db/migrations/schema";
+import { alertFilters, alerts, alertTargets, signals } from "@/lib/db/migrations/schema";
 import { type SignalField } from "@/lib/signals/fields";
 
+import { type AlertCaller, assertNotifyMeAllowed, namedEmailTargets, ownEmail } from "./email-targets";
 import { alertFilterProblem } from "./filter-fields";
+import {
+  AlertApiError,
+  alertCaller,
+  RecipientFields,
+  type ResolvedSlackChannel,
+  resolveMemberEmails,
+  resolveSlackChannels,
+} from "./recipients";
 import { ALERT_TARGET_TYPE, ALERT_TYPE, type AlertMetadata, type AlertType } from "./types";
 
-// The `lmnr-cli alert` write API (`/api/internal/projects/:projectId/alerts`, reached through
-// app-server's `/v1/cli/alerts`). It writes the same rows as the settings form. Reads go through
-// SQL (`alerts`, `alert_targets`, `alert_filters`).
-
-export class AlertApiError extends ApiError {
-  constructor(message: string, status: 400 | 401 | 404) {
-    super(message, status);
-    this.name = "AlertApiError";
-  }
-}
+// The alert write API (`/api/internal/projects/:projectId/alerts`, reached through app-server's
+// `/v1/alerts` with a project API key or a user token). It writes the same rows as the settings
+// form. Reads go through SQL (`alerts`, `alert_targets`, `alert_filters`).
 
 // A severity's index is its stored level (`metadata.severities`).
 const SEVERITIES = ["info", "warning", "critical"] as const;
@@ -35,8 +35,7 @@ const UpdateAlertBodySchema = z.object({
   severities: z.array(z.enum(SEVERITIES)).nullish(),
   skipSimilar: z.boolean().nullish(),
   disabled: z.boolean().nullish(),
-  notifyMe: z.boolean().nullish(),
-  slackChannels: z.array(z.string()).nullish(),
+  ...RecipientFields,
   filters: FilterGroupsSchema.nullish(),
 });
 
@@ -55,8 +54,10 @@ export interface CliAlert {
   severities: Severity[];
   skipSimilar: boolean;
   disabled: boolean;
-  /** Whether the caller's email is a target. */
+  /** Whether the caller's email is a target; always false for a project API key. */
   notifyMe: boolean;
+  /** Every email target. Left out of answers to requests that predate `emails` (see `showEmails`). */
+  emails?: string[];
   slackChannels: { channelId: string; channelName: string | null }[];
   filters: Filter[][];
   createdAt: string;
@@ -64,26 +65,27 @@ export interface CliAlert {
 
 export interface CliAlertContext {
   projectId: string;
-  userEmail: string | null;
+  caller: AlertCaller;
 }
 
-/**
- * The context for a write as the user app-server authorized (CLI user or Laminar agent run). Their
- * email backs `notifyMe`; a token without a user is rejected, since alert writes act as one.
- */
+/** The context for a write as the caller app-server authorized: a user, whose email backs `notifyMe`, or a key. */
 export async function cliAlertContext(projectId: string, claims: InternalClaims): Promise<CliAlertContext> {
-  if (!claims.userId) throw new AlertApiError("Unauthorized", 401);
-  const [user] = await db.select({ email: users.email }).from(users).where(eq(users.id, claims.userId)).limit(1);
-  if (!user) throw new AlertApiError("Unauthorized", 401);
-  return { projectId, userEmail: user.email || null };
+  return { projectId, caller: await alertCaller(claims) };
 }
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
-async function getCliAlert(ctx: CliAlertContext, alertId: string): Promise<CliAlert> {
+/** Older CLIs never send `emails` and keep the answer they know; a key has no `notifyMe` to read instead. */
+function showEmails(ctx: CliAlertContext, body: { emails?: string[] | null }): boolean {
+  return ctx.caller === null || body.emails != null;
+}
+
+async function getCliAlert(ctx: CliAlertContext, alertId: string, withEmails: boolean): Promise<CliAlert> {
   const [alert] = await queryAlerts(ctx, and(eq(alerts.projectId, ctx.projectId), eq(alerts.id, alertId)));
   if (!alert) throw new AlertApiError("Alert not found", 404);
-  return alert;
+  if (withEmails) return alert;
+  const { emails: _, ...rest } = alert;
+  return rest;
 }
 
 export async function createCliAlert(ctx: CliAlertContext, input: unknown): Promise<CliAlert> {
@@ -105,35 +107,42 @@ export async function createCliAlert(ctx: CliAlertContext, input: unknown): Prom
   );
   const filters = body.filters ? validateFilters(type, body.filters, signal.fields as SignalField[]) : [];
   const slack = await resolveSlackChannels(ctx.projectId, body.slackChannels ?? []);
-  // Default on, but an account without an email simply gets no email target.
-  const email = body.notifyMe === false ? null : body.notifyMe ? requireEmail(ctx.userEmail) : ctx.userEmail;
+  const named = body.emails == null ? null : await resolveMemberEmails(ctx.projectId, body.emails);
+  const emails = namedEmailTargets({ caller: ctx.caller, named, notifyMe: body.notifyMe });
 
   const alertId = await db.transaction(async (tx) => {
     const [alert] = await tx
       .insert(alerts)
       .values({ projectId: ctx.projectId, name, type, sourceId: body.signalId, metadata })
       .returning({ id: alerts.id });
-    await insertTargets(tx, ctx.projectId, alert.id, slack, email);
+    await insertTargets(tx, ctx.projectId, alert.id, slack, emails);
     await insertFilters(tx, ctx.projectId, alert.id, filters);
     return alert.id;
   });
 
-  return getCliAlert(ctx, alertId);
+  return getCliAlert(ctx, alertId, showEmails(ctx, body));
 }
 
-/** A partial patch: omitted fields keep their stored value. `slackChannels` and `filters` replace the whole list. */
+/**
+ * A partial patch: omitted fields keep their stored value. `emails`, `slackChannels` and `filters` replace the
+ * whole list; `notifyMe` alone only adds or removes the caller.
+ */
 export async function updateCliAlert(ctx: CliAlertContext, alertId: string, input: unknown): Promise<CliAlert> {
   const body = UpdateAlertBodySchema.parse(input);
   if (Object.values(body).every((v) => v == null)) {
+    // Users keep the text older CLIs show; a key can't pass notifyMe, so it is pointed at emails.
+    const recipient = ctx.caller === null ? "emails" : "notifyMe";
     throw new AlertApiError(
-      "Nothing to update. Pass at least one of name, severities, skipSimilar, disabled, notifyMe, slackChannels, filters.",
+      `Nothing to update. Pass at least one of name, severities, skipSimilar, disabled, ${recipient}, slackChannels, filters.`,
       400
     );
   }
   const name = body.name == null ? undefined : validateName(body.name);
   // Slack lookups are network calls, so they run before the row lock is taken.
   const slack = body.slackChannels == null ? null : await resolveSlackChannels(ctx.projectId, body.slackChannels);
-  const email = body.notifyMe == null ? null : body.notifyMe ? requireEmail(ctx.userEmail) : ctx.userEmail;
+  assertNotifyMeAllowed(ctx.caller, body.notifyMe);
+  const named = body.emails == null ? null : await resolveMemberEmails(ctx.projectId, body.emails);
+  const own = body.notifyMe == null ? null : body.notifyMe ? ownEmail(ctx.caller) : (ctx.caller?.email ?? null);
 
   await db.transaction(async (tx) => {
     const [stored] = await tx
@@ -169,13 +178,16 @@ export async function updateCliAlert(ctx: CliAlertContext, alertId: string, inpu
     if (slack) {
       await tx.delete(alertTargets).where(targetsOf(ctx.projectId, alertId, ALERT_TARGET_TYPE.SLACK));
     }
-    if (email) {
+    if (named) {
+      await tx.delete(alertTargets).where(targetsOf(ctx.projectId, alertId, ALERT_TARGET_TYPE.EMAIL));
+    } else if (own) {
       // Delete then re-insert so `notifyMe: true` is idempotent.
       await tx
         .delete(alertTargets)
-        .where(and(targetsOf(ctx.projectId, alertId, ALERT_TARGET_TYPE.EMAIL), eq(alertTargets.email, email)));
+        .where(and(targetsOf(ctx.projectId, alertId, ALERT_TARGET_TYPE.EMAIL), eq(alertTargets.email, own)));
     }
-    await insertTargets(tx, ctx.projectId, alertId, slack ?? [], body.notifyMe ? email : null);
+    const emails = new Set([...(named ?? []), ...(body.notifyMe && own ? [own] : [])]);
+    await insertTargets(tx, ctx.projectId, alertId, slack ?? [], [...emails]);
     if (filters) {
       await tx
         .delete(alertFilters)
@@ -185,7 +197,7 @@ export async function updateCliAlert(ctx: CliAlertContext, alertId: string, inpu
   });
 
   await cache.remove(`${ALERT_FILTERS_CACHE_KEY}:${ctx.projectId}:${alertId}`);
-  return getCliAlert(ctx, alertId);
+  return getCliAlert(ctx, alertId, showEmails(ctx, body));
 }
 
 export async function deleteCliAlert(ctx: CliAlertContext, alertId: string): Promise<void> {
@@ -230,6 +242,7 @@ async function queryAlerts(ctx: CliAlertContext, where: ReturnType<typeof and>):
   return rows.map((row) => {
     const metadata = (row.metadata as AlertMetadata) ?? {};
     const own = targets.filter((t) => t.alertId === row.id);
+    const emails = own.flatMap((t) => (t.type === ALERT_TARGET_TYPE.EMAIL && t.email ? [t.email] : []));
     return {
       id: row.id,
       name: row.name,
@@ -239,8 +252,8 @@ async function queryAlerts(ctx: CliAlertContext, where: ReturnType<typeof and>):
       severities: row.type === ALERT_TYPE.SIGNAL_EVENT ? storedSeverities(metadata) : [],
       skipSimilar: metadata.skipSimilar === true,
       disabled: metadata.disabled === true,
-      notifyMe:
-        ctx.userEmail !== null && own.some((t) => t.type === ALERT_TARGET_TYPE.EMAIL && t.email === ctx.userEmail),
+      notifyMe: ctx.caller?.email != null && emails.includes(ctx.caller.email),
+      emails,
       slackChannels: own
         .filter((t) => t.type === ALERT_TARGET_TYPE.SLACK && t.channelId)
         .map((t) => ({ channelId: t.channelId!, channelName: t.channelName })),
@@ -268,7 +281,7 @@ async function insertTargets(
   projectId: string,
   alertId: string,
   slack: ResolvedSlackChannel[],
-  email: string | null
+  emails: string[]
 ) {
   const rows: (typeof alertTargets.$inferInsert)[] = slack.map(({ integrationId, channel }) => ({
     alertId,
@@ -278,7 +291,7 @@ async function insertTargets(
     channelId: channel.id,
     channelName: channel.name,
   }));
-  if (email) rows.push({ alertId, projectId, type: ALERT_TARGET_TYPE.EMAIL, email });
+  rows.push(...emails.map((email) => ({ alertId, projectId, type: ALERT_TARGET_TYPE.EMAIL, email })));
   if (rows.length > 0) await tx.insert(alertTargets).values(rows);
 }
 
@@ -292,11 +305,6 @@ function validateName(name: string): string {
   const trimmed = name.trim();
   if (!trimmed) throw new AlertApiError("name must not be blank", 400);
   return trimmed;
-}
-
-function requireEmail(email: string | null): string {
-  if (!email) throw new AlertApiError("Your account has no email, so notifyMe can't be set", 400);
-  return email;
 }
 
 interface MetadataPatch {
@@ -344,45 +352,4 @@ function validateFilters(type: AlertType, groups: Filter[][], fields: SignalFiel
   const problem = alertFilterProblem(groups, fields);
   if (problem) throw new AlertApiError(problem, 400);
   return groups;
-}
-
-interface ResolvedSlackChannel {
-  integrationId: string;
-  channel: SlackChannel;
-}
-
-/** Resolves each channel id or `#name` against the workspace's Slack, deduplicated by channel id. */
-async function resolveSlackChannels(projectId: string, refs: string[]): Promise<ResolvedSlackChannel[]> {
-  if (refs.length === 0) return [];
-  const [project] = await db
-    .select({ workspaceId: projects.workspaceId })
-    .from(projects)
-    .where(eq(projects.id, projectId))
-    .limit(1);
-  const integration = project ? await getSlackIntegration(project.workspaceId) : null;
-  if (!project || !integration) {
-    throw new AlertApiError(
-      "Slack isn't connected to this workspace. Connect it in Settings → Integrations first.",
-      400
-    );
-  }
-  const { channels, rateLimited } = await getSlackChannels(project.workspaceId);
-
-  const resolved: ResolvedSlackChannel[] = [];
-  for (const ref of refs) {
-    const name = ref.replace(/^#/, "");
-    const channel = channels.find((c) => c.id === ref || c.name === name);
-    if (!channel) {
-      throw new AlertApiError(
-        rateLimited
-          ? `Slack rate-limited the channel lookup before "${ref}" was found; retry in a minute or pass the channel id`
-          : `No Slack channel "${ref}" in the connected workspace (archived channels and private channels the Laminar app isn't in are not listed)`,
-        400
-      );
-    }
-    if (!resolved.some((r) => r.channel.id === channel.id)) {
-      resolved.push({ integrationId: integration.id, channel });
-    }
-  }
-  return resolved;
 }

@@ -14,6 +14,9 @@ fn signal_input(structured_output: Value) -> SignalInput {
         filters: None,
         llm_profile_id: None,
         model: None,
+        emails: None,
+        slack_channels: None,
+        notify_me: None,
     }
 }
 

@@ -222,8 +222,6 @@ pub struct LaminarMcpServer {
     clickhouse: clickhouse::Client,
     clickhouse_ro: Option<Arc<ClickhouseReadonlyClient>>,
     query_engine: Arc<QueryEngine>,
-    /// Only the enterprise agent tool calls out (to the frontend).
-    #[cfg_attr(not(feature = "signals"), allow(dead_code))]
     http_client: Arc<reqwest::Client>,
     db: Arc<DB>,
     cache: Arc<Cache>,
