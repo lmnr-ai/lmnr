@@ -103,6 +103,7 @@ pub async fn get_llm_usage_for_span(
             &model_info,
             project_id,
             orig_provider_name.as_deref().unwrap_or(""),
+            attributes.legacy_provider_name().as_deref(),
             orig_model_name.as_deref().unwrap_or(""),
         )
         .await
@@ -387,7 +388,113 @@ fn tranform_model_and_provider(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cache::{CacheTrait, in_memory::InMemoryCache, keys::CUSTOM_MODEL_COSTS_CACHE_KEY};
+    use crate::language_model::costs::ModelCosts;
     use crate::opentelemetry_proto::opentelemetry_proto_common_v1::{AnyValue, any_value};
+    use crate::traces::span_attributes::{
+        GEN_AI_INPUT_TOKENS, GEN_AI_PROVIDER_NAME, GEN_AI_REQUEST_MODEL, GEN_AI_SYSTEM,
+    };
+
+    /// Input cost of a one-token span whose custom prices, by provider, are `custom`. Lookups are
+    /// served from the cache, where every other custom price is stored as "not found".
+    async fn price(
+        provider_attrs: &[(&str, &str)],
+        custom: &[(&str, f64)],
+        universal: Option<f64>,
+    ) -> f64 {
+        let project_id = Uuid::new_v4();
+        let cache = Arc::new(Cache::InMemory(InMemoryCache::new(None)));
+        let costs = |price: f64| ModelCosts(json!({"input_cost_per_token": price}));
+        let mut attributes = SpanAttributes::new(
+            [
+                (GEN_AI_REQUEST_MODEL, json!("m")),
+                (GEN_AI_INPUT_TOKENS, json!(1)),
+            ]
+            .into_iter()
+            .chain(provider_attrs.iter().map(|(k, v)| (*k, json!(v))))
+            .map(|(k, v)| (k.to_string(), v))
+            .collect(),
+        );
+
+        let provider = attributes.provider_name();
+        let mut entries: Vec<(String, Option<ModelCosts>)> = [
+            Some(provider.clone().unwrap_or_default()),
+            attributes.legacy_provider_name(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|p| (p, None))
+        .collect();
+        entries.extend(custom.iter().map(|(p, c)| (p.to_string(), Some(costs(*c)))));
+        let mut entries: Vec<_> = entries
+            .into_iter()
+            .map(|(p, c)| {
+                (
+                    format!("{CUSTOM_MODEL_COSTS_CACHE_KEY}:{project_id}:{p}:m"),
+                    c,
+                )
+            })
+            .collect();
+        let universal_key = ModelInfo::extract("m", provider.as_deref()).cache_key();
+        entries.push((universal_key, universal.map(costs)));
+        for (key, entry) in entries {
+            cache.insert(&key, entry).await.unwrap();
+        }
+
+        let pool = sqlx::PgPool::connect_lazy("postgres://localhost/unused").unwrap();
+        get_llm_usage_for_span(&mut attributes, Arc::new(DB { pool }), cache, &project_id)
+            .await
+            .input_cost
+    }
+
+    #[tokio::test]
+    async fn custom_prices_saved_under_the_legacy_provider_still_apply() {
+        for (system, custom, expected) in [
+            // The mapped name wins, then the legacy one, then the universal price.
+            ("aws.bedrock", &[("aws", 1.0)][..], 1.0),
+            ("aws.bedrock", &[("bedrock", 2.0)], 2.0),
+            ("aws.bedrock", &[("aws", 1.0), ("bedrock", 2.0)], 2.0),
+            ("aws.bedrock", &[], 9.0),
+            ("aws.bedrock", &[("openai", 1.0), ("", 1.0)], 9.0),
+            ("AWS.Bedrock", &[("aws", 1.0)], 1.0),
+            ("gcp.vertex_ai", &[("gcp", 1.0)], 1.0),
+            ("mistral_ai", &[("mistral_ai", 1.0)], 1.0),
+            ("x_ai", &[("x_ai", 1.0)], 1.0),
+            ("az.ai.openai", &[("az", 1.0)], 1.0),
+            ("az.ai.inference", &[("az", 1.0)], 1.0),
+            ("azure.ai.inference", &[("azure", 1.0)], 1.0),
+            // These resolve as they always did, so there is no legacy name to try.
+            ("azure.ai.openai", &[("azure", 1.0)], 1.0),
+            ("acme.llm", &[("acme", 1.0)], 1.0),
+            ("bedrock", &[("aws", 1.0)], 9.0),
+        ] {
+            assert_eq!(
+                price(&[(GEN_AI_SYSTEM, system)], custom, Some(9.0)).await,
+                expected,
+                "gen_ai.system = {system}, custom prices = {custom:?}"
+            );
+        }
+
+        let bedrock = (GEN_AI_PROVIDER_NAME, "aws.bedrock");
+        let custom = [("aws", 1.0), ("bedrock", 2.0)];
+        // `gen_ai.provider.name` was always mapped, so an `aws` entry never applied to it.
+        assert_eq!(price(&[bedrock], &custom[..1], Some(9.0)).await, 9.0);
+        // `az.ai.*` was never mapped there, so prices saved under the full name still apply.
+        for name in ["az.ai.openai", "az.ai.inference"] {
+            let custom = [(name, 1.0), ("azure", 2.0), ("azure_ai", 3.0)];
+            let attrs = [(GEN_AI_PROVIDER_NAME, name)];
+            assert_eq!(price(&attrs, &custom, Some(9.0)).await, 1.0, "{name}");
+        }
+        // `gen_ai.system` wins when both are set.
+        let both = [(GEN_AI_SYSTEM, "openai"), bedrock];
+        assert_eq!(price(&both, &custom, Some(9.0)).await, 9.0);
+        // No provider, and no price anywhere.
+        assert_eq!(price(&[], &custom, Some(9.0)).await, 9.0);
+        assert_eq!(
+            price(&[(GEN_AI_SYSTEM, "aws.bedrock")], &[], None).await,
+            0.0
+        );
+    }
 
     fn bytes_to_json(bytes: &[u8]) -> Value {
         convert_any_value_to_json_value(Some(AnyValue {
