@@ -182,17 +182,11 @@ async fn store(
     drop(trajectory);
 
     let mut outcomes = Vec::with_capacity(converted.traces.len());
-    let mut has_failed = false;
+    // One that fails, e.g. for a span the queue finds too large, says nothing
+    // about the others.
     for group in groups(&converted.traces) {
-        if has_failed {
-            // Not claimed, so another upload can store them.
-            outcomes.extend(group.iter().map(|_| storing_failed()));
-            continue;
-        }
-        let (stored, is_written) =
-            store_group(ingest, project_id, upload_id, &identity, &converted, group).await;
-        outcomes.extend(stored);
-        has_failed = !is_written;
+        outcomes
+            .extend(store_group(ingest, project_id, upload_id, &identity, &converted, group).await);
     }
     let turn_ids = converted.traces.iter().map(|trace| trace.turn_id.clone());
     Ok(turn_ids.zip(outcomes).collect())
@@ -217,8 +211,7 @@ fn groups(traces: &[ConvertedTrace]) -> impl Iterator<Item = &[ConvertedTrace]> 
     })
 }
 
-/// Claims and writes some of a trajectory's traces. Returns their outcomes, and
-/// whether the queue took all it was given.
+/// Claims and writes some of a trajectory's traces. Returns their outcomes.
 async fn store_group(
     ingest: &IngestContext,
     project_id: Uuid,
@@ -226,7 +219,7 @@ async fn store_group(
     identity: &str,
     converted: &ConvertedTrajectory,
     group: &[ConvertedTrace],
-) -> (Vec<Outcome>, bool) {
+) -> Vec<Outcome> {
     let pool = &ingest.db.pool;
     let mut outcomes = Vec::with_capacity(group.len());
     // Positions in `group` of the traces to write, with their identities.
@@ -267,7 +260,7 @@ async fn store_group(
         for (position, identity) in claimed {
             mark_copied(pool, upload_id, &identity, &group[position]).await;
         }
-        return (outcomes, true);
+        return outcomes;
     };
 
     log::error!("Trajectory upload {upload_id}: writing spans failed: {e:?}");
@@ -294,7 +287,7 @@ async fn store_group(
         written = 0;
         outcomes[position] = storing_failed();
     }
-    (outcomes, false)
+    outcomes
 }
 
 /// Claims a trace, or says why it is not to be written.
