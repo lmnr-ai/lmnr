@@ -1,4 +1,4 @@
-//! CLI saved table view writes, forwarded through `crate::table_views`. Reads go through SQL
+//! Saved table view writes, forwarded through `crate::table_views`. Reads go through SQL
 //! (`table_views`).
 
 use actix_web::{HttpRequest, HttpResponse, delete, patch, post, web};

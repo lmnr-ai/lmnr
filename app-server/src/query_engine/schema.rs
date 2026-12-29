@@ -29,7 +29,7 @@ pub struct EnumDef {
     pub values: &'static [&'static str],
 }
 
-/// Wire shape of `GET /v1/sql/schema` (and its `/v1/cli` twin). Serialized
+/// Wire shape of `GET /v1/sql/schema`. Serialized
 /// straight from the `TABLES` / `ENUMS` consts below, so the endpoint, the MCP
 /// `get_sql_schema` tool, and the agent prompt cannot disagree.
 #[derive(serde::Serialize)]

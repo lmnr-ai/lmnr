@@ -1,4 +1,4 @@
-//! CLI alert writes, forwarded through `crate::alerts` as the authorized CLI user. Reads go through
+//! Alert writes, forwarded through `crate::alerts` as the authorized user. Reads go through
 //! SQL (`alerts`, `alert_targets`, `alert_filters`).
 
 use actix_web::{HttpRequest, HttpResponse, delete, patch, post, web};

@@ -1,5 +1,4 @@
-//! Dataset CRUD and datapoint operations shared by the project-API-key handlers
-//! (`api::v1::datasets`) and the CLI user-token handlers (`api::v1::cli::datasets`).
+//! Dataset CRUD and datapoint operations behind the `/v1/datasets` handlers.
 //!
 //! Fat-service / thin-handler: these take plain args and return a domain result
 //! (`Option` / a typed outcome enum) — the handlers own auth and map the result

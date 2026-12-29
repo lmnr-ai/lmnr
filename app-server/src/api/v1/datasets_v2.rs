@@ -73,8 +73,8 @@ impl VersionPath {
 #[post("/eval-datasets/{org}/{name}/versions/missing")]
 pub async fn missing_versions(
     path: web::Path<DatasetPath>,
-    body: Json<MissingVersionsRequest>,
     auth: Auth,
+    body: Json<MissingVersionsRequest>,
     db: web::Data<DB>,
 ) -> ResponseResult {
     handle_missing_versions(&auth.project_id, &path.dataset(), body.into_inner(), &db).await
@@ -115,10 +115,7 @@ pub async fn download_version(
     handle_download_version(&auth.project_id, &path.version(), &db, &storage).await
 }
 
-// Shared by the project-API-key routes above and their CLI twins
-// (`api::v1::cli::datasets_v2`).
-
-pub async fn handle_missing_versions(
+async fn handle_missing_versions(
     project_id: &Uuid,
     dataset: &str,
     req: MissingVersionsRequest,
@@ -152,7 +149,7 @@ pub async fn handle_missing_versions(
     Ok(HttpResponse::Ok().json(json!({ "missing": missing })))
 }
 
-pub async fn handle_upload_version(
+async fn handle_upload_version(
     project_id: &Uuid,
     version: &VersionRef,
     payload: web::Payload,
@@ -180,7 +177,7 @@ pub async fn handle_upload_version(
     })
 }
 
-pub async fn handle_upload_version_index(
+async fn handle_upload_version_index(
     project_id: &Uuid,
     version: &VersionRef,
     payload: web::Payload,
@@ -222,7 +219,7 @@ pub async fn handle_upload_version_index(
     Ok(response)
 }
 
-pub async fn handle_download_version(
+async fn handle_download_version(
     project_id: &Uuid,
     version: &VersionRef,
     db: &DB,

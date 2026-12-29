@@ -8,7 +8,7 @@
 
 ## Shape
 
-- `app-server/src/datasets_v2/mod.rs`: name and hash rules, S3 key builders (unit-tested). `db/datasets_v2.rs`: the queries. Routes: `api/v1/datasets_v2.rs` (with the `DatasetPath` / `VersionPath` extractors that join path segments into full names), CLI twins `api/v1/cli/datasets_v2.rs` (every route, only the extractor differs).
+- `app-server/src/datasets_v2/mod.rs`: name and hash rules, S3 key builders (unit-tested). `db/datasets_v2.rs`: the queries. Routes: `api/v1/datasets_v2.rs` (with the `DatasetPath` / `VersionPath` extractors that join path segments into full names).
 - Streamed bodies, the index check and `upstream_error` are shared with hosted evals through `api/v1/payload.rs`.
 - Postgres (migration `0135`; its SQL is hand-kept because `drizzle-kit generate` renders an index column that has `.op()` without its `DESC NULLS FIRST`, so after regenerating restore `task_versions_created_at_idx` by hand): `datasets_v2 (project_id, id)`, `tasks (project_id, dataset_id, id)`, `task_versions (project_id, dataset_id, task_id, hash, created_at)`. Ids are the full `org/name` names. `evaluations.dataset_v2_id` has no FK: a local run of an unpushed dataset still records its name.
 - ClickHouse (migration `87`): `evaluation_datapoints.task_version_hash` (`''` when unknown), exposed in `evaluation_datapoints_v0` and the SQL editor's `evaluation_trials`.
@@ -20,7 +20,7 @@ Dataset and task names share one rule (`is_dataset_name` / `is_task_name`, mirro
 
 ## Routes
 
-All under `/v1/eval-datasets/{org}/{name}` (project key) and `/v1/cli/eval-datasets/{org}/{name}` (CLI token). The dataset takes two path segments and so does the task (`tasks/{task_org}/{task_name}`), so no slash is ever percent-encoded; the handlers join them (`org/name`) and validate the result, so everything below works on full names. Bodies and responses carry full `org/name` strings. Errors are `{error, code}`; clients branch on `code`. Path names are checked first (`400 invalid_name` / `invalid_hash`).
+All under `/v1/eval-datasets/{org}/{name}` (project key or CLI token). The dataset takes two path segments and so does the task (`tasks/{task_org}/{task_name}`), so no slash is ever percent-encoded; the handlers join them (`org/name`) and validate the result, so everything below works on full names. Bodies and responses carry full `org/name` strings. Errors are `{error, code}`; clients branch on `code`. Path names are checked first (`400 invalid_name` / `invalid_hash`).
 
 | Route | What |
 |---|---|
@@ -49,7 +49,7 @@ All under `/v1/eval-datasets/{org}/{name}` (project key) and `/v1/cli/eval-datas
 
 - moto as in `hosted-evals.md` → "Testing locally" (`AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test AWS_ENDPOINT_URL=http://127.0.0.1:9100`, create a bucket and set `S3_DATASETS_BUCKET` to it on both the app-server and the frontend); no `DAYTONA_API_KEY` needed. Unset `S3_DATASETS_BUCKET` for the `501` path.
 - The server doesn't validate archives, so any `.tar.gz` and `{"files": []}` exercise every route.
-- CLI twins: mint a token as in `app-server.md` → "Local `/v1/cli/*` testing", plus `x-lmnr-project-id: <project>`.
+- With a CLI token: mint one as in `app-server.md` → "Local user-token testing", plus `x-lmnr-project-id: <project>`.
 - **The evaluation page needs the ClickHouse dictionaries** (`evaluations_dict`, ...), which the frontend creates at boot only with `CLICKHOUSE_POSTGRES_USER` / `_PASSWORD` set (plus `CLICKHOUSE_POSTGRES_HOST=postgres`, the compose service name as ClickHouse sees it). Without them the page errors with `Dictionary (evaluations_dict) not found`, which looks like a bug in whatever you are testing.
 - **CLI end to end:** run `node packages/lmnr-cli/dist/index.cjs` from a scratch dir whose `.env` has `LMNR_PROJECT_API_KEY` + `LMNR_BASE_URL=http://localhost:8000`, with `LMNR_PROJECT_API_KEY` unset in the shell (the process env wins over `.env`). Two copies of the evals folder act as two teammates. `eval run` needs the plugin version the CLI pins (`LMNR_PYTHON_VERSION`); before it is on PyPI, `uv build --wheel -o /tmp/wheels` in lmnr-python and run with `UV_FIND_LINKS=/tmp/wheels`. `uvx` reuses a cached environment while the version number is unchanged, so after rebuilding the wheel run `uv cache clean` (cleaning just `lmnr` is not enough), or trials silently keep the old plugin.
 - **Remote runs** work with the recipe in `hosted-evals.md` → "Testing locally": quick tunnels for `crane registry serve` (`HOSTED_EVALS_REGISTRY_URL`), the app-server (`HOSTED_EVALS_LMNR_BASE_URL`) and a static server holding the `pnpm pack`ed CLI (`HOSTED_EVALS_CLI_PACKAGE`) and the plugin wheel; pass `--env UV_FIND_LINKS=<static tunnel>/` so the orchestrator's `uvx` finds the wheel. The run's upload index then shows which tasks were left out (Laminar has them) and the orchestrator downloads them.

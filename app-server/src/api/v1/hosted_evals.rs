@@ -99,7 +99,7 @@ struct RunLogPage {
     exit_code: Option<i32>,
 }
 
-// ---- Images (layers and images also under /v1/cli) ----
+// ---- Images ----
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -115,8 +115,8 @@ pub struct CreateImageRequest {
 
 #[post("/hosted-evals/images/layers/missing")]
 pub async fn missing_layers(
-    req: Json<LayersRequest>,
     auth: Auth,
+    req: Json<LayersRequest>,
     hosted: HostedEvalsData,
     cache: web::Data<Cache>,
 ) -> ResponseResult {
@@ -136,8 +136,8 @@ pub async fn upload_layer(
 
 #[post("/hosted-evals/images")]
 pub async fn create_image(
-    req: Json<CreateImageRequest>,
     auth: Auth,
+    req: Json<CreateImageRequest>,
     hosted: HostedEvalsData,
     cache: web::Data<Cache>,
 ) -> ResponseResult {
@@ -145,7 +145,7 @@ pub async fn create_image(
 }
 
 /// `{diffIds}` → `{missing}`: the layers the project hasn't uploaded yet.
-pub async fn handle_missing_layers(
+async fn handle_missing_layers(
     project_id: Uuid,
     req: LayersRequest,
     hosted: &HostedEvalsData,
@@ -170,7 +170,7 @@ pub async fn handle_missing_layers(
 
 /// Body: one image layer, gzip-compressed. `diff_id` is the digest of its
 /// uncompressed tar, as listed in the image config.
-pub async fn handle_upload_layer(
+async fn handle_upload_layer(
     project_id: Uuid,
     diff_id: &str,
     payload: web::Payload,
@@ -203,7 +203,7 @@ pub async fn handle_upload_layer(
 
 /// `{config}` → `{image}`: pushes the image whose layers were uploaded and
 /// returns its manifest digest. `409 {missing}` lists layers still to upload.
-pub async fn handle_create_image(
+async fn handle_create_image(
     project_id: Uuid,
     req: CreateImageRequest,
     hosted: &HostedEvalsData,
@@ -294,9 +294,8 @@ pub async fn get_sandbox(
     handle_get_sandbox(&auth.project_id, &path, &hosted, &cache).await
 }
 
-/// Shared by the project-API-key and CLI (`api::v1::cli::hosted_evals`) routes;
-/// the CLI polls its run's orchestrator with it while following the run's log.
-pub async fn handle_get_sandbox(
+/// The CLI polls its run's orchestrator with it while following the run's log.
+async fn handle_get_sandbox(
     project_id: &Uuid,
     sandbox_id: &str,
     hosted: &HostedEvalsData,
@@ -445,7 +444,7 @@ pub async fn download_file(
     .await)
 }
 
-// ---- Remote runs (uploads and runs also under /v1/cli) ----
+// ---- Remote runs ----
 
 /// Body: the `.tar.gz` of the `evals/` folder's contents, streamed to S3.
 #[post("/hosted-evals/uploads")]
@@ -572,8 +571,8 @@ pub async fn upload_job_index(
 #[post("/hosted-evals/runs")]
 pub async fn start_run(
     req: HttpRequest,
-    body: Json<RunRequest>,
     auth: Auth,
+    body: Json<RunRequest>,
     hosted: HostedEvalsData,
     db: web::Data<DB>,
     cache: web::Data<Cache>,
@@ -695,8 +694,7 @@ pub async fn get_run_logs(
     handle_get_run_logs(&auth.project_id, &path, query.from, &hosted, &clickhouse).await
 }
 
-/// Shared by the project-API-key and CLI (`api::v1::cli::hosted_evals`) log reads.
-pub async fn handle_get_run_logs(
+async fn handle_get_run_logs(
     project_id: &Uuid,
     upload_id: &Uuid,
     from: u64,
@@ -736,8 +734,7 @@ pub async fn handle_get_run_logs(
     }))
 }
 
-/// Shared by the project-API-key and CLI (`api::v1::cli::hosted_evals`) uploads.
-pub async fn handle_create_upload(
+async fn handle_create_upload(
     project_id: Uuid,
     payload: web::Payload,
     hosted: &HostedEvalsData,
@@ -764,8 +761,7 @@ pub async fn handle_create_upload(
     })
 }
 
-/// Shared by the project-API-key and CLI (`api::v1::cli::hosted_evals`) index uploads.
-pub async fn handle_upload_index(
+async fn handle_upload_index(
     project_id: Uuid,
     upload_id: &Uuid,
     payload: web::Payload,
@@ -808,8 +804,7 @@ async fn store_index(
     )
 }
 
-/// Shared by the project-API-key and CLI (`api::v1::cli::hosted_evals`) runs.
-pub async fn handle_start_run(
+async fn handle_start_run(
     http_req: &HttpRequest,
     project_id: Uuid,
     req: RunRequest,

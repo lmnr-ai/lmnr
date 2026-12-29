@@ -5,7 +5,7 @@ import { handlerNoAudit } from "@/lib/audit";
 type Params = { projectId: string; dashboardId: string };
 
 export const PATCH = handlerNoAudit(
-  "CLI writes forwarded by app-server, which audits the originating /v1/cli call",
+  "API writes forwarded by app-server, which audits the originating /v1 call",
   internalApiHandler<Params>(async (request, { params }) => {
     const { name } = await request.json();
     return Response.json(await renameDashboard({ ...params, name }));
@@ -13,7 +13,7 @@ export const PATCH = handlerNoAudit(
 );
 
 export const DELETE = handlerNoAudit(
-  "CLI writes forwarded by app-server, which audits the originating /v1/cli call",
+  "API writes forwarded by app-server, which audits the originating /v1 call",
   internalApiHandler<Params>(async (_request, { params }) => {
     await deleteDashboard(params);
     return Response.json({ id: params.dashboardId, deleted: true });

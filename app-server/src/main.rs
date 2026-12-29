@@ -250,8 +250,6 @@ fn main() -> anyhow::Result<()> {
 
     log::info!("HTTP payload limit: {}", http_payload_limit);
 
-    let trajectory_payload_limit = env::trace_imports::TRAJECTORY_PAYLOAD_LIMIT.get();
-
     let grpc_payload_limit: usize = env::server::GRPC_PAYLOAD_LIMIT.get();
 
     log::info!("GRPC payload limit: {}", grpc_payload_limit);
@@ -1675,8 +1673,8 @@ fn main() -> anyhow::Result<()> {
                 .unwrap()
                 .parse()
                 .unwrap();
-            // Per-project SQL rate limiter, counted inline in `handle_sql_query`
-            // (shared by both /v1/sql and /v1/cli/sql) with an explicit
+            // Per-project SQL rate limiter, counted inline in `execute_sql_query`
+            // (shared by /v1/sql and its alias /v1/cli/sql) with an explicit
             // `ratelimit:<project_id>` key — no middleware key extractor needed
             // since project_id is only known after the auth extractor runs.
             // The env limit is the global default; a per-project N override in
@@ -1885,87 +1883,6 @@ fn main() -> anyhow::Result<()> {
                             app = app.app_data(limiter.clone());
                         }
 
-                        // Built as a binding so the signals-gated agent twin can be conditionally
-                        // attached (the rest of the chain stays inline).
-                        let cli_scope = web::scope("/v1/cli")
-                            .wrap(cli_auth.clone())
-                            .service(api::v1::cli::list_projects)
-                            .service(api::v1::cli::resolve_project)
-                            .service({
-                                let scope = web::scope("/sql")
-                                    .wrap(actix_web::middleware::from_fn(
-                                        posthog::usage::sql_query_usage,
-                                    ))
-                                    .service(api::v1::cli::sql::execute_sql_query)
-                                    .service(api::v1::cli::sql::get_sql_schema);
-                                #[cfg(feature = "signals")]
-                                let scope = scope
-                                    .service(sql_analysis::routes::api_list_analyses)
-                                    .service(sql_analysis::routes::api_get_analysis)
-                                    .service(sql_analysis::routes::api_cancel_analysis);
-                                scope
-                            })
-                            .service(web::scope("/tag").service(api::v1::cli::tag::tag_trace))
-                            .service(
-                                web::scope("/trajectories")
-                                    .app_data(
-                                        JsonConfig::default().limit(trajectory_payload_limit),
-                                    )
-                                    .service(api::v1::cli::trajectories::upload),
-                            )
-                            .service(api::v1::cli::datasets::create_dataset)
-                            .service(api::v1::cli::datasets::get_datasets)
-                            .service(api::v1::cli::datasets::get_datapoints)
-                            .service(api::v1::cli::datasets::create_datapoints)
-                            .service(api::v1::cli::datasets::get_dataset)
-                            .service(api::v1::cli::datasets::update_dataset)
-                            .service(api::v1::cli::datasets::delete_dataset)
-                            .service(api::v1::cli::datasets_v2::missing_versions)
-                            .service(api::v1::cli::datasets_v2::upload_version)
-                            .service(api::v1::cli::datasets_v2::upload_version_index)
-                            .service(api::v1::cli::datasets_v2::download_version)
-                            .service(api::v1::cli::hosted_evals::missing_layers)
-                            .service(api::v1::cli::hosted_evals::upload_layer)
-                            .service(api::v1::cli::hosted_evals::create_image)
-                            .service(api::v1::cli::hosted_evals::create_upload)
-                            .service(api::v1::cli::hosted_evals::upload_index)
-                            .service(api::v1::cli::hosted_evals::start_run)
-                            .service(api::v1::cli::hosted_evals::get_run_logs)
-                            .service(api::v1::cli::hosted_evals::get_sandbox)
-                            .service(api::v1::cli::rollouts::update_name)
-                            .service(api::v1::cli::rollouts::register_session)
-                            .service(api::v1::cli::rollouts::list_blocks)
-                            .service(api::v1::cli::rollouts::add_block)
-                            // `signals/{id}` is registered AFTER the bare
-                            // `signals` routes so the literal path isn't
-                            // shadowed by the dynamic segment.
-                            .service(api::v1::cli::signals::create_signal)
-                            .service(api::v1::cli::signals::list_signals)
-                            .service(api::v1::cli::signals::list_signal_versions)
-                            .service(api::v1::cli::signals::get_signal)
-                            .service(api::v1::cli::signals::update_signal)
-                            .service(api::v1::cli::signals::delete_signal)
-                            .service(api::v1::cli::llm_profiles::list_llm_profiles)
-                            .service(api::v1::cli::llm_profiles::create_llm_profile)
-                            .service(api::v1::cli::llm_profiles::get_llm_profile)
-                            .service(api::v1::cli::llm_profiles::update_llm_profile)
-                            .service(api::v1::cli::llm_profiles::delete_llm_profile)
-                            .service(api::v1::cli::alerts::create_alert)
-                            .service(api::v1::cli::alerts::update_alert)
-                            .service(api::v1::cli::alerts::delete_alert)
-                            .service(api::v1::cli::dashboards::create_dashboard)
-                            .service(api::v1::cli::dashboards::rename_dashboard)
-                            .service(api::v1::cli::dashboards::delete_dashboard)
-                            .service(api::v1::cli::dashboards::upsert_charts)
-                            .service(api::v1::cli::dashboards::delete_charts)
-                            .service(api::v1::cli::table_views::create_view)
-                            .service(api::v1::cli::table_views::update_view)
-                            .service(api::v1::cli::table_views::delete_view);
-                        #[cfg(feature = "signals")]
-                        let cli_scope = cli_scope
-                            .service(crate::signals::private::api::routes::run_signals)
-                            .service(web::scope("/agent").service(api::v1::cli::agent::agent_chat));
-
                         // Bound (not returned) so the signals-gated Slack scope can be appended before
                         // the probes below.
                         let app = app
@@ -2005,12 +1922,6 @@ fn main() -> anyhow::Result<()> {
                                         api::v1::labeling_queues::create_labeling_queues_items,
                                     ),
                             )
-                            // Default endpoints block ingest-only keys
-                            .service(
-                                web::scope("/v1/tag")
-                                    .wrap(project_auth.clone())
-                                    .service(api::v1::tag::tag_trace),
-                            )
                             // Public, so registered before the authenticated `/v1/mcp` scope.
                             .route(
                                 "/v1/mcp/server-card",
@@ -2033,22 +1944,8 @@ fn main() -> anyhow::Result<()> {
                                         web::route().to(api::v1::mcp::method_not_allowed),
                                     ),
                             )
-                            .service({
-                                let scope = web::scope("/v1/sql")
-                                    .wrap(project_auth.clone())
-                                    .wrap(actix_web::middleware::from_fn(
-                                        posthog::usage::sql_query_usage,
-                                    ))
-                                    .service(api::v1::sql::execute_sql_query);
-                                #[cfg(feature = "signals")]
-                                let scope = scope
-                                    .service(sql_analysis::routes::api_list_analyses)
-                                    .service(sql_analysis::routes::api_get_analysis)
-                                    .service(sql_analysis::routes::api_cancel_analysis);
-                                scope
-                            })
                             // Trial-token auth (`hosted_evals::rystic`), so outside the
-                            // project-key `/v1` scope below.
+                            // `/v1` scope below.
                             .service(
                                 web::scope("/v1/hosted-evals/rystic")
                                     .service(api::v1::rystic::download)
@@ -2061,74 +1958,24 @@ fn main() -> anyhow::Result<()> {
                                 .wrap(project_auth.clone())
                                 .service(crate::signals::private::gateway::chat_completions),
                         );
+                        // Alias of `/v1` for CLI versions that hardcode it; user tokens only.
+                        let cli_scope = web::scope("/v1/cli")
+                            .wrap(cli_auth.clone())
+                            .configure(api::v1::routes::configure);
+                        // Acts as the signed-in user, so it stays off `/v1`, where project keys reach.
+                        #[cfg(feature = "signals")]
+                        let cli_scope = cli_scope
+                            .service(web::scope("/agent").service(api::v1::agent::agent_chat));
+
                         let app = app
-                            // CLI user-token surface: project discovery takes
-                            // `CallerAuth`, the rest take `Auth` (project from a header).
+                            // Registered first, or `/v1` would capture it.
                             .service(cli_scope)
-                            .service({
-                                let scope = web::scope("/v1")
+                            // Project keys (except ingest-only ones) and user tokens.
+                            .service(
+                                web::scope("/v1")
                                     .wrap(project_auth.clone())
-                                    .service(api::v1::projects::get_current_project)
-                                    .service(api::v1::llm_profiles::list_llm_profiles)
-                                    .service(api::v1::llm_profiles::create_llm_profile)
-                                    .service(api::v1::llm_profiles::get_llm_profile)
-                                    .service(api::v1::llm_profiles::update_llm_profile)
-                                    .service(api::v1::llm_profiles::delete_llm_profile)
-                                    .service(api::v1::datasets::create_dataset)
-                                    .service(api::v1::datasets::get_datasets)
-                                    .service(api::v1::datasets::get_datapoints)
-                                    .service(api::v1::datasets::create_datapoints)
-                                    .service(api::v1::datasets::get_parquet)
-                                    .service(api::v1::datasets::get_dataset)
-                                    .service(api::v1::datasets::update_dataset)
-                                    .service(api::v1::datasets::delete_dataset)
-                                    .service(api::v1::evals::init_eval)
-                                    .service(api::v1::evals::update_eval)
-                                    .service(api::v1::evals::save_eval_trials)
-                                    .service(api::v1::evals::update_eval_trial)
-                                    .service(api::v1::datasets_v2::missing_versions)
-                                    .service(api::v1::datasets_v2::upload_version)
-                                    .service(api::v1::datasets_v2::upload_version_index)
-                                    .service(api::v1::datasets_v2::download_version)
-                                    .service(api::v1::hosted_evals::missing_layers)
-                                    .service(api::v1::hosted_evals::upload_layer)
-                                    .service(api::v1::hosted_evals::ensure_snapshot)
-                                    .service(api::v1::hosted_evals::create_image)
-                                    .service(api::v1::hosted_evals::create_sandbox)
-                                    .service(api::v1::hosted_evals::get_sandbox)
-                                    .service(api::v1::hosted_evals::delete_sandbox)
-                                    .service(api::v1::hosted_evals::start_command)
-                                    .service(api::v1::hosted_evals::get_command)
-                                    .service(api::v1::hosted_evals::upload_file)
-                                    .service(api::v1::hosted_evals::download_file)
-                                    .service(api::v1::hosted_evals::create_upload)
-                                    .service(api::v1::hosted_evals::download_upload)
-                                    .service(api::v1::hosted_evals::upload_index)
-                                    .service(api::v1::hosted_evals::upload_job)
-                                    .service(api::v1::hosted_evals::upload_job_index)
-                                    .service(api::v1::hosted_evals::start_run)
-                                    .service(api::v1::hosted_evals::append_run_logs)
-                                    .service(api::v1::hosted_evals::end_run_logs)
-                                    .service(api::v1::hosted_evals::get_run_logs)
-                                    .service(api::v1::signals::create_signal)
-                                    .service(api::v1::signals::list_signals)
-                                    .service(api::v1::signals::list_signal_versions)
-                                    .service(api::v1::signals::get_signal)
-                                    .service(api::v1::signals::update_signal)
-                                    .service(api::v1::signals::delete_signal)
-                                    // Debugger session lifecycle — SDK-driven
-                                    // (project API key). update_name is CLI-only,
-                                    // so it lives under /v1/cli, not here.
-                                    .service(api::v1::rollouts::register_session)
-                                    .service(api::v1::rollouts::lookup_cache)
-                                    .service(api::v1::rollouts::list_blocks)
-                                    .service(api::v1::rollouts::add_block)
-                                    .service(api::v1::rollouts::delete);
-                                #[cfg(feature = "signals")]
-                                let scope = scope
-                                    .service(crate::signals::private::api::routes::run_signals);
-                                scope
-                            })
+                                    .configure(api::v1::routes::configure),
+                            )
                             .service({
                                 // auth on path projects/{project_id} is handled by middleware on Next.js
                                 let scope = web::scope("/api/v1/projects/{project_id}")

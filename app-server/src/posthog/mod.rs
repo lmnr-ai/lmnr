@@ -1,5 +1,4 @@
-//! Usage events for the programmatic surfaces: the `/v1` API (project API keys),
-//! `/v1/cli` (CLI user tokens) and MCP tool calls. They go to the frontend's
+//! Usage events for the programmatic surfaces: the `/v1` API and MCP tool calls. They go to the frontend's
 //! PostHog project (`frontend/lib/posthog/`) and are keyed the same way: the
 //! distinct id is the user's email and the `workspace` group is the workspace
 //! name. A no-op unless `Feature::PostHog` is on.

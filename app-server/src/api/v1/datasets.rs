@@ -17,13 +17,9 @@ use crate::{
     storage::{Storage, StorageTrait},
 };
 
-// Request wrappers are `pub(crate)` so the CLI user-token handlers
-// (`api::v1::cli::datasets`) deserialize the same shapes and call the same
-// `datasets::service` functions; only the auth extractor differs.
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct DatasetNameRequest {
+pub struct DatasetNameRequest {
     pub name: String,
 }
 
@@ -75,7 +71,7 @@ pub async fn delete_dataset(
     Ok(handlers::delete(&req, &db, &clickhouse, auth.project_id, path.into_inner()).await)
 }
 
-/// Auth-agnostic CRUD handlers shared by the project-key and CLI routes.
+/// Auth-agnostic CRUD bodies.
 pub mod handlers {
     use actix_web::{HttpRequest, HttpResponse};
     use uuid::Uuid;
@@ -138,7 +134,7 @@ pub mod handlers {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct GetDatasetsRequest {
+pub struct GetDatasetsRequest {
     #[serde(default)]
     pub id: Option<Uuid>,
     #[serde(default)]
@@ -162,7 +158,7 @@ pub async fn get_datasets(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct GetDatapointsRequestParams {
+pub struct GetDatapointsRequestParams {
     #[serde(flatten)]
     pub dataset: DatasetIdentifier,
     pub limit: i64,
@@ -171,11 +167,11 @@ pub(crate) struct GetDatapointsRequestParams {
 
 #[get("/datasets/datapoints")]
 pub async fn get_datapoints(
+    auth: Auth,
     params: web::Query<GetDatapointsRequestParams>,
     db: web::Data<DB>,
     clickhouse_ro: web::Data<Option<Arc<ClickhouseReadonlyClient>>>,
     query_engine: web::Data<Arc<QueryEngine>>,
-    auth: Auth,
     cache: web::Data<Cache>,
 ) -> ResponseResult {
     let project_id = auth.project_id;
@@ -219,7 +215,7 @@ pub async fn get_datapoints(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct CreateDatapointsRequest {
+pub struct CreateDatapointsRequest {
     #[serde(flatten)]
     pub dataset: DatasetIdentifier,
     pub datapoints: Vec<NewDatapoint>,
@@ -231,10 +227,10 @@ pub(crate) struct CreateDatapointsRequest {
 #[post("/datasets/datapoints")]
 pub async fn create_datapoints(
     req: HttpRequest,
+    auth: Auth,
     body: web::Json<CreateDatapointsRequest>,
     db: web::Data<DB>,
     clickhouse: web::Data<clickhouse::Client>,
-    auth: Auth,
 ) -> ResponseResult {
     let project_id = auth.project_id;
     let request = body.into_inner();
@@ -253,8 +249,7 @@ pub async fn create_datapoints(
     Ok(create_datapoints_response(outcome))
 }
 
-/// Shared with the CLI handler.
-pub(crate) async fn target_datapoints(req: &HttpRequest, outcome: &CreateDatapointsOutcome) {
+async fn target_datapoints(req: &HttpRequest, outcome: &CreateDatapointsOutcome) {
     if let CreateDatapointsOutcome::Created {
         dataset_id,
         datapoints,
@@ -266,9 +261,8 @@ pub(crate) async fn target_datapoints(req: &HttpRequest, outcome: &CreateDatapoi
     }
 }
 
-/// Map a [`CreateDatapointsOutcome`] to its HTTP response. Shared with the CLI
-/// handler so both surfaces shape identical responses.
-pub(crate) fn create_datapoints_response(outcome: CreateDatapointsOutcome) -> HttpResponse {
+/// Map a [`CreateDatapointsOutcome`] to its HTTP response.
+fn create_datapoints_response(outcome: CreateDatapointsOutcome) -> HttpResponse {
     match outcome {
         CreateDatapointsOutcome::Created {
             dataset_id,

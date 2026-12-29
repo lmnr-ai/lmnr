@@ -37,7 +37,7 @@ pub struct ClickhouseReadonlyClient(clickhouse::Client);
 pub enum SqlQuerySource {
     /// Trusted internal frontend (`/api/v1/projects/{id}/sql/query`) or other internal use.
     Internal,
-    /// Public internet-facing (`/v1/sql/query`), CLI (`/v1/cli/sql/query`) and MCP.
+    /// Public internet-facing (`/v1/sql/query`) and MCP.
     Public,
 }
 

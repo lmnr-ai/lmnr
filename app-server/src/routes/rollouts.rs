@@ -20,8 +20,8 @@ pub struct UpdateNameRequest {
 /// debug session from the frontend (auth handled by the Next.js middleware on
 /// the projects path). Update-only: unknown session id → 404.
 ///
-/// Writes the name AND publishes `session_update`, mirroring the CLI rename
-/// (`api::v1::cli::rollouts::update_name`) so both rename paths broadcast the
+/// Writes the name AND publishes `session_update`, mirroring the API rename
+/// (`api::v1::rollouts::update_name`) so both rename paths broadcast the
 /// same event — every open debugger-session view (this tab and others) updates
 /// its title live instead of going stale until reload.
 #[patch("rollouts/{session_id}/name")]
