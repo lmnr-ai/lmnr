@@ -1,13 +1,18 @@
+use std::collections::HashSet;
+
 use chrono::Utc;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{
     convert::{ConvertOptions, ConvertedTrajectory, convert_trajectory},
-    document,
+    document, reader,
     upload::{Outcome, TrajectoryResult},
 };
-use crate::db::spans::{Span, SpanType};
+use crate::{
+    api::v1::traces::RabbitMqSpanMessage,
+    db::spans::{Span, SpanType},
+};
 
 fn converted(trajectory: &Value) -> ConvertedTrajectory {
     document::validate(trajectory).unwrap();
@@ -23,8 +28,11 @@ fn converted(trajectory: &Value) -> ConvertedTrajectory {
 
 /// The spans as the producer sees them, shared inputs filled in.
 fn spans(trajectory: &Value) -> Vec<Span> {
-    converted(trajectory)
-        .spans()
+    filled(converted(trajectory).spans())
+}
+
+fn filled(messages: impl Iterator<Item = RabbitMqSpanMessage>) -> Vec<Span> {
+    messages
         .map(|message| {
             let mut span = message.span;
             if let Some(input) = message.shared.input {
@@ -152,6 +160,29 @@ fn copied_and_dispatch_steps_are_not_model_calls() {
     assert_eq!(names, ["bot", "fetch", "llm"]);
     // Copied turns are still what the model read.
     assert_eq!(llm_inputs(&spans)[0][0]["content"], json!("earlier"));
+}
+
+#[test]
+fn copied_steps_are_not_the_task_or_the_start_of_a_trace() {
+    let mut trajectory = trajectory(json!([
+        {"source": "user", "message": "earlier", "is_copied_context": true,
+         "timestamp": "2026-01-01T00:00:00Z"},
+        {"source": "agent", "message": "before", "is_copied_context": true,
+         "timestamp": "2026-01-01T00:00:05Z"},
+        {"source": "user", "message": "now", "timestamp": "2026-01-02T00:00:00Z",
+         "extra": {"lmnr": {"turn_id": "a"}}},
+        {"source": "agent", "message": "done", "timestamp": "2026-01-02T00:00:09Z"},
+    ]));
+    trajectory["trajectory_id"] = json!("t");
+    trajectory["extra"] = json!({"lmnr": {"spec_version": "0.1.2"}});
+    let spans = spans(&trajectory);
+    let [root, llm] = &spans[..] else {
+        panic!("{} spans", spans.len());
+    };
+    let start: chrono::DateTime<Utc> = "2026-01-02T00:00:00Z".parse().unwrap();
+    assert_eq!(root.input, Some(json!("now")));
+    assert_eq!((root.start_time, llm.start_time), (start, start));
+    assert_eq!(llm_inputs(&spans)[0].as_array().unwrap().len(), 3);
 }
 
 #[test]
@@ -319,6 +350,7 @@ fn only_exported_files_name_a_live_trace() {
 fn a_result_names_its_document_by_index() {
     let result = TrajectoryResult {
         index: 2,
+        turn_id: None,
         trajectory_id: Some("t".to_string()),
         outcome: Outcome::AlreadyPresent {
             trace_id: Uuid::nil(),
@@ -795,4 +827,129 @@ fn a_v2_summarizer_runs_at_its_step_even_when_no_summary_enters_the_context() {
         let roles: Vec<_> = last.iter().map(|m| m["role"].as_str().unwrap()).collect();
         assert_eq!(roles, ["user", "assistant", "assistant"], "{boundary}");
     }
+}
+
+/// Two turns, a system prompt before them and a subagent in the second.
+fn two_turns() -> Value {
+    let mut document = trajectory(json!([
+        {"source": "system", "message": "You are an agent."},
+        {"source": "user", "message": "one", "timestamp": "2026-01-01T00:00:00Z",
+         "extra": {"lmnr": {"turn_id": "t1"}}},
+        {"source": "agent", "message": "first", "timestamp": "2026-01-01T00:00:03Z"},
+        {"source": "user", "message": "two", "timestamp": "2026-01-01T09:00:00Z",
+         "extra": {"lmnr": {"turn_id": "t2"}}},
+        {"source": "agent", "message": "", "timestamp": "2026-01-01T09:00:02Z",
+         "tool_calls": [{"tool_call_id": "c", "function_name": "Agent", "arguments": {}}],
+         "observation": {"results": [{"source_call_id": "c", "content": "found",
+             "subagent_trajectory_ref": [{"trajectory_id": "sub"}]}]}},
+        {"source": "agent", "message": "second", "timestamp": "2026-01-01T09:00:05Z"},
+    ]));
+    document["trajectory_id"] = json!("session");
+    document["session_id"] = json!("session");
+    document["final_metrics"] = json!({"total_steps": 6});
+    document["extra"] = json!({"lmnr": {"spec_version": reader::SPEC_VERSION_TEXT}});
+    document["subagent_trajectories"] = json!([{
+        "trajectory_id": "sub", "agent": {"name": "helper", "version": "1"},
+        "steps": [{"source": "user", "message": "look"}, {"source": "agent", "message": "found"}],
+    }]);
+    document
+}
+
+#[test]
+fn each_turn_is_a_trace_that_still_reads_the_turns_before_it() {
+    let converted = converted(&two_turns());
+    let turn_ids: Vec<_> = converted.traces.iter().map(|t| t.turn_id.clone()).collect();
+    assert_eq!(turn_ids, [Some("t1".to_string()), Some("t2".to_string())]);
+
+    let turns: Vec<Vec<Span>> = converted
+        .traces
+        .iter()
+        .map(|trace| filled(converted.spans_of(&[trace])))
+        .collect();
+    for (trace, spans) in converted.traces.iter().zip(&turns) {
+        assert_eq!(trace.span_count, spans.len());
+        let ids: HashSet<Uuid> = spans.iter().map(|span| span.span_id).collect();
+        for (index, span) in spans.iter().enumerate() {
+            assert_eq!(span.trace_id, trace.trace_id);
+            assert_eq!(span.attributes.session_id().as_deref(), Some("session"));
+            // Parents are in the same trace, and only the first span has none.
+            assert_eq!(span.parent_span_id.is_none(), index == 0);
+            assert!(
+                span.parent_span_id
+                    .is_none_or(|parent| ids.contains(&parent))
+            );
+        }
+    }
+    assert_ne!(turns[0][0].trace_id, turns[1][0].trace_id);
+
+    let root = &turns[1][0];
+    assert_eq!(root.input, Some(json!("two")));
+    assert_eq!(root.output, Some(json!("second")));
+    // Not from the start of the conversation, nine hours earlier.
+    assert_eq!((root.end_time - root.start_time).num_seconds(), 5);
+    assert_eq!(
+        root.attributes.metadata().unwrap()["atif_turn_id"],
+        json!("t2")
+    );
+    assert!(
+        !root
+            .attributes
+            .raw_attributes
+            .contains_key("atif.final_metrics")
+    );
+    assert_eq!(turns[0][0].output, Some(json!("first")));
+
+    let names: Vec<&str> = turns[1].iter().map(|span| span.name.as_str()).collect();
+    assert_eq!(names, ["bot", "llm", "Agent", "helper", "llm", "llm"]);
+    let call = llm_inputs(&turns[1])[0];
+    let texts: Vec<_> = call
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| &m["content"])
+        .collect();
+    assert_eq!(texts, ["You are an agent.", "one", "first", "two"]);
+}
+
+#[test]
+fn a_conversation_that_grew_keeps_the_traces_of_its_turns() {
+    let grown = two_turns();
+    let mut first = grown.clone();
+    first["steps"].as_array_mut().unwrap().truncate(3);
+    let traces = |document: &Value| {
+        let converted = converted(document);
+        let traces = converted.traces.iter();
+        traces
+            .map(|trace| {
+                let spans = filled(converted.spans_of(&[trace]));
+                (trace.trace_id, spans.iter().map(|s| s.span_id).collect())
+            })
+            .collect::<Vec<(Uuid, Vec<Uuid>)>>()
+    };
+    // Neither has the subagent: here no step names it, so its turn is unknown.
+    assert_eq!(traces(&first), traces(&grown)[..1]);
+}
+
+#[test]
+fn turns_need_ids_that_tell_them_apart() {
+    let mut repeated = two_turns();
+    repeated["steps"][3]["extra"]["lmnr"]["turn_id"] = json!("t1");
+    let error = document::validate(&repeated).unwrap_err();
+    assert_eq!(
+        error,
+        "steps[3].extra.lmnr.turn_id is already another turn's"
+    );
+
+    let mut unnamed = two_turns();
+    unnamed.as_object_mut().unwrap().remove("trajectory_id");
+    let error = document::validate(&unnamed).unwrap_err();
+    assert_eq!(error, "a trajectory with turns needs a trajectory_id");
+
+    // Without a readable lmnr-atif version the marks mean nothing.
+    unnamed["extra"] = json!({});
+    assert_eq!(converted(&unnamed).traces.len(), 1);
+
+    let long = "x".repeat(300);
+    assert_eq!(document::turn_identity("session", "t1"), "session#t1");
+    assert!(document::turn_identity("session", &long).starts_with("blake3:"));
 }

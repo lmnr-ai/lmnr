@@ -1,6 +1,8 @@
 //! What an uploaded ATIF document is: whether we can read it, and which
 //! trajectory it is.
 
+use std::collections::HashSet;
+
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -57,7 +59,8 @@ pub fn validate(trajectory: &Value) -> Result<(), String> {
             }
         }
     }
-    validate_steps(trajectory)
+    validate_steps(trajectory)?;
+    validate_turns(trajectory)
 }
 
 fn validate_steps(document: &Value) -> Result<(), String> {
@@ -79,29 +82,63 @@ fn validate_steps(document: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// A turn is stored once by its id, so an id that doesn't tell turns apart would
+/// lose some, and one that changes would store them again.
+fn validate_turns(trajectory: &Value) -> Result<(), String> {
+    let turns = reader::turns(trajectory, Extension::read(trajectory, None).as_ref());
+    if !turns.is_empty() && reader::text(trajectory, "trajectory_id").is_none() {
+        return Err("a trajectory with turns needs a trajectory_id".to_string());
+    }
+    let mut seen = HashSet::new();
+    for turn in &turns {
+        if !seen.insert(turn.id) {
+            return Err(format!(
+                "steps[{}].extra.lmnr.turn_id is already another turn's",
+                turn.steps.start
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Which trajectory this is, within a project: its `trajectory_id`, else its
 /// content. `session_id` can't tell: ATIF lets continuations and sibling runs
 /// share one, and several Harbor agents write a constant (`"unknown"`), so
 /// distinct runs would be taken for copies.
 fn identity(document: &Value) -> String {
-    let hashed = |value: &Value| format!("blake3:{}", hex::encode(content_hash(value)));
-    match document.get("trajectory_id") {
-        Some(Value::String(id)) if !id.is_empty() => {
-            // It is an indexed Postgres value: bounded, and without NULs.
-            if id.len() <= MAX_ID_BYTES && !id.contains('\0') {
-                id.clone()
-            } else {
-                hashed(&Value::String(id.clone()))
-            }
-        }
-        _ => hashed(document),
+    match reader::text(document, "trajectory_id") {
+        Some(id) => bounded(id.to_string()),
+        None => hashed(document),
     }
+}
+
+/// [`identity`] of one turn of a trajectory.
+pub fn turn_identity(trajectory_identity: &str, turn_id: &str) -> String {
+    bounded(format!("{trajectory_identity}#{turn_id}"))
+}
+
+/// An identity is an indexed Postgres value: bounded, and without NULs.
+fn bounded(id: String) -> String {
+    if id.len() <= MAX_ID_BYTES && !id.contains('\0') {
+        id
+    } else {
+        hashed(&Value::String(id))
+    }
+}
+
+fn hashed(value: &Value) -> String {
+    format!("blake3:{}", hex::encode(content_hash(value)))
 }
 
 /// The trace a trajectory is stored as. Never one of the trajectory's own
 /// `trace_ids`, which a live trace may hold.
 pub fn trace_id(project_id: Uuid, identity: &str) -> Uuid {
     Uuid::new_v5(&project_id, format!("atif:{identity}").as_bytes())
+}
+
+/// The trace of one turn of the trajectory stored as `trace_id`.
+pub fn turn_trace_id(trace_id: Uuid, turn_id: &str) -> Uuid {
+    Uuid::new_v5(&trace_id, format!("turn:{turn_id}").as_bytes())
 }
 
 /// The traces the trajectory was written from, when the SDK that wrote it also

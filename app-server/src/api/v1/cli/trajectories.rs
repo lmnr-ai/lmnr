@@ -22,7 +22,7 @@ pub struct UploadTrajectoriesRequest {
     trajectories: Vec<Value>,
 }
 
-/// `POST /v1/cli/trajectories`. Answers 200 with a result per trajectory, whose
+/// `POST /v1/cli/trajectories`. Answers 200 with a result per trace, whose
 /// `index` is its file's position in the request: a bad or already stored one doesn't
 /// fail the request.
 #[post("")]

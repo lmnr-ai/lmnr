@@ -6,18 +6,21 @@
 //! - every agent step that called a model is an LLM span whose input is the
 //!   conversation so far and whose output is the assistant message;
 //! - every tool call is a TOOL span, with the subagents it spawned under it;
+//! - a trajectory that marks its turns is a trace per turn, each with its own
+//!   root span; a call's input still starts at the first turn;
 //! - lmnr-atif fields give exact inputs, times, tools and errors. Without them
 //!   an LLM call runs from the previous step's timestamp to its own, and
 //!   siblings that would tie are nudged apart.
 //!
 //! An LLM span's input repeats the whole history, so building them all up front
 //! takes O(steps²) memory. Spans hold a [`Conversation`] into shared messages
-//! instead, and [`ConvertedTrajectory::spans`] hands each span references to
+//! instead, and [`ConvertedTrajectory::spans_of`] hands each span references to
 //! its messages, so the producer hashes a message once however many calls read
 //! it.
 
 use std::{
     collections::{HashMap, HashSet},
+    ops::Range,
     sync::Arc,
 };
 
@@ -26,6 +29,7 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use super::{
+    document::turn_trace_id,
     messages::{
         arguments, assistant_message, content, content_text, lmnr_message, observation_messages,
         step_messages, system_message,
@@ -68,12 +72,39 @@ const ROOT_SCOPE: &str = "root";
 
 pub struct ConvertOptions {
     pub project_id: Uuid,
+    /// The trajectory's trace. Its turns, if it marks any, derive theirs from it.
     pub trace_id: Uuid,
     /// When a trajectory without any timestamp is taken to have run.
     pub received_at: DateTime<Utc>,
 }
 
+/// One of the traces a trajectory converts to.
+pub struct ConvertedTrace {
+    /// The turn it holds, when the trajectory marks its turns.
+    pub turn_id: Option<String>,
+    pub trace_id: Uuid,
+    pub start_time: DateTime<Utc>,
+    /// Those the sink writes.
+    pub span_count: usize,
+    spans: Range<usize>,
+}
+
+#[cfg(test)]
+impl ConvertedTrace {
+    pub fn with_span_count(span_count: usize) -> Self {
+        Self {
+            turn_id: None,
+            trace_id: Uuid::nil(),
+            start_time: DateTime::default(),
+            span_count,
+            spans: 0..span_count,
+        }
+    }
+}
+
 pub struct ConvertedTrajectory {
+    /// One, or one per turn in the trajectory's order.
+    pub traces: Vec<ConvertedTrace>,
     spans: Vec<PendingSpan>,
     /// Each trajectory's steps as messages.
     logs: Vec<Vec<Arc<SharedMessage>>>,
@@ -84,20 +115,20 @@ pub struct ConvertedTrajectory {
 }
 
 impl ConvertedTrajectory {
-    pub fn span_count(&self) -> usize {
-        self.spans.len()
-    }
-
-    pub fn start_time(&self) -> DateTime<Utc> {
-        self.spans
-            .iter()
-            .map(|pending| pending.span.start_time)
-            .min()
-            .unwrap_or_default()
-    }
-
+    #[cfg(test)]
     pub fn spans(&self) -> impl Iterator<Item = RabbitMqSpanMessage> {
         self.spans.iter().map(|pending| self.build(pending))
+    }
+
+    /// The spans of some of [`Self::traces`], in the order given.
+    pub fn spans_of<'s>(
+        &'s self,
+        traces: &[&ConvertedTrace],
+    ) -> impl Iterator<Item = RabbitMqSpanMessage> + use<'s> {
+        let indexes: Vec<usize> = traces.iter().flat_map(|t| t.spans.clone()).collect();
+        indexes
+            .into_iter()
+            .map(|index| self.build(&self.spans[index]))
     }
 
     fn build(&self, pending: &PendingSpan) -> RabbitMqSpanMessage {
@@ -217,6 +248,7 @@ impl Placement {
 }
 
 /// One trajectory being converted: the root or a subagent.
+#[derive(Clone)]
 struct Level<'t> {
     trajectory: &'t Value,
     ext: Option<Extension<'t>>,
@@ -230,6 +262,16 @@ struct Level<'t> {
     /// a document around it.
     subagents: HashMap<&'t str, &'t Value>,
     parent: Option<&'t Level<'t>>,
+}
+
+/// How far a trajectory's steps are converted. Turns go on from one another.
+struct Progress {
+    /// `system` steps the trajectory starts with, when they are its prompt.
+    leading: usize,
+    prompt: Option<usize>,
+    history: History,
+    /// The time of the last step.
+    ns: i64,
 }
 
 /// Keeps siblings' start times in the trajectory's order.
@@ -277,6 +319,10 @@ struct SpanDraft {
 
 struct Converter<'o> {
     options: &'o ConvertOptions,
+    /// Whether the root is split into turns.
+    has_turns: bool,
+    /// The trace being converted: a turn's, or the trajectory's.
+    trace_id: Uuid,
     /// Set on every span: ingestion groups a trace's content by session.
     session_id: Option<String>,
     spans: Vec<PendingSpan>,
@@ -297,8 +343,11 @@ struct Converter<'o> {
 /// `trajectory` must have passed [`super::document::validate`].
 pub fn convert_trajectory(trajectory: &Value, options: &ConvertOptions) -> ConvertedTrajectory {
     let ext = Extension::read(trajectory, None);
+    let turns = reader::turns(trajectory, ext.as_ref());
     let mut converter = Converter {
         options,
+        has_turns: !turns.is_empty(),
+        trace_id: options.trace_id,
         session_id: laminar_session_id(trajectory, ext.as_ref()),
         spans: Vec::new(),
         logs: Vec::new(),
@@ -309,7 +358,7 @@ pub fn convert_trajectory(trajectory: &Value, options: &ConvertOptions) -> Conve
         tool_sets_by_source: HashMap::new(),
         converted: HashSet::new(),
     };
-    let start_ns = time_range(trajectory, ext.as_ref())
+    let start_ns = time_range(reader::list(trajectory, "steps"), ext.as_ref())
         .map(|(start, _)| start)
         .unwrap_or_else(|| options.received_at.timestamp_nanos_opt().unwrap_or(0));
 
@@ -325,16 +374,54 @@ pub fn convert_trajectory(trajectory: &Value, options: &ConvertOptions) -> Conve
             );
         }
     }
-    converter.trajectory_span(
-        trajectory,
-        ext,
-        None,
-        &Placement::default(),
-        ROOT_SCOPE.to_string(),
-        (start_ns, start_ns),
-        attributes,
-    );
+    let mut traces = Vec::new();
+    if turns.is_empty() {
+        converter.trajectory_span(
+            trajectory,
+            ext,
+            None,
+            &Placement::default(),
+            ROOT_SCOPE.to_string(),
+            (start_ns, start_ns),
+            attributes,
+        );
+        traces.push(converter.trace(None, 0));
+    } else {
+        // They count the whole conversation.
+        attributes.remove("atif.final_metrics");
+        let level = converter.level(
+            trajectory,
+            ext,
+            None,
+            &Placement::default(),
+            ROOT_SCOPE.to_string(),
+        );
+        let mut progress = converter.progress(&level, start_ns);
+        for turn in turns {
+            converter.trace_id = turn_trace_id(options.trace_id, turn.id);
+            let mut attributes = attributes.clone();
+            attributes.insert(
+                format!("{ASSOCIATION_PROPERTIES_PREFIX}.metadata.atif_turn_id"),
+                json!(turn.id),
+            );
+            let steps = &reader::list(trajectory, "steps")[turn.steps.clone()];
+            let start_ns =
+                time_range(steps, level.ext.as_ref()).map_or(progress.ns, |(start, _)| start);
+            // Not the end of the turn before, which can be long ago.
+            progress.ns = start_ns;
+            let first_span = converter.spans.len();
+            converter.steps_span(
+                &level,
+                &mut progress,
+                turn.steps,
+                (start_ns, start_ns),
+                attributes,
+            );
+            traces.push(converter.trace(Some(turn.id.to_string()), first_span));
+        }
+    }
     ConvertedTrajectory {
+        traces,
         spans: converter.spans,
         logs: converter.logs,
         lists: converter.lists,
@@ -356,46 +443,99 @@ impl<'o> Converter<'o> {
         (start_ns, end_ns): (i64, i64),
         attributes: HashMap<String, Value>,
     ) -> i64 {
-        let name = trajectory
-            .get("agent")
-            .and_then(|agent| reader::text(agent, "name"))
-            .unwrap_or("agent")
-            .to_string();
+        let level = self.level(trajectory, ext, parent, placement, scope);
+        let mut progress = self.progress(&level, start_ns);
+        let steps = 0..reader::list(trajectory, "steps").len();
+        self.steps_span(&level, &mut progress, steps, (start_ns, end_ns), attributes)
+    }
+
+    /// The trace of the spans from `first_span` on.
+    fn trace(&self, turn_id: Option<String>, first_span: usize) -> ConvertedTrace {
+        let spans = &self.spans[first_span..];
+        ConvertedTrace {
+            turn_id,
+            trace_id: self.trace_id,
+            start_time: spans
+                .iter()
+                .map(|pending| pending.span.start_time)
+                .min()
+                .unwrap_or_default(),
+            span_count: spans.iter().filter(|p| p.span.should_save()).count(),
+            spans: first_span..self.spans.len(),
+        }
+    }
+
+    fn level<'t>(
+        &mut self,
+        trajectory: &'t Value,
+        ext: Option<Extension<'t>>,
+        parent: Option<&'t Level<'t>>,
+        placement: &Placement,
+        scope: String,
+    ) -> Level<'t> {
         let subagents = reader::list(trajectory, "subagent_trajectories")
             .iter()
             .filter_map(|sub| Some((reader::text(sub, "trajectory_id")?, sub)))
             .collect();
-
-        // Reserved first so parents come before their children.
-        let index = self.spans.len();
-        let span = self.span(
-            placement,
-            SpanDraft {
-                scope: scope.clone(),
-                name: name.clone(),
-                span_type: SpanType::Default,
-                start_ns,
-                end_ns,
-                input: trajectory_input(trajectory),
-                output: trajectory_output(trajectory),
-                attributes,
-            },
-        );
         // Its own, since subagents are converted in between its steps.
         self.logs.push(Vec::new());
         self.points.push(Vec::new());
-        let level = Level {
+        Level {
             trajectory,
             ext,
             scope,
             depth: parent.map_or(0, |parent| parent.depth + 1),
             log: self.logs.len() - 1,
-            placement: placement.child(span.span.span_id, &name),
+            placement: placement.clone(),
             subagents,
             parent,
+        }
+    }
+
+    /// The span over some of a trajectory's steps, all of them or a turn's, with
+    /// everything under it. Returns its end, which covers its children.
+    fn steps_span(
+        &mut self,
+        level: &Level,
+        progress: &mut Progress,
+        range: Range<usize>,
+        (start_ns, end_ns): (i64, i64),
+        attributes: HashMap<String, Value>,
+    ) -> i64 {
+        let steps = &reader::list(level.trajectory, "steps")[range.clone()];
+        let name = level
+            .trajectory
+            .get("agent")
+            .and_then(|agent| reader::text(agent, "name"))
+            .unwrap_or("agent")
+            .to_string();
+
+        // Reserved first so parents come before their children.
+        let index = self.spans.len();
+        let span = self.span(
+            &level.placement,
+            SpanDraft {
+                scope: level.scope.clone(),
+                name: name.clone(),
+                span_type: SpanType::Default,
+                start_ns,
+                end_ns,
+                input: steps_input(steps),
+                output: steps_output(steps),
+                attributes,
+            },
+        );
+        let level = Level {
+            placement: level.placement.child(span.span.span_id, &name),
+            ..level.clone()
         };
         self.spans.push(span);
-        self.steps(&level, start_ns);
+        self.steps(&level, progress, range);
+        // The turn of a subagent that no step names is unknown. The last one would
+        // be another each time the file grew, and store it again.
+        if level.parent.is_some() || !self.has_turns {
+            self.unreferenced_subagents(&level, progress);
+        }
 
         let children = &self.spans[index + 1..];
         let start = children.iter().map(|s| s.span.start_time).min();
@@ -406,17 +546,17 @@ impl<'o> Converter<'o> {
         span.end_time.timestamp_nanos_opt().unwrap_or(end_ns)
     }
 
-    fn steps<'t>(&mut self, level: &Level<'t>, start_ns: i64) {
+    /// Before a trajectory's first step.
+    fn progress(&mut self, level: &Level, start_ns: i64) -> Progress {
         let steps = reader::list(level.trajectory, "steps");
         let ext = level.ext.as_ref();
-        let log = level.log;
         let mut history = History {
             base: Arc::new([]),
-            log,
+            log: level.log,
             start: 0,
             end: 0,
         };
-        let (leading, own_prompt) = match self.fork_point(level.parent, level.trajectory) {
+        let (leading, prompt) = match self.fork_point(level.parent, level.trajectory) {
             Some(point) => {
                 let shared = point.history.base.iter().copied();
                 history.base = shared.chain([point.history.own_segment()]).collect();
@@ -436,19 +576,38 @@ impl<'o> Converter<'o> {
                 (leading, prompt)
             }
         };
+        Progress {
+            leading,
+            prompt,
+            history,
+            ns: start_ns,
+        }
+    }
+
+    fn steps<'t>(&mut self, level: &Level<'t>, progress: &mut Progress, range: Range<usize>) {
+        let steps = reader::list(level.trajectory, "steps");
+        let ext = level.ext.as_ref();
+        let log = level.log;
+        let Progress {
+            leading,
+            prompt: own_prompt,
+            history,
+            ns: prev_ns,
+        } = progress;
+        let (leading, own_prompt) = (*leading, *own_prompt);
 
         let mut order = SiblingOrder::default();
-        let mut prev_ns = start_ns;
-        for (index, step) in steps.iter().enumerate() {
-            let step_ns = timestamp_ns(step.get("timestamp")).unwrap_or(prev_ns);
+        for index in range {
+            let step = &steps[index];
+            let step_ns = timestamp_ns(step.get("timestamp")).unwrap_or(*prev_ns);
             // Position, not `step_id`: some producers count from 0 or repeat.
             let scope = format!("{}/step:{index}", level.scope);
             let is_agent = reader::source(step) == "agent";
-            let is_copied = step.get("is_copied_context") == Some(&Value::Bool(true));
+            let is_copied = is_copied(step);
 
             self.points[log].push(Point {
                 step_id: step.get("step_id").and_then(Value::as_i64),
-                ns: prev_ns,
+                ns: *prev_ns,
                 prompt: own_prompt,
                 history: history.clone(),
             });
@@ -474,7 +633,7 @@ impl<'o> Converter<'o> {
                     history: history.clone(),
                 };
                 let bounds = exact_bounds(reader::fields(step, ext)).unwrap_or_else(|| {
-                    let start = order.llm_start(prev_ns);
+                    let start = order.llm_start(*prev_ns);
                     (start, step_ns.max(start))
                 });
                 self.llm_span(level, step, &scope, conversation, bounds);
@@ -500,13 +659,18 @@ impl<'o> Converter<'o> {
                 self.logs[log].extend(shared_messages(step_messages(step, ext)));
                 history.end = self.logs[log].len();
             }
-            prev_ns = step_ns;
+            if !is_copied {
+                *prev_ns = step_ns;
+            }
         }
-        self.points[log].push(Point {
+    }
+
+    fn unreferenced_subagents(&mut self, level: &Level, progress: &Progress) {
+        self.points[level.log].push(Point {
             step_id: None,
-            ns: prev_ns,
-            prompt: own_prompt,
-            history,
+            ns: progress.ns,
+            prompt: progress.prompt,
+            history: progress.history.clone(),
         });
 
         // Embedded, but no step says what spawned them. They may have run at
@@ -517,7 +681,7 @@ impl<'o> Converter<'o> {
             .enumerate()
         {
             let scope = format!("{}/sub:{index}", level.scope);
-            self.subagent(level, sub, &level.placement, scope, prev_ns, &mut order);
+            self.subagent(level, sub, &level.placement, scope, progress.ns, &mut order);
         }
     }
 
@@ -667,7 +831,7 @@ impl<'o> Converter<'o> {
             let ranges = subagents
                 .iter()
                 .filter(|sub| !self.converted.contains(&(**sub as *const Value)))
-                .filter_map(|sub| time_range(sub, Extension::read(sub, ext).as_ref()));
+                .filter_map(|sub| subagent_range(sub, Extension::read(sub, ext).as_ref()));
             let (start, end) = ranges.fold((step_ns, step_ns), |(start, end), range| {
                 (start.min(range.0), end.max(range.1))
             });
@@ -775,7 +939,7 @@ impl<'o> Converter<'o> {
             return None;
         }
         let ext = Extension::read(trajectory, parent.ext.as_ref());
-        let mut range = time_range(trajectory, ext.as_ref());
+        let mut range = subagent_range(trajectory, ext.as_ref());
         // A discarded branch ran as soon as the run got to where it forked.
         if let (Some((start, _)), Some(point)) =
             (&mut range, self.fork_point(Some(parent), trajectory))
@@ -814,7 +978,7 @@ impl<'o> Converter<'o> {
         PendingSpan {
             span: Span {
                 span_id,
-                trace_id: self.options.trace_id,
+                trace_id: self.trace_id,
                 project_id: self.options.project_id,
                 parent_span_id: placement.parent_span_id,
                 name: draft.name,
@@ -833,7 +997,7 @@ impl<'o> Converter<'o> {
 
     /// 8 bytes like an OTel span id, and the same for the same trajectory.
     fn span_id(&self, scope: &str) -> Uuid {
-        let (high, _) = Uuid::new_v5(&self.options.trace_id, scope.as_bytes()).as_u64_pair();
+        let (high, _) = Uuid::new_v5(&self.trace_id, scope.as_bytes()).as_u64_pair();
         Uuid::from_u128(high as u128)
     }
 }
@@ -923,18 +1087,30 @@ fn trajectory_attributes(trajectory: &Value, ext: Option<&Extension>) -> HashMap
     attributes
 }
 
-/// The task: the first user message.
-fn trajectory_input(trajectory: &Value) -> Option<Value> {
-    reader::list(trajectory, "steps")
+/// Context from another trajectory, repeated so the calls' inputs are whole. It
+/// didn't run here.
+fn is_copied(step: &Value) -> bool {
+    step.get("is_copied_context") == Some(&Value::Bool(true))
+}
+
+/// The steps that ran here, or all of them when none did.
+fn own_steps(steps: &[Value]) -> impl DoubleEndedIterator<Item = &Value> {
+    let all_copied = steps.iter().all(is_copied);
+    steps
         .iter()
+        .filter(move |step| all_copied || !is_copied(step))
+}
+
+/// The task: the first user message.
+fn steps_input(steps: &[Value]) -> Option<Value> {
+    own_steps(steps)
         .find(|step| reader::source(step) == "user")
         .map(|step| content(step.get("message")))
 }
 
 /// The answer: the last agent message with any text.
-fn trajectory_output(trajectory: &Value) -> Option<Value> {
-    reader::list(trajectory, "steps")
-        .iter()
+fn steps_output(steps: &[Value]) -> Option<Value> {
+    own_steps(steps)
         .rev()
         .filter(|step| reader::source(step) == "agent")
         .map(|step| content_text(step.get("message")))
@@ -944,7 +1120,7 @@ fn trajectory_output(trajectory: &Value) -> Option<Value> {
 
 /// Earliest and latest times of the steps, including exact call and tool
 /// bounds.
-fn time_range(trajectory: &Value, ext: Option<&Extension>) -> Option<(i64, i64)> {
+fn time_range(steps: &[Value], ext: Option<&Extension>) -> Option<(i64, i64)> {
     let mut range: Option<(i64, i64)> = None;
     let mut add = |value: Option<&Value>| {
         if let Some(ns) = timestamp_ns(value) {
@@ -952,7 +1128,7 @@ fn time_range(trajectory: &Value, ext: Option<&Extension>) -> Option<(i64, i64)>
             range = Some((start.min(ns), end.max(ns)));
         }
     };
-    for step in reader::list(trajectory, "steps") {
+    for step in own_steps(steps) {
         add(step.get("timestamp"));
         for value in std::iter::once(step).chain(reader::list(step, "tool_calls")) {
             let lmnr = reader::fields(value, ext);
@@ -961,6 +1137,10 @@ fn time_range(trajectory: &Value, ext: Option<&Extension>) -> Option<(i64, i64)>
         }
     }
     range
+}
+
+fn subagent_range(trajectory: &Value, ext: Option<&Extension>) -> Option<(i64, i64)> {
+    time_range(reader::list(trajectory, "steps"), ext)
 }
 
 fn exact_bounds(lmnr: &Value) -> Option<(i64, i64)> {

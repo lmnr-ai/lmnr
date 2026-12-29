@@ -7,12 +7,14 @@
 //! instead of failing the document. Every helper takes the trajectory's
 //! [`Extension`], `None` for plain ATIF.
 
+use std::ops::Range;
+
 use serde_json::{Map, Value};
 
 /// The lmnr-atif `major.minor` this reads. While the major is 0, a different
 /// minor is a breaking change (§2).
 const SPEC_VERSION: (u64, u64) = (0, 1);
-pub const SPEC_VERSION_TEXT: &str = "0.1.1";
+pub const SPEC_VERSION_TEXT: &str = "0.1.2";
 /// In a trajectory's lmnr-atif fields: they were filled from ATIF v2's core
 /// fields ([`super::v2`]), so no Laminar SDK wrote the file.
 pub const CORE_ONLY: &str = "core_only";
@@ -145,6 +147,36 @@ pub fn leading_system_count(steps: &[Value]) -> usize {
             source(step) == "system" && step.pointer("/extra/context_management").is_none()
         })
         .count()
+}
+
+/// The turns a trajectory marks (§6.9), as the steps of each. Empty when it marks
+/// none: it is one trace then.
+pub fn turns<'a>(trajectory: &'a Value, ext: Option<&Extension>) -> Vec<Turn<'a>> {
+    let steps = list(trajectory, "steps");
+    let mut turns: Vec<Turn> = Vec::new();
+    for (index, step) in steps.iter().enumerate() {
+        if source(step) == "agent" {
+            continue;
+        }
+        let Some(id) = text(fields(step, ext), "turn_id") else {
+            continue;
+        };
+        // The steps before the first turn belong to it.
+        let start = turns.last_mut().map_or(0, |previous| {
+            previous.steps.end = index;
+            index
+        });
+        turns.push(Turn {
+            id,
+            steps: start..steps.len(),
+        });
+    }
+    turns
+}
+
+pub struct Turn<'a> {
+    pub id: &'a str,
+    pub steps: Range<usize>,
 }
 
 pub fn results(step: &Value) -> &[Value] {

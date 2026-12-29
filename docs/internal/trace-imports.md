@@ -172,6 +172,7 @@ Converts [ATIF](https://docs.harborframework.com/agents/atif) v1.x and v2.x file
 
 - **Surface:** `POST /v1/cli/trajectories` (CLI user token, `x-lmnr-project-id`), body `{ "trajectories": [<ATIF file>, ...] }`. An entry is a v1 document as JSON, the records of a v2 file as an array, or either file's text as a string. `file::read` tells them apart by content, as the v2 spec asks, so the request has no version field.
   - Answers 200 with `{ index, trajectoryId?, status, ... }` per root trajectory. `index` is the file's position in the request. Clients must match on it, not on order: an ATIF v2 file can hold several root trajectories, so it gives as many results. `status` is `imported` (`traceId`, `spanCount`), `already_present` (`traceId`), `in_progress` (`traceId`; another upload is storing it right now and may still fail, so ask again), `invalid` (`error`, sending it again won't help) or `failed` (`error`).
+  - A trajectory that marks its turns gives a result per turn, with its `turnId`.
   - The body limit is `TRAJECTORY_PAYLOAD_LIMIT` (25 MB), not `HTTP_PAYLOAD_LIMIT`. A proxy in front has its own.
 - `atif::upload::upload_trajectories` takes a project and documents and knows nothing of HTTP. Other surfaces (`/v1`, `/api/v1`) should call it.
 - **A trajectory is stored once per project and never changed.**
@@ -179,12 +180,17 @@ Converts [ATIF](https://docs.harborframework.com/agents/atif) v1.x and v2.x file
   - The trace id is a UUIDv5 of project and identity. It is never one of the file's own `trace_ids`: a live trace may hold that one, and spans would double.
   - An lmnr-atif file with `exported: true` whose trace is in the project is `already_present` with that live trace.
   - The claim is a `trace_import_items` row (`source_trace_id` = the identity) under a `trace_imports` row per request, `source = 'atif'`. It uses the same unique index as imports, and the sweep covers a replica that dies half-way. A failure before anything was published releases the claim; one after keeps it, and later uploads answer `failed`. So does a replica that dies between publishing and `mark_item_copied`, although the trace is whole.
+- **Turns** (lmnr-atif §6.9, `extra.lmnr.turn_id` on a user or system step): the file is one conversation, stored as a trace per turn, all in its session. Only a file that marks turns is split; `lmnr-cli trajectory push` does so for coding agents' sessions.
+  - Each turn is claimed on its own (`document::turn_identity`, `turn_trace_id`), so a session that grew adds only its new turns. A stored turn never changes, so the writer leaves out one that is still running. Turns need a `trajectory_id`: a content hash would change with every new turn.
+  - The whole file is converted every time, since a call's input includes the turns before it. New turns are claimed and written in groups (`upload::GROUP_SPANS`), not one by one: each queue message repeats the history its spans refer to. A replica that dies leaves only the group in progress unstorable.
+  - Embedded subagents that no step refers to are left out: which turn started them is unknown, and the last one is another each time the file grows. `final_metrics` count the whole session, so turns don't carry them.
 - Spans carry `lmnr.import.id` like any import. The root's trace metadata has `atif_trajectory_id` and `atif_session_id`.
 
 ### Conversion
 
 - `reader.rs` ports the SDKs' `trajectory/reader.py`, `convert.rs` the Harbor plugin's converter (`integrations/harbor/trajectory.py`). Nothing checks that they agree, so when the spec or the plugin changes, port the change by hand.
 - Beyond the plugin: compaction steps with `context_management.boundary = "replace"` restart the history (the system prompt stays: lmnr-atif treats it as configuration; a compaction step the file starts with is history, not prompt), subagents referenced outside a tool call or not at all are kept, and each embedded trajectory converts once, so refs can't cycle.
+- Steps with `is_copied_context` are part of the calls' inputs, but no spans, and not the span's own prompt, answer or times: a fork's root would show what its parent was asked otherwise.
 - `step_id` is only stored (`atif.step_id`). Position in `steps` is what counts, so files numbered from 0 convert the same, though ATIF requires 1.
 - Plain ATIF's `session_id` does not set the Laminar session, for the same reason it isn't the identity. lmnr-atif's does, unless it is the trace id.
 - Files next to the trajectory (images, `trajectory_path` subagents, `continued_trajectory_ref`) never reach us. They are left as mentions or `atif.*` attributes.
