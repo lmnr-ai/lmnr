@@ -40,3 +40,17 @@ describe("opaque span preview values", () => {
     assert.strictEqual(validateMustacheKey("{{{city}}}", { city: "Tokyo" }), "Tokyo");
   });
 });
+
+describe("reasoning in heuristic previews", () => {
+  // AI SDK v7 keeps reasoning under `text`, next to the answer's own `text` part.
+  const thought = { type: "reasoning", text: "The user asked 2+2." };
+  const answer = { type: "text", text: "2 + 2 = 4." };
+
+  it("prefers the answer over the reasoning", () => {
+    assert.strictEqual(tryHeuristicPreview([{ role: "assistant", content: [thought, answer] }]), "2 + 2 = 4.");
+  });
+
+  it("still shows the reasoning when there is nothing else", () => {
+    assert.strictEqual(tryHeuristicPreview([{ role: "assistant", content: [thought] }]), "The user asked 2+2.");
+  });
+});
