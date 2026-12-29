@@ -20,8 +20,8 @@ use tonic::{
     server::NamedService,
 };
 
+use super::{AuthContext, Credential, Surface, Verifiers};
 use crate::{
-    api::utils::get_api_key_from_raw_value,
     cache::Cache,
     db::{DB, project_api_keys::ProjectApiKey},
 };
@@ -68,8 +68,8 @@ where
         let (db, cache) = (self.db.clone(), self.cache.clone());
         Box::pin(async move {
             match authenticate(request.headers(), &db.pool, cache).await {
-                Ok(api_key) => {
-                    request.extensions_mut().insert(api_key);
+                Ok(context) => {
+                    request.extensions_mut().insert(context);
                     inner.call(request).await
                 }
                 Err(_) => {
@@ -82,18 +82,25 @@ where
 
 /// The key [`RequireProjectKey`] verified for this request.
 pub fn project_api_key(extensions: &Extensions) -> Result<&ProjectApiKey, Status> {
-    extensions
-        .get::<ProjectApiKey>()
-        .ok_or_else(|| Status::unauthenticated("Failed to authenticate request"))
+    match extensions.get::<AuthContext>().map(AuthContext::credential) {
+        Some(Credential::ApiKey(key)) => Ok(key),
+        _ => Err(Status::unauthenticated("Failed to authenticate request")),
+    }
 }
 
 async fn authenticate(
     headers: &HeaderMap,
     pool: &PgPool,
     cache: Arc<Cache>,
-) -> anyhow::Result<ProjectApiKey> {
+) -> anyhow::Result<AuthContext> {
     let token = bearer_token(headers).ok_or_else(|| anyhow::anyhow!("No bearer token found"))?;
-    get_api_key_from_raw_value(pool, cache, token.to_string()).await
+    let verifiers = Verifiers {
+        pool,
+        cache,
+        jwks: None,
+        mcp_oauth: None,
+    };
+    Ok(super::authenticate(token, Surface::Ingest, &verifiers).await?)
 }
 
 fn bearer_token(headers: &HeaderMap) -> Option<&str> {

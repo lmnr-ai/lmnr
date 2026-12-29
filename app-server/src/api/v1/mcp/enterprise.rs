@@ -18,10 +18,7 @@ use super::{
     Audit, AuditTarget, LaminarMcpServer, ProjectParam, ProjectScope, TRACE_ID_PATTERN, ToolError,
     ToolOutput,
 };
-use crate::{
-    audit::{AuditAction, AuditResource},
-    auth::mcp_oauth::McpCaller,
-};
+use crate::audit::{AuditAction, AuditResource};
 
 /// Parameters for the trace context tool.
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -236,10 +233,7 @@ impl LaminarMcpServer {
         }
 
         // API-key conversations have no owning user; OAuth ones belong to the user.
-        let user_id = match &scope.caller {
-            McpCaller::ApiKey(_) => None,
-            McpCaller::User(user) => Some(user.user_id),
-        };
+        let user_id = scope.caller.user_id();
         let response = crate::next_api::open(
             &self.http_client,
             scope.project_id,

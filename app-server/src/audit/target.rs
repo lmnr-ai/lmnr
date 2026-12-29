@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use super::{
     AuditResource,
-    middleware::{Classification, actor, classify, route},
+    middleware::{Classification, caller, classify, route},
 };
 use crate::db::DB;
 
@@ -144,7 +144,7 @@ async fn read_names(req: &HttpRequest, ids: &[String]) -> Option<HashMap<Uuid, S
     if uuids.is_empty() {
         return None;
     }
-    let (_, project_id) = actor(req)?;
+    let (_, project_id) = caller(req)?;
     let db = req.app_data::<web::Data<DB>>()?;
     let owner_id = match source.owner {
         Owner::Project => project_id,

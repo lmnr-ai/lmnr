@@ -15,10 +15,7 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use super::{PostHog, UsageActor, UsageEvent};
-use crate::{
-    auth::{cli_user::CliProjectAuth, mcp_oauth::McpCaller},
-    db::project_api_keys::ProjectApiKey,
-};
+use crate::auth::{AuthContext, AuthorizedProject, CredentialKind};
 
 /// Wraps the `/v1/sql` and `/v1/cli/sql` scopes. Only `query` is counted; the
 /// CLI scope also serves the static schema.
@@ -59,12 +56,15 @@ pub async fn sql_query_usage(
 
 fn sql_caller(req: &HttpRequest) -> Option<(UsageActor, Uuid, &'static str)> {
     let extensions = req.extensions();
-    if let Some(key) = extensions.get::<ProjectApiKey>() {
-        return Some((UsageActor::api_key(key), key.project_id, "api"));
-    }
-    extensions
-        .get::<CliProjectAuth>()
-        .map(|auth| (UsageActor::User(auth.user_id), auth.project_id, "cli"))
+    let caller = extensions.get::<AuthContext>()?;
+    let project_id = caller.key_project().or(extensions
+        .get::<AuthorizedProject>()
+        .map(|project| project.0))?;
+    let source = match caller.kind() {
+        CredentialKind::ApiKey => "api",
+        CredentialKind::CliToken | CredentialKind::McpOAuth => "cli",
+    };
+    Some((caller.usage_actor(), project_id, source))
 }
 
 fn insert_user_agent(properties: &mut Map<String, Value>, req: &HttpRequest) {
@@ -119,7 +119,7 @@ impl McpCall {
         let Some(posthog) = req.app_data::<web::Data<PostHog>>() else {
             return;
         };
-        let Some(caller) = req.extensions().get::<McpCaller>().cloned() else {
+        let Some(caller) = req.extensions().get::<AuthContext>().cloned() else {
             return;
         };
         let Self {
@@ -144,14 +144,14 @@ impl McpCall {
 /// An API key is bound to its project. An OAuth user's `projectId` counts only
 /// once the tool accepted it: a rejected id may be another workspace's project.
 fn mcp_scope(
-    caller: &McpCaller,
+    caller: &AuthContext,
     requested_project: Option<Uuid>,
     success: bool,
 ) -> (UsageActor, Option<Uuid>, &'static str) {
-    match caller {
-        McpCaller::ApiKey(key) => (UsageActor::api_key(key), Some(key.project_id), "api_key"),
-        McpCaller::User(user) => (
-            UsageActor::User(user.user_id),
+    match caller.key_project() {
+        Some(project_id) => (caller.usage_actor(), Some(project_id), "api_key"),
+        None => (
+            caller.usage_actor(),
             requested_project.filter(|_| success),
             "oauth",
         ),
@@ -169,7 +169,7 @@ mod tests {
     use rmcp::model::ClientJsonRpcMessage;
 
     use super::*;
-    use crate::auth::mcp_oauth::McpUser;
+    use crate::auth::{Credential, mcp_oauth::McpUser};
 
     fn call(message: Value) -> Option<McpCall> {
         match serde_json::from_value::<ClientJsonRpcMessage>(message).unwrap() {
@@ -215,10 +215,10 @@ mod tests {
     fn oauth_project_counts_only_when_the_tool_accepted_it() {
         let user_id = Uuid::new_v4();
         let project_id = Uuid::new_v4();
-        let caller = McpCaller::User(McpUser {
+        let caller = AuthContext::new(Credential::McpOAuth(McpUser {
             user_id,
             client_id: "client".to_string(),
-        });
+        }));
 
         let (actor, project, auth) = mcp_scope(&caller, Some(project_id), true);
         assert!(matches!(actor, UsageActor::User(id) if id == user_id));

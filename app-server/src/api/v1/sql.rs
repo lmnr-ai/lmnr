@@ -17,8 +17,9 @@ use crate::signals::private::sql_analysis::routes::{
 use crate::{
     access_policy::{self, Actor},
     audit,
+    auth::Auth,
     cache::{Cache, CacheTrait, keys::SQL_RATE_LIMIT_CACHE_KEY},
-    db::{DB, project_api_keys::ProjectApiKey},
+    db::DB,
     query_engine::QueryEngine,
     routes::types::ResponseResult,
     sql::{self, ClickhouseReadonlyClient, SqlQuerySource},
@@ -99,7 +100,7 @@ pub struct SqlQueryResponse {
 pub async fn execute_sql_query(
     http_req: HttpRequest,
     req: web::Json<SqlQueryRequest>,
-    project_api_key: ProjectApiKey,
+    auth: Auth,
     limiter: Option<web::Data<SqlRateLimiter>>,
     db: web::Data<DB>,
     clickhouse_ro: web::Data<Option<Arc<ClickhouseReadonlyClient>>>,
@@ -108,8 +109,8 @@ pub async fn execute_sql_query(
 ) -> ResponseResult {
     handle_sql_query(
         &http_req,
-        project_api_key.project_id,
-        Actor::ApiKey,
+        auth.project_id,
+        auth.caller.policy_actor(),
         req,
         limiter,
         db,

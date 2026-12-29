@@ -23,7 +23,7 @@
 
 ## Routes (`api/v1/hosted_evals.rs`)
 
-All under `/v1/hosted-evals`, project API key. The CLI twins (`api/v1/cli/hosted_evals.rs`, `CliProjectAuth`) exist only for what the CLI itself calls: `images/layers/*`, `POST images`, `POST uploads`, `PUT uploads/{id}/index`, `POST runs`, `GET runs/{id}/logs`, `GET sandboxes/{id}` (status only: the follower checks on the orchestrator).
+All under `/v1/hosted-evals`, project API key. The CLI twins (`api/v1/cli/hosted_evals.rs`, CLI user token) exist only for what the CLI itself calls: `images/layers/*`, `POST images`, `POST uploads`, `PUT uploads/{id}/index`, `POST runs`, `GET runs/{id}/logs`, `GET sandboxes/{id}` (status only: the follower checks on the orchestrator).
 
 | Route | What |
 |---|---|

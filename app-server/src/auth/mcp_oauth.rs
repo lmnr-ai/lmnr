@@ -25,10 +25,11 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::{
-    api::utils::get_api_key_from_raw_value,
-    auth::cli_user::{JwksCache, VerifyError},
-    cache::Cache,
-    db::{DB, project_api_keys::ProjectApiKey},
+    auth::{
+        self, AuthContext, AuthError, Surface, Verifiers,
+        cli_user::{JwksCache, VerifyError},
+        request_verifiers,
+    },
     env,
 };
 
@@ -128,13 +129,6 @@ pub struct McpUser {
     pub client_id: String,
 }
 
-/// Who is calling `/v1/mcp`, inserted into request extensions by [`mcp_auth`].
-#[derive(Clone)]
-pub enum McpCaller {
-    ApiKey(ProjectApiKey),
-    User(McpUser),
-}
-
 #[derive(Debug, Deserialize)]
 struct AccessTokenClaims {
     sub: Uuid,
@@ -143,7 +137,7 @@ struct AccessTokenClaims {
 }
 
 #[derive(Debug, thiserror::Error)]
-enum AccessTokenError {
+pub(super) enum AccessTokenError {
     #[error(transparent)]
     Verify(#[from] VerifyError),
     #[error("not an access token (typ {0:?})")]
@@ -158,7 +152,7 @@ impl From<jsonwebtoken::errors::Error> for AccessTokenError {
 
 /// Verify an MCP access token: EdDSA signature against the JWKS, `typ`, `iss`, `aud`, `exp`.
 /// `sub` must be a user id; a client-credentials token (`sub` = client id) fails to parse.
-async fn verify_access_token(
+pub(super) async fn verify_access_token(
     token: &str,
     jwks: &JwksCache,
     config: &McpOAuthConfig,
@@ -187,7 +181,7 @@ async fn verify_access_token(
 }
 
 /// Project API keys are alphanumeric, so only a JWT has a decodable JOSE header.
-fn is_jwt(token: &str) -> bool {
+pub(super) fn is_jwt(token: &str) -> bool {
     decode_header(token).is_ok()
 }
 
@@ -200,39 +194,26 @@ fn bearer_token(req: &ServiceRequest) -> Option<String> {
         .filter(|token| !token.is_empty())
 }
 
-async fn authenticate(req: &ServiceRequest, token: &str) -> Result<McpCaller, String> {
-    let db = req
-        .app_data::<web::Data<DB>>()
-        .ok_or("db unavailable")?
-        .clone()
-        .into_inner();
-    let cache = req
-        .app_data::<web::Data<Cache>>()
-        .ok_or("cache unavailable")?
-        .clone()
-        .into_inner();
-
-    if !is_jwt(token) {
-        let key = get_api_key_from_raw_value(&db.pool, cache, token.to_string())
-            .await
-            .map_err(|e| format!("invalid project API key: {e}"))?;
-        if key.is_ingest_only {
-            return Err("ingest-only project API keys cannot use MCP".to_string());
-        }
-        return Ok(McpCaller::ApiKey(key));
-    }
-
+async fn authenticate(req: &ServiceRequest, token: &str) -> Result<AuthContext, String> {
+    let (db, cache) = request_verifiers(req.request()).ok_or("db unavailable")?;
+    let jwks = req.app_data::<web::Data<Arc<JwksCache>>>();
     let config = req
         .app_data::<web::Data<Option<McpOAuthConfig>>>()
-        .and_then(|config| config.as_ref().as_ref())
-        .ok_or("OAuth is not enabled on this server")?;
-    let jwks = req
-        .app_data::<web::Data<Arc<JwksCache>>>()
-        .ok_or("JWKS unavailable")?;
-    verify_access_token(token, jwks, config)
+        .and_then(|config| config.as_ref().as_ref());
+    let verifiers = Verifiers {
+        pool: &db.pool,
+        cache,
+        jwks: jwks.map(|jwks| jwks.as_ref().as_ref()),
+        mcp_oauth: config,
+    };
+    auth::authenticate(token, Surface::Mcp, &verifiers)
         .await
-        .map(McpCaller::User)
-        .map_err(|e| format!("invalid access token: {e}"))
+        .map_err(|e| match e {
+            AuthError::IngestOnly { .. } => {
+                "ingest-only project API keys cannot use MCP".to_string()
+            }
+            e => e.to_string(),
+        })
 }
 
 /// Auth middleware for the `/v1/mcp` scope. A 401 carries the RFC 9728 challenge so MCP clients
@@ -247,8 +228,8 @@ pub async fn mcp_auth(
         None => Err("missing bearer token".to_string()),
     };
     match result {
-        Ok(caller) => {
-            req.extensions_mut().insert(caller);
+        Ok(context) => {
+            req.extensions_mut().insert(context);
             next.call(req).await
         }
         Err(reason) => {

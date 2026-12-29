@@ -7,7 +7,7 @@ use crate::{
     api::v1::debugger::{AddBlockRequest, handle_add_block, handle_list_blocks},
     api::v1::rollouts::RegisterSessionRequest,
     audit,
-    auth::cli_user::CliProjectAuth,
+    auth::Auth,
     db::{
         DB,
         debugger_sessions::{create_or_update_debugger_session, update_debugger_session_name},
@@ -19,13 +19,13 @@ use crate::{
 
 /// `POST /v1/cli/rollouts/{session_id}` — CLI twin of `/v1/rollouts/{session_id}`
 /// (which stays project-API-key for SDKs/customers). Same idempotent upsert and
-/// JSON response; differs only in auth (`CliProjectAuth` user token).
+/// JSON response; differs only in auth (CLI user token).
 #[post("rollouts/{session_id}")]
 pub async fn register_session(
     req: HttpRequest,
     path: web::Path<Uuid>,
     body: web::Json<RegisterSessionRequest>,
-    auth: CliProjectAuth,
+    auth: Auth,
     db: web::Data<DB>,
 ) -> ResponseResult {
     let db = db.into_inner();
@@ -43,11 +43,7 @@ pub async fn register_session(
 /// `GET /v1/cli/rollouts/{session_id}/blocks` — CLI twin of
 /// `/v1/rollouts/{session_id}/blocks`; differs only in auth.
 #[get("rollouts/{session_id}/blocks")]
-pub async fn list_blocks(
-    path: web::Path<Uuid>,
-    auth: CliProjectAuth,
-    db: web::Data<DB>,
-) -> ResponseResult {
+pub async fn list_blocks(path: web::Path<Uuid>, auth: Auth, db: web::Data<DB>) -> ResponseResult {
     handle_list_blocks(auth.project_id, path.into_inner(), &db).await
 }
 
@@ -58,7 +54,7 @@ pub async fn list_blocks(
 pub async fn add_block(
     path: web::Path<Uuid>,
     body: web::Json<AddBlockRequest>,
-    auth: CliProjectAuth,
+    auth: Auth,
     db: web::Data<DB>,
     pubsub: web::Data<Arc<PubSub>>,
 ) -> ResponseResult {
@@ -85,7 +81,7 @@ pub async fn update_name(
     req: HttpRequest,
     path: web::Path<Uuid>,
     body: web::Json<UpdateNameRequest>,
-    auth: CliProjectAuth,
+    auth: Auth,
     db: web::Data<DB>,
     pubsub: web::Data<Arc<PubSub>>,
 ) -> ResponseResult {
