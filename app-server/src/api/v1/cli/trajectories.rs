@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
-    auth::cli_user::CliProjectAuth,
+    auth::Auth,
     cache::Cache,
     db::DB,
     features::{Feature, is_feature_enabled},
@@ -26,7 +26,7 @@ pub struct UploadTrajectoriesRequest {
 /// fail the request.
 #[post("")]
 pub async fn upload(
-    auth: CliProjectAuth,
+    auth: Auth,
     body: web::Json<UploadTrajectoriesRequest>,
     db: web::Data<DB>,
     cache: web::Data<Cache>,

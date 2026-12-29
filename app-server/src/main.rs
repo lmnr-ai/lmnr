@@ -1795,7 +1795,7 @@ fn main() -> anyhow::Result<()> {
                         let project_ingestion_auth =
                             HttpAuthentication::bearer(auth::project_ingestion_validator);
                         // AuthN-only middleware for the /v1/cli scope; project
-                        // authz is the CliProjectAuth extractor's job per-handler.
+                        // authz is the auth::Auth extractor's job per-handler.
                         let cli_auth =
                             HttpAuthentication::bearer(auth::cli_user::cli_auth_validator);
 
@@ -2062,8 +2062,8 @@ fn main() -> anyhow::Result<()> {
                                 .service(crate::signals::private::gateway::chat_completions),
                         );
                         let app = app
-                            // CLI user-token surface: list_projects takes
-                            // CliUserAuth, the rest take CliProjectAuth.
+                            // CLI user-token surface: project discovery takes
+                            // `CallerAuth`, the rest take `Auth` (project from a header).
                             .service(cli_scope)
                             .service({
                                 let scope = web::scope("/v1")
