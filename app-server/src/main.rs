@@ -1781,7 +1781,7 @@ fn main() -> anyhow::Result<()> {
                     );
                     let posthog_for_shutdown = posthog.clone();
 
-                    // Shared in-process JWKS cache for the CLI user-token surface.
+                    // Shared in-process JWKS cache for user tokens.
                     // Built once outside the HttpServer closure so all workers share it.
                     let jwks_cache = web::Data::new(Arc::new(auth::cli_user::JwksCache::from_env(
                         http_client_for_http.clone(),
@@ -1794,8 +1794,8 @@ fn main() -> anyhow::Result<()> {
                         let project_auth = HttpAuthentication::bearer(auth::project_validator);
                         let project_ingestion_auth =
                             HttpAuthentication::bearer(auth::project_ingestion_validator);
-                        // AuthN-only middleware for the /v1/cli scope; project
-                        // authz is the auth::Auth extractor's job per-handler.
+                        // Middlewares verify the credential only; project authz is the
+                        // auth::Auth extractor's job per-handler.
                         let cli_auth =
                             HttpAuthentication::bearer(auth::cli_user::cli_auth_validator);
 

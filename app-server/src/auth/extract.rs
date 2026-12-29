@@ -87,13 +87,21 @@ impl FromRequest for CallerAuth {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use actix_web::{App, HttpResponse, http::StatusCode, test, web};
     use actix_web_httpauth::middleware::HttpAuthentication;
     use sqlx::postgres::PgPoolOptions;
 
     use super::*;
     use crate::{
-        auth::{context, project_ingestion_validator, project_validator},
+        auth::{
+            cli_user::{
+                JwksCache, project_member_cache_key,
+                tests::{cache_serving, future_exp, make_key, sign_token},
+            },
+            context, project_ingestion_validator, project_validator,
+        },
         cache::{Cache, CacheTrait, in_memory::InMemoryCache, keys::PROJECT_API_KEY_CACHE_KEY},
         db::DB,
         project_api_keys::hash_api_key,
@@ -106,13 +114,34 @@ mod tests {
         HttpResponse::Ok().body(auth.project_id.to_string())
     }
 
+    /// The user token side of a call: who may see what, and the project header sent.
+    #[derive(Default)]
+    struct UserCall {
+        jwks: Option<JwksCache>,
+        /// `(user, project, is_member)`, as the membership cache holds it.
+        membership: Option<(Uuid, Uuid, bool)>,
+        project_header: Option<String>,
+    }
+
     async fn call(path: &str, token: Option<&str>) -> (StatusCode, String, Uuid) {
+        call_as_user(path, token, UserCall::default()).await
+    }
+
+    async fn call_as_user(
+        path: &str,
+        token: Option<&str>,
+        user: UserCall,
+    ) -> (StatusCode, String, Uuid) {
         let project_id = Uuid::new_v4();
         let cache = Cache::InMemory(InMemoryCache::new(None));
         for (raw, is_ingest_only) in [(KEY, false), (INGEST_ONLY_KEY, true)] {
             let key = context::tests::api_key(project_id, is_ingest_only);
             let cache_key = format!("{PROJECT_API_KEY_CACHE_KEY}:{}", hash_api_key(raw));
             cache.insert(&cache_key, key).await.unwrap();
+        }
+        if let Some((user_id, project_id, is_member)) = user.membership {
+            let cache_key = project_member_cache_key(project_id, user_id);
+            cache.insert(&cache_key, is_member).await.unwrap();
         }
         let db = DB {
             // Never reached: keys come from the cache, and an unknown one fails fast.
@@ -121,9 +150,12 @@ mod tests {
                 .connect_lazy("postgres://unused@127.0.0.1:1/unused")
                 .unwrap(),
         };
+        let mut app = App::new();
+        if let Some(jwks) = user.jwks {
+            app = app.app_data(web::Data::new(Arc::new(jwks)));
+        }
         let app = test::init_service(
-            App::new()
-                .app_data(web::Data::new(db))
+            app.app_data(web::Data::new(db))
                 .app_data(web::Data::new(cache))
                 .service(
                     web::scope("/v1/traces")
@@ -146,10 +178,87 @@ mod tests {
         if let Some(token) = token {
             req = req.insert_header(("Authorization", format!("Bearer {token}")));
         }
+        if let Some(project) = user.project_header {
+            req = req.insert_header((cli_user::PROJECT_ID_HEADER, project));
+        }
         let res = test::call_service(&app, req.to_request()).await;
         let status = res.status();
         let body = String::from_utf8(test::read_body(res).await.to_vec()).unwrap();
         (status, body, project_id)
+    }
+
+    #[actix_web::test]
+    async fn user_tokens_act_on_the_project_they_name() {
+        let (encoding, jwk) = make_key("k1");
+        let user_id = Uuid::new_v4();
+        let member_project = Uuid::new_v4();
+        let token = sign_token(
+            &encoding,
+            "k1",
+            serde_json::json!({ "userId": user_id.to_string(), "exp": future_exp() }),
+        );
+        let cases = [
+            (Some(member_project.to_string()), true, StatusCode::OK),
+            (
+                Some(member_project.to_string()),
+                false,
+                StatusCode::FORBIDDEN,
+            ),
+            (Some("nope".to_string()), true, StatusCode::BAD_REQUEST),
+            (None, true, StatusCode::BAD_REQUEST),
+        ];
+        // Ingestion takes user tokens like every other `/v1` route.
+        for path in ["/v1/datasets", "/v1/traces"] {
+            for (project_header, is_member, expected) in cases.clone() {
+                let (_server, jwks) = cache_serving(vec![jwk.clone()]).await;
+                let user = UserCall {
+                    jwks: Some(jwks),
+                    membership: Some((user_id, member_project, is_member)),
+                    project_header,
+                };
+                let (status, body, _) = call_as_user(path, Some(&token), user).await;
+                assert_eq!(status, expected, "{path}");
+                if expected == StatusCode::OK {
+                    assert_eq!(body, member_project.to_string());
+                }
+            }
+        }
+    }
+
+    /// An MCP access token is signed with the same keys, but works on `/v1/mcp` only.
+    #[actix_web::test]
+    async fn mcp_access_tokens_are_401_outside_mcp() {
+        let (encoding, jwk) = make_key("k1");
+        let user_id = Uuid::new_v4();
+        let project_id = Uuid::new_v4();
+        let token = sign_token(
+            &encoding,
+            "k1",
+            serde_json::json!({
+                "sub": user_id.to_string(),
+                "azp": "client-1",
+                "aud": "https://api.example.com/v1/mcp",
+                "exp": future_exp(),
+            }),
+        );
+        for path in ["/v1/datasets", "/v1/traces"] {
+            let (_server, jwks) = cache_serving(vec![jwk.clone()]).await;
+            let user = UserCall {
+                jwks: Some(jwks),
+                membership: Some((user_id, project_id, true)),
+                project_header: Some(project_id.to_string()),
+            };
+            let (status, _, _) = call_as_user(path, Some(&token), user).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
+        }
+    }
+
+    #[actix_web::test]
+    async fn a_missing_jwks_is_a_server_error_not_a_401() {
+        let (encoding, _) = make_key("k1");
+        let token = sign_token(&encoding, "k1", serde_json::json!({ "exp": future_exp() }));
+        let (status, _, _) = call("/v1/datasets", Some(&token)).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     }
 
     #[actix_web::test]
