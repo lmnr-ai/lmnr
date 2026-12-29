@@ -135,7 +135,7 @@ fn targets_mut(req: &HttpRequest) -> RefMut<'_, Targets> {
 }
 
 async fn read_names(req: &HttpRequest, ids: &[String]) -> Option<HashMap<Uuid, String>> {
-    let (path, _) = route(req)?;
+    let path = route(req)?;
     let Some(Classification::Log { resource, .. }) = classify(req.method(), &path) else {
         return None;
     };

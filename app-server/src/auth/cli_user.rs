@@ -1,9 +1,8 @@
-//! CLI user-token auth for the `/v1/cli/*` surface.
+//! CLI user tokens, accepted on `/v1/*` and its alias `/v1/cli/*`.
 //!
-//!   - `cli_auth_validator` (bearer middleware) verifies the BetterAuth EdDSA
-//!     access JWT against the frontend's JWKS and inserts an `AuthContext` into
-//!     request extensions. This is the single auth middleware for the whole
-//!     `/v1/cli` scope: it proves *identity* only.
+//!   - [`verify_jwt`] verifies the BetterAuth EdDSA access JWT against the frontend's
+//!     JWKS. It proves *identity* only. `cli_auth_validator` is the bearer middleware of
+//!     the `/v1/cli` scope, which takes nothing else.
 //!   - [`cli_project`] resolves the project a call acts on (the `x-lmnr-project-id`
 //!     header plus a workspace-membership check) for the `auth::Auth` extractor.
 
@@ -29,7 +28,7 @@ use super::{
 use crate::cache::{Cache, CacheTrait, keys::PROJECT_MEMBER_CACHE_KEY};
 use crate::db::DB;
 
-/// Header carrying the target project id for the CLI user surface. The project
+/// Header carrying the target project id of a user token's call. The project
 /// is never in the path; the user picks it per request.
 pub(super) const PROJECT_ID_HEADER: &str = "x-lmnr-project-id";
 
@@ -245,7 +244,7 @@ pub(super) async fn cli_project(
     }
 }
 
-fn project_member_cache_key(project_id: Uuid, user_id: Uuid) -> String {
+pub(super) fn project_member_cache_key(project_id: Uuid, user_id: Uuid) -> String {
     format!("{PROJECT_MEMBER_CACHE_KEY}:{project_id}:{user_id}")
 }
 
@@ -320,7 +319,11 @@ pub(super) mod tests {
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
     }
 
-    fn sign_token(encoding: &EncodingKey, kid: &str, claims: serde_json::Value) -> String {
+    pub(in crate::auth) fn sign_token(
+        encoding: &EncodingKey,
+        kid: &str,
+        claims: serde_json::Value,
+    ) -> String {
         let mut header = Header::new(Algorithm::EdDSA);
         header.kid = Some(kid.to_string());
         encode(&header, &claims, encoding).expect("sign")

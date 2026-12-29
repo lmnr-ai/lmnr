@@ -8,7 +8,7 @@ use uuid::Uuid;
 use super::{cli_user::is_user_member_of_project, mcp_oauth::McpUser};
 use crate::{
     access_policy::Actor,
-    audit::AuditActor,
+    audit::{AuditActor, AuditSource},
     cache::Cache,
     db::{DB, project_api_keys::ProjectApiKey},
     posthog::UsageActor,
@@ -170,6 +170,16 @@ impl AuthContext {
         }
     }
 
+    /// The surface a `/v1` audit event came from. Users reach the same routes as keys, so the
+    /// path can't tell.
+    pub fn audit_source(&self) -> AuditSource {
+        match &self.credential {
+            Credential::ApiKey(_) => AuditSource::Api,
+            Credential::CliToken { .. } => AuditSource::Cli,
+            Credential::McpOAuth(_) => AuditSource::Mcp,
+        }
+    }
+
     /// Recorded on audit events as `metadata.credential`.
     pub fn audit_credential(&self) -> Value {
         match self.credential_id() {
@@ -212,6 +222,7 @@ pub(crate) mod tests {
             context.audit_credential(),
             json!({ "kind": "api_key", "id": key.id.to_string() })
         );
+        assert_eq!(context.audit_source(), AuditSource::Api);
         assert_eq!(context.key_project(), Some(key.project_id));
         assert_eq!(context.user_id(), None);
         assert_eq!(context.person(), key.user_id);
@@ -220,6 +231,7 @@ pub(crate) mod tests {
         let cli = AuthContext::new(Credential::CliToken { user_id });
         assert_eq!(cli.audit_credential(), json!({ "kind": "cli_token" }));
         assert_eq!(cli.audit_actor(), AuditActor::User { user_id });
+        assert_eq!(cli.audit_source(), AuditSource::Cli);
         assert_eq!(cli.key_project(), None);
 
         let mcp = AuthContext::new(Credential::McpOAuth(McpUser {

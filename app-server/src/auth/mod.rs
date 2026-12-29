@@ -33,13 +33,15 @@ use mcp_oauth::McpOAuthConfig;
 /// A family of routes, by the credentials it accepts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Surface {
-    /// `/v1` SDK routes: project API keys, except ingest-only ones.
+    /// `/v1`: project API keys (except ingest-only ones) and CLI user tokens.
     Api,
-    /// Ingestion over HTTP and gRPC: any project API key.
+    /// Ingestion: any project API key, and over HTTP also CLI user tokens. gRPC registers no
+    /// JWKS, so it takes keys alone.
     Ingest,
     /// `/v1/cli`: CLI user tokens.
     Cli,
-    /// `/v1/mcp`: project API keys (except ingest-only ones) and MCP OAuth tokens.
+    /// `/v1/mcp`: project API keys (except ingest-only ones) and MCP OAuth tokens, which no
+    /// other surface takes.
     Mcp,
 }
 
@@ -72,14 +74,11 @@ pub async fn authenticate(
     verifiers: &Verifiers<'_>,
 ) -> Result<AuthContext, AuthError> {
     let credential = match surface {
-        Surface::Api | Surface::Ingest => api_key(token, verifiers).await?,
-        Surface::Cli => {
-            let jwks = verifiers.jwks.ok_or(AuthError::Unavailable("JWKS"))?;
-            let user_id = cli_user::verify_jwt(token, jwks)
-                .await
-                .map_err(|e| AuthError::Invalid(format!("invalid CLI token: {e}")))?;
-            Credential::CliToken { user_id }
+        Surface::Api | Surface::Ingest if mcp_oauth::is_jwt(token) => {
+            cli_token(token, verifiers).await?
         }
+        Surface::Api | Surface::Ingest => api_key(token, verifiers).await?,
+        Surface::Cli => cli_token(token, verifiers).await?,
         Surface::Mcp if mcp_oauth::is_jwt(token) => {
             let config = verifiers.mcp_oauth.ok_or_else(|| {
                 AuthError::Invalid("OAuth is not enabled on this server".to_string())
@@ -103,6 +102,14 @@ pub async fn authenticate(
     Ok(AuthContext::new(credential))
 }
 
+async fn cli_token(token: &str, verifiers: &Verifiers<'_>) -> Result<Credential, AuthError> {
+    let jwks = verifiers.jwks.ok_or(AuthError::Unavailable("JWKS"))?;
+    let user_id = cli_user::verify_jwt(token, jwks)
+        .await
+        .map_err(|e| AuthError::Invalid(format!("invalid CLI token: {e}")))?;
+    Ok(Credential::CliToken { user_id })
+}
+
 async fn api_key(token: &str, verifiers: &Verifiers<'_>) -> Result<Credential, AuthError> {
     get_api_key_from_raw_value(verifiers.pool, verifiers.cache.clone(), token.to_string())
         .await
@@ -118,7 +125,7 @@ pub(crate) fn request_verifiers(req: &HttpRequest) -> Option<(Arc<DB>, Arc<Cache
     Some((db, cache))
 }
 
-async fn validate_project_api_key(
+async fn validate_credential(
     req: ServiceRequest,
     credentials: BearerAuth,
     surface: Surface,
@@ -129,16 +136,17 @@ async fn validate_project_api_key(
         .unwrap_or_else(Default::default);
 
     let Some((db, cache)) = request_verifiers(req.request()) else {
-        log::error!("DB or cache not registered in app_data; project API keys cannot be verified");
+        log::error!("DB or cache not registered in app_data; credentials cannot be verified");
         return Err((
             actix_web::error::ErrorInternalServerError("auth unavailable"),
             req,
         ));
     };
+    let jwks = req.app_data::<web::Data<Arc<JwksCache>>>().cloned();
     let verifiers = Verifiers {
         pool: &db.pool,
         cache,
-        jwks: None,
+        jwks: jwks.as_ref().map(|jwks| jwks.get_ref().as_ref()),
         mcp_oauth: None,
     };
 
@@ -158,25 +166,39 @@ async fn validate_project_api_key(
                 req,
             ))
         }
+        // Not a 401: that would send the caller to log in again against a server that can't
+        // verify its token.
+        Err(AuthError::Unavailable(what)) => {
+            log::error!("{what} unavailable; user tokens cannot be verified");
+            Err((
+                actix_web::error::ErrorInternalServerError("auth unavailable"),
+                req,
+            ))
+        }
         Err(e) => {
-            log::error!("Error validating project_token: {}", e);
+            // User tokens expire every 15 minutes, so a stale one is no error of ours.
+            if mcp_oauth::is_jwt(credentials.token()) {
+                log::warn!("User token verification failed: {e}");
+            } else {
+                log::error!("Error validating project_token: {}", e);
+            }
             Err((AuthenticationError::from(config).into(), req))
         }
     }
 }
 
-/// Standard project validator - blocks ingest-only keys
+/// `/v1` validator: project API keys except ingest-only ones, and CLI user tokens
 pub async fn project_validator(
     req: ServiceRequest,
     credentials: BearerAuth,
 ) -> Result<ServiceRequest, (Error, ServiceRequest)> {
-    validate_project_api_key(req, credentials, Surface::Api).await
+    validate_credential(req, credentials, Surface::Api).await
 }
 
-/// Ingestion validator - allows ingest-only keys for trace ingestion endpoints
+/// Ingestion validator: any project API key, ingest-only ones included, and CLI user tokens
 pub async fn project_ingestion_validator(
     req: ServiceRequest,
     credentials: BearerAuth,
 ) -> Result<ServiceRequest, (Error, ServiceRequest)> {
-    validate_project_api_key(req, credentials, Surface::Ingest).await
+    validate_credential(req, credentials, Surface::Ingest).await
 }

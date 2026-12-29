@@ -1,7 +1,6 @@
-//! Audits the public `/v1` API (project API keys) and the `/v1/cli` surface
-//! (CLI user tokens). Each route is classified by its matched pattern; routes
-//! that already emit their own, richer event (`/v1/sql`, `/v1/mcp`) and
-//! ingestion or per-item traffic are skipped.
+//! Audits the public `/v1` API and its alias `/v1/cli`. Each route is classified
+//! by its matched pattern; routes that already emit their own, richer event
+//! (`/v1/sql`, `/v1/mcp`) and ingestion or per-item traffic are skipped.
 
 use std::sync::Arc;
 
@@ -16,9 +15,7 @@ use actix_web::{
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::{
-    AuditAction, AuditEventInput, AuditOutcome, AuditResource, AuditSource, target::Targets,
-};
+use super::{AuditAction, AuditEventInput, AuditOutcome, AuditResource, target::Targets};
 use crate::{
     auth::{AuthContext, AuthorizedProject},
     cache::Cache,
@@ -151,14 +148,13 @@ pub(super) fn classify(method: &Method, path: &str) -> Option<Classification> {
     Some(classification)
 }
 
-/// Pattern relative to the API root, and which surface it belongs to.
-pub(super) fn route(req: &HttpRequest) -> Option<(String, AuditSource)> {
+/// Pattern relative to the API root, the same for `/v1` and `/v1/cli`.
+pub(super) fn route(req: &HttpRequest) -> Option<String> {
     let pattern = req.match_pattern()?;
-    if let Some(rest) = pattern.strip_prefix("/v1/cli") {
-        return Some((rest.to_string(), AuditSource::Cli));
-    }
-    let rest = pattern.strip_prefix("/v1")?;
-    Some((rest.to_string(), AuditSource::Api))
+    let rest = pattern
+        .strip_prefix("/v1/cli")
+        .or_else(|| pattern.strip_prefix("/v1"))?;
+    Some(rest.to_string())
 }
 
 /// The caller and the project its call acted on: a key's own project, or the one a user's call
@@ -222,7 +218,7 @@ pub async fn audit_v1(
     let res = next.call(req).await?;
 
     let request = res.request();
-    let Some((path, source)) = route(request) else {
+    let Some(path) = route(request) else {
         return Ok(res);
     };
     let (resource, action) = match classify(request.method(), &path) {
@@ -253,7 +249,7 @@ pub async fn audit_v1(
 
     let mut input = AuditEventInput::new(
         caller.audit_actor(),
-        source,
+        caller.audit_source(),
         resource,
         action,
         AuditOutcome::from_status(res.status().as_u16()),
