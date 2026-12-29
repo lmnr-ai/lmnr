@@ -90,21 +90,21 @@ pub async fn write_trace(
 #[derive(thiserror::Error, Debug)]
 #[error("{source}")]
 pub struct WriteError {
-    /// Whether any span may have been ingested before the failure. Without one
-    /// the trace can safely be written again.
-    pub partly_stored: bool,
+    /// How many spans were ingested before the failure, in order. A trace with
+    /// none of them can safely be written again.
+    pub written: usize,
     source: anyhow::Error,
 }
 
 /// [`write_trace`] for a converter that shares content between spans: they are
 /// consumed a batch at a time, and a batch counts shared content once, as the
-/// queue message will carry it. Returns the number of spans written.
+/// queue message will carry it. They may belong to several traces.
 pub async fn write_spans(
     ctx: &IngestContext,
     project_id: Uuid,
     import_id: Uuid,
     spans: impl Iterator<Item = RabbitMqSpanMessage>,
-) -> Result<usize, WriteError> {
+) -> Result<(), WriteError> {
     let messages = spans
         .filter(|message| message.span.should_save())
         .map(|mut message| {
@@ -137,7 +137,7 @@ pub async fn write_spans(
 async fn publish_batches<F>(
     batches: impl Iterator<Item = Vec<RabbitMqSpanMessage>>,
     publish: impl Fn(Vec<RabbitMqSpanMessage>) -> F,
-) -> Result<usize, WriteError>
+) -> Result<(), WriteError>
 where
     F: Future<Output = Result<usize>>,
 {
@@ -160,13 +160,10 @@ where
                 Ok(_) => anyhow!("A span is larger than the ingestion queue accepts"),
                 Err(e) => e,
             };
-            return Err(WriteError {
-                partly_stored: written > 0,
-                source,
-            });
+            return Err(WriteError { written, source });
         }
     }
-    Ok(written)
+    Ok(())
 }
 
 fn import_marker(import_id: Uuid) -> KeyValue {
@@ -342,12 +339,12 @@ mod tests {
             }
         };
         let batch: Vec<_> = (1..=7).map(message).collect();
-        let written = publish_batches([batch.clone()].into_iter(), publish(2)).await;
-        assert_eq!(written.unwrap(), 7);
+        let result = publish_batches([batch.clone()].into_iter(), publish(2)).await;
+        assert!(result.is_ok());
         assert_eq!(published.take(), [1, 2, 3, 4, 5, 6, 7]);
 
         // A single span over the limit can't be cut.
         let error = publish_batches([batch].into_iter(), publish(0)).await;
-        assert!(!error.unwrap_err().partly_stored);
+        assert_eq!(error.unwrap_err().written, 0);
     }
 }
