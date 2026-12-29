@@ -170,6 +170,13 @@ pub fn step_messages(step: &Value, ext: Option<&Extension>) -> Vec<Value> {
             messages.extend(observation_messages(step));
             return messages;
         }
+        // Only marks that the context changed.
+        "system"
+            if step.pointer("/extra/context_management").is_some()
+                && content_text(step.get("message")).is_empty() =>
+        {
+            Vec::new()
+        }
         "system" => vec![system_message(step, ext)],
         _ => vec![json!({"role": "user", "content": content(step.get("message"))})],
     };
