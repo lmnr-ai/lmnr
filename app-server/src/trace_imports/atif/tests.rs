@@ -743,3 +743,56 @@ fn only_a_v2_compaction_with_a_summary_to_inject_adds_to_later_inputs() {
         );
     }
 }
+
+#[test]
+fn a_v2_summarizer_runs_at_its_step_even_when_no_summary_enters_the_context() {
+    let step = |id: u32, source: &str, content: Value, compaction: Value| {
+        v2_step(
+            "t",
+            json!({"step_id": id, "source": source, "content": content,
+                   "start_time": format!("2026-01-01T00:0{id}:00Z"), "compaction": compaction}),
+        )
+    };
+    for (boundary, content) in [
+        (json!("truncate"), text("answer")),
+        (json!("append"), text("answer")),
+        (json!(null), text("answer")),
+        (json!("replace"), json!([])),
+    ] {
+        let spans = v2_spans(v2_file(vec![
+            json!({"type": "trajectory", "trajectory_id": "t", "trajectory": {"agent": {"name": "bot"}}}),
+            step(1, "user", text("task"), json!(null)),
+            step(
+                2,
+                "agent",
+                content,
+                json!({"boundary": boundary, "compaction_trajectory_id": "sub"}),
+            ),
+            step(3, "agent", text("next"), json!(null)),
+            step(4, "agent", text("last"), json!(null)),
+            // No times of its own, so it takes those of the step that names it.
+            json!({"type": "trajectory", "trajectory_id": "sub", "trajectory": {
+                "agent": {"name": "summarizer"}, "parent_trajectory_id": "t",
+                "parent_reason": "compaction"}}),
+            v2_step(
+                "sub",
+                json!({"step_id": 1, "source": "user", "content": text("summarize")}),
+            ),
+        ]));
+        let summarizer: Vec<_> = spans
+            .iter()
+            .filter(|s| s.name == "summarizer (compaction)")
+            .collect();
+        assert_eq!(summarizer.len(), 1, "{boundary}");
+        let start = summarizer[0].start_time.to_rfc3339();
+        assert!(
+            start.starts_with("2026-01-01T00:02:00"),
+            "{boundary}: {start}"
+        );
+
+        let inputs = llm_inputs(&spans);
+        let last = inputs[inputs.len() - 1].as_array().unwrap();
+        let roles: Vec<_> = last.iter().map(|m| m["role"].as_str().unwrap()).collect();
+        assert_eq!(roles, ["user", "assistant", "assistant"], "{boundary}");
+    }
+}

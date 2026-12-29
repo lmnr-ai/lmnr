@@ -700,7 +700,8 @@ fn map_compaction(
 }
 
 /// A `system` step for the compaction of a step with content of its own, whose
-/// results belong to its tool calls. `None` when it puts nothing in the context.
+/// results belong to its tool calls. `None` when it neither puts a summary in the
+/// context nor names the trajectory that compacted.
 fn separate_compaction(mut compaction: Object, content: &mut Content) -> Option<Value> {
     let summary = take_text(&mut compaction, "summary");
     let summary = match compaction.get("boundary").and_then(Value::as_str) {
@@ -708,27 +709,37 @@ fn separate_compaction(mut compaction: Object, content: &mut Content) -> Option<
             // The model that compacts may give the summary only as its answer.
             let texts = content.parts.iter().filter_map(|p| reader::text(p, "text"));
             let answer = texts.collect::<Vec<_>>().join("\n");
-            let summary = summary.or(Some(answer).filter(|answer| !answer.is_empty()))?;
-            if content.parts.is_empty() {
+            let summary = summary.or(Some(answer).filter(|answer| !answer.is_empty()));
+            if let Some(summary) = &summary
+                && content.parts.is_empty()
+            {
                 content.push_summary(json!({"type": "text", "text": summary}));
             }
             summary
         }
         // Later calls read the step too, so its answer isn't repeated.
-        Some("append") => summary?,
-        _ => return None,
+        Some("append") => summary,
+        _ => None,
     };
-    compaction.insert("summary".to_string(), json!(summary));
+    let has_summary = summary.is_some();
+    if let Some(summary) = summary {
+        compaction.insert("summary".to_string(), json!(summary));
+    } else {
+        // A `replace` would leave later calls with an empty history.
+        compaction.remove("boundary");
+    }
 
     let (mut extra, mut results) = (Object::new(), Vec::new());
     let mut message = Content::default();
     map_compaction(compaction, false, &mut extra, &mut message, &mut results);
-    Some(json!({
-        "source": "system",
-        "message": message.message(),
-        "observation": {"results": results},
-        "extra": extra,
-    }))
+    (has_summary || !results.is_empty()).then(|| {
+        json!({
+            "source": "system",
+            "message": message.message(),
+            "observation": {"results": results},
+            "extra": extra,
+        })
+    })
 }
 
 /// lmnr-atif's `status` and `error`, from v2's `error` and `errored`.
