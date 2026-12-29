@@ -650,7 +650,8 @@ fn subagent_refs(
 }
 
 /// As v1's `context_management`: the result's content is what the agent is left
-/// with.
+/// with. Only `replace` and `append` put the summary in the context; `truncate`
+/// has none.
 fn map_compaction(
     mut compaction: Object,
     from_v1: bool,
@@ -661,6 +662,7 @@ fn map_compaction(
     let boundary = compaction.remove("boundary").unwrap_or_default();
     let summary = take_text(&mut compaction, "summary");
     let replaces = boundary == json!("replace");
+    let appends = boundary == json!("append");
     extra
         .entry("context_management")
         .or_insert_with(|| json!({"type": compaction.remove("trigger"), "boundary": boundary}));
@@ -669,13 +671,15 @@ fn map_compaction(
         "subagent_trajectory_ref",
     );
     let mut result = Object::new();
-    if let Some(summary) = summary {
+    if let Some(summary) = summary.filter(|_| replaces || appends || from_v1) {
         let text = json!({"type": "text", "text": summary});
+        let is_message = content.parts == std::slice::from_ref(&text);
         // The converter takes its summary from a v1 result, else the message.
-        let is_kept = from_v1
-            && (results.iter().any(|result| result.get("content").is_some())
-                || content.parts == std::slice::from_ref(&text));
-        if replaces && !is_kept {
+        let is_kept =
+            from_v1 && (is_message || results.iter().any(|result| result.get("content").is_some()));
+        // Next to a message of the step's own, an appended one needs a result.
+        let is_added = appends && !from_v1 && !is_message && !content.parts.is_empty();
+        if (replaces && !is_kept) || is_added {
             result.insert("content".to_string(), json!(summary));
         }
         if content.parts.is_empty() {
@@ -696,19 +700,24 @@ fn map_compaction(
 }
 
 /// A `system` step for the compaction of a step with content of its own, whose
-/// results belong to its tool calls. The model that compacts may give the
-/// summary only as its answer. `None` without a summary: there is nothing to go
-/// on from.
+/// results belong to its tool calls. `None` when it puts nothing in the context.
 fn separate_compaction(mut compaction: Object, content: &mut Content) -> Option<Value> {
-    let texts = content.parts.iter().filter_map(|p| reader::text(p, "text"));
-    let answer = texts.collect::<Vec<_>>().join("\n");
-    let summary = take_text(&mut compaction, "summary").unwrap_or(answer);
-    if summary.is_empty() {
-        return None;
-    }
-    if content.parts.is_empty() {
-        content.push_summary(json!({"type": "text", "text": summary}));
-    }
+    let summary = take_text(&mut compaction, "summary");
+    let summary = match compaction.get("boundary").and_then(Value::as_str) {
+        Some("replace") => {
+            // The model that compacts may give the summary only as its answer.
+            let texts = content.parts.iter().filter_map(|p| reader::text(p, "text"));
+            let answer = texts.collect::<Vec<_>>().join("\n");
+            let summary = summary.or(Some(answer).filter(|answer| !answer.is_empty()))?;
+            if content.parts.is_empty() {
+                content.push_summary(json!({"type": "text", "text": summary}));
+            }
+            summary
+        }
+        // Later calls read the step too, so its answer isn't repeated.
+        Some("append") => summary?,
+        _ => return None,
+    };
     compaction.insert("summary".to_string(), json!(summary));
 
     let (mut extra, mut results) = (Object::new(), Vec::new());

@@ -684,3 +684,62 @@ fn a_model_call_inside_an_untimed_v2_tool_ends_with_the_tool() {
     );
     assert_eq!(tool.end_time, deep.end_time);
 }
+
+#[test]
+fn only_a_v2_compaction_with_a_summary_to_inject_adds_to_later_inputs() {
+    // What the call after a step with this compaction reads.
+    let next_input = |source: &str, content: Value, compaction: Value| {
+        let spans = v2_spans(v2_file(vec![
+            json!({"type": "trajectory", "trajectory_id": "t", "trajectory": {"agent": {"name": "bot"}}}),
+            v2_step(
+                "t",
+                json!({"step_id": 1, "source": "user", "content": text("task")}),
+            ),
+            v2_step(
+                "t",
+                json!({"step_id": 2, "source": source, "content": content,
+                                "compaction": compaction}),
+            ),
+            v2_step(
+                "t",
+                json!({"step_id": 3, "source": "agent", "content": text("next")}),
+            ),
+        ]));
+        let inputs = llm_inputs(&spans);
+        inputs[inputs.len() - 1].as_array().unwrap()[1..].to_vec()
+    };
+    let message = |role: &str, content: &str| json!({"role": role, "content": content});
+    let answer = message("assistant", "answer");
+    let own = message("system", "own text");
+    let injected = message("system", "summary");
+
+    for compaction in [
+        json!({"boundary": "truncate"}),
+        json!({"boundary": "truncate", "summary": "summary"}),
+        json!({"boundary": "append"}),
+        json!({"trigger": "pruning"}),
+    ] {
+        let agent = next_input("agent", text("answer"), compaction.clone());
+        assert_eq!(agent, [answer.clone()], "{compaction}");
+        let system = next_input("system", text("own text"), compaction.clone());
+        assert_eq!(system, [own.clone()], "{compaction}");
+        let bare = next_input("system", json!([]), compaction.clone());
+        assert!(bare.is_empty(), "{compaction}");
+    }
+
+    let append = json!({"boundary": "append", "summary": "summary"});
+    assert_eq!(
+        next_input("agent", text("answer"), append.clone()),
+        [answer, injected.clone()]
+    );
+    assert_eq!(
+        next_input("system", text("own text"), append.clone()),
+        [own, message("user", "summary")]
+    );
+    for content in [json!([]), text("summary")] {
+        assert_eq!(
+            next_input("system", content, append.clone()),
+            [injected.clone()]
+        );
+    }
+}
