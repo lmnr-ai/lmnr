@@ -1,5 +1,5 @@
 //! Signal tools: the MCP twins of `lmnr-cli signal`. Same `signals::service` calls as the
-//! `/v1/cli/signals` and `/v1/signals` handlers. Project API keys get every tool, like `/v1/signals`;
+//! `/v1/signals` handlers. Project API keys get every tool, like `/v1/signals`;
 //! a key has no user, so a signal it creates gets an alert with no subscriber.
 
 use rmcp::{

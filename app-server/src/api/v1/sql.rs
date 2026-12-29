@@ -1,7 +1,7 @@
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use actix_limitation::{Error as LimiterError, Limiter};
-use actix_web::{HttpRequest, HttpResponse, post, web};
+use actix_web::{HttpRequest, HttpResponse, get, post, web};
 use opentelemetry::{
     global,
     trace::{Tracer, mark_span_as_active},
@@ -15,8 +15,7 @@ use crate::signals::private::sql_analysis::routes::{
     AnalysisMode, SqlContext, handle_signal_analysis,
 };
 use crate::{
-    access_policy::{self, Actor},
-    audit,
+    access_policy, audit,
     auth::Auth,
     cache::{Cache, CacheTrait, keys::SQL_RATE_LIMIT_CACHE_KEY},
     db::DB,
@@ -96,52 +95,35 @@ pub struct SqlQueryResponse {
     pub data: Vec<serde_json::Value>,
 }
 
+/// `GET /v1/sql/schema` — the logical tables, columns, and enums a caller
+/// may query. Backs `lmnr-cli sql schema`.
+///
+/// Static per build, so it hits neither the DB nor ClickHouse; auth exists only
+/// to keep the surface consistent with `query`.
+#[get("schema")]
+pub async fn get_sql_schema(_auth: Auth) -> ResponseResult {
+    Ok(HttpResponse::Ok().json(crate::query_engine::schema::schema_payload()))
+}
+
+/// `POST /v1/sql/query`. Rate limiting (per project, key `ratelimit:<id>`,
+/// fail-open) is inline, not scope middleware, because the project is only known
+/// after the auth extractor runs. The audit middleware logs the request as
+/// `sql.query`; the query text and tables are added here.
+#[allow(clippy::too_many_arguments)]
 #[post("query")]
 pub async fn execute_sql_query(
     http_req: HttpRequest,
-    req: web::Json<SqlQueryRequest>,
     auth: Auth,
     limiter: Option<web::Data<SqlRateLimiter>>,
-    db: web::Data<DB>,
-    clickhouse_ro: web::Data<Option<Arc<ClickhouseReadonlyClient>>>,
-    query_engine: web::Data<Arc<QueryEngine>>,
-    cache: web::Data<Cache>,
-) -> ResponseResult {
-    handle_sql_query(
-        &http_req,
-        auth.project_id,
-        auth.caller.policy_actor(),
-        req,
-        limiter,
-        db,
-        clickhouse_ro,
-        query_engine,
-        cache,
-    )
-    .await
-}
-
-/// Shared handler body for `/v1/sql/query` and its CLI twin `/v1/cli/sql/query`.
-/// Both surfaces differ only in how they authenticate and resolve `project_id`
-/// and `actor`; everything after that — per-project rate limiting (shared
-/// `ratelimit:<id>` key, fail-open), the access policy, the query span, and the
-/// response shape — lives here so the two endpoints can't drift. Rate limiting
-/// is inline (not scope middleware) because `project_id` is only known after
-/// the auth extractor runs. The audit middleware logs the request as `sql.query`;
-/// the query text and tables are added here.
-#[allow(clippy::too_many_arguments)]
-pub async fn handle_sql_query(
-    http_req: &HttpRequest,
-    project_id: Uuid,
-    actor: Actor,
     req: web::Json<SqlQueryRequest>,
-    limiter: Option<web::Data<SqlRateLimiter>>,
     db: web::Data<DB>,
     clickhouse_ro: web::Data<Option<Arc<ClickhouseReadonlyClient>>>,
     query_engine: web::Data<Arc<QueryEngine>>,
     cache: web::Data<Cache>,
 ) -> ResponseResult {
-    audit::metadata(http_req, "query", req.query.clone());
+    let project_id = auth.project_id;
+    let actor = auth.caller.policy_actor();
+    audit::metadata(&http_req, "query", req.query.clone());
     if let Some(limiter) = limiter.as_ref() {
         let limiter = limiter
             .limiter_for_project(cache.get_ref(), project_id)
@@ -187,7 +169,7 @@ pub async fn handle_sql_query(
                     cache: cache.clone(),
                 };
                 if let Some(response) =
-                    handle_signal_analysis(http_req, ctx, Some(signal_analysis)).await?
+                    handle_signal_analysis(&http_req, ctx, Some(signal_analysis)).await?
                 {
                     return Ok(response);
                 }
@@ -206,7 +188,7 @@ pub async fn handle_sql_query(
             .await
             {
                 Ok(output) => {
-                    audit::metadata(http_req, "tables", output.tables);
+                    audit::metadata(&http_req, "tables", output.tables);
                     Ok(HttpResponse::Ok().json(SqlQueryResponse { data: output.rows }))
                 }
                 Err(e) => Err(e.into()),

@@ -61,7 +61,7 @@ pub(super) fn classify(method: &Method, path: &str) -> Option<Classification> {
     let method = method.as_str();
     let classification = match (method, path) {
         // Ingestion and SDK hot paths; SDKs patch trace metadata per trace.
-        // `/tag` also covers `/v1/cli/tag`; UI tagging is unaudited too.
+        // UI tagging is unaudited too.
         (
             "POST",
             "/traces"

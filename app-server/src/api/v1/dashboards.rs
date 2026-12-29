@@ -1,7 +1,7 @@
-//! CLI dashboard and chart writes. CLI user token; writes go through `crate::dashboards`
+//! Dashboard and chart writes, which go through `crate::dashboards`
 //! to the frontend, which the UI writes through too. Charts are raw SQL, checked and test-run there
 //! (`lib/actions/dashboard/chart-query.ts`) before anything is saved. Reads go through
-//! `lmnr-cli sql query` (`dashboards` / `dashboard_charts`).
+//! SQL (`dashboards` / `dashboard_charts`).
 
 use actix_web::{HttpRequest, HttpResponse, delete, patch, post, put, web};
 use serde::{Deserialize, Serialize};

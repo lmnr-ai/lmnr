@@ -33,23 +33,14 @@ pub enum TagRequest {
     WithSpanId(TagRequestWithSpanId),
 }
 
-// /v1/tag
+/// `POST /v1/tag`. Like UI tagging, not audited.
 #[post("")]
 pub async fn tag_trace(
-    req: Json<TagRequest>,
-    clickhouse: web::Data<clickhouse::Client>,
     auth: Auth,
-) -> ResponseResult {
-    handle_tag_trace(auth.project_id, req, clickhouse).await
-}
-
-/// Shared body of `/v1/tag` and its CLI twin `/v1/cli/tag`, which differ only
-/// in auth (project API key vs CLI user token).
-pub async fn handle_tag_trace(
-    project_id: Uuid,
     req: Json<TagRequest>,
     clickhouse: web::Data<clickhouse::Client>,
 ) -> ResponseResult {
+    let project_id = auth.project_id;
     let req = req.into_inner();
     let clickhouse = clickhouse.as_ref().clone();
 

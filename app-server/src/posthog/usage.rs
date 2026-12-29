@@ -1,4 +1,4 @@
-//! Usage events: `sql:query` per `/v1/sql/query` or `/v1/cli/sql/query` call,
+//! Usage events: `sql:query` per `/v1/sql/query` call,
 //! and `mcp:initialized` / `mcp:tool_called` from the MCP handler. Requests
 //! that never authenticated are not counted.
 
@@ -17,8 +17,8 @@ use uuid::Uuid;
 use super::{PostHog, UsageActor, UsageEvent};
 use crate::auth::{AuthContext, AuthorizedProject, CredentialKind};
 
-/// Wraps the `/v1/sql` and `/v1/cli/sql` scopes. Only `query` is counted; the
-/// CLI scope also serves the static schema.
+/// Wraps the `/v1/sql` scope. Only `query` is counted; the scope also serves the
+/// static schema.
 pub async fn sql_query_usage(
     req: ServiceRequest,
     next: Next<impl MessageBody>,

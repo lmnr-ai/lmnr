@@ -1,5 +1,5 @@
 //! Workspace LLM profile tools: the MCP twins of `lmnr-cli llm-profile`. Same service calls as
-//! `api::v1::llm_profiles::handlers`, which both the API-key and CLI routes use.
+//! `api::v1::llm_profiles::handlers`, which the `/v1/llm-profiles` routes use.
 
 use rmcp::{
     ErrorData as McpError, RoleServer,

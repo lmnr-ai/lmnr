@@ -23,7 +23,7 @@
 
 ## Routes (`api/v1/hosted_evals.rs`)
 
-All under `/v1/hosted-evals`, project API key. The CLI twins (`api/v1/cli/hosted_evals.rs`, CLI user token) exist only for what the CLI itself calls: `images/layers/*`, `POST images`, `POST uploads`, `PUT uploads/{id}/index`, `POST runs`, `GET runs/{id}/logs`, `GET sandboxes/{id}` (status only: the follower checks on the orchestrator).
+All under `/v1/hosted-evals`, project key or CLI token. With a user token the CLI itself calls `images/layers/*`, `POST images`, `POST uploads`, `PUT uploads/{id}/index`, `POST runs`, `GET runs/{id}/logs`, `GET sandboxes/{id}` (status only: the follower checks on the orchestrator); the sandboxes call the rest with the run key.
 
 | Route | What |
 |---|---|
@@ -38,7 +38,7 @@ All under `/v1/hosted-evals`, project API key. The CLI twins (`api/v1/cli/hosted
 | `PUT/GET /sandboxes/{id}/files?path=/abs` | Raw file body (512 MiB cap). Directories are tarred by the Python class. |
 | `POST /uploads`, `GET /uploads/{id}` | Remote-run archive (`.tar.gz`, 1 GiB), in its own bucket, `S3_HOSTED_EVALS_BUCKET` (no default, like `S3_DATASETS_BUCKET` in `eval-datasets.md`; the frontend reads the same var; unset, the upload routes answer 404 "not enabled"), at `<project>/<uploadId>.tar.gz`. A new object per run, no content dedupe. The orchestrator downloads with its run key; no presigned URL, so it also works for self-hosted S3 that Daytona can't reach. Archives are kept after the run (the run's evaluations show its files) and nothing deletes them: a lifecycle rule on the whole bucket (configured on the bucket, not in code; meant to be ~90 days) expires them, and with them the archives of failed starts and abandoned uploads. |
 | `PUT /uploads/{id}/index` | The archive's file index (JSON, 64 MiB cap) → `204`, stored as sent next to it (`<uploadId>.index.json`). Parsed into `hosted_evals::ArchiveIndex` only to reject a malformed one; `404` without the archive. Sent by the CLI right after the upload; a CLI older than it uploads none, and such runs have no file view. |
-| `PUT /uploads/{id}/jobs?suite=` | One suite's Harbor job output (its trial dirs, packed like the archive; 256 MiB cap) → `204`, at `<project>/<uploadId>/jobs/<suite>.tar.gz`. Sent by the orchestrator (run key) after each suite's `harbor run` exits; `404` unless the run's archive exists, `400` unless `suite` is one path segment (`hosted_evals::is_suite_name`: it goes into the key). Key route only, no CLI twin. |
+| `PUT /uploads/{id}/jobs?suite=` | One suite's Harbor job output (its trial dirs, packed like the archive; 256 MiB cap) → `204`, at `<project>/<uploadId>/jobs/<suite>.tar.gz`. Sent by the orchestrator (run key) after each suite's `harbor run` exits; `404` unless the run's archive exists, `400` unless `suite` is one path segment (`hosted_evals::is_suite_name`: it goes into the key). |
 | `PUT /uploads/{id}/jobs/index?suite=` | That archive's index (same format as the evals folder's) → `204`, next to it as `<suite>.index.json`; `404` without the job archive. |
 | `POST /runs` | `{uploadId, cliVersion, spec}` → `202 {sandboxId}`. |
 | `POST /runs/{uploadId}/logs` | `{lines: [{seq, time (ms), text}]}` (≤ 1000 lines) → `204`. The orchestrator's output, sent by `eval orchestrate` one batch at a time (run key). Each line is `sanitize_string`-ed (control characters, ESC included, are dropped) and cut at 16 Ki chars. |

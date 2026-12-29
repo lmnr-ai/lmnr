@@ -1,7 +1,7 @@
-//! Project-API-key LLM profile CRUD (`/v1/llm-profiles`). Profiles are
-//! workspace-scoped, so a project key manages every profile of its project's
-//! workspace. The CLI surface (`api::v1::cli::llm_profiles`) shares the
-//! `handlers` below and differs only in auth.
+//! LLM profile CRUD (`/v1/llm-profiles`). Profiles are workspace-scoped, so a project
+//! key, like any workspace member, manages every profile of its project's workspace.
+//! Profiles back the playground everywhere, so these routes are not Cloud-gated; only
+//! pinning a profile on a signal is (`Feature::SignalLlmProfiles`).
 
 use actix_web::{HttpRequest, HttpResponse, delete, get, patch, post, web};
 use uuid::Uuid;

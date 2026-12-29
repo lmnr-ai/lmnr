@@ -321,7 +321,7 @@ pub async fn get_project_workspace_id(pool: &PgPool, project_id: Uuid) -> Result
 
 /// Returns true if `user_id` is a member of the workspace that owns `project_id`.
 /// Any membership grants access (no role filter) — this is the per-request
-/// authorization for the CLI user-token surface (`/v1/cli/*`).
+/// authorization for user tokens.
 pub async fn project_has_member(
     pool: &PgPool,
     user_id: &Uuid,
@@ -348,7 +348,7 @@ pub async fn project_has_member(
 }
 
 /// A project the user can access, with its owning workspace. Backs the CLI
-/// `GET /v1/cli/projects` discovery endpoint.
+/// `GET /v1/projects` discovery endpoint.
 #[derive(Serialize, FromRow, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct CliProject {
