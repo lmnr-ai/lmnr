@@ -6,7 +6,7 @@ import { toSpreadsheetCsv } from "@/lib/csv";
 import { db } from "@/lib/db/drizzle";
 import { evaluations } from "@/lib/db/migrations/schema";
 import { DownloadFormat } from "@/lib/types";
-import { tryParseJson } from "@/lib/utils";
+import { parseJsonOrRaw } from "@/lib/utils";
 
 export const GET = handlerWithAudit(
   { resource: "evaluation", action: "export", read: true },
@@ -60,10 +60,10 @@ export const GET = handlerWithAudit(
 
     const trials = chTrials.map((trial) => ({
       ...trial,
-      scores: (tryParseJson(trial.scores) as Record<string, number | null>) ?? trial.scores,
-      data: tryParseJson(trial.data) ?? trial.data,
-      target: tryParseJson(trial.target) ?? trial.target,
-      executorOutput: tryParseJson(trial.executorOutput) ?? trial.executorOutput,
+      scores: parseJsonOrRaw(trial.scores) as Record<string, number | null>,
+      data: parseJsonOrRaw(trial.data),
+      target: parseJsonOrRaw(trial.target),
+      executorOutput: parseJsonOrRaw(trial.executorOutput),
     }));
 
     const flattenedResults = trials.map((result) => {

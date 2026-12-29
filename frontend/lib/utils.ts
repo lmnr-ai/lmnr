@@ -303,6 +303,15 @@ export const tryParseJson = (value: string) => {
   }
 };
 
+// Unlike `tryParseJson(value) ?? value`, keeps a valid JSON null instead of returning the string "null".
+export const parseJsonOrRaw = (value: string) => {
+  try {
+    return JSON.parse(value);
+  } catch (e) {
+    return value;
+  }
+};
+
 export const generateUuid = (): string => {
   try {
     return crypto.randomUUID();
