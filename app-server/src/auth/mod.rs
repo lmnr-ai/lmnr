@@ -107,7 +107,8 @@ async fn api_key(token: &str, verifiers: &Verifiers<'_>) -> Result<Credential, A
     get_api_key_from_raw_value(verifiers.pool, verifiers.cache.clone(), token.to_string())
         .await
         .map(Credential::ApiKey)
-        .map_err(|e| AuthError::Invalid(format!("invalid project API key: {e}")))
+        // Sentry drops messages saying "invalid project API key", so don't add it to a database error.
+        .map_err(|e| AuthError::Invalid(e.to_string()))
 }
 
 /// The verifiers registered in app data. `None` when the database or cache is missing.
