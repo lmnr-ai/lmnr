@@ -17,12 +17,13 @@ use crate::{
 
 #[derive(Deserialize)]
 pub struct UploadTrajectoriesRequest {
-    /// Raw ATIF v1.x documents, as their files hold them.
+    /// ATIF files: a v1 document as JSON, the records of a v2 file as an array,
+    /// or either one's text.
     trajectories: Vec<Value>,
 }
 
 /// `POST /v1/cli/trajectories`. Answers 200 with a result per trajectory, whose
-/// `index` is its position in the request: a bad or already stored one doesn't
+/// `index` is its file's position in the request: a bad or already stored one doesn't
 /// fail the request.
 #[post("")]
 pub async fn upload(

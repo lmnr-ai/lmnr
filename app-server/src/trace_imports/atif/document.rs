@@ -4,55 +4,60 @@
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::reader::{self, Extension};
+use super::{
+    file::{self, AtifFile},
+    reader::{self, Extension},
+    v2,
+};
 use crate::traces::dedup::content_hash;
 
 const MAX_ID_BYTES: usize = 256;
 
-/// Why a document can't be converted, for the uploader. Never quotes content.
-pub fn validate(document: &Value) -> Result<(), String> {
-    if is_v2(document) {
-        return Err(
-            "ATIF v2 is not supported yet; convert it with `atif convert <file> --to atif@1.8`"
-                .to_string(),
-        );
-    }
-    if !document.is_object() {
+/// A trajectory to store, in the v1 shape.
+pub struct Document {
+    pub trajectory: Value,
+    pub identity: String,
+}
+
+/// The trajectories of an uploaded document. Only a v2 file can hold several.
+/// Errors are for the uploader and never quote content.
+pub fn read(document: Value) -> Result<Vec<Document>, String> {
+    let documents = match file::read(document)? {
+        AtifFile::V1(trajectory) => vec![Document {
+            identity: identity(&trajectory),
+            trajectory,
+        }],
+        AtifFile::V2(file) => v2::read(file)
+            .into_iter()
+            .map(|root| Document {
+                identity: root
+                    .content_id
+                    .unwrap_or_else(|| identity(&root.trajectory)),
+                trajectory: root.trajectory,
+            })
+            .collect(),
+    };
+    Ok(documents)
+}
+
+/// Why a trajectory in the v1 shape can't be converted.
+pub fn validate(trajectory: &Value) -> Result<(), String> {
+    if !trajectory.is_object() {
         return Err("the trajectory must be a JSON object".to_string());
     }
-    match document.get("schema_version") {
+    match trajectory.get("schema_version") {
         // Harbor's own model defaults a missing version.
         None | Some(Value::Null) => {}
         Some(version) => {
-            if version.as_str().and_then(reader::atif_v1_minor).is_none() {
-                return Err("schema_version must be ATIF-v1.x".to_string());
+            let is_known = version.as_str().is_some_and(|version| {
+                version.starts_with("ATIF-v2.") || reader::atif_v1_minor(version).is_some()
+            });
+            if !is_known {
+                return Err("schema_version must be ATIF-v1.x or ATIF-v2.x".to_string());
             }
         }
     }
-    validate_steps(document)
-}
-
-/// A v2 file is NDJSON, so it may arrive as its text, as an array of its
-/// records, or as its first record alone. That one is a `meta` record with the
-/// version, or an `event` in a stream without a header.
-fn is_v2(document: &Value) -> bool {
-    let starts_v2 = |record: &Value| {
-        matches!(reader::text(record, "type"), Some("meta" | "event"))
-            && record.get("steps").is_none()
-    };
-    match document {
-        Value::String(text) => text
-            .lines()
-            .next()
-            .and_then(|line| serde_json::from_str(line).ok())
-            .is_some_and(|record| starts_v2(&record)),
-        Value::Array(records) => records.first().is_some_and(starts_v2),
-        _ => {
-            starts_v2(document)
-                || reader::text(document, "schema_version")
-                    .is_some_and(|version| version.starts_with("ATIF-v2"))
-        }
-    }
+    validate_steps(trajectory)
 }
 
 fn validate_steps(document: &Value) -> Result<(), String> {
@@ -78,7 +83,7 @@ fn validate_steps(document: &Value) -> Result<(), String> {
 /// content. `session_id` can't tell: ATIF lets continuations and sibling runs
 /// share one, and several Harbor agents write a constant (`"unknown"`), so
 /// distinct runs would be taken for copies.
-pub fn identity(document: &Value) -> String {
+fn identity(document: &Value) -> String {
     let hashed = |value: &Value| format!("blake3:{}", hex::encode(content_hash(value)));
     match document.get("trajectory_id") {
         Some(Value::String(id)) if !id.is_empty() => {

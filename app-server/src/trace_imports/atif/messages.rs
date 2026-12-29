@@ -6,7 +6,7 @@
 
 use serde_json::{Value, json};
 
-use super::reader::{self, Extension};
+use super::reader::{self, Extension, ORDERED_CONTENT};
 
 /// A string, or content parts. Media is stored beside the trajectory file, which
 /// we never receive: only a URL is kept as an image, a path becomes a mention.
@@ -80,23 +80,39 @@ pub fn arguments(tool_call: &Value, ext: Option<&Extension>) -> Value {
 /// (`content`), which share the other fields.
 fn assistant(turn: &Value, content_key: &str, ext: Option<&Extension>) -> Value {
     let mut parts = Vec::new();
-    if let Some(reasoning) = reader::text(turn, "reasoning_content") {
-        parts.push(json!({"type": "reasoning", "text": reasoning}));
-    }
-    match content(turn.get(content_key)) {
-        Value::Array(items) => parts.extend(items),
-        Value::String(text) if text.is_empty() => {}
-        Value::String(text) => parts.push(json!({"type": "text", "text": text})),
-        other => parts.push(json!({"type": "text", "text": other.to_string()})),
-    }
-    for tool_call in reader::list(turn, "tool_calls") {
-        parts.push(json!({
+    let mut tool_calls: Vec<&Value> = reader::list(turn, "tool_calls").iter().collect();
+    let tool_call_part = |tool_call: &Value| {
+        json!({
             "type": "tool_call",
             "id": tool_call.get("tool_call_id"),
             "name": tool_call.get("function_name"),
             "arguments": arguments(tool_call, ext),
-        }));
+        })
+    };
+    let ordered = reader::list(turn, ORDERED_CONTENT);
+    for part in ordered {
+        match reader::text(part, "type") {
+            Some("reasoning") => parts.push(part.clone()),
+            Some("tool_call") => {
+                let id = part.get("tool_call_id");
+                let position = tool_calls.iter().position(|c| c.get("tool_call_id") == id);
+                parts.extend(position.map(|index| tool_call_part(tool_calls.remove(index))));
+            }
+            _ => parts.push(content_part(part)),
+        }
     }
+    if ordered.is_empty() {
+        if let Some(reasoning) = reader::text(turn, "reasoning_content") {
+            parts.push(json!({"type": "reasoning", "text": reasoning}));
+        }
+        match content(turn.get(content_key)) {
+            Value::Array(items) => parts.extend(items),
+            Value::String(text) if text.is_empty() => {}
+            Value::String(text) => parts.push(json!({"type": "text", "text": text})),
+            other => parts.push(json!({"type": "text", "text": other.to_string()})),
+        }
+    }
+    parts.extend(tool_calls.into_iter().map(tool_call_part));
     let content = if parts.is_empty() {
         json!("")
     } else {
