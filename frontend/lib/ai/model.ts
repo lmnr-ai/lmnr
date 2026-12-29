@@ -57,12 +57,14 @@ const DEFAULT_MODELS: Record<LLMProvider, Record<ModelTier, string>> = {
   },
 };
 
-function hasBedrockCreds(): boolean {
-  return !!process.env.AWS_ACCESS_KEY_ID && !!process.env.AWS_SECRET_ACCESS_KEY && !!process.env.AWS_REGION;
-}
-
 // Blank values must read as unset — k8s ConfigMaps materialize absent keys as "".
 const nonEmptyEnv = (name: string): string | undefined => process.env[name]?.trim() || undefined;
+
+// A region plus either the key pair or a Bedrock API key; the SDK reads both and prefers the API key.
+function hasBedrockCreds(): boolean {
+  const hasKeys = !!process.env.AWS_ACCESS_KEY_ID && !!process.env.AWS_SECRET_ACCESS_KEY;
+  return !!process.env.AWS_REGION && (hasKeys || !!nonEmptyEnv("AWS_BEARER_TOKEN_BEDROCK"));
+}
 
 // All three azure_* providers live on one resource and differ only in the
 // API-shape path below it, so they share one endpoint pair.
@@ -223,7 +225,7 @@ export function envModelConfig(tier: ModelTier): { provider: LLMProvider; modelN
         "to openai, gemini, azure_chat_completions, azure_responses, " +
         "azure_anthropic, or bedrock. openai/gemini require LLM_API_KEY (with optional LLM_BASE_URL); " +
         "the azure_* providers require LLM_API_KEY and AZURE_RESOURCE_ID or AZURE_BASE_URL; " +
-        "bedrock requires AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, and AWS_REGION."
+        "bedrock requires AWS_REGION and either AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, or AWS_BEARER_TOKEN_BEDROCK."
     );
   }
 

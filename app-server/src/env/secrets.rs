@@ -5,6 +5,9 @@
 /// AWS credentials. Used for S3 storage and (optionally) Bedrock LLM.
 pub const AWS_ACCESS_KEY_ID: &str = "AWS_ACCESS_KEY_ID";
 pub const AWS_SECRET_ACCESS_KEY: &str = "AWS_SECRET_ACCESS_KEY";
+/// Bedrock API key, an alternative to the key pair for `LLM_PROVIDER=bedrock`.
+/// Read by the AWS SDK; leave it unset rather than blank.
+pub const AWS_BEARER_TOKEN_BEDROCK: &str = "AWS_BEARER_TOKEN_BEDROCK";
 /// AWS region. Defaults to `us-east-1` at the S3 config call site.
 pub const AWS_REGION: &str = "AWS_REGION";
 

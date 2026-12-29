@@ -146,10 +146,13 @@ fn has_llm_api_key() -> bool {
     std::env::var(env::llm::API_KEY).is_ok_and(|v| !v.is_empty())
 }
 
-fn has_aws_credentials() -> bool {
-    std::env::var(env::secrets::AWS_ACCESS_KEY_ID).is_ok_and(|v| !v.is_empty())
-        && std::env::var(env::secrets::AWS_SECRET_ACCESS_KEY).is_ok_and(|v| !v.is_empty())
-        && std::env::var(env::secrets::AWS_REGION).is_ok_and(|v| !v.is_empty())
+/// A region plus either the AWS key pair or a Bedrock API key. The SDK reads
+/// both itself and prefers the API key.
+pub(crate) fn has_bedrock_credentials() -> bool {
+    let is_set = |name| std::env::var(name).is_ok_and(|v| !v.is_empty());
+    let has_keys =
+        is_set(env::secrets::AWS_ACCESS_KEY_ID) && is_set(env::secrets::AWS_SECRET_ACCESS_KEY);
+    is_set(env::secrets::AWS_REGION) && (has_keys || is_set(env::secrets::AWS_BEARER_TOKEN_BEDROCK))
 }
 
 /// Builds the client `LLM_PROVIDER` names from env credentials. `Ok(None)` when
@@ -165,7 +168,7 @@ async fn env_provider_client(name: &str) -> ProviderResult<Option<ProviderClient
             log::info!("Initialized Gemini provider at {}", client.api_base_url());
             ProviderClient::Gemini(client)
         }
-        "bedrock" if has_aws_credentials() => {
+        "bedrock" if has_bedrock_credentials() => {
             let client = BedrockClient::new().await?;
             log::info!("Initialized Bedrock provider");
             ProviderClient::Bedrock(client)

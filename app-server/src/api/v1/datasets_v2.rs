@@ -272,8 +272,7 @@ pub async fn handle_download_version(
     })
 }
 
-/// The datasets bucket, when storage is configured (AWS credentials and
-/// `S3_DATASETS_BUCKET`). Eval datasets need nothing else (no hosted evals, no
+/// The datasets bucket, when storage is configured (`S3_DATASETS_BUCKET`). Eval datasets need nothing else (no hosted evals, no
 /// sandbox provider).
 fn storage_bucket() -> Option<String> {
     if !is_feature_enabled(Feature::Storage) {
