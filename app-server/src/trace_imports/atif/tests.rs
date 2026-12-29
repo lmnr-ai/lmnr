@@ -926,9 +926,8 @@ fn a_conversation_that_grew_keeps_the_traces_of_its_turns() {
             })
             .collect::<Vec<(Uuid, Vec<Uuid>)>>()
     };
-    // The subagent no step names goes with the last turn, so leave it out.
-    first["subagent_trajectories"] = json!([]);
-    assert_eq!(traces(&first)[0], traces(&grown)[0]);
+    // Neither has the subagent: here no step names it, so its turn is unknown.
+    assert_eq!(traces(&first), traces(&grown)[..1]);
 }
 
 #[test]

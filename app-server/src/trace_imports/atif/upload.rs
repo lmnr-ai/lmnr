@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use super::{
     SOURCE_KIND,
-    convert::{ConvertOptions, ConvertedTrace, convert_trajectory},
+    convert::{ConvertOptions, ConvertedTrace, ConvertedTrajectory, convert_trajectory},
     document::{self, Document},
     reader,
 };
@@ -24,6 +24,12 @@ use crate::{
         worker::retried,
     },
 };
+
+/// Turns are claimed and written this many spans at a time. If this replica dies,
+/// the claimed ones can't be stored again, since nothing says which spans are out,
+/// so that is only one group. Not one turn: every queue message repeats the
+/// history its spans refer to.
+const GROUP_SPANS: usize = 500;
 
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -175,53 +181,100 @@ async fn store(
     );
     drop(trajectory);
 
-    let pool = &ingest.db.pool;
     let mut outcomes = Vec::with_capacity(converted.traces.len());
-    // Positions in `outcomes` of the traces to write, with their identities.
+    let mut has_failed = false;
+    for group in groups(&converted.traces) {
+        if has_failed {
+            // Not claimed, so another upload can store them.
+            outcomes.extend(group.iter().map(|_| storing_failed()));
+            continue;
+        }
+        let (stored, is_written) =
+            store_group(ingest, project_id, upload_id, &identity, &converted, group).await;
+        outcomes.extend(stored);
+        has_failed = !is_written;
+    }
+    let turn_ids = converted.traces.iter().map(|trace| trace.turn_id.clone());
+    Ok(turn_ids.zip(outcomes).collect())
+}
+
+/// A trajectory's traces in runs of about [`GROUP_SPANS`] spans.
+fn groups(traces: &[ConvertedTrace]) -> impl Iterator<Item = &[ConvertedTrace]> {
+    let mut rest = traces;
+    std::iter::from_fn(move || {
+        let mut spans = 0;
+        let len = rest
+            .iter()
+            .take_while(|trace| {
+                let fits = spans < GROUP_SPANS;
+                spans += trace.span_count;
+                fits
+            })
+            .count();
+        let (group, after) = rest.split_at(len);
+        rest = after;
+        (!group.is_empty()).then_some(group)
+    })
+}
+
+/// Claims and writes some of a trajectory's traces. Returns their outcomes, and
+/// whether the queue took all it was given.
+async fn store_group(
+    ingest: &IngestContext,
+    project_id: Uuid,
+    upload_id: Uuid,
+    identity: &str,
+    converted: &ConvertedTrajectory,
+    group: &[ConvertedTrace],
+) -> (Vec<Outcome>, bool) {
+    let pool = &ingest.db.pool;
+    let mut outcomes = Vec::with_capacity(group.len());
+    // Positions in `group` of the traces to write, with their identities.
     let mut claimed = Vec::new();
-    for (position, trace) in converted.traces.iter().enumerate() {
+    for (position, trace) in group.iter().enumerate() {
         let identity = match &trace.turn_id {
-            Some(turn_id) => document::turn_identity(&identity, turn_id),
-            None => identity.clone(),
+            Some(turn_id) => document::turn_identity(identity, turn_id),
+            None => identity.to_string(),
         };
-        let outcome = match claim(pool, upload_id, project_id, &identity, trace).await {
-            Ok(Some(outcome)) => outcome,
-            Ok(None) => {
-                claimed.push((position, identity));
-                Outcome::Imported {
-                    trace_id: trace.trace_id,
-                    span_count: trace.span_count,
+        outcomes.push(
+            match claim(pool, upload_id, project_id, &identity, trace).await {
+                Ok(Some(outcome)) => outcome,
+                Ok(None) => {
+                    claimed.push((position, identity));
+                    Outcome::Imported {
+                        trace_id: trace.trace_id,
+                        span_count: trace.span_count,
+                    }
                 }
-            }
-            // Of this trace only: the ones claimed before it must not stay claimed.
-            Err(e) => {
-                log::error!(
-                    "Trajectory upload {upload_id}: claiming {} failed: {e:?}",
-                    trace.trace_id
-                );
-                storing_failed()
-            }
-        };
-        outcomes.push((trace.turn_id.clone(), outcome));
+                // Of this trace only: the ones claimed before it must not stay claimed.
+                Err(e) => {
+                    log::error!(
+                        "Trajectory upload {upload_id}: claiming {} failed: {e:?}",
+                        trace.trace_id
+                    );
+                    storing_failed()
+                }
+            },
+        );
     }
 
-    // Together, since every queue message repeats the history its calls refer to.
     let to_write: Vec<&ConvertedTrace> = claimed
         .iter()
-        .map(|(position, _)| &converted.traces[*position])
+        .map(|(position, _)| &group[*position])
         .collect();
     let spans = converted.spans_of(&to_write);
-    let result = write_spans(ingest, project_id, upload_id, spans).await;
-    let mut written = match &result {
-        Ok(()) => usize::MAX,
-        Err(e) => {
-            log::error!("Trajectory upload {upload_id}: writing spans failed: {e:?}");
-            e.written
+    let Err(e) = write_spans(ingest, project_id, upload_id, spans).await else {
+        for (position, identity) in claimed {
+            mark_copied(pool, upload_id, &identity, &group[position]).await;
         }
+        return (outcomes, true);
     };
-    let error = result.err().map(|e| e.to_string()).unwrap_or_default();
+
+    log::error!("Trajectory upload {upload_id}: writing spans failed: {e:?}");
+    let mut written = e.written;
+    let error = e.to_string();
     for (position, identity) in claimed {
-        let trace = &converted.traces[position];
+        let trace = &group[position];
         if written >= trace.span_count {
             written -= trace.span_count;
             mark_copied(pool, upload_id, &identity, trace).await;
@@ -239,9 +292,9 @@ async fn store(
             );
         }
         written = 0;
-        outcomes[position].1 = storing_failed();
+        outcomes[position] = storing_failed();
     }
-    Ok(outcomes)
+    (outcomes, false)
 }
 
 /// Claims a trace, or says why it is not to be written.
@@ -319,4 +372,30 @@ fn check_span_count(trace: &ConvertedTrace) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn traces(span_counts: &[usize]) -> Vec<ConvertedTrace> {
+        let trace = |&span_count| ConvertedTrace::with_span_count(span_count);
+        span_counts.iter().map(trace).collect()
+    }
+
+    #[test]
+    fn groups_take_every_trace_once_in_order() {
+        let sizes = |counts: &[usize]| -> Vec<Vec<usize>> {
+            groups(&traces(counts))
+                .map(|group| group.iter().map(|trace| trace.span_count).collect())
+                .collect()
+        };
+        let whole = GROUP_SPANS;
+        assert_eq!(sizes(&[]), Vec::<Vec<usize>>::new());
+        assert_eq!(sizes(&[1, 2, 3]), [vec![1, 2, 3]]);
+        assert_eq!(
+            sizes(&[whole - 1, 5, 1, whole * 9, 1]),
+            [vec![whole - 1, 5], vec![1, whole * 9], vec![1]]
+        );
+    }
 }

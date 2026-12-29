@@ -182,8 +182,8 @@ Converts [ATIF](https://docs.harborframework.com/agents/atif) v1.x and v2.x file
   - The claim is a `trace_import_items` row (`source_trace_id` = the identity) under a `trace_imports` row per request, `source = 'atif'`. It uses the same unique index as imports, and the sweep covers a replica that dies half-way. A failure before anything was published releases the claim; one after keeps it, and later uploads answer `failed`. So does a replica that dies between publishing and `mark_item_copied`, although the trace is whole.
 - **Turns** (lmnr-atif §6.9, `extra.lmnr.turn_id` on a user or system step): the file is one conversation, stored as a trace per turn, all in its session. Only a file that marks turns is split; `lmnr-cli trajectory push` does so for coding agents' sessions.
   - Each turn is claimed on its own (`document::turn_identity`, `turn_trace_id`), so a session that grew adds only its new turns. A stored turn never changes, so the writer leaves out one that is still running. Turns need a `trajectory_id`: a content hash would change with every new turn.
-  - The whole file is converted every time, since a call's input includes the turns before it. New turns are written with one `write_spans`: each queue message repeats the history its spans refer to.
-  - Embedded subagents that no step refers to go in the last turn. `final_metrics` count the whole session, so turns don't carry them.
+  - The whole file is converted every time, since a call's input includes the turns before it. New turns are claimed and written in groups (`upload::GROUP_SPANS`), not one by one: each queue message repeats the history its spans refer to. A replica that dies leaves only the group in progress unstorable.
+  - Embedded subagents that no step refers to are left out: which turn started them is unknown, and the last one is another each time the file grows. `final_metrics` count the whole session, so turns don't carry them.
 - Spans carry `lmnr.import.id` like any import. The root's trace metadata has `atif_trajectory_id` and `atif_session_id`.
 
 ### Conversion

@@ -89,6 +89,19 @@ pub struct ConvertedTrace {
     spans: Range<usize>,
 }
 
+#[cfg(test)]
+impl ConvertedTrace {
+    pub fn with_span_count(span_count: usize) -> Self {
+        Self {
+            turn_id: None,
+            trace_id: Uuid::nil(),
+            start_time: DateTime::default(),
+            span_count,
+            spans: 0..span_count,
+        }
+    }
+}
+
 pub struct ConvertedTrajectory {
     /// One, or one per turn in the trajectory's order.
     pub traces: Vec<ConvertedTrace>,
@@ -306,6 +319,8 @@ struct SpanDraft {
 
 struct Converter<'o> {
     options: &'o ConvertOptions,
+    /// Whether the root is split into turns.
+    has_turns: bool,
     /// The trace being converted: a turn's, or the trajectory's.
     trace_id: Uuid,
     /// Set on every span: ingestion groups a trace's content by session.
@@ -328,8 +343,10 @@ struct Converter<'o> {
 /// `trajectory` must have passed [`super::document::validate`].
 pub fn convert_trajectory(trajectory: &Value, options: &ConvertOptions) -> ConvertedTrajectory {
     let ext = Extension::read(trajectory, None);
+    let turns = reader::turns(trajectory, ext.as_ref());
     let mut converter = Converter {
         options,
+        has_turns: !turns.is_empty(),
         trace_id: options.trace_id,
         session_id: laminar_session_id(trajectory, ext.as_ref()),
         spans: Vec::new(),
@@ -344,7 +361,6 @@ pub fn convert_trajectory(trajectory: &Value, options: &ConvertOptions) -> Conve
     let start_ns = time_range(reader::list(trajectory, "steps"), ext.as_ref())
         .map(|(start, _)| start)
         .unwrap_or_else(|| options.received_at.timestamp_nanos_opt().unwrap_or(0));
-    let turns = reader::turns(trajectory, ext.as_ref());
 
     let mut attributes = trajectory_attributes(trajectory, ext.as_ref());
     for (key, field) in [
@@ -486,8 +502,7 @@ impl<'o> Converter<'o> {
         (start_ns, end_ns): (i64, i64),
         attributes: HashMap<String, Value>,
     ) -> i64 {
-        let all_steps = reader::list(level.trajectory, "steps");
-        let steps = &all_steps[range.clone()];
+        let steps = &reader::list(level.trajectory, "steps")[range.clone()];
         let name = level
             .trajectory
             .get("agent")
@@ -515,9 +530,10 @@ impl<'o> Converter<'o> {
             ..level.clone()
         };
         self.spans.push(span);
-        let is_last = range.end == all_steps.len();
         self.steps(&level, progress, range);
-        if is_last {
+        // The turn of a subagent that no step names is unknown. The last one would
+        // be another each time the file grew, and store it again.
+        if level.parent.is_some() || !self.has_turns {
             self.unreferenced_subagents(&level, progress);
         }
 
