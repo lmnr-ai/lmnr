@@ -60,7 +60,7 @@ use crate::{
 const ORDER_GAP_NS: i64 = 1_000_000;
 /// A ref may point at any embedded trajectory of an enclosing document, so a
 /// chain of them can nest deeper than the JSON itself.
-const MAX_SUBAGENT_DEPTH: usize = super::v2::MAX_DEPTH;
+const MAX_SUBAGENT_DEPTH: usize = super::file::MAX_DEPTH;
 /// Links a converted span to the span it was recorded from (lmnr-atif
 /// `span_id`), as the Harbor plugin names it.
 const SOURCE_SPAN_ID: &str = "lmnr.trajectory.source_span_id";

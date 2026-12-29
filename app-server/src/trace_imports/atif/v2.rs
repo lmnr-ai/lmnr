@@ -1,6 +1,7 @@
 //! Reads ATIF v2 files (NDJSON, `trajectory.atif.jsonl`) into the v1 shape the
-//! converter takes. The only module that knows v2; the shape it produces is
-//! never stored or returned. Spec: `spec/v2.0/SPEC.md` in harbor-framework/atif.
+//! converter takes, from the records [`super::file`] groups. The only module of
+//! the converter that knows v2; the shape it produces is never stored or
+//! returned. Spec: `spec/v2.0/SPEC.md` in harbor-framework/atif.
 //!
 //! What v1 has no core field for (call and tool times, errors, provider) goes
 //! in the lmnr-atif fields made for it, marked [`CORE_ONLY`]. A file converted
@@ -12,15 +13,12 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde_json::{Map, Value, json};
 
-use super::reader::{
-    self, CORE_ONLY, INHERITS_BEFORE_STEP, LLM_CALL, ORDERED_CONTENT, SPEC_VERSION_TEXT,
+use super::{
+    file::{TrajectoryRecord, V1_NAMESPACE, V2File},
+    reader::{self, CORE_ONLY, INHERITS_BEFORE_STEP, LLM_CALL, ORDERED_CONTENT, SPEC_VERSION_TEXT},
 };
 use crate::traces::dedup::content_hash;
 
-/// Where the `atif` package keeps v1 fields that v2 has no place for.
-const V1_NAMESPACE: &str = "com.harborframework.v1";
-/// How deep trajectories may nest. A flat file could otherwise chain thousands.
-pub const MAX_DEPTH: usize = 16;
 /// Longer than any model call; keeps the time arithmetic in range.
 const MAX_DURATION_MS: f64 = 1e10;
 
@@ -33,55 +31,43 @@ pub struct Root {
     pub content_id: Option<String>,
 }
 
-/// Whether `record` can be the first line of a v2 file: its header, or an event
-/// of a stream that has none.
-pub fn is_first_record(record: &Value) -> bool {
-    matches!(reader::text(record, "type"), Some("meta" | "event")) && record.get("steps").is_none()
-}
-
-pub fn parse_lines(text: &str) -> Result<Vec<Value>, String> {
-    text.lines()
-        .enumerate()
-        .filter(|(_, line)| !line.trim().is_empty())
-        .map(|(index, line)| {
-            serde_json::from_str(line).map_err(|_| format!("line {} is not valid JSON", index + 1))
-        })
-        .collect()
-}
-
-/// The root trajectories of a file, in its order. Errors never quote content.
-pub fn read(records: Vec<Value>) -> Result<Vec<Root>, String> {
-    let version = check_header(records.first().unwrap_or(&Value::Null))?;
-    let mut nodes = group(records)?;
-    let order = link(&mut nodes)?;
-    let mut content_ids: HashMap<usize, String> = order
+/// The root trajectories of a file, in its order.
+pub fn read(file: V2File) -> Vec<Root> {
+    let V2File {
+        version,
+        mut trajectories,
+        parents_first,
+    } = file;
+    let origins: Vec<Origin> = trajectories.iter().map(Origin::of).collect();
+    let mut content_ids: HashMap<usize, String> = parents_first
         .iter()
-        .filter(|&&index| nodes[index].parent.is_none() && nodes[index].is_id_made_up)
-        .map(|&index| (index, content_id(&nodes, index)))
+        .filter(|&&index| trajectories[index].parent.is_none() && origins[index].is_id_made_up)
+        .map(|&index| (index, content_id(&trajectories, index)))
         .collect();
 
-    let ids: HashSet<String> = nodes.iter().map(|node| node.id.clone()).collect();
+    let ids: HashSet<String> = trajectories.iter().map(|t| t.id.clone()).collect();
 
     // Children first, so that a parent can embed them.
-    let mut mapped: Vec<Option<Value>> = nodes.iter().map(|_| None).collect();
-    for &index in order.iter().rev() {
-        let trajectory = object(std::mem::take(&mut nodes[index].trajectory));
-        let steps = std::mem::take(&mut nodes[index].steps);
-        let node = &nodes[index];
+    let mut mapped: Vec<Option<Value>> = trajectories.iter().map(|_| None).collect();
+    for &index in parents_first.iter().rev() {
+        let body = object(std::mem::take(&mut trajectories[index].body));
+        let steps = std::mem::take(&mut trajectories[index].steps);
+        let record = &trajectories[index];
         let mut spawned: HashMap<&str, Vec<&str>> = HashMap::new();
         let mut embedded = Vec::new();
-        for &child in &node.children {
+        for &child in &record.children {
             embedded.extend(mapped[child].take());
-            let child = &nodes[child];
+            let child = &trajectories[child];
             if let Some(action) = &child.parent_action_id {
                 spawned.entry(action).or_default().push(&child.id);
             }
         }
+        let origin = &origins[index];
         mapped[index] = Some(map_trajectory(
-            node, trajectory, steps, embedded, &spawned, &ids, &version,
+            record, origin, body, steps, embedded, &spawned, &ids, &version,
         ));
     }
-    Ok(mapped
+    mapped
         .into_iter()
         .enumerate()
         .filter_map(|(index, trajectory)| {
@@ -90,35 +76,11 @@ pub fn read(records: Vec<Value>) -> Result<Vec<Root>, String> {
                 content_id: content_ids.remove(&index),
             })
         })
-        .collect())
+        .collect()
 }
 
-fn check_header(first: &Value) -> Result<String, String> {
-    const EVENTS: &str = "this is an ATIF event stream; convert it to a trajectories file with \
-                          `atif convert <file> --to atif@2.0`";
-    if reader::text(first, "type") == Some("event") {
-        return Err(EVENTS.to_string());
-    }
-    let meta = first.get("meta").unwrap_or(&Value::Null);
-    let version = reader::text(meta, "schema_version")
-        .filter(|version| version.starts_with("ATIF-v2."))
-        .ok_or("meta.schema_version must be ATIF-v2.x")?;
-    match reader::text(meta, "document_type") {
-        Some("trajectories") => Ok(version.to_string()),
-        Some("events") => Err(EVENTS.to_string()),
-        _ => Err("meta.document_type must be trajectories".to_string()),
-    }
-}
-
-/// A `trajectory` record with its `step` records.
-struct Node {
-    id: String,
-    session_id: Option<String>,
-    trajectory: Value,
-    steps: Vec<Value>,
-    parent: Option<usize>,
-    children: Vec<usize>,
-    parent_action_id: Option<String>,
+/// What the `atif` package's converter says about a trajectory.
+struct Origin {
     /// Converted from a v1 file.
     from_v1: bool,
     /// The v1 file had no `trajectory_id` / `session_id`.
@@ -126,110 +88,40 @@ struct Node {
     is_session_made_up: bool,
 }
 
-/// Steps may come before, or interleaved with, other trajectories' records.
-/// Records of an unknown type are skipped, as the spec asks.
-fn group(records: Vec<Value>) -> Result<Vec<Node>, String> {
-    let mut nodes: Vec<Node> = Vec::new();
-    let mut by_id: HashMap<String, usize> = HashMap::new();
-    let mut steps = Vec::new();
-    for record in records {
-        let kind = reader::text(&record, "type").unwrap_or_default();
-        if !matches!(kind, "trajectory" | "step") {
-            continue;
-        }
-        let id = reader::text(&record, "trajectory_id")
-            .ok_or_else(|| format!("a {kind} record has no trajectory_id"))?
-            .to_string();
-        if kind == "step" {
-            steps.push((id, record));
-            continue;
-        }
-        if by_id.insert(id.clone(), nodes.len()).is_some() {
-            return Err("two trajectories have the same trajectory_id".to_string());
-        }
-        let session_id = reader::text(&record, "session_id").map(str::to_string);
-        let trajectory = object(record).remove("trajectory").unwrap_or_default();
-        let carried = trajectory
+impl Origin {
+    fn of(record: &TrajectoryRecord) -> Self {
+        let carried = record
+            .body
             .get("extensions")
             .and_then(|extensions| extensions.get(V1_NAMESPACE))
             .unwrap_or(&Value::Null);
         let is_made_up = |key: &str| carried.get(key) == Some(&Value::Bool(true));
-        nodes.push(Node {
-            id,
-            session_id,
+        Self {
             from_v1: reader::text(carried, "schema_version").is_some(),
             is_id_made_up: is_made_up("omitted_trajectory_id"),
             is_session_made_up: is_made_up("omitted_session_id"),
-            parent_action_id: reader::text(&trajectory, "parent_action_id").map(str::to_string),
-            trajectory,
-            steps: Vec::new(),
-            parent: None,
-            children: Vec::new(),
-        });
-    }
-    if nodes.is_empty() {
-        return Err("the file has no trajectory records".to_string());
-    }
-    for (id, record) in steps {
-        let index = *by_id
-            .get(&id)
-            .ok_or("a step's trajectory_id names no trajectory of the file")?;
-        let step = object(record).remove("step").unwrap_or_default();
-        nodes[index].steps.push(step);
-    }
-    for index in 0..nodes.len() {
-        // A parent in another file leaves its child a root.
-        let parent = reader::text(&nodes[index].trajectory, "parent_trajectory_id")
-            .and_then(|id| by_id.get(id))
-            .copied();
-        nodes[index].parent = parent;
-        if let Some(parent) = parent {
-            nodes[parent].children.push(index);
         }
     }
-    Ok(nodes)
-}
-
-/// The nodes, parents before children.
-fn link(nodes: &mut [Node]) -> Result<Vec<usize>, String> {
-    let mut level: Vec<usize> = (0..nodes.len())
-        .filter(|&index| nodes[index].parent.is_none())
-        .collect();
-    let mut order = Vec::with_capacity(nodes.len());
-    let mut depth = 0;
-    while !level.is_empty() {
-        if depth > MAX_DEPTH {
-            return Err(format!("trajectories nest more than {MAX_DEPTH} deep"));
-        }
-        order.extend_from_slice(&level);
-        level = level
-            .iter()
-            .flat_map(|&index| nodes[index].children.iter().copied())
-            .collect();
-        depth += 1;
-    }
-    if order.len() < nodes.len() {
-        return Err("some trajectories are their own ancestors".to_string());
-    }
-    Ok(order)
 }
 
 /// Of the records themselves and not of what they map to, so that a change to
 /// the mapping doesn't make a stored trajectory look new.
-fn content_id(nodes: &[Node], root: usize) -> String {
+fn content_id(trajectories: &[TrajectoryRecord], root: usize) -> String {
     let mut hashes = Vec::new();
     let mut pending = vec![root];
     while let Some(index) = pending.pop() {
-        let node = &nodes[index];
-        hashes.push(hex::encode(content_hash(&node.trajectory)));
-        hashes.extend(node.steps.iter().map(|s| hex::encode(content_hash(s))));
-        pending.extend(&node.children);
+        let record = &trajectories[index];
+        hashes.push(hex::encode(content_hash(&record.body)));
+        hashes.extend(record.steps.iter().map(|s| hex::encode(content_hash(s))));
+        pending.extend(&record.children);
     }
     format!("blake3:{}", hex::encode(content_hash(&json!(hashes))))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn map_trajectory(
-    node: &Node,
+    record: &TrajectoryRecord,
+    origin: &Origin,
     mut trajectory: Object,
     steps: Vec<Value>,
     embedded: Vec<Value>,
@@ -247,7 +139,7 @@ fn map_trajectory(
     let first_step = steps.first().and_then(|step| whole(step.get("step_id")));
 
     let context = StepContext {
-        from_v1: node.from_v1,
+        from_v1: origin.from_v1,
         is_candidate: reason.as_deref() == Some("candidate"),
         model: &model,
         spawned,
@@ -259,7 +151,7 @@ fn map_trajectory(
         .collect();
     // A delta branch has its parent's prompt. A converted file's prompt is in
     // its steps already; the converter only copies one here.
-    if let Some(text) = instructions.filter(|_| !is_delta && !node.from_v1) {
+    if let Some(text) = instructions.filter(|_| !is_delta && !origin.from_v1) {
         let leading = reader::leading_system_count(&mapped);
         let is_step = |step: &Value| step.get("message").and_then(Value::as_str) == Some(&text);
         if !mapped[..leading].iter().any(is_step) {
@@ -269,11 +161,11 @@ fn map_trajectory(
 
     let mut out = Object::new();
     out.insert("schema_version".to_string(), json!(version));
-    if !node.is_id_made_up || node.parent.is_some() {
-        out.insert("trajectory_id".to_string(), json!(node.id));
+    if !origin.is_id_made_up || record.parent.is_some() {
+        out.insert("trajectory_id".to_string(), json!(record.id));
     }
-    if !node.is_session_made_up {
-        put(&mut out, "session_id", node.session_id.clone());
+    if !origin.is_session_made_up {
+        put(&mut out, "session_id", record.session_id.clone());
     }
     out.insert("steps".to_string(), Value::Array(mapped));
     out.insert("subagent_trajectories".to_string(), Value::Array(embedded));
@@ -287,7 +179,7 @@ fn map_trajectory(
         "continued_trajectory_ref",
         carried.remove("continued_trajectory_ref"),
     );
-    if is_delta && node.parent.is_some() {
+    if is_delta && record.parent.is_some() {
         let before = first_step.or_else(|| {
             whole(trajectory.get("parent_step_id")).map(|step_id| step_id.saturating_add(1))
         });
@@ -295,7 +187,7 @@ fn map_trajectory(
     }
 
     let mut extra = take_object(&mut carried, "extra");
-    if !node.from_v1 {
+    if !origin.from_v1 {
         extra.insert(
             "lmnr".to_string(),
             json!({"spec_version": SPEC_VERSION_TEXT, CORE_ONLY: true}),
@@ -319,10 +211,10 @@ fn map_trajectory(
     }
     out.insert("extra".to_string(), Value::Object(extra));
     // Tells a discarded branch from the run it left.
-    let branch = reason.filter(|reason| node.parent.is_some() && reason != "subagent");
+    let branch = reason.filter(|reason| record.parent.is_some() && reason != "subagent");
     out.insert(
         "agent".to_string(),
-        map_agent(agent, model, branch, node.from_v1),
+        map_agent(agent, model, branch, origin.from_v1),
     );
     Value::Object(out)
 }

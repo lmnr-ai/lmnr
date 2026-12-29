@@ -5,6 +5,7 @@
 
 pub mod convert;
 pub mod document;
+pub mod file;
 mod messages;
 mod reader;
 pub mod upload;

@@ -5,6 +5,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::{
+    file::{self, AtifFile},
     reader::{self, Extension},
     v2,
 };
@@ -18,52 +19,25 @@ pub struct Document {
     pub identity: String,
 }
 
-/// The trajectories of an uploaded document: a v1 trajectory as JSON, the
-/// records of a v2 file as an array, or either file's text. Only a v2 file can
-/// hold several. Errors are for the uploader and never quote content.
+/// The trajectories of an uploaded document. Only a v2 file can hold several.
+/// Errors are for the uploader and never quote content.
 pub fn read(document: Value) -> Result<Vec<Document>, String> {
-    let document = match document {
-        Value::String(text) => parse_text(&text)?,
-        document => document,
-    };
-    match document {
-        Value::Array(records) if records.first().is_some_and(v2::is_first_record) => {
-            let documents = v2::read(records)?.into_iter().map(|root| Document {
+    let documents = match file::read(document)? {
+        AtifFile::V1(trajectory) => vec![Document {
+            identity: identity(&trajectory),
+            trajectory,
+        }],
+        AtifFile::V2(file) => v2::read(file)
+            .into_iter()
+            .map(|root| Document {
                 identity: root
                     .content_id
                     .unwrap_or_else(|| identity(&root.trajectory)),
                 trajectory: root.trajectory,
-            });
-            Ok(documents.collect())
-        }
-        document if is_v2_object(&document) => {
-            Err("an ATIF v2 file is NDJSON: send its text, or an array of its records".to_string())
-        }
-        document => Ok(vec![Document {
-            identity: identity(&document),
-            trajectory: document,
-        }]),
-    }
-}
-
-/// Told apart by content as the v2 spec asks (`v1-migration.md`), never by a
-/// file name.
-fn parse_text(text: &str) -> Result<Value, String> {
-    let text = text.trim_start_matches('\u{feff}').trim();
-    let first_line = text.lines().next().unwrap_or_default();
-    match serde_json::from_str(first_line) {
-        Ok(record) if v2::is_first_record(&record) => v2::parse_lines(text).map(Value::Array),
-        Ok(document) if first_line.len() == text.len() => Ok(document),
-        _ => serde_json::from_str(text)
-            .map_err(|_| "the text is not an ATIF trajectory file".to_string()),
-    }
-}
-
-/// A single record of a v2 file, or something that only claims to be v2.
-fn is_v2_object(document: &Value) -> bool {
-    v2::is_first_record(document)
-        || reader::text(document, "schema_version")
-            .is_some_and(|version| version.starts_with("ATIF-v2"))
+            })
+            .collect(),
+    };
+    Ok(documents)
 }
 
 /// Why a trajectory in the v1 shape can't be converted.
