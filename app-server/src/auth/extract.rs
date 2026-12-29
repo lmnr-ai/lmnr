@@ -31,22 +31,12 @@ fn caller(req: &HttpRequest) -> Result<AuthContext, Error> {
         .ok_or_else(|| ErrorUnauthorized("Not authenticated"))
 }
 
-/// The user a token was issued to, for routes that act as one. Keys have none.
-fn user_of(caller: &AuthContext) -> Result<Uuid, Error> {
-    caller
-        .user_id()
-        .ok_or_else(|| ErrorForbidden("This route needs a user token"))
-}
-
-impl Auth {
-    pub fn user_id(&self) -> Result<Uuid, Error> {
-        user_of(&self.caller)
-    }
-}
-
 impl CallerAuth {
+    /// The user a token was issued to, for routes that act as one. Keys have none.
     pub fn user_id(&self) -> Result<Uuid, Error> {
-        user_of(&self.caller)
+        self.caller
+            .user_id()
+            .ok_or_else(|| ErrorForbidden("This route needs a user token"))
     }
 }
 

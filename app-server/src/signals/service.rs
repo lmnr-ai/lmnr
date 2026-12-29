@@ -15,12 +15,14 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::alerts::{self, AlertRecipients, RecipientsInput};
 use crate::cache::keys::{SIGNAL_NAME_CACHE_KEY, SIGNAL_TRIGGERS_CACHE_KEY};
 use crate::cache::{Cache, CacheTrait};
 use crate::db::signal_triggers::{TriggerPatch, TriggerRow};
 use crate::db::signals::{CreateSignalError, SignalRow, SignalUpdate, SignalVersionRow};
-use crate::db::{DB, llm_profiles, projects, signal_triggers, signals};
+use crate::db::{DB, llm_profiles, projects, signal_triggers, signals, users};
 use crate::features::{Feature, is_feature_enabled};
+use crate::next_api::NextApiError;
 use crate::signals::fields::{self, Field};
 use crate::utils::limits::get_workspace_info_for_project_id;
 
@@ -97,6 +99,17 @@ impl From<CreateSignalError> for CrudError {
         match e {
             CreateSignalError::DuplicateName(name) => CrudError::DuplicateName(name),
             CreateSignalError::Other(e) => CrudError::Internal(e),
+        }
+    }
+}
+
+impl From<NextApiError> for CrudError {
+    fn from(e: NextApiError) -> Self {
+        match e {
+            NextApiError::Status { status, message } if status < 500 => {
+                CrudError::Validation(message)
+            }
+            e => CrudError::Internal(e.into()),
         }
     }
 }
@@ -464,13 +477,49 @@ pub struct SignalInput {
     /// One of `llmProfileId`'s models to run the judge with.
     #[serde(default)]
     pub model: Option<String>,
+    /// Workspace members the signal's alert emails. An address that isn't a member's is an error.
+    /// This is the whole list: you are not added unless you are in it or set `notifyMe`.
+    #[serde(default)]
+    pub emails: Option<Vec<String>>,
+    /// Slack channels the signal's alert posts to, each a channel id or `#name` in the
+    /// workspace's connected Slack.
+    #[serde(default)]
+    pub slack_channels: Option<Vec<String>>,
+    /// Whether the signal's alert emails you. Defaults to true when `emails` is omitted. Leave it
+    /// out with a project API key, which has no user to notify.
+    #[serde(default)]
+    pub notify_me: Option<bool>,
 }
 
+/// Who the alerts of a new signal notify. A user who names nobody is subscribed, like in the UI;
+/// a key (`user_id: None`) that names nobody notifies nobody.
+async fn alert_recipients(
+    pool: &PgPool,
+    http_client: &reqwest::Client,
+    project_id: Uuid,
+    user_id: Option<Uuid>,
+    input: RecipientsInput,
+) -> Result<AlertRecipients, CrudError> {
+    if !input.is_empty() {
+        return Ok(alerts::resolve_recipients(http_client, project_id, user_id, input).await?);
+    }
+    let email = match user_id {
+        Some(user_id) => users::get_user_email(pool, user_id).await?,
+        None => None,
+    };
+    Ok(AlertRecipients {
+        emails: email.into_iter().collect(),
+        slack_channels: Vec::new(),
+    })
+}
+
+/// `user_id` is the user creating the signal, or `None` for a project API key.
 pub async fn create_signal(
     db: Arc<DB>,
     cache: Arc<Cache>,
     project_id: Uuid,
-    subscriber_email: Option<&str>,
+    user_id: Option<Uuid>,
+    http_client: &reqwest::Client,
     mut input: SignalInput,
     clustering_enabled: bool,
 ) -> Result<SignalResponse, CrudError> {
@@ -490,6 +539,13 @@ pub async fn create_signal(
     let llm_route =
         resolve_llm_route(pool, project_id, input.llm_profile_id, input.model, true).await?;
 
+    let recipients = RecipientsInput {
+        emails: input.emails,
+        slack_channels: input.slack_channels,
+        notify_me: input.notify_me,
+    };
+    let recipients = alert_recipients(pool, http_client, project_id, user_id, recipients).await?;
+
     let (signal, trigger_row) = signals::create_signal_with_alerts(
         pool,
         project_id,
@@ -498,7 +554,7 @@ pub async fn create_signal(
         &fields,
         &metadata,
         clustering_enabled,
-        subscriber_email,
+        &recipients,
         &trigger.to_conditions(),
         &Value::Array(filters),
         llm_route.as_ref(),

@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
+use crate::alerts::AlertRecipients;
 use crate::db::signal_triggers::{self, TriggerPatch, TriggerRow};
 use crate::signals::fields::Field;
 use crate::traces::dedup::canonical_json;
@@ -231,7 +232,7 @@ pub async fn create_signal_with_alerts(
     fields: &[Field],
     metadata: &Value,
     clustering_enabled: bool,
-    subscriber_email: Option<&str>,
+    recipients: &AlertRecipients,
     conditions: &Value,
     filters: &Value,
     llm_route: Option<&(Uuid, String)>,
@@ -262,9 +263,7 @@ pub async fn create_signal_with_alerts(
     let alert_ids =
         insert_signal_alerts(&mut tx, project_id, signal.id, name, clustering_enabled).await?;
 
-    if let Some(email) = subscriber_email {
-        insert_email_alert_targets(&mut tx, project_id, &alert_ids, email).await?;
-    }
+    insert_alert_targets(&mut tx, project_id, &alert_ids, recipients).await?;
 
     let trigger_row =
         signal_triggers::insert_signal_trigger(&mut tx, project_id, signal.id, conditions, filters)
@@ -341,23 +340,40 @@ async fn insert_signal_alerts(
     Ok(alert_ids)
 }
 
-async fn insert_email_alert_targets(
+async fn insert_alert_targets(
     tx: &mut Transaction<'_, Postgres>,
     project_id: Uuid,
     alert_ids: &[Uuid],
-    email: &str,
+    recipients: &AlertRecipients,
 ) -> Result<(), CreateSignalError> {
     for alert_id in alert_ids {
-        sqlx::query(
-            "INSERT INTO alert_targets (project_id, alert_id, type, email)
-             VALUES ($1, $2, 'EMAIL', $3)",
-        )
-        .bind(project_id)
-        .bind(alert_id)
-        .bind(email)
-        .execute(&mut **tx)
-        .await
-        .map_err(anyhow::Error::from)?;
+        for email in &recipients.emails {
+            sqlx::query(
+                "INSERT INTO alert_targets (project_id, alert_id, type, email)
+                 VALUES ($1, $2, 'EMAIL', $3)",
+            )
+            .bind(project_id)
+            .bind(alert_id)
+            .bind(email)
+            .execute(&mut **tx)
+            .await
+            .map_err(anyhow::Error::from)?;
+        }
+        for channel in &recipients.slack_channels {
+            sqlx::query(
+                "INSERT INTO alert_targets
+                     (project_id, alert_id, type, integration_id, channel_id, channel_name)
+                 VALUES ($1, $2, 'SLACK', $3, $4, $5)",
+            )
+            .bind(project_id)
+            .bind(alert_id)
+            .bind(channel.integration_id)
+            .bind(&channel.channel_id)
+            .bind(&channel.channel_name)
+            .execute(&mut **tx)
+            .await
+            .map_err(anyhow::Error::from)?;
+        }
     }
     Ok(())
 }
