@@ -7,13 +7,13 @@ import RowScoreChip from "@/components/evaluation/row-score-chips/chip";
 import { type RunPoint } from "@/components/evaluation/row-score-chips/history-card";
 import { type EvaluationTrialComparisonRow } from "@/lib/actions/evaluation";
 import { taskMeanScores } from "@/lib/evaluation/task-groups";
-import { type EvalRow, type Evaluation as EvaluationType } from "@/lib/evaluation/types";
+import { type EvalRow, type EvaluationGroupRun } from "@/lib/evaluation/types";
 import { formatTimestamp } from "@/lib/utils";
 
 interface RowScoreChipsProps {
   projectId: string;
   /** All evaluations in the group — the runs the history line spans. */
-  evaluations: EvaluationType[];
+  evaluations: EvaluationGroupRun[];
   currentEvaluationId: string;
   scoreNames: string[];
   /** The selected Trial whose per-row values the chips show. */
@@ -85,7 +85,7 @@ export default function RowScoreChips({
     );
     return sortedEvals
       .map((ev) => ({ ev, row: byEval.get(ev.id) }))
-      .filter((x): x is { ev: EvaluationType; row: EvaluationTrialComparisonRow } => !!x.row);
+      .filter((x): x is { ev: EvaluationGroupRun; row: EvaluationTrialComparisonRow } => !!x.row);
   }, [data, sortedEvals]);
 
   const pointsByScore = useMemo(() => {

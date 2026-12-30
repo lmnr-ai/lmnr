@@ -15,6 +15,10 @@ export type Evaluation = {
   datasetExists?: boolean;
 };
 
+export type EvaluationGroupRun = Pick<Evaluation, "id" | "name" | "createdAt" | "groupId">;
+
+export type ActiveEvaluation = Pick<Evaluation, "id" | "name" | "datasetV2Id"> & { isHosted: boolean };
+
 /** A dataset an evaluation's Trials are linked to. */
 export type LinkedDataset = {
   id: string;

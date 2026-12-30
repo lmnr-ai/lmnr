@@ -1,13 +1,13 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { type Metadata } from "next";
 import { notFound } from "next/navigation";
 
 import Evaluation from "@/components/evaluation/evaluation";
 import { getEvaluationDatasets, getEvaluationScoreNames } from "@/lib/actions/evaluation";
+import { getEvaluationGroupRuns } from "@/lib/actions/evaluation/group-runs";
 import { requireProjectAccess } from "@/lib/authorization";
 import { db } from "@/lib/db/drizzle";
 import { datasetsV2, evaluations } from "@/lib/db/migrations/schema";
-import { type Evaluation as EvaluationType } from "@/lib/evaluation/types";
 
 export const metadata: Metadata = {
   title: "Evaluation results",
@@ -23,6 +23,7 @@ export default async function EvaluationPage(props: { params: Promise<{ projectI
       groupId: true,
       name: true,
       datasetV2Id: true,
+      hostedMetadata: true,
     },
   });
 
@@ -32,10 +33,7 @@ export default async function EvaluationPage(props: { params: Promise<{ projectI
 
   const datasetV2Id = evaluationInfo.datasetV2Id;
   const [evaluationsByGroupId, scoreNames, linkedDatasets, evalDataset] = await Promise.all([
-    db.query.evaluations.findMany({
-      where: and(eq(evaluations.projectId, params.projectId), eq(evaluations.groupId, evaluationInfo.groupId)),
-      orderBy: desc(evaluations.createdAt),
-    }),
+    getEvaluationGroupRuns(params.projectId, evaluationInfo.groupId),
     getEvaluationScoreNames({ projectId: params.projectId, evaluationId: params.evaluationId }),
     getEvaluationDatasets({ projectId: params.projectId, evaluationId: params.evaluationId }),
     // Linked only once it exists: a run can name a dataset that was never pushed.
@@ -49,9 +47,13 @@ export default async function EvaluationPage(props: { params: Promise<{ projectI
 
   return (
     <Evaluation
-      evaluationId={params.evaluationId}
-      evaluations={evaluationsByGroupId as EvaluationType[]}
-      evaluationName={evaluationInfo.name}
+      evaluation={{
+        id: params.evaluationId,
+        name: evaluationInfo.name,
+        datasetV2Id,
+        isHosted: !!evaluationInfo.hostedMetadata,
+      }}
+      evaluations={evaluationsByGroupId}
       initialScoreNames={scoreNames}
       datasets={linkedDatasets}
       evalDataset={evalDataset?.id ?? null}
