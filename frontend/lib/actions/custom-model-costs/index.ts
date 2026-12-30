@@ -6,19 +6,12 @@ import { db } from "@/lib/db/drizzle";
 import { customModelCosts } from "@/lib/db/migrations/schema";
 
 import { invalidateCustomModelCostsCache } from "./invalidate-cache";
+import { CustomModelCostsSchema, UpsertCustomModelCostSchema } from "./schema";
+
+export { CustomModelCostsSchema, UpsertCustomModelCostSchema };
 
 const GetCustomModelCostsSchema = z.object({
   projectId: z.guid(),
-});
-
-const UpsertCustomModelCostSchema = z.object({
-  id: z.guid().optional(),
-  projectId: z.guid(),
-  provider: z.string().optional(),
-  model: z.string().min(1, "Model name is required"),
-  costs: z.record(z.string(), z.number().nonnegative("Cost values must not be negative")),
-  previousModel: z.string().optional(),
-  previousProvider: z.string().optional(),
 });
 
 const DeleteCustomModelCostSchema = z.object({
