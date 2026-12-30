@@ -2,12 +2,21 @@ import { type Readable } from "node:stream";
 
 import { GetObjectCommand, HeadObjectCommand, S3Client } from "@aws-sdk/client-s3";
 
+const { AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN, AWS_REGION } = process.env;
+
 const client = new S3Client({
-  region: "us-east-1",
-  credentials: {
-    accessKeyId: process.env.AWS_ACCESS_KEY_ID ?? "",
-    secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY ?? "",
-  },
+  // `||`: compose files pass an unset AWS_REGION as "".
+  region: AWS_REGION || "us-east-1",
+  // Undefined falls back to the SDK's default chain, e.g. a role attached to the workload. The keys
+  // are explicit because that chain skips them when AWS_PROFILE is set, unlike the app-server's.
+  credentials:
+    AWS_ACCESS_KEY_ID && AWS_SECRET_ACCESS_KEY
+      ? {
+          accessKeyId: AWS_ACCESS_KEY_ID,
+          secretAccessKey: AWS_SECRET_ACCESS_KEY,
+          sessionToken: AWS_SESSION_TOKEN || undefined,
+        }
+      : undefined,
 });
 
 /** Eval dataset task versions, as the app-server's `S3_DATASETS_BUCKET`; null when unset (no default: bucket names are global). */
