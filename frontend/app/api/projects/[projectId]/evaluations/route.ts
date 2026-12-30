@@ -12,6 +12,8 @@ export const GET = apiHandler<{ projectId: string }>(async (req: NextRequest, ct
   const pageNumber = req.nextUrl.searchParams.get("pageNumber");
   const search = req.nextUrl.searchParams.get("search");
   const filter = req.nextUrl.searchParams.getAll("filter");
+  const startTime = req.nextUrl.searchParams.get("startTime");
+  const endTime = req.nextUrl.searchParams.get("endTime");
 
   const parseResult = GetEvaluationsSchema.safeParse({
     projectId,
@@ -20,6 +22,8 @@ export const GET = apiHandler<{ projectId: string }>(async (req: NextRequest, ct
     pageNumber,
     search,
     filter,
+    startTime,
+    endTime,
   });
 
   if (!parseResult.success) {

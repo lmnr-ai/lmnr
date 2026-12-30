@@ -5,6 +5,7 @@ import { type AggregationFunction } from "@/lib/clickhouse/types";
 import { type ScoreRange } from "@/lib/colors";
 import { type EvaluationTimeProgression } from "@/lib/evaluation/types";
 
+import { type DayRange } from "./groups-list/tree";
 import { describeMetadataKeys, type MetadataKeyInfo } from "./progression-chart/grouping";
 
 interface UseEvaluationsProgressionResult {
@@ -33,12 +34,14 @@ interface UseEvaluationsProgressionResult {
 export function useEvaluationsProgression(
   projectId: string | undefined,
   groupId: string | null,
-  aggregate: AggregationFunction
+  aggregate: AggregationFunction,
+  /** Scopes the progression to runs created in this window (one day, or the older runs, of the group). */
+  range: DayRange | null = null
 ): UseEvaluationsProgressionResult {
   const url = groupId
     ? `/api/projects/${projectId}/evaluation-groups/${encodeURIComponent(groupId)}/progression`
     : null;
-  const body = useMemo(() => ({ aggregate }), [aggregate]);
+  const body = useMemo(() => ({ aggregate, ...range }), [aggregate, range]);
 
   const { data: progression, isLoading } = useSWR<EvaluationTimeProgression[]>(
     url ? [url, body] : null,

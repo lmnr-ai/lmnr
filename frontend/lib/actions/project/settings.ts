@@ -38,6 +38,10 @@ const ProjectSettingsSchema = z
     /// the parse and reset every other setting to its default. Write the FULL
     /// list, for the same `||` reason as `scoreDirectionOverrides`.
     hiddenTraceHealthChecks: z.array(z.string().max(64)).max(100),
+    /// Nest evaluation groups into folders by `/` in the evaluations sidebar, for
+    /// every member of the project. Off keeps the flat list of full group names.
+    /// Frontend-only.
+    evaluationGroupFolders: z.boolean(),
   })
   // `.strict()` rejects unknown keys — a typo in the UI surfaces as 400
   // rather than silently dropping into the JSONB row.
@@ -51,6 +55,7 @@ const DEFAULT_PROJECT_SETTINGS: ProjectSettings = {
   piiMode: "off",
   scoreDirectionOverrides: {},
   hiddenTraceHealthChecks: [],
+  evaluationGroupFolders: false,
 };
 
 /**

@@ -11,11 +11,14 @@ import { type Evaluation } from "@/lib/evaluation/types";
 import { useToast } from "@/lib/hooks/use-toast";
 
 import { FETCH_SIZE } from "./constants";
+import { type DayRange } from "./groups-list/tree";
 
 export interface EvaluationsTableContentsProps {
   filter: string[];
   search: string | null;
   groupId: string | null;
+  /** Created-at bounds (end exclusive) when one day (or the older runs) of the group is selected. */
+  range: DayRange | null;
   isViewLoading: boolean;
   isGroupDefaultPending: boolean;
   columns: ColumnDef<Evaluation>[];
@@ -34,6 +37,7 @@ export const EvaluationsTableContents = memo(function EvaluationsTableContents({
   filter,
   search,
   groupId,
+  range,
   isViewLoading,
   isGroupDefaultPending,
   columns,
@@ -55,6 +59,8 @@ export const EvaluationsTableContents = memo(function EvaluationsTableContents({
         urlParams.set("pageSize", FETCH_SIZE.toString());
 
         if (groupId) urlParams.set("groupId", groupId);
+        if (range?.startTime) urlParams.set("startTime", range.startTime);
+        if (range) urlParams.set("endTime", range.endTime);
         if (search && search.trim() !== "") urlParams.set("search", search);
         filter.forEach((f) => urlParams.append("filter", f));
 
@@ -78,7 +84,7 @@ export const EvaluationsTableContents = memo(function EvaluationsTableContents({
         throw error;
       }
     },
-    [filter, groupId, projectId, search, toast]
+    [filter, groupId, range, projectId, search, toast]
   );
 
   const {
@@ -91,7 +97,7 @@ export const EvaluationsTableContents = memo(function EvaluationsTableContents({
   } = useInfiniteScroll<Evaluation>({
     fetchFn: fetchEvaluations,
     enabled: !isViewLoading && !isGroupDefaultPending,
-    deps: [filter, groupId, projectId, search],
+    deps: [filter, groupId, range, projectId, search],
   });
 
   useEffect(() => {
