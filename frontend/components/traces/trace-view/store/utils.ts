@@ -594,9 +594,12 @@ export const transformSpansToCondensedTimeline = (spans: TraceViewSpan[]): Conde
   const rowAssignments = new Map<string, number>();
   const rowOccupancy: Array<Array<{ startMs: number; endMs: number; spanId: string }>> = [];
 
+  // DFS can visit spans out of time order, so keep the latest end across the whole row.
+  const rowMaxEndMs: number[] = [];
+
   // Compare source timestamps; percentage geometry can introduce false overlaps through floating-point rounding.
   const hasOverlap = (row: number, startMs: number, endMs: number, excludeSpanId?: string): boolean => {
-    if (!rowOccupancy[row]) return false;
+    if (!rowOccupancy[row] || startMs >= rowMaxEndMs[row]) return false;
     return rowOccupancy[row].some(
       (occupant) => occupant.spanId !== excludeSpanId && !(endMs <= occupant.startMs || startMs >= occupant.endMs)
     );
@@ -626,6 +629,7 @@ export const transformSpansToCondensedTimeline = (spans: TraceViewSpan[]): Conde
     if (!rowOccupancy[targetRow]) {
       rowOccupancy[targetRow] = [];
     }
+    rowMaxEndMs[targetRow] = Math.max(rowMaxEndMs[targetRow] ?? -Infinity, item.endMs);
     rowOccupancy[targetRow].push({
       startMs: item.startMs,
       endMs: item.endMs,
