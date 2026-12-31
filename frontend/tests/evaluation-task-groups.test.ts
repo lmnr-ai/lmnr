@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { groupTrialsIntoTasks, taskMeanScores } from "@/lib/evaluation/task-groups";
+import { attachComparedMeans, groupTrialsIntoTasks, taskMeanScores } from "@/lib/evaluation/task-groups";
 
 describe("groupTrialsIntoTasks", () => {
   it("keeps single-Trial Tasks as plain rows and averages repeated Trials", () => {
@@ -36,4 +36,18 @@ describe("taskMeanScores", () => {
     ]);
     assert.deepEqual(perTask, [{ scores: { acc: 1 } }, { scores: { acc: 0 } }]);
   });
+});
+
+it("groups large repeated tasks and compares every trial in the target run", () => {
+  const trials = Array.from({ length: 200_000 }, (_, i) => ({ taskId: "a", index: 200_000 - i }));
+  const [task] = groupTrialsIntoTasks(trials);
+  assert.equal(task.index, 1);
+  assert.equal(task.trialCount, trials.length);
+
+  const [row] = attachComparedMeans(
+    [{ taskId: "a" }],
+    trials.slice(0, 10_000).map((t) => ({ ...t, duration: t.index })),
+    ["duration"]
+  );
+  assert.equal(row["compared:duration"], 195_000.5);
 });

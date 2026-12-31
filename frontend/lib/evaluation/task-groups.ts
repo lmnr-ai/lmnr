@@ -105,7 +105,7 @@ const buildTaskRow = (taskId: string, trials: EvalRow[]): EvalRow => {
     isTaskGroup: true,
     trialCount: trials.length,
     variesColumnIds: variesColumnIds(trials),
-    index: Math.min(...trials.map((t) => Number(t["index"] ?? Number.POSITIVE_INFINITY))),
+    index: trials.reduce((min, t) => Math.min(min, Number(t["index"] ?? Infinity)), Infinity),
     // Per-Trial values, shown on the expanded Trial rows.
     output: undefined,
     traceId: undefined,
@@ -133,7 +133,9 @@ export const attachComparedMeans = (trials: EvalRow[], comparedTrials: EvalRow[]
   const comparedByTask = new Map<string, EvalRow[]>();
   for (const t of comparedTrials) {
     const taskId = String(t["taskId"]);
-    comparedByTask.set(taskId, [...(comparedByTask.get(taskId) ?? []), t]);
+    const group = comparedByTask.get(taskId);
+    if (group) group.push(t);
+    else comparedByTask.set(taskId, [t]);
   }
   const comparedMeans = new Map(
     [...comparedByTask].map(([taskId, group]) => [
