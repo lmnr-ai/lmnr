@@ -6,13 +6,15 @@ import { executeQuery } from "@/lib/actions/sql";
 
 const GetAutocompleteSuggestionsSchema = z.object({
   projectId: z.guid(),
-  entity: z.enum(["traces", "spans"]),
+  entity: z.enum(["traces", "spans", "sessions"]),
   field: z.string().optional(),
 });
 
 export type AutocompleteSuggestion = {
   field: string;
   value: string;
+  /** Id of the entity behind the value, when the UI draws something from it (a cluster's color). */
+  id?: string;
 };
 
 const getSuggestions = async (resource: string, projectId: string, field: string): Promise<string[]> => {
@@ -27,6 +29,15 @@ const getSuggestions = async (resource: string, projectId: string, field: string
 
   return results.flatMap((result) => result.map((r) => r.value));
 };
+
+// Read live, not from the span-name cache: a project has at most a few thousand clusters, all in `clusters_dict`.
+// A name shared across signals takes the id (and so the color) of its largest cluster.
+const getClusterNameSuggestions = async (projectId: string): Promise<{ value: string; id: string }[]> =>
+  executeQuery<{ value: string; id: string }>({
+    projectId,
+    query: `SELECT name AS value, argMax(id, num_signal_events) AS id FROM clusters WHERE name != ''
+      GROUP BY name ORDER BY max(num_signal_events) DESC LIMIT 2000`,
+  });
 
 const getSpansSuggestions = async (projectId: string): Promise<AutocompleteSuggestion[]> => {
   const [names, tags, models] = await Promise.all([
@@ -43,24 +54,30 @@ const getSpansSuggestions = async (projectId: string): Promise<AutocompleteSugge
 };
 
 const getTracesSuggestions = async (projectId: string): Promise<AutocompleteSuggestion[]> => {
-  const [topSpanNames, spanNames, tags] = await Promise.all([
+  const [topSpanNames, spanNames, tags, clusters] = await Promise.all([
     getSuggestions("spans", projectId, "top_span_names"),
     getSuggestions("spans", projectId, "names"),
     getSuggestions("spans", projectId, "tags"),
+    getClusterNameSuggestions(projectId),
   ]);
 
   return [
     ...topSpanNames.map((value) => ({ field: "top_span_name", value })),
     ...spanNames.map((value) => ({ field: "span_names", value })),
     ...tags.map((value) => ({ field: "tags", value })),
+    ...clusters.map(({ value, id }) => ({ field: "clusters", value, id })),
   ];
 };
 
 const getFieldSuggestions = async (
-  entity: "traces" | "spans",
+  entity: "traces" | "spans" | "sessions",
   projectId: string,
   field: string
 ): Promise<AutocompleteSuggestion[]> => {
+  if (entity !== "spans" && field === "clusters") {
+    return (await getClusterNameSuggestions(projectId)).map(({ value, id }) => ({ field, value, id }));
+  }
+
   const cacheKey = FIELD_TO_CACHE_KEY[entity]?.[field];
   if (!cacheKey) {
     return [];
@@ -82,9 +99,11 @@ export async function getAutocompleteSuggestions(
 
   if (entity === "spans") {
     return await getSpansSuggestions(projectId);
-  } else {
-    return await getTracesSuggestions(projectId);
   }
+  if (entity === "sessions") {
+    return (await getClusterNameSuggestions(projectId)).map(({ value, id }) => ({ field: "clusters", value, id }));
+  }
+  return await getTracesSuggestions(projectId);
 }
 
 const getAutocompleteQueries = (field: string): { queries: string[] } => {

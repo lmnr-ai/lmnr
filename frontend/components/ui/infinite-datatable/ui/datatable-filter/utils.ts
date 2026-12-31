@@ -18,6 +18,8 @@ type ColumnFilterPrimitives = {
   /// Offers the `is empty` / `is not empty` operator. Only set it on string columns whose
   /// table builds filters with `createStringFilter`, which knows how to run it.
   emptiable?: boolean;
+  /// Shown before each value in the search suggestions; `id` is the suggestion's entity id, if any.
+  valueIcon?: (value: string, id?: string) => ReactNode;
 };
 type ColumnFilterEnum = {
   name: string;

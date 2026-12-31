@@ -3,19 +3,18 @@
 import { useParams } from "next/navigation";
 import { useRef } from "react";
 
+import { type TraceCluster } from "@/lib/actions/traces/clusters";
 import { cn } from "@/lib/utils";
 
 import ClusterChip, { CHIP } from "./cluster-chip";
 import OverflowChip from "./overflow-chip";
-import { useTraceClusters } from "./use-trace-clusters";
 import { CLUSTER_GAP, useVisibleCount } from "./use-visible-count";
 
 const GAP_STYLE = { columnGap: CLUSTER_GAP };
 
 /** As many clusters as fit in two wrapped lines; the rest collapse into a `+N` whose tooltip lists them all. */
-export default function ClustersCell({ traceId }: { traceId: string }) {
+export default function ClustersCell({ clusters }: { clusters: TraceCluster[] | undefined }) {
   const { projectId } = useParams();
-  const { data: clusters } = useTraceClusters(traceId);
   const containerRef = useRef<HTMLDivElement>(null);
   const measureRef = useRef<HTMLDivElement>(null);
   const total = clusters?.length ?? 0;

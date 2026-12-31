@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
 
 import { type RecentSearch, useAdvancedSearchContext, useSuggestions } from "../store";
 import { type ColumnFilter, createTagFromFilter } from "../types";
-import { displayFilterValue, type Suggestion } from "../utils";
+import { autocompleteIdKey, displayFilterValue, type Suggestion } from "../utils";
 
 const RecentSearchChip = ({
   recentSearch,
@@ -70,6 +70,7 @@ const FilterSuggestions = ({ className }: FilterSuggestionsProps) => {
   const activeIndex = useAdvancedSearchContext((state) => state.activeIndex);
   const activeRecentIndex = useAdvancedSearchContext((state) => state.activeRecentIndex);
   const filters = useAdvancedSearchContext((state) => state.filters);
+  const autocompleteIds = useAdvancedSearchContext((state) => state.autocompleteIds);
   const hasTags = useAdvancedSearchContext((state) => state.tags.length > 0);
   const recentSearches = useAdvancedSearchContext((state) => state.recentSearches);
   const { applySuggestion, applyRecentSearch } = useAdvancedSearchContext((state) => ({
@@ -195,6 +196,14 @@ const FilterSuggestions = ({ className }: FilterSuggestionsProps) => {
                       onClick={() => handleSelect(suggestion)}
                     >
                       <span className="text-muted-foreground">{displayName}:</span>{" "}
+                      {filterForField && "valueIcon" in filterForField && filterForField.valueIcon && (
+                        <span className="mr-1 inline-flex align-middle">
+                          {filterForField.valueIcon(
+                            suggestion.value,
+                            autocompleteIds.get(autocompleteIdKey(suggestion.field, suggestion.value))
+                          )}
+                        </span>
+                      )}
                       <span className="font-medium">{suggestion.label ?? suggestion.value}</span>
                     </div>
                   );

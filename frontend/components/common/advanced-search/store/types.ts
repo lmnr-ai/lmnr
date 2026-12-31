@@ -36,6 +36,8 @@ export interface SliceContext {
 
 export interface AdvancedSearchStore extends RecentsSlice, UndoRedoSlice {
   autocompleteData: AutocompleteCache;
+  /** Entity id per suggested value, keyed by `autocompleteIdKey(field, value)`. */
+  autocompleteIds: Map<string, string>;
   tags: FilterTag[];
   inputValue: string;
   isOpen: boolean;
@@ -50,7 +52,7 @@ export interface AdvancedSearchStore extends RecentsSlice, UndoRedoSlice {
   allowFreeTextSearch: boolean;
   uuidFilterColumn?: string;
 
-  setAutocompleteData: (data: AutocompleteCache) => void;
+  setAutocompleteData: (data: AutocompleteCache, ids?: Map<string, string>) => void;
   setInputValue: (value: string) => void;
   setIsOpen: (isOpen: boolean) => void;
   setActiveIndex: (index: number) => void;

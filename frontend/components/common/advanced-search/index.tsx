@@ -10,6 +10,7 @@ import { swrFetcher } from "@/lib/api/fetch-api";
 import FilterSearchInput from "./components/search-input";
 import { AdvancedSearchStoreProvider, useAdvancedSearchContext } from "./store";
 import { type AdvancedSearchResource, type AdvancedSearchValue, type ColumnFilter } from "./types";
+import { autocompleteIdKey } from "./utils";
 
 export type { AdvancedSearchValue } from "./types";
 
@@ -46,21 +47,24 @@ const AdvancedSearchInner = ({
     reflowFromValue(value);
   }, [value, reflowFromValue]);
 
-  const autocompleteResource = resource === "traces" || resource === "spans" ? resource : null;
+  const autocompleteResource =
+    resource === "traces" || resource === "spans" || resource === "sessions" ? resource : null;
   useSWR<{ suggestions: AutocompleteSuggestion[] }>(
     suggestions || !autocompleteResource ? null : `/api/projects/${projectId}/${autocompleteResource}/autocomplete`,
     swrFetcher,
     {
       onSuccess: (data) => {
         const cache = new Map<string, string[]>();
+        const ids = new Map<string, string>();
         data.suggestions.forEach((suggestion) => {
+          if (suggestion.id) ids.set(autocompleteIdKey(suggestion.field, suggestion.value), suggestion.id);
           const existing = cache.get(suggestion.field) || [];
           if (!existing.includes(suggestion.value)) {
             existing.push(suggestion.value);
           }
           cache.set(suggestion.field, existing);
         });
-        setAutocompleteData(cache);
+        setAutocompleteData(cache, ids);
       },
       fallbackData: { suggestions: [] },
       revalidateOnFocus: false,
