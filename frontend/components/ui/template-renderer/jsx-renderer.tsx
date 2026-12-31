@@ -34,7 +34,7 @@ const createIframeContent = (templateCode: string, theme: AppTheme, parentOrigin
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' 'unsafe-eval' https://esm.sh; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://esm.sh; style-src 'self' 'unsafe-inline'; connect-src https://esm.sh; img-src data: blob:;">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' 'unsafe-eval' https://esm.sh https://cdn.jsdelivr.net; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://esm.sh https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; connect-src https://esm.sh https://cdn.jsdelivr.net; img-src data: blob:;">
 
   <script>
     (function blockNetworkApis() {
@@ -51,18 +51,6 @@ const createIframeContent = (templateCode: string, theme: AppTheme, parentOrigin
     })();
   </script>
 
-  <script type="importmap">
-  {
-    "imports": {
-      "preact": "https://esm.sh/preact@10.19.6",
-      "preact/hooks": "https://esm.sh/preact@10.19.6/hooks",
-      "@babel/standalone": "https://esm.sh/@babel/standalone@7.23.6",
-      "@twind/core": "https://esm.sh/@twind/core@1.1.3",
-      "@twind/preset-tailwind": "https://esm.sh/@twind/preset-tailwind@1.1.4",
-      "@twind/preset-autoprefix": "https://esm.sh/@twind/preset-autoprefix@1.0.7"
-    }
-  }
-  </script>
   
   <style>
     ${laminarIframeThemeCss()}
@@ -94,6 +82,32 @@ const createIframeContent = (templateCode: string, theme: AppTheme, parentOrigin
     const PARENT_ORIGIN = ${JSON.stringify(parentOrigin)};
     const LAMINAR_THEME = ${themeJson};
 
+    const DEPENDENCY_TIMEOUT_MS = 10000;
+    const DEPENDENCY_SOURCES = [
+      {
+        name: 'esm.sh',
+        urls: {
+          preact: 'https://esm.sh/preact@10.19.6',
+          preactHooks: 'https://esm.sh/preact@10.19.6/hooks',
+          babel: 'https://esm.sh/@babel/standalone@7.23.6',
+          twindCore: 'https://esm.sh/@twind/core@1.1.3',
+          presetTailwind: 'https://esm.sh/@twind/preset-tailwind@1.1.4',
+          presetAutoprefix: 'https://esm.sh/@twind/preset-autoprefix@1.0.7'
+        }
+      },
+      {
+        name: 'jsDelivr',
+        urls: {
+          preact: 'https://cdn.jsdelivr.net/npm/preact@10.19.6/+esm',
+          preactHooks: 'https://cdn.jsdelivr.net/npm/preact@10.19.6/hooks/+esm',
+          babel: 'https://cdn.jsdelivr.net/npm/@babel/standalone@7.23.6/+esm',
+          twindCore: 'https://cdn.jsdelivr.net/npm/@twind/core@1.1.3/+esm',
+          presetTailwind: 'https://cdn.jsdelivr.net/npm/@twind/preset-tailwind@1.1.4/+esm',
+          presetAutoprefix: 'https://cdn.jsdelivr.net/npm/@twind/preset-autoprefix@1.0.7/+esm'
+        }
+      }
+    ];
+
     const postToParent = (message) => window.parent.postMessage(message, PARENT_ORIGIN);
 
     // Lets templates request a span selection in the parent trace view.
@@ -118,15 +132,38 @@ const createIframeContent = (templateCode: string, theme: AppTheme, parentOrigin
         \`;
       }
       
+      // Try each source as a whole set: mixing CDNs would load two copies of Preact and break hooks.
+      // jsDelivr's hooks build imports /npm/preact@10.19.6/+esm, the same URL as its preact entry.
+      async importFromSources() {
+        const failures = [];
+        for (const source of DEPENDENCY_SOURCES) {
+          const { urls } = source;
+          let timer;
+          try {
+            return await Promise.race([
+              Promise.all([
+                import(urls.preact),
+                import(urls.preactHooks),
+                import(urls.babel),
+                import(urls.twindCore),
+                import(urls.presetTailwind),
+                import(urls.presetAutoprefix)
+              ]),
+              new Promise((_, reject) => {
+                timer = setTimeout(() => reject(new Error('timed out after ' + DEPENDENCY_TIMEOUT_MS / 1000 + 's')), DEPENDENCY_TIMEOUT_MS);
+              })
+            ]);
+          } catch (error) {
+            failures.push(source.name + ': ' + (error?.message || error));
+          } finally {
+            clearTimeout(timer);
+          }
+        }
+        throw new Error('Failed to load renderer libraries from every source (' + DEPENDENCY_SOURCES.map((s) => s.name).join(', ') + ').<br/>' + failures.join('<br/>'));
+      }
+
       async loadDependencies() {
-        const [preactModule, preactHooksModule, babelModule, twindCore, presetTailwind, presetAutoprefix] = await Promise.all([
-          import('preact'),
-          import('preact/hooks'),
-          import('@babel/standalone'),
-          import('@twind/core'),
-          import('@twind/preset-tailwind'),
-          import('@twind/preset-autoprefix')
-        ]);
+        const [preactModule, preactHooksModule, babelModule, twindCore, presetTailwind, presetAutoprefix] = await this.importFromSources();
         
         const core = twindCore.default || twindCore;
         const tailwind = presetTailwind.default || presetTailwind;
