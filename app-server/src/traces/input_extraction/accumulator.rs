@@ -15,6 +15,7 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::input::cap_head_tail;
 use crate::cache::keys::USER_TASK_TEMPLATE_SAMPLES_CACHE_KEY;
 use crate::cache::{Cache, CacheTrait};
 
@@ -24,8 +25,6 @@ use crate::cache::{Cache, CacheTrait};
 /// at the boundaries, and the patterns it produces (`(?s).*END\s*(.*)` and
 /// friends) still match the untruncated text.
 const SAMPLE_MAX_CHARS: usize = 24_000;
-
-const TRUNCATION_MARKER: &str = "\n\n[... middle omitted ...]\n\n";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SampleAccumulator {
@@ -51,28 +50,8 @@ pub fn cohort_cache_key(
     )
 }
 
-/// Head+tail truncation on char boundaries.
 fn cap_sample(text: &str) -> String {
-    let total = text.chars().count();
-    if total <= SAMPLE_MAX_CHARS {
-        return text.to_string();
-    }
-    let keep = SAMPLE_MAX_CHARS / 2;
-    let head_end = text
-        .char_indices()
-        .nth(keep)
-        .map(|(i, _)| i)
-        .unwrap_or(text.len());
-    let tail_start = text
-        .char_indices()
-        .nth(total - keep)
-        .map(|(i, _)| i)
-        .unwrap_or(text.len());
-    format!(
-        "{}{TRUNCATION_MARKER}{}",
-        &text[..head_end],
-        &text[tail_start..]
-    )
+    cap_head_tail(text, SAMPLE_MAX_CHARS).into_owned()
 }
 
 /// Whether the accumulator may publish an agent request now: enough distinct
@@ -141,6 +120,7 @@ pub async fn load_samples(cache: &Cache, key: &str) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::cache::in_memory::InMemoryCache;
+    use crate::traces::input_extraction::input::TRUNCATION_MARKER;
 
     fn make_cache() -> Cache {
         Cache::InMemory(InMemoryCache::new(None))
