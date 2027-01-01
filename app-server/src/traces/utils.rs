@@ -87,6 +87,8 @@ pub async fn get_llm_usage_for_span(
             response_model: response_model.clone(),
             request_model: request_model.clone(),
             provider_name,
+            // The emitter priced this span itself, so its currency stands.
+            cost_currency: attributes.cost_currency(),
         };
     }
 
@@ -137,6 +139,9 @@ pub async fn get_llm_usage_for_span(
         response_model,
         request_model,
         provider_name,
+        // Priced from Laminar's tables (or not at all): the default currency, whatever the
+        // span claimed, since no emitter cost was kept.
+        cost_currency: None,
     }
 }
 

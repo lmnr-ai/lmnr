@@ -239,6 +239,7 @@ mod tests {
             request_model: None,
             response_model: None,
             provider_name: None,
+            cost_currency: None,
         }
     }
 
