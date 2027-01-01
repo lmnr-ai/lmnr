@@ -61,24 +61,37 @@ const tableExists = async (table: string): Promise<boolean> => {
   return Number(rows[0]?.c ?? 0) > 0;
 };
 
-const sourceProjectIds = async (): Promise<string[]> => {
-  const rs = await ch().query({
-    query: `SELECT DISTINCT project_id AS id FROM ${SOURCE}`,
-    format: "JSONEachRow",
-  });
-  const rows = await rs.json<{ id: string }>();
-  return rows.map((r) => r.id);
-};
+const ID_PAGE_SIZE = 500;
 
-const sourceSignalIds = async (projectId: string): Promise<string[]> => {
-  const rs = await ch().query({
-    query: `SELECT DISTINCT signal_id AS id FROM ${SOURCE} PREWHERE project_id = {projectId:UUID}`,
-    query_params: { projectId },
-    format: "JSONEachRow",
-  });
-  const rows = await rs.json<{ id: string }>();
-  return rows.map((r) => r.id);
-};
+async function* sourceIds(column: "project_id" | "signal_id", projectId?: string): AsyncGenerator<string> {
+  // These columns form the first two components of the old table's sorting key.
+  let after: string | undefined;
+  while (true) {
+    const filters = [];
+    if (projectId !== undefined) filters.push("project_id = {projectId:UUID}");
+    if (after !== undefined) filters.push(`${column} > {after:UUID}`);
+
+    const rs = await ch().query({
+      query: `
+        SELECT DISTINCT ${column} AS source_id
+        FROM ${SOURCE}
+        ${filters.length ? `PREWHERE ${filters.join(" AND ")}` : ""}
+        ORDER BY ${column}
+        LIMIT {limit:UInt32}
+      `,
+      query_params: {
+        ...(projectId !== undefined && { projectId }),
+        ...(after !== undefined && { after }),
+        limit: ID_PAGE_SIZE,
+      },
+      format: "JSONEachRow",
+    });
+    const rows = await rs.json<{ source_id: string }>();
+    for (const row of rows) yield row.source_id;
+    if (rows.length < ID_PAGE_SIZE) return;
+    after = rows[rows.length - 1].source_id;
+  }
+}
 
 // A signal deleted after the rename only had its events purged from the new
 // table, so its old rows must not be copied back.
@@ -158,9 +171,10 @@ const writeStatus = async (status: CopyStatus): Promise<void> => {
 const runCopy = async (status: CopyStatus | null, lostLease: () => boolean): Promise<boolean> => {
   const copied = new Set(status?.copiedProjects ?? []);
   let n = 0;
-  for (const projectId of await sourceProjectIds()) {
+  for await (const projectId of sourceIds("project_id")) {
+    if (lostLease()) return false;
     if (copied.has(projectId)) continue;
-    for (const signalId of await sourceSignalIds(projectId)) {
+    for await (const signalId of sourceIds("signal_id", projectId)) {
       if (lostLease()) return false;
       n += await copyLiveSignal(projectId, signalId);
     }
